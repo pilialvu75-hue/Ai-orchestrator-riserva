@@ -547,10 +547,12 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                             'Retain supported claims, correct contradicted claims, and qualify uncertainty. '
                             'Use the language of the original question. Return only the complete answer. '
                             'Cite only the supplied source URLs. Do not invent facts or dates.\n\n'
-                            'DRAFT (unverified):\n$draft\n\n'
+                            // A draft can contain private information copied
+                            // from history. Never send that draft back to CLOUD
+                            // under a public-Web permission.
+                            '${mode == AiRuntimeMode.cloud ? '' : 'DRAFT (unverified):\n$draft\n\n'}'
                             '[WEB SEARCH RESULTS]\n$evidence',
-                        // This second pass is limited to the public question,
-                        // draft and retrieved excerpts, not personal history.
+                        // No history is attached; only LOCAL can see the draft.
                         routeDirective: mode == AiRuntimeMode.cloud
                             ? InferenceRouteDirective.cloudOnly
                             : InferenceRouteDirective.localOnly,
