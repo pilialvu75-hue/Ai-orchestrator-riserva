@@ -74,6 +74,23 @@ class _RecordingPublicReader implements AssistantPublicWebReader {
 }
 
 void main() {
+  test('expired approved Web lease prevents even the search provider call',
+      () async {
+    final provider = _FakeSearchProvider(const [
+      SearchResult(title: 'Example', url: 'https://example.com/article',
+        snippet: 'Generic snippet'),
+    ]);
+    final reader = _RecordingPublicReader();
+    final tool = WebSearchTool(searchProvider: provider, publicSourceReader: reader);
+    final result = await tool.executeApprovedQuery(
+      query: 'Public query', isRequestActive: () => false,
+    );
+    expect(result.success, isFalse);
+    expect(result.metadata['failure_reason'], 'cancelled');
+    expect(provider.calls, 0);
+    expect(reader.urls, isEmpty);
+  });
+
   test('Assistant opens ranked public pages rather than only returning links', () async {
     final provider = _FakeSearchProvider(const [
       SearchResult(title: 'Generic calendar', url: 'https://example.com/calendar',
