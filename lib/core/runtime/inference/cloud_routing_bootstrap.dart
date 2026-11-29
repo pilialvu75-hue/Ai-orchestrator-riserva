@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/assistant_parallel_answer_verifier.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
@@ -279,6 +280,7 @@ abstract final class CloudRoutingBootstrap {
             localDataSource: sl<ChatLocalDataSource>(),
             conversationMemoryService: sl<ConversationMemoryService>(),
             inferenceService: sl<InferenceService>(),
+            answerVerifier: AssistantParallelAnswerVerifier(assistantWebSearchTool),
             runtimeSettingsService: sl<AiRuntimeSettingsService>(),
             imageVisionService: CloudChatImageVisionService(),
             localImageVisionService: AndroidChatLocalImageVisionService(),
