@@ -97,6 +97,7 @@ final class AssistantParallelAnswerVerifier {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PARALLEL_VERIFY] outcome=unverified',
         );
+        yield InferenceResponse.notice('Web verification unavailable.');
         yield _final(original, text);
         return;
       }
@@ -122,7 +123,7 @@ final class AssistantParallelAnswerVerifier {
         revisedTerminal = null;
       }
       if (!active()) return;
-      if (revisedTerminal != null &&
+      if (webActive() && revisedTerminal != null &&
           revisedTerminal.terminalState == InferenceTerminalState.success &&
           revised.trim().isNotEmpty &&
           _onlyRetrievedLinks(revised, evidence.urls)) {
@@ -134,6 +135,7 @@ final class AssistantParallelAnswerVerifier {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PARALLEL_VERIFY] outcome=revision_unavailable',
         );
+        yield InferenceResponse.notice('Web verification incomplete.');
         yield _final(original, text);
       }
     } finally {
