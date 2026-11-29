@@ -188,13 +188,7 @@ final class AssistantParallelAnswerVerifier {
     final match = RegExp(
       r'^\s*(?:(?:quanto fa|what is|calcule|calcola|combien font|cu[aá]nto es)\s+)?'
       r'(-?\d{1,9})\s*([+\-*×x/÷])\s*(-?\d{1,9})\s*[?=.]?'
-      r'(?:\s*rispondi solo con il numero\.)?\s*
-      InferenceResponse.finalChunk(
-        text: text, tokensGenerated: source.tokensGenerated,
-        model: source.model, providerId: source.providerId,
-      );
-}
-,
+      r'(?:\s*rispondi solo con il numero\.)?\s*$',
       caseSensitive: false,
     ).firstMatch(question);
     if (match == null) return null;
