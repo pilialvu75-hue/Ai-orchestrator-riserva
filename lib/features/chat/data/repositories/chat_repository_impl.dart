@@ -526,8 +526,19 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                         !abortSignal.isCompleted &&
                         _activeSendSessions.contains(sessionId) &&
                         verificationSettings.runtimeMode == mode,
-                    revise: (draft, evidence) => verificationRuntime.stream(
-                      InferenceRequest(
+                    revise: (draft, evidence, original) {
+                      // Automatic revision must not select a different Cloud
+                      // provider, transmit private history, or exceed the
+                      // existing automatic spending policy.
+                      final provider = original.providerId;
+                      if (mode == AiRuntimeMode.cloud &&
+                          (provider == null ||
+                              !verificationSettings.automaticCloudUseAllowed(provider))) {
+                        return Stream.value(InferenceResponse.error(
+                          'Automatic Cloud revision unavailable.',
+                        ));
+                      }
+                      return verificationRuntime.stream(InferenceRequest(
                         sessionId: sessionId,
                         requestId: _uuid.v4(),
                         prompt: normalizedPrompt,
@@ -546,12 +557,11 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                         isOffline: mode != AiRuntimeMode.cloud,
                         allowWebSearchTool: false,
                         allowCloudProviderFailover: false,
-                        cloudProviderId: mode == AiRuntimeMode.cloud
-                            ? verificationSettings.manualCloudProvider : null,
+                        cloudProviderId: mode == AiRuntimeMode.cloud ? provider : null,
                         maxTokens: 384,
                         preserveMaxTokens: true,
-                      ),
-                    ),
+                      ));
+                    },
                   ) : draftStream;
 
             // Ensures listener setup failures still release the abort signal.
