@@ -19,6 +19,13 @@ import 'package:ai_orchestrator/core/tools/search/assistant_device_clock.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_conversation_recall.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_shopping_results.dart';
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
+import 'package:ai_orchestrator/core/tools/tool.dart';
+
+/// A Web-specific one-use approval, distinct from Cloud inference consent.
+typedef HybridWebQueryReview = Future<bool Function()?> Function({
+  required String chatSessionId,
+  required String query,
+});
 
 /// Adds Assistant-owned web enrichment before Local generation and before
 /// Hybrid requests routed to Cloud.
@@ -40,7 +47,10 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     HybridLocalMemoryPromptEnricher? hybridLocalMemoryPromptEnricher,
     AssistantYouTubeMetadataLookup? youtubeMetadataLookup,
     AssistantPublicWebReader? publicWebReader,
+    HybridWebQueryReview? hybridWebQueryReview,
   })  : _publicWebReader = publicWebReader,
+        _hybridWebQueryReview = hybridWebQueryReview,
+        _approvedWebInference = inferenceService,
         _youTubeMetadataLookup =
             youtubeMetadataLookup ?? AssistantYouTubeMetadataService(),
         _intentAnalyzer = intentAnalyzer,
@@ -64,6 +74,8 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
   final AssistantYouTubeMetadataLookup _youTubeMetadataLookup;
   final AssistantPublicWebReader? _publicWebReader;
   final WebSearchTool _webSearchTool;
+  final HybridWebQueryReview? _hybridWebQueryReview;
+  final InferenceService _approvedWebInference;
   final AiRuntimeSettingsService _runtimeSettingsService;
   final CloudRuntimeProvider _cloudRuntimeProvider;
 
@@ -84,9 +96,11 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       return InferenceResponse.finalChunk(text: clock, tokensGenerated: 0,
           providerId: 'device_clock');
     }
-    final protectedWebRequest = _gatedHybrid &&
-        _intentAnalyzer.analyze(input) == TaskType.webSearch;
-    final safeOffline = isOffline || protectedWebRequest;
+    // Non-streaming callers have no visible chat approval lifetime.
+    if (_gatedHybrid && _requiresWebReview(input)) {
+      return _webUnavailable(input, 'web_consent_required');
+    }
+    final safeOffline = isOffline;
     final effectiveSystemPrompt = await _enrichIfNeeded(
       input: input,
       sessionId: 'default',
@@ -261,6 +275,15 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       }
     }
 
+    if (_gatedHybrid && _requiresWebReview(input)) {
+      yield* _handleProtectedWeb(
+        input: input, sessionId: sessionId, context: context,
+        systemPrompt: systemPrompt, isOffline: isOffline,
+        maxTokens: maxTokens, temperature: temperature,
+      );
+      return;
+    }
+
     final shoppingQuery = !isOffline &&
         !AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) &&
         _runtimeSettingsService.runtimeMode == AiRuntimeMode.local
@@ -289,12 +312,8 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       );
     }
 
-    // Explicit Web intent passes through the base Orchestrator, which
-    // otherwise executes a separate external search before Cloud review.
-    // Force its search path to stay local in consent-gated HYBRID only.
-    final protectedWebRequest = _gatedHybrid &&
-        _intentAnalyzer.analyze(inferenceTopic) == TaskType.webSearch;
-    final safeOffline = isOffline || protectedWebRequest;
+    // Protected Web requests are handled above, independently of connection.
+    final safeOffline = isOffline;
     final effectiveSystemPrompt = await _enrichIfNeeded(
       input: inferenceTopic,
       sessionId: sessionId,
@@ -328,6 +347,116 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
               ? trustedCloudSourceEvidence
               : null,
     );
+  }
+
+  bool _requiresWebReview(String input) {
+    final type = _intentAnalyzer.analyze(input);
+    if (type == TaskType.command || type == TaskType.plan ||
+        type == TaskType.coding) return false;
+    return type == TaskType.webSearch ||
+        AssistantWebSearchPolicy.shouldSearch(input) ||
+        AssistantWebSearchPolicy.requiresFreshEvidence(input) ||
+        AssistantWebSearchPolicy.isAnswerVerification(input) ||
+        AssistantWebSearchPolicy.isContextualWebRequest(input);
+  }
+
+  InferenceResponse _webUnavailable(String topic, String reason) {
+    RuntimeEventLog.instance.emit(
+      '[ASSISTANT_PROTECTED_WEB] status=unavailable reason=$reason',
+    );
+    return InferenceResponse.finalChunk(
+      text: AssistantWebSearchPolicy.unavailableEvidenceMessage(topic),
+      tokensGenerated: 0, providerId: reason,
+    );
+  }
+
+  TokenStream _handleProtectedWeb({
+    required String input,
+    required String sessionId,
+    required List<ChatTurn> context,
+    required String? systemPrompt,
+    required bool isOffline,
+    int? maxTokens,
+    double? temperature,
+  }) async* {
+    var topic = input.trim();
+    if (AssistantWebSearchPolicy.isContextualWebRequest(topic) ||
+        AssistantWebSearchPolicy.isAnswerVerification(topic)) {
+      // Only a preceding user turn may supply the topic. Never transmit an
+      // assistant assertion, private memory, or the full conversation.
+      for (final turn in context.reversed) {
+        if (turn.role != ChatRole.user) continue;
+        if (turn.excludeFromContext) break;
+        final previous = turn.content.trim();
+        if (previous == topic ||
+            AssistantWebSearchPolicy.isContextualWebRequest(previous) ||
+            AssistantWebSearchPolicy.isAnswerVerification(previous)) continue;
+        if (_requiresWebReview(previous)) topic = previous;
+        break;
+      }
+    }
+    if (isOffline || AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) ||
+        AssistantWebSearchPolicy.isExplicitlyOfflineRequest(input) ||
+        AssistantWebSearchPolicy.isExplicitlyOfflineRequest(topic)) {
+      yield _webUnavailable(topic, 'web_offline');
+      return;
+    }
+    final query = AssistantWebSearchPolicy.extractQuery(topic).trim();
+    final review = _hybridWebQueryReview;
+    if (query.isEmpty || query.length > 500 || review == null) {
+      yield _webUnavailable(topic, 'web_consent_required');
+      return;
+    }
+    bool Function()? active;
+    try {
+      active = await review(chatSessionId: sessionId, query: query);
+    } catch (_) {
+      active = null;
+    }
+    if (active == null || !active() || !_gatedHybrid) {
+      yield _webUnavailable(topic, 'web_consent_required');
+      return;
+    }
+
+    final lease = active;
+    bool requestActive() => _gatedHybrid && lease();
+    RuntimeEventLog.instance.emit(
+      '[ASSISTANT_PROTECTED_WEB] status=approved query_chars=${query.length}',
+    );
+    ToolResult result;
+    try {
+      result = await _webSearchTool.executeApprovedQuery(
+        query: query, isRequestActive: requestActive,
+      );
+    } catch (_) {
+      yield _webUnavailable(topic, 'web_verification_unavailable');
+      return;
+    }
+    if (!requestActive()) return;
+    if (!result.success || result.output.trim().isEmpty) {
+      yield _webUnavailable(topic, 'web_verification_unavailable');
+      return;
+    }
+    // Consent was ONLY for this exact search, not Cloud inference. The
+    // synthesis is deliberately local-only, with all further tools disabled.
+    RuntimeEventLog.instance.emit(
+      '[ASSISTANT_PROTECTED_WEB] status=results route=localOnly '
+      'source_pages=${result.metadata['source_pages_read'] ?? 0}',
+    );
+    final request = InferenceRequest(
+      sessionId: sessionId,
+      prompt: topic,
+      systemPrompt: _mergeSystemPrompt(systemPrompt, result.output),
+      context: List<ChatTurn>.unmodifiable(context),
+      isOffline: false,
+      allowWebSearchTool: false,
+      routeDirective: InferenceRouteDirective.localOnly,
+      allowCloudProviderFailover: false,
+      maxTokens: maxTokens ?? InferenceRequest.defaultMaxTokens,
+      temperature: temperature ?? InferenceRequest.defaultTemperature,
+    );
+    if (!requestActive()) return;
+    yield* _approvedWebInference.stream(request);
   }
 
   static bool _explicitDoNotOpenLink(String input) {

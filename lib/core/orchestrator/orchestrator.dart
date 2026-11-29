@@ -330,6 +330,10 @@ class Orchestrator {
 
       case AiRuntimeMode.hybrid:
         final cloud = _cloudRuntimeProvider;
+        // A model-generated query may include private prompt context. Only
+        // the separately reviewed exact query may use the protected Web path.
+        final allowWebSearch = request.allowWebSearchTool &&
+            cloud?.consentGated != true;
         if (cloud != null &&
             !request.isOffline &&
             cloud.shouldPreferCloudFor(request)) {
@@ -343,6 +347,7 @@ class Orchestrator {
             return request.copyWith(
               routeDirective: InferenceRouteDirective.cloudOnly,
               cloudProviderId: provider,
+              allowWebSearchTool: allowWebSearch,
               allowCloudProviderFailover: false,
             );
           }
@@ -351,6 +356,7 @@ class Orchestrator {
         _logRoutingDecision(request, 'hybrid-local', null);
         return request.copyWith(
           routeDirective: InferenceRouteDirective.localOnly,
+          allowWebSearchTool: allowWebSearch,
           allowCloudProviderFailover: false,
         );
     }

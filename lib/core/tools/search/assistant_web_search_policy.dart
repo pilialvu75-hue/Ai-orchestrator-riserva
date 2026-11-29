@@ -215,6 +215,7 @@ abstract final class AssistantWebSearchPolicy {
       'cherche sur le web',
       'cherche en ligne',
       'cerca su internet',
+      'cerca in internet',
       'cerca sul web',
       'cerca online',
       'search on the internet',

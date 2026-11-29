@@ -57,6 +57,7 @@ class _TestPublicWebReader implements AssistantPublicWebReader {
 
 void main() {
   setUpAll(() {
+    registerFallbackValue(() => true);
     registerFallbackValue(
       const InferenceRequest(
         sessionId: 'fallback',
@@ -96,6 +97,7 @@ void main() {
     HybridLocalMemoryPromptEnricher? hybridMemoryEnricher,
     AssistantYouTubeMetadataLookup? youtubeMetadataLookup,
     AssistantPublicWebReader? publicWebReader,
+    HybridWebQueryReview? hybridWebQueryReview,
   }) {
     return AssistantWebAwareOrchestrator(
       intentAnalyzer: const IntentAnalyzer(),
@@ -107,6 +109,7 @@ void main() {
       hybridLocalMemoryPromptEnricher: hybridMemoryEnricher,
       youtubeMetadataLookup: youtubeMetadataLookup,
       publicWebReader: publicWebReader,
+      hybridWebQueryReview: hybridWebQueryReview,
     );
   }
 
@@ -516,7 +519,9 @@ void main() {
       expect(output.last.text, 'LOCAL answer');
       expect(requests, hasLength(2));
       expect(requests.first.routeDirective, InferenceRouteDirective.cloudOnly);
-      expect(requests.first.allowWebSearchTool, isTrue);
+      // Protected HYBRID requires a separate, exact Web-query review.
+      // Cloud approval alone never enables model-directed Web calls.
+      expect(requests.first.allowWebSearchTool, isFalse);
       expect(requests.last.routeDirective, InferenceRouteDirective.localOnly);
       expect(requests.last.allowWebSearchTool, isFalse);
       expect(requests.last.allowCloudProviderFailover, isFalse);
@@ -756,7 +761,7 @@ void main() {
     verifyNever(() => webSearch.execute(any()));
   });
 
-  test('consent-gated HYBRID explicit Web intent uses local no-Web route',
+  test('protected HYBRID without Web approval does not fake offline or generate',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.consentGated).thenReturn(true);
@@ -765,12 +770,92 @@ void main() {
       sessionId: 'gated-explicit-web',
       systemPrompt: 'Base instructions.',
     ).toList();
-    expect(result.last.text, 'ok');
+    expect(result.single.providerId, 'web_consent_required');
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    ));
+  });
+
+  test('protected HYBRID reviews current topic then searches and answers locally',
+      () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    const topic = 'chi gioca stasera con il PSG?';
+    var reviewed = false;
+    when(() => webSearch.executeApprovedQuery(
+      query: topic, isRequestActive: any(named: 'isRequestActive'),
+    )).thenAnswer((invocation) async {
+      expect(reviewed, isTrue);
+      final active = invocation.namedArguments[#isRequestActive] as bool Function();
+      expect(active(), isTrue);
+      return const ToolResult(toolId: 'web_search',
+        output: 'Synthetic dated evidence. URL: https://example.test/fixture',
+        metadata: {'source_pages_read': 1});
+    });
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      expect(chatSessionId, 'protected-public');
+      expect(query, topic);
+      reviewed = true;
+      return () => true;
+    }).handleStream('cerca in internet', sessionId: 'protected-public',
+      context: const [
+        ChatTurn(role: ChatRole.user, content: topic),
+        ChatTurn(role: ChatRole.assistant, content: 'Unverified assistant claim'),
+      ],
+      systemPrompt: 'Private context stays local.',
+    ).toList();
+    expect(result.single.text, 'ok');
+    verify(() => webSearch.executeApprovedQuery(
+      query: topic, isRequestActive: any(named: 'isRequestActive'),
+    )).called(1);
+    verifyNever(() => webSearch.execute(any()));
     final request = verify(() => inference.stream(captureAny()))
         .captured.single as InferenceRequest;
+    expect(request.prompt, topic);
     expect(request.routeDirective, InferenceRouteDirective.localOnly);
-    expect(request.isOffline, isTrue);
+    expect(request.isOffline, isFalse);
+    expect(request.allowWebSearchTool, isFalse);
+    expect(request.allowCloudProviderFailover, isFalse);
+    expect(request.trustedCloudSourceEvidence, isNull);
+    expect(request.systemPrompt, contains('https://example.test/fixture'));
+  });
+
+  test('protected HYBRID actual offline never presents Web review', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    var reviews = 0;
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      reviews++;
+      return () => true;
+    }).handleStream('Quali treni ci sono domani?',
+      sessionId: 'protected-offline', isOffline: true).toList();
+    expect(result.single.providerId, 'web_offline');
+    expect(reviews, 0);
+    verifyNever(() => inference.stream(any()));
     verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    ));
+  });
+
+  test('protected HYBRID revoked review cannot dispatch a query', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async => () => false).handleStream('Quali treni ci sono domani?',
+      sessionId: 'protected-revoked').toList();
+    expect(result.single.providerId, 'web_consent_required');
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    ));
   });
 
   test('HYBRID discards Chat provenance if Web results are injected',
