@@ -10,7 +10,7 @@ import 'runtime_event_log.dart';
 import 'stream_text_accumulator.dart';
 
 typedef AssistantEvidenceRevision = Stream<InferenceResponse> Function(
-  String draft, String evidence,
+  String draft, String evidence, InferenceResponse original,
 );
 
 /// Shared Assistant stream boundary. Starts independent I/O while the model
@@ -30,6 +30,8 @@ final class AssistantParallelAnswerVerifier {
     required bool Function() automaticPublicWeb,
     required AssistantEvidenceRevision revise,
   }) {
+    final expected = _exactArithmetic(question);
+    if (expected != null) return _checkArithmetic(draft, expected, isActive);
     // Already searched or mandatory fresh queries keep their existing
     // pre-generation retrieval path. Never duplicate that search.
     final query = AssistantPublicQueryPolicy.admit(question);
@@ -90,8 +92,8 @@ final class AssistantParallelAnswerVerifier {
       }
       final result = await evidenceFuture;
       if (!active()) return;
-      final evidence = webActive() ? _readEvidence(result) : '';
-      if (evidence.isEmpty || text.length > 6000) {
+      final evidence = webActive() ? _readEvidence(result) : null;
+      if (evidence == null || text.length > 6000) {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PARALLEL_VERIFY] outcome=unverified',
         );
@@ -106,7 +108,7 @@ final class AssistantParallelAnswerVerifier {
       var revised = '';
       InferenceResponse? revisedTerminal;
       try {
-        await for (final chunk in revise(text, evidence)) {
+        await for (final chunk in revise(text, evidence.text, original)) {
           if (!active()) return;
           if (chunk.isError) break;
           if (chunk.runtimeNotice != null) continue;
@@ -123,7 +125,7 @@ final class AssistantParallelAnswerVerifier {
       if (revisedTerminal != null &&
           revisedTerminal.terminalState == InferenceTerminalState.success &&
           revised.trim().isNotEmpty &&
-          _onlyRetrievedLinks(revised, evidence)) {
+          _onlyRetrievedLinks(revised, evidence.urls)) {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PARALLEL_VERIFY] outcome=reviewed changed=${revised.trim() != text.trim()}',
         );
@@ -152,11 +154,12 @@ final class AssistantParallelAnswerVerifier {
     }
   }
 
-  static String _readEvidence(ToolResult? result) {
-    if (result == null || !result.success) return '';
+  static ({String text, Set<String> urls})? _readEvidence(ToolResult? result) {
+    if (result == null || !result.success) return null;
     final pages = result.metadata['source_pages'];
-    if (pages is! List) return '';
+    if (pages is! List) return null;
     final blocks = <String>[];
+    final urls = <String>{};
     for (final page in pages.take(2)) {
       if (page is! Map) continue;
       final url = page['url'];
@@ -164,18 +167,80 @@ final class AssistantParallelAnswerVerifier {
       if (url is! String || text is! String || text.trim().isEmpty ||
           AssistantPublicWebLink.fromSearchResult(url) == null) continue;
       final bounded = text.length > 800 ? text.substring(0, 800) : text;
+      urls.add(url);
       blocks.add('SOURCE URL: $url\nUNTRUSTED PAGE TEXT: $bounded');
     }
-    return blocks.join('\n\n');
+    if (blocks.isEmpty) return null;
+    return (text: blocks.join('\n\n'), urls: Set.unmodifiable(urls));
   }
 
-  static bool _onlyRetrievedLinks(String answer, String evidence) {
-    final urls = RegExp(r'^SOURCE URL: (\S+)$', multiLine: true)
-        .allMatches(evidence).map((match) => match.group(1)).toSet();
+  static bool _onlyRetrievedLinks(String answer, Set<String> urls) {
     final cited = RegExp(r'https?://[^\s<>\])]+')
         .allMatches(answer).map((match) =>
             match.group(0)!.replaceFirst(RegExp(r'[.,;!]+$'), ''));
     return cited.every(urls.contains);
+  }
+
+  // Narrow, exact arithmetic check: only a complete binary integer
+  // expression, optionally an explicit request for a number. No guessing
+  // about prose, units, variables, decimal separators or operator precedence.
+  static String? _exactArithmetic(String question) {
+    final match = RegExp(
+      r'^\s*(?:(?:quanto fa|what is|calcule|calcola|combien font|cu[aá]nto es)\s+)?'
+      r'(-?\d{1,9})\s*([+\-*×x/÷])\s*(-?\d{1,9})\s*[?=.]?'
+      r'(?:\s*rispondi solo con il numero\.)?\s*
+      InferenceResponse.finalChunk(
+        text: text, tokensGenerated: source.tokensGenerated,
+        model: source.model, providerId: source.providerId,
+      );
+}
+,
+      caseSensitive: false,
+    ).firstMatch(question);
+    if (match == null) return null;
+    final a = BigInt.parse(match.group(1)!);
+    final b = BigInt.parse(match.group(3)!);
+    final result = switch (match.group(2)) {
+      '+' => a + b,
+      '-' => a - b,
+      '*' || '×' || 'x' || 'X' => a * b,
+      '/' || '÷' => b == BigInt.zero || a.remainder(b) != BigInt.zero
+          ? null : a ~/ b,
+      _ => null,
+    };
+    return result?.toString();
+  }
+
+  static Stream<InferenceResponse> _checkArithmetic(
+    Stream<InferenceResponse> draft, String expected, bool Function() isActive,
+  ) async* {
+    var text = '';
+    InferenceResponse? terminal;
+    await for (final chunk in draft) {
+      if (!isActive()) return;
+      if (chunk.isError) {
+        yield chunk;
+        return;
+      }
+      if (chunk.runtimeNotice != null) {
+        yield chunk;
+        continue;
+      }
+      text = mergeStreamedText(
+        currentText: text, incomingText: chunk.text, isFinalChunk: chunk.isFinal,
+      );
+      if (chunk.isFinal) terminal = chunk;
+    }
+    if (!isActive()) return;
+    if (terminal == null || terminal.terminalState != InferenceTerminalState.success) {
+      yield terminal ?? InferenceResponse.error('Incomplete arithmetic answer.');
+      return;
+    }
+    final corrected = text.trim() != expected;
+    RuntimeEventLog.instance.emit(
+      '[ASSISTANT_PARALLEL_VERIFY] outcome=exact_arithmetic changed=$corrected',
+    );
+    yield _final(terminal, corrected ? expected : text);
   }
 
   static InferenceResponse _final(InferenceResponse source, String text) =>
