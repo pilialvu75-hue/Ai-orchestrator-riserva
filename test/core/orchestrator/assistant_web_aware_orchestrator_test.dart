@@ -519,7 +519,9 @@ void main() {
       expect(output.last.text, 'LOCAL answer');
       expect(requests, hasLength(2));
       expect(requests.first.routeDirective, InferenceRouteDirective.cloudOnly);
-      expect(requests.first.allowWebSearchTool, isTrue);
+      // Protected HYBRID requires a separate, exact Web-query review.
+      // Cloud approval alone never enables model-directed Web calls.
+      expect(requests.first.allowWebSearchTool, isFalse);
       expect(requests.last.routeDirective, InferenceRouteDirective.localOnly);
       expect(requests.last.allowWebSearchTool, isFalse);
       expect(requests.last.allowCloudProviderFailover, isFalse);
