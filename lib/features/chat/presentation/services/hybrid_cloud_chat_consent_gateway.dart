@@ -109,6 +109,70 @@ final class HybridCloudChatConsentGateway {
     }
   }
 
+  /// Separate Web review: only the displayed query may leave the device.
+  /// No Cloud model/account permission is created or reused.
+  /// A lease becomes invalid when the original chat/navigation is cancelled.
+  Future<bool Function()?> askWeb({
+    required String chatSessionId,
+    required String query,
+  }) async {
+    final host = _host;
+    if (host == null || _pending != null ||
+        !_valid(host, chatSessionId, () => true)) return null;
+    final navigator = Navigator.maybeOf(host.context, rootNavigator: true);
+    if (navigator == null || !navigator.mounted) return null;
+    final revision = _revision;
+    bool active() => _revision == revision &&
+        identical(_host, host) && _valid(host, chatSessionId, () => true);
+    final language = Localizations.localeOf(host.context).languageCode;
+    final labels = switch (language) {
+      'it' => ('Autorizzare la ricerca Web?',
+        'Solo la ricerca qui sotto verrà inviata a DuckDuckGo. AIVEXUS potrà aprire fino a due pagine pubbliche risultanti. Cronologia, memoria e documenti non verranno inviati al motore di ricerca. La risposta sarà elaborata in locale.',
+        'Annulla', 'Consenti questa ricerca'),
+      'fr' => ('Autoriser la recherche Web ?',
+        'Seule la requête ci-dessous sera envoyée à DuckDuckGo. AIVEXUS pourra ouvrir deux pages publiques parmi les résultats. Historique, mémoire et documents ne seront pas envoyés au moteur de recherche. La réponse sera produite localement.',
+        'Annuler', 'Autoriser cette recherche'),
+      'es' => ('¿Autorizar la búsqueda web?',
+        'Solo la consulta de abajo se enviará a DuckDuckGo. AIVEXUS podrá abrir hasta dos páginas públicas de los resultados. El historial, la memoria y los documentos no se enviarán al buscador. La respuesta se elaborará localmente.',
+        'Cancelar', 'Permitir esta búsqueda'),
+      _ => ('Allow Web search?',
+        'Only the query below will be sent to DuckDuckGo. AIVEXUS may open up to two public result pages. History, memory and documents will not be sent to the search engine. The answer will be generated locally.',
+        'Cancel', 'Allow this search'),
+    };
+    final route = DialogRoute<bool>(
+      context: host.context,
+      barrierDismissible: true,
+      builder: (context) => AlertDialog(
+        title: Text(labels.$1),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(labels.$2), const SizedBox(height: 12),
+            SelectableText(query)],
+        )),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false),
+            child: Text(labels.$3)),
+          FilledButton(onPressed: () => Navigator.pop(context, true),
+            child: Text(labels.$4)),
+        ],
+      ),
+    );
+    final pending = _PendingCloudReview(navigator, route);
+    _pending = pending;
+    try {
+      final result = await navigator.push(route);
+      if (result != true || !identical(_pending, pending) || !active()) {
+        return null;
+      }
+      return active;
+    } catch (_) {
+      return null;
+    } finally {
+      if (identical(_pending, pending)) _pending = null;
+    }
+  }
+
   bool _valid(
     _ChatConsentHost host,
     String sessionId,
@@ -141,5 +205,5 @@ final class _PendingCloudReview {
   const _PendingCloudReview(this.navigator, this.route);
 
   final NavigatorState navigator;
-  final DialogRoute<HybridCloudChatConsentChoices> route;
+  final Route<dynamic> route;
 }
