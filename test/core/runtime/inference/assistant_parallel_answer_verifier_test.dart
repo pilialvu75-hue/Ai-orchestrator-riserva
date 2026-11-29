@@ -136,7 +136,8 @@ void main() {
       systemPrompt: null, automaticPublicWeb: () => true, isActive: () => true,
       revise: (_, _, _) => throw StateError('unexpected revision'),
     ).toList();
-    expect(result.single.text, 'draft');
+    expect(result.first.runtimeNotice, contains('Web verification'));
+    expect(result.last.text, 'draft');
   });
 
   test('unretrieved revision citation is rejected', () async {
@@ -147,6 +148,27 @@ void main() {
       systemPrompt: null, automaticPublicWeb: () => true, isActive: () => true,
       revise: (_, _, _) => Stream.value(_answer('Mars. https://invented.test/source')),
     ).toList();
-    expect(result.single.text, 'draft');
+    expect(result.first.runtimeNotice, contains('Web verification'));
+    expect(result.last.text, 'draft');
   });
+
+  test('revocation while search is in flight prevents revision', () async {
+    final search = _Search();
+    var allowed = true;
+    final done = AssistantParallelAnswerVerifier(search).verify(
+      draft: Stream.value(_answer('draft')),
+      question: 'What planet has two moons?',
+      systemPrompt: null,
+      automaticPublicWeb: () => allowed,
+      isActive: () => true,
+      revise: (_, _, _) => throw StateError('unexpected revision'),
+    ).toList();
+    await search.started.future;
+    allowed = false;
+    search.result.complete(_source);
+    final events = await done;
+    expect(events.first.runtimeNotice, contains('unavailable'));
+    expect(events.last.text, 'draft');
+  });
+
 }
