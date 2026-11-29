@@ -228,6 +228,8 @@ abstract final class CloudRoutingBootstrap {
     sl.registerLazySingleton<Orchestrator>(
       () => AssistantWebAwareOrchestrator(
         publicWebReader: publicWebReader,
+        hybridWebQueryReview: assistantConsentBundle == null
+            ? null : HybridCloudChatConsentGateway.instance.askWeb,
         intentAnalyzer: sl<IntentAnalyzer>(),
         executor: sl<ExecutionEngine>(),
         inferenceService: sl<InferenceService>(),
