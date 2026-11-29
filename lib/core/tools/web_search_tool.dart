@@ -50,7 +50,20 @@ class WebSearchTool implements Tool {
       'a compact, citation-friendly result summary for local inference.';
 
   @override
-  Future<ToolResult> execute(Map<String, dynamic> params) async {
+  Future<ToolResult> execute(Map<String, dynamic> params) => _execute(params);
+
+  /// The query is the exact value displayed in the one-shot Web review.
+  /// The activity lease never enters the JSON tool contract.
+  Future<ToolResult> executeApprovedQuery({
+    required String query,
+    required bool Function() isRequestActive,
+  }) => _execute({'query': query}, isRequestActive: isRequestActive);
+
+  Future<ToolResult> _execute(
+    Map<String, dynamic> params, {
+    bool Function()? isRequestActive,
+  }) async {
+    if (isRequestActive?.call() == false) return _cancelled();
     final query = (params['query'] as String?)?.trim() ?? '';
     final requestedLimit = (params['limit'] as num?)?.toInt() ?? maxResults;
     final limit = requestedLimit.clamp(1, searchResultsLimit);
@@ -90,6 +103,7 @@ class WebSearchTool implements Tool {
               );
             },
           );
+      if (isRequestActive?.call() == false) return _cancelled();
       if (_searchCache != null && cached == null) {
         _searchCache.put(query, results);
       }
@@ -117,7 +131,8 @@ class WebSearchTool implements Tool {
       // Only the Assistant-owned tool is configured with a reader. Search
       // results are discovery, not verified claims. Read a bounded number of
       // distinct public destinations using the existing hardened transport.
-      final pages = await _readRankedPages(limited);
+      final pages = await _readRankedPages(limited, isRequestActive: isRequestActive);
+      if (isRequestActive?.call() == false) return _cancelled();
       final buffer = StringBuffer()..writeln('Query: $query');
       if (_publicSourceReader != null) {
         buffer.writeln('Source reading: ${pages.length} page excerpt(s) retrieved; '
@@ -196,9 +211,17 @@ class WebSearchTool implements Tool {
     }
   }
 
+  ToolResult _cancelled() {
+    RuntimeEventLog.instance.emit('[WEBSEARCH_EXIT] success=false reason=cancelled');
+    return const ToolResult(toolId: 'web_search', output: '', success: false,
+      error: 'Web request no longer active.',
+      metadata: {'failure_reason': 'cancelled'});
+  }
+
   Future<List<Map<String, String>>> _readRankedPages(
-    List<SearchResult> results,
-  ) async {
+    List<SearchResult> results, {
+    bool Function()? isRequestActive,
+  }) async {
     final reader = _publicSourceReader;
     if (reader == null) return const [];
     final clock = Stopwatch()..start();
@@ -214,6 +237,7 @@ class WebSearchTool implements Tool {
     }
     final excerpts = await Future.wait(selected.map((link) async {
       try {
+        if (isRequestActive?.call() == false) return null;
         final page = await reader.read(link).timeout(const Duration(seconds: 7));
         if (page == null) return null;
         final text = page.text.trim();
