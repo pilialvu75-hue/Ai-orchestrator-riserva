@@ -135,7 +135,7 @@ Future<void> initDependencies({
     read: () => sharedPreferences.getString('sync_node_id'),
     persist: (id) => sharedPreferences.setString('sync_node_id', id),
     reload: sharedPreferences.reload,
-    generate: _generateNodeId,
+    generate: generateSyncNodeId,
   );
   sl.registerLazySingleton<http.Client>(() => http.Client());
   sl.registerSingleton<SharedPreferences>(sharedPreferences);
@@ -612,8 +612,4 @@ Future<void> initDependencies({
 
 
 
-String _generateNodeId() {
-  final t = DateTime.now();
-  final entropy = t.microsecondsSinceEpoch ^ (t.millisecondsSinceEpoch * 1000003);
-  return entropy.toRadixString(16).padLeft(16, '0');
-}
+
