@@ -3,6 +3,6 @@
   "operation": "deploy_private",
   "confirmation": "DEPLOY_PRIVATE_CANTIERE",
   "environment": "web-private-production",
-  "requestId": "aivexus-web-sole-owner-no-client-full-free-pr1258-20261120",
-  "reason": "Request protected private release of merged #1258. Existing AIVEXUS Cloudflare Access owner only, all implemented Studio capabilities and internal daily quota 72/72. Customer invitations remain paused, no public client onboarding, no added account, no paid models or NVIDIA activation. Mandatory fail-closed preflight verifies Pages Production has signed owner identity binding and Access variables before any upload; do not expose values. If missing, block release and leave current production untouched."
+  "requestId": "aivexus-web-owner-nim-manual-trial-deploy-20261130",
+  "reason": "Owner-authorized private AIVEXUS Web redeployment after guarded NVIDIA NIM Kimi/DeepSeek trial builder route enrollment (#1336). Cloudflare Pages Production config verified by protected GitOps workflow. Only signed owner may manually select trial models, Gemma 4 remains default, no AUTO or billing changes and no customer rollout. Keep Cloudflare Access fail-closed and run existing focused Web tests and deploy verification. Stop without uploading if Access or owner binding is absent. Zero monetary spending authorized."
 }
