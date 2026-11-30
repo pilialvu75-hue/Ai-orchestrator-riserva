@@ -4,6 +4,7 @@ import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repository.dart';
 import 'package:ai_orchestrator/features/chat/domain/repositories/verified_memory_action_writer.dart';
@@ -24,6 +25,7 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     required Tool webSearchTool,
     required AiRuntimeMode Function() runtimeMode,
     this.consentGatedAssistantCloud = false,
+    this.publicWebReader,
   })  : _delegate = delegate,
         _webSearchTool = webSearchTool,
         _runtimeMode = runtimeMode;
@@ -38,6 +40,7 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
   /// In opt-in mode do not transmit the original question to an external
   /// search service before its own typed disclosure and review exist.
   final bool consentGatedAssistantCloud;
+  final AssistantPublicWebReader? publicWebReader;
 
   @override
   Future<ChatMessage> persistVerifiedMemoryAction({
@@ -73,6 +76,46 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     void Function(String partialText)? onPartialResponse,
     void Function(String notice)? onRuntimeNotice,
   }) async {
+    final link = AssistantPublicWebLink.fromUserMessage(userPrompt);
+    if (!consentGatedAssistantCloud &&
+        _runtimeMode() == AiRuntimeMode.cloud &&
+        attachments.isEmpty &&
+        link != null &&
+        publicWebReader != null &&
+        !AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) &&
+        !AssistantWebSearchPolicy.isExplicitlyOfflineRequest(userPrompt) &&
+        !RegExp(
+          r"(?:non |do not |don't |ne pas |no )(?:aprire|consultare|visitare|seguire|open|fetch|visit|follow|ouvrir|consulter|abrir|visitar)",
+          caseSensitive: false,
+        ).hasMatch(userPrompt.replaceAll('’', "'"))) {
+      String? evidence;
+      try {
+        final page = await publicWebReader!.read(link);
+        if (page != null && page.text.trim().isNotEmpty) {
+          evidence = _mergeSystemPrompt(
+            systemPrompt,
+            'Public page excerpt from ${page.host} (not a complete site or repository inspection):\n${page.text}',
+          );
+        }
+      } catch (_) {
+        // Never expose exception text, which can include a URL.
+      }
+      RuntimeEventLog.instance.emit(
+        '[ASSISTANT_PUBLIC_LINK] mode=cloud status=${evidence == null ? 'unavailable' : 'success'}',
+      );
+      return _delegate.sendMessage(
+        sessionId: sessionId,
+        userPrompt: userPrompt,
+        systemPrompt: evidence ??
+            '${systemPrompt ?? ''}\n\nThe requested public URL could not be read. '
+            'Do not claim to have inspected it or invent its contents. '
+            'Explain the retrieval failure in the user language.',
+        attachments: attachments,
+        onPartialResponse: onPartialResponse,
+        onRuntimeNotice: onRuntimeNotice,
+      );
+    }
+
     if (consentGatedAssistantCloud ||
         _runtimeMode() != AiRuntimeMode.cloud ||
         attachments.any((item) =>
