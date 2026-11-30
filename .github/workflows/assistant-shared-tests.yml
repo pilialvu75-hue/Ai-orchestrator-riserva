@@ -93,6 +93,7 @@ jobs:
           test/core/runtime/inference/hybrid_cloud_runtime_dispatch_test.dart
           test/core/runtime/inference/directive_aware_inference_service_test.dart
           test/core/runtime/inference/assistant_web_continuation_local_runtime_provider_test.dart
+          test/core/runtime/inference/assistant_parallel_answer_verifier_test.dart
           test/core/runtime/inference/completion_output_test.dart
           test/native/runtime/windows/windows_vulkan_device_test.dart
           test/native/runtime/windows/windows_gpu_probe_cache_test.dart

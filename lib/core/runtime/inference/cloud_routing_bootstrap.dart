@@ -1,3 +1,5 @@
+import 'package:ai_orchestrator/core/runtime/inference/assistant_parallel_answer_verifier.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
@@ -228,8 +230,16 @@ abstract final class CloudRoutingBootstrap {
     sl.registerLazySingleton<Orchestrator>(
       () => AssistantWebAwareOrchestrator(
         publicWebReader: publicWebReader,
-        hybridWebQueryReview: assistantConsentBundle == null
-            ? null : HybridCloudChatConsentGateway.instance.askWeb,
+        hybridWebQueryReview: assistantConsentBundle == null ? null :
+            ({required String chatSessionId, required String query}) async {
+          final settings = sl<AiRuntimeSettingsService>();
+          if (!settings.automaticPublicWeb ||
+              AssistantPublicQueryPolicy.admit(query) != query) return null;
+          final active = HybridCloudChatConsentGateway.instance
+              .activeWebLease(chatSessionId);
+          if (active == null) return null;
+          return () => settings.automaticPublicWeb && active();
+        },
         intentAnalyzer: sl<IntentAnalyzer>(),
         executor: sl<ExecutionEngine>(),
         inferenceService: sl<InferenceService>(),
@@ -270,6 +280,7 @@ abstract final class CloudRoutingBootstrap {
             localDataSource: sl<ChatLocalDataSource>(),
             conversationMemoryService: sl<ConversationMemoryService>(),
             inferenceService: sl<InferenceService>(),
+            answerVerifier: AssistantParallelAnswerVerifier(assistantWebSearchTool),
             runtimeSettingsService: sl<AiRuntimeSettingsService>(),
             imageVisionService: CloudChatImageVisionService(),
             localImageVisionService: AndroidChatLocalImageVisionService(),

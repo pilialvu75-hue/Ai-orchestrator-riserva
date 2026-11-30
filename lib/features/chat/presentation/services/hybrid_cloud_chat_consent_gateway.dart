@@ -109,6 +109,18 @@ final class HybridCloudChatConsentGateway {
     }
   }
 
+  /// Capture a visible send lifetime without presenting a dialog.
+  /// This is not permission itself: the caller must check the independent
+  /// persistent Web setting and public-query admission on every use.
+  bool Function()? activeWebLease(String chatSessionId) {
+    final host = _host;
+    if (host == null || _pending != null ||
+        !_valid(host, chatSessionId, () => true)) return null;
+    final revision = _revision;
+    return () => revision == _revision && identical(_host, host) &&
+        _valid(host, chatSessionId, () => true);
+  }
+
   /// Separate Web review: only the displayed query may leave the device.
   /// No Cloud model/account permission is created or reused.
   /// A lease becomes invalid when the original chat/navigation is cancelled.
