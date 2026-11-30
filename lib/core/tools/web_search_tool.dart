@@ -85,7 +85,9 @@ class WebSearchTool implements Tool {
     }
 
     try {
-      final cached = _searchCache?.get(query);
+      final cachedEntry = _searchCache?.get(query);
+      final cached = cachedEntry != null && cachedEntry.isNotEmpty
+          ? cachedEntry : null;
       RuntimeEventLog.instance.emit(
         cached != null
             ? '[WEBSEARCH_CACHE_HIT] query_chars=${query.length}'
@@ -104,7 +106,7 @@ class WebSearchTool implements Tool {
             },
           );
       if (isRequestActive?.call() == false) return _cancelled();
-      if (_searchCache != null && cached == null) {
+      if (_searchCache != null && cached == null && results.isNotEmpty) {
         _searchCache.put(query, results);
       }
 
