@@ -345,7 +345,16 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                   startup.bindings,
                   startup.nativeSessionId,
                 );
-                startup.freePromptNativePtr();
+                try {
+                  await _shutdownNativeSessionGracefully(
+                    startup.bindings,
+                    startup.nativeSessionId,
+                    reason: 'cancelled_after_startup',
+                    modelPath: startup.modelPath,
+                  );
+                } finally {
+                  startup.freePromptNativePtr();
+                }
 
                 AndroidFfiRuntimeProvider._log(
                   '[FFI_FLOW_EXIT] '

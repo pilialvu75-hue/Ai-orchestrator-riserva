@@ -8,6 +8,8 @@ class _AndroidFfiNativeSessionSubsystem {
   static const int _maxSessionTerminationBackoffMs = 16;
   static const int _sessionActiveState = 1;
   static const int _sessionInactiveState = 0;
+  final Map<int, String> _pendingShutdowns = {};
+
 
   Future<int> ensureNativeSession(
     LlamaBridgeBindings bindings,
@@ -34,6 +36,11 @@ class _AndroidFfiNativeSessionSubsystem {
           ' active_inference_sessions=${_owner._activeInferenceSessions.length}'
           ' isolateHash=$isolateHash',
         );
+      }
+      // Retry incomplete shutdowns before either reuse or new allocation.
+      for (final entry in _pendingShutdowns.entries.toList()) {
+        await shutdownNativeSessionGracefully(bindings, entry.key,
+            reason: 'retry_pending_shutdown', modelPath: entry.value);
       }
       final resources = ResourceMonitor.instance;
       final sample = await resources.sample();
@@ -351,6 +358,7 @@ class _AndroidFfiNativeSessionSubsystem {
       return;
     }
     final effectiveModelPath = modelPath ?? 'unknown';
+    _pendingShutdowns[sessionId] = effectiveModelPath;
     final activeState = bindings.sessionIsActive(sessionId);
     _log(
       '[NATIVE_SESSION_SHUTDOWN_BEGIN] model_path=$effectiveModelPath reason=$reason'
@@ -376,7 +384,11 @@ class _AndroidFfiNativeSessionSubsystem {
       );
     } finally {
       final stillActive = bindings.sessionIsActive(sessionId);
-      if (cachedSessionId == sessionId && _isSessionInactive(stillActive)) {
+      if (!_isSessionInactive(stillActive)) {
+        throw StateError('Previous local session has not stopped safely.');
+      }
+      _pendingShutdowns.remove(sessionId);
+      if (cachedSessionId == sessionId) {
         _owner._nativeSessionsByModel.remove(effectiveModelPath);
       }
       if (_owner._nativeSessionId == sessionId) {
@@ -418,20 +430,9 @@ class _AndroidFfiNativeSessionSubsystem {
       }
     }
     for (final entry in entries) {
-      await _awaitSessionTermination(bindings, entry.value, reason: reason);
-      try {
-        _log(
-          '[FFI_RELEASE] session=${entry.value} path=${entry.key} reason=$reason',
-        );
-        await releaseNativeSessionOffUi(entry.value);
-      } catch (error) {
-        _log(
-          '[FFI_RELEASE] session=${entry.value} path=${entry.key} reason=$reason failed: $error',
-        );
-      }
+      await shutdownNativeSessionGracefully(bindings, entry.value,
+          reason: reason, modelPath: entry.key);
     }
-    _owner._nativeSessionsByModel.clear();
-    _owner._nativeSessionId = null;
   }
 
   void safeCancel(LlamaBridgeBindings bindings, int sessionId) {
@@ -470,7 +471,7 @@ class _AndroidFfiNativeSessionSubsystem {
           '[NATIVE_SESSION_SHUTDOWN_TIMEOUT] session=$sessionId reason=$reason'
           ' elapsed_ms=${stopwatch.elapsedMilliseconds}',
         );
-        return;
+        throw StateError('Previous local generation has not stopped safely.');
       }
       await Future<void>.delayed(Duration(milliseconds: backoffMs));
       backoffMs = backoffMs < _maxSessionTerminationBackoffMs
