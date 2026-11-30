@@ -276,6 +276,7 @@ abstract final class CloudRoutingBootstrap {
           consentGatedAssistantCloud: false,
           runtimeMode: () => sl<AiRuntimeSettingsService>().runtimeMode,
           webSearchTool: assistantWebSearchTool,
+          publicWebReader: publicWebReader,
           delegate: ChatRepositoryImpl(
             localDataSource: sl<ChatLocalDataSource>(),
             conversationMemoryService: sl<ConversationMemoryService>(),
