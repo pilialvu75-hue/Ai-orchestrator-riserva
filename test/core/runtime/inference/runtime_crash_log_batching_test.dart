@@ -98,6 +98,32 @@ void main() {
     expect(file.readAsStringSync(), contains('case=unknown'));
   });
 
+  test('rotation counts UTF-8 bytes and preserves recent critical markers', () {
+    const cap = 1024 * 1024;
+    final payload = List.filled(8000, '界').join();
+    for (var i = 0; i < 50; i++) {
+      log.emit('[GENERATION_START] rotation_case=$i $payload');
+    }
+    final persisted = file.readAsStringSync();
+    expect(persisted, contains('[LOG_TRUNCATED_TO_LIMIT_BYTES='));
+    expect(persisted, contains('rotation_case=49'));
+    expect(persisted, isNot(contains('rotation_case=0 ')));
+    expect(file.lengthSync(), lessThanOrEqualTo(cap));
+  });
+
+  test('clear resets size accounting before the next write', () async {
+    final payload = List.filled(8000, '界').join();
+    for (var i = 0; i < 40; i++) {
+      log.emit('[GENERATION_START] old_case=$i $payload');
+    }
+    await log.clearPersistedLog();
+    log.emit('[GENERATION_START] case=after_clear');
+    final persisted = file.readAsStringSync();
+    expect(persisted, contains('case=after_clear'));
+    expect(persisted, isNot(contains('old_case=')));
+    expect(persisted, isNot(contains('[LOG_TRUNCATED_TO_LIMIT_BYTES=')));
+  });
+
   test('explicit reset discards pending progress without resurrecting it', () async {
     log.emit('[TOKEN_STREAM] case=stale isFinal=false isError=false');
     await log.clearPersistedLog();

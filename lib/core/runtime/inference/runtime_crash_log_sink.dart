@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
@@ -48,6 +49,9 @@ class RuntimeCrashLogSink {
 
   File? _file;
 
+  // Null means that the next write must reconcile the on-disk size.
+  int? _knownFileBytes;
+
   bool _ready = false;
 
   bool _initFailed = false;
@@ -59,6 +63,7 @@ class RuntimeCrashLogSink {
   Future<void> init() async {
     _flushPending();
     _ready = false;
+    _knownFileBytes = null;
     try {
       final directory =
           await getApplicationDocumentsDirectory();
@@ -127,9 +132,17 @@ class RuntimeCrashLogSink {
     _discardPending();
     if (!_ready || file == null) return;
     try {
-      file.writeAsStringSync(batch, mode: FileMode.append, flush: true);
-      _enforceMaxSizeIfNeeded(file);
+      final bytes = utf8.encode(batch);
+      file.writeAsBytesSync(bytes, mode: FileMode.append, flush: true);
+      final previous = _knownFileBytes;
+      if (previous != null) _knownFileBytes = previous + bytes.length;
+      // Avoid a synchronous filesystem stat on every ordinary batch and
+      // critical marker. Reconcile at the cap or after an uncertain write.
+      if (_knownFileBytes == null || _knownFileBytes! > _maxFileBytes) {
+        _enforceMaxSizeIfNeeded(file);
+      }
     } catch (_) {
+      _knownFileBytes = null;
       // Preserve the existing best-effort persistence contract. Do not
       // retry a potentially partial append or let diagnostics crash the app.
     }
@@ -139,8 +152,8 @@ class RuntimeCrashLogSink {
     File file,
   ) {
     try {
-      final length =
-          file.lengthSync();
+      final length = file.lengthSync();
+      _knownFileBytes = length;
 
       if (length <=
           _maxFileBytes) {
@@ -183,7 +196,9 @@ class RuntimeCrashLogSink {
             FileMode.write,
         flush: true,
       );
+      _knownFileBytes = file.lengthSync();
     } catch (_) {
+      _knownFileBytes = null;
       // Best-effort housekeeping only.
     }
   }
@@ -242,7 +257,9 @@ class RuntimeCrashLogSink {
       if (file.existsSync()) {
         file.writeAsStringSync('', mode: FileMode.write, flush: true);
       }
+      _knownFileBytes = 0;
     } catch (_) {
+      _knownFileBytes = null;
       // Clearing diagnostics must never crash the app.
     }
   }
