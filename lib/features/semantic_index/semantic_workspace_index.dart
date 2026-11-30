@@ -1,8 +1,8 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
+import 'package:ai_orchestrator/core/search/semantic_top_k.dart';
 import 'package:uuid/uuid.dart';
 
 class SemanticChunkMatch {
@@ -61,6 +61,8 @@ class SemanticWorkspaceIndex {
     String? workspaceId,
     int topK = 6,
   }) async {
+    if (topK <= 0 || queryVector.isEmpty) return const [];
+    final scorer = SemanticCosineScorer(queryVector);
     final normalizedWorkspaceId = workspaceId?.trim();
     final rows = normalizedWorkspaceId != null &&
             normalizedWorkspaceId.isNotEmpty
@@ -70,7 +72,7 @@ class SemanticWorkspaceIndex {
           )
         : await _databaseHelper.getAllDocumentChunks(limit: 4000);
 
-    final out = <SemanticChunkMatch>[];
+    final out = SemanticTopK<SemanticChunkMatch>(topK);
     for (final row in rows) {
       if (normalizedWorkspaceId != null &&
           normalizedWorkspaceId.isNotEmpty &&
@@ -80,10 +82,8 @@ class SemanticWorkspaceIndex {
       final vectorJson = row[AppConstants.colVectorJson] as String? ?? '[]';
       final vector = _decodeVector(vectorJson);
       if (vector.length != queryVector.length) continue;
-      final score = _cosineSimilarity(queryVector, vector);
-      if (score <= 0) continue;
-      out.add(
-        SemanticChunkMatch(
+      final score = scorer.score(vector);
+      out.offer(score, () => SemanticChunkMatch(
           documentPath: row[AppConstants.colDocumentPath] as String? ?? '',
           documentTitle: row[AppConstants.colDocumentTitle] as String? ?? '',
           chunkIndex: row[AppConstants.colChunkIndex] as int? ?? 0,
@@ -92,9 +92,7 @@ class SemanticWorkspaceIndex {
         ),
       );
     }
-    out.sort((a, b) => b.score.compareTo(a.score));
-    if (out.length <= topK) return out;
-    return out.sublist(0, topK);
+    return out.results();
   }
 
   List<double> _decodeVector(String json) {
@@ -110,16 +108,4 @@ class SemanticWorkspaceIndex {
     }
   }
 
-  double _cosineSimilarity(List<double> a, List<double> b) {
-    var dot = 0.0;
-    var normA = 0.0;
-    var normB = 0.0;
-    for (var i = 0; i < a.length; i++) {
-      dot += a[i] * b[i];
-      normA += a[i] * a[i];
-      normB += b[i] * b[i];
-    }
-    if (normA <= 0 || normB <= 0) return 0;
-    return dot / (math.sqrt(normA) * math.sqrt(normB));
-  }
 }
