@@ -30,7 +30,7 @@ class WebSearchTool implements Tool {
   final SearchCache? _searchCache;
   final AssistantPublicWebReader? _publicSourceReader;
   static const int _maxReadPages = 2;
-  static const int _maxPageChars = 800;
+  static const int _maxPageChars = 2400;
   final int maxResults;
 
   /// Existing callers keep detailed diagnostics by default. Assistant can turn
@@ -85,7 +85,9 @@ class WebSearchTool implements Tool {
     }
 
     try {
-      final cached = _searchCache?.get(query);
+      final cachedEntry = _searchCache?.get(query);
+      final cached = cachedEntry != null && cachedEntry.isNotEmpty
+          ? cachedEntry : null;
       RuntimeEventLog.instance.emit(
         cached != null
             ? '[WEBSEARCH_CACHE_HIT] query_chars=${query.length}'
@@ -104,7 +106,7 @@ class WebSearchTool implements Tool {
             },
           );
       if (isRequestActive?.call() == false) return _cancelled();
-      if (_searchCache != null && cached == null) {
+      if (_searchCache != null && cached == null && results.isNotEmpty) {
         _searchCache.put(query, results);
       }
 
