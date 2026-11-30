@@ -526,6 +526,11 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                         !abortSignal.isCompleted &&
                         _activeSendSessions.contains(sessionId) &&
                         verificationSettings.runtimeMode == mode,
+                    onProvisionalText: (text) {
+                      // Display only; the verified terminal event replaces
+                      // this snapshot instead of appending to it.
+                      onPartialResponse?.call('[Unverified draft / Bozza non verificata]\n\n$text');
+                    },
                     revise: (draft, evidence, original) {
                       // Automatic revision must not select a different Cloud
                       // provider, transmit private history, or exceed the
@@ -617,6 +622,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                         );
                         streamedResponse.clear();
                         streamedResponse.write(merged);
+                        onPartialResponse?.call(streamedResponse.toString());
                       }
                       // Persist a real LOCAL model from the final inference
                       // chunk instead of only the generic provider "local".

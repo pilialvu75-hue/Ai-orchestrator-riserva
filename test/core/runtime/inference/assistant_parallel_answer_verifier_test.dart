@@ -58,6 +58,7 @@ void main() {
     final generating = Completer<void>();
     final allowDraftFinish = Completer<void>();
     final events = <InferenceResponse>[];
+    final previews = <String>[];
     Stream<InferenceResponse> draft() async* {
       expect(search.started.isCompleted, isTrue);
       generating.complete();
@@ -71,6 +72,7 @@ void main() {
       draft: draft(), question: 'What planet has two moons?',
       systemPrompt: 'PRIVATE SYSTEM CONTEXT',
       automaticPublicWeb: () => true, isActive: () => true,
+      onProvisionalText: previews.add,
       revise: (draft, evidence, original) async* {
         revised = true;
         expect(draft, 'Venus');
@@ -84,11 +86,13 @@ void main() {
     search.result.complete(_source);
     await Future<void>.delayed(Duration.zero);
     expect(events, isEmpty);
+    expect(previews, ['Venus']);
     expect(revised, isFalse);
     allowDraftFinish.complete();
     await done;
     expect(revised, isTrue);
     expect(events.single.text, 'Mars. https://example.test/planet');
+    expect(previews, ['Venus']);
   });
 
   test('independent exact arithmetic corrects wrong draft without Internet', () async {
