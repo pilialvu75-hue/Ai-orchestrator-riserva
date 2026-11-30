@@ -6,6 +6,8 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - '.github/workflows/hybrid-consent-windows-qa.yml'
+      # Shared engine, routing and UI dependencies can affect HYBRID.
+      # Keep broad source/test coverage rather than trusting branch names.
       - 'lib/**'
       - 'test/**'
       - 'tool/**'
@@ -24,13 +26,12 @@ concurrency:
 jobs:
   windows-qa:
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.head_ref, 'feat/hybrid-')
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-2022
     timeout-minutes: 70
 
     steps:
-      - name: Checkout HYBRID PR
+      - name: Checkout PR for HYBRID regression QA
         uses: actions/checkout@v6
         with:
           submodules: recursive
