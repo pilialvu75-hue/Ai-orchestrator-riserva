@@ -49,6 +49,7 @@ import 'package:ai_orchestrator/core/sync/network/local_sync_client.dart';
 import 'package:ai_orchestrator/core/sync/network/local_sync_server.dart';
 import 'package:ai_orchestrator/core/sync/network/sync_discovery_service.dart';
 import 'package:ai_orchestrator/core/sync/sync_manager.dart';
+import 'package:ai_orchestrator/core/sync/sync_node_identity.dart';
 import 'package:ai_orchestrator/core/system/update/update_checker.dart';
 import 'package:ai_orchestrator/core/system/update/update_manager.dart';
 import 'package:ai_orchestrator/core/system/update/version_comparator.dart';
@@ -129,8 +130,14 @@ Future<void> initDependencies({
   String appVersion = '1.0.0',
 }) async {
   // ── External ──────────────────────────────────────────────────────────────
-  sl.registerLazySingleton<http.Client>(() => http.Client());
   final sharedPreferences = await SharedPreferences.getInstance();
+  final nodeId = await resolveSyncNodeId(
+    read: () => sharedPreferences.getString('sync_node_id'),
+    persist: (id) => sharedPreferences.setString('sync_node_id', id),
+    reload: sharedPreferences.reload,
+    generate: _generateNodeId,
+  );
+  sl.registerLazySingleton<http.Client>(() => http.Client());
   sl.registerSingleton<SharedPreferences>(sharedPreferences);
   sl.registerLazySingleton<PreferencesService>(
     () => PreferencesService(sl<SharedPreferences>()),
@@ -306,7 +313,7 @@ Future<void> initDependencies({
   sl.registerSingleton<SyncManager>(
     SyncManager(
       databaseHelper: sl<DatabaseHelper>(),
-      nodeId: _resolveNodeId(sharedPreferences),
+      nodeId: nodeId,
     ),
   );
   sl.registerLazySingleton<LocalCrdtMemoryFabricProvider>(
@@ -603,14 +610,7 @@ Future<void> initDependencies({
   );
 }
 
-String _resolveNodeId(SharedPreferences prefs) {
-  const key = 'sync_node_id';
-  final existing = prefs.getString(key);
-  if (existing != null && existing.isNotEmpty) return existing;
-  final nodeId = _generateNodeId();
-  prefs.setString(key, nodeId); 
-  return nodeId;
-}
+
 
 String _generateNodeId() {
   final t = DateTime.now();
