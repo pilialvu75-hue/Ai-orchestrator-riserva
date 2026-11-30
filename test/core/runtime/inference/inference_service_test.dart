@@ -1176,47 +1176,67 @@ void main() {
       expect(chunks.any((chunk) => chunk.isError), true);
     });
 
-    test('starting a new inference cancels the previous session', () async {
-      final startedSessions = <String>[];
-      final cancelledSessions = <String>[];
-      final service = buildService(
-        mode: AiRuntimeMode.local,
-        selectedModel: validModel,
-        localRuntimeProvider: FakeLocalRuntimeProvider(
-          streamBuilder: (request, cancellationToken) async* {
-            startedSessions.add(request.sessionId);
-            cancellationToken.onCancel(() {
-              cancelledSessions.add(request.sessionId);
-            });
-            yield InferenceResponse.token(
-              text: request.sessionId,
-              model: 'gemma_2b',
-            );
-            while (!cancellationToken.isCancelled) {
-              await Future<void>.delayed(const Duration(milliseconds: 2));
-            }
-            yield InferenceResponse.error('Inference cancelled.');
-          },
-        ),
-        cloudRuntimeProvider: buildCloudProvider(),
+    test('independent local sessions queue without cancelling each other', () async {
+      final manager = RuntimeSessionManager();
+      final firstStarted = Completer<void>();
+      final releaseFirst = Completer<void>();
+      final started = <String>[];
+      final cancelled = <String>[];
+      final local = FakeLocalRuntimeProvider(
+        streamBuilder: (request, token) async* {
+          started.add(request.sessionId);
+          token.onCancel(() => cancelled.add(request.sessionId));
+          if (request.sessionId == 'first') {
+            firstStarted.complete();
+            await releaseFirst.future;
+          }
+          yield InferenceResponse.finalChunk(
+            text: request.sessionId, tokensGenerated: 1, model: request.modelId,
+          );
+        },
       );
+      InferenceService service() => InferenceService(
+        loadSelectedModel: () async => validModel,
+        loadRuntimeMode: () async => AiRuntimeMode.local,
+        runtimeProvider: local,
+        cloudRuntimeProvider: buildCloudProvider(),
+        sessionManager: manager,
+      );
+      final first = service().stream(
+        const InferenceRequest(sessionId: 'first', prompt: 'hello'),
+      ).toList();
+      await firstStarted.future;
+      final second = service().stream(
+        const InferenceRequest(sessionId: 'second', prompt: 'world'),
+      ).toList();
+      await Future<void>.delayed(Duration.zero);
+      expect(started, ['first']);
+      expect(cancelled, isEmpty);
+      releaseFirst.complete();
+      expect((await first).last.terminalState, InferenceTerminalState.success);
+      expect((await second).last.terminalState, InferenceTerminalState.success);
+      expect(started, ['first', 'second']);
+      expect(cancelled, isEmpty);
+    });
 
-      final firstStream = service
-          .stream(
-              const InferenceRequest(sessionId: 'session-1', prompt: 'hello'))
-          .toList();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      final secondChunks = await service
-          .stream(
-              const InferenceRequest(sessionId: 'session-2', prompt: 'world'))
-          .take(1)
-          .toList();
-      final firstChunks = await firstStream;
-
-      expect(startedSessions, <String>['session-1', 'session-2']);
-      expect(cancelledSessions, <String>['session-1']);
-      expect(firstChunks.any((chunk) => chunk.isError), true);
-      expect(secondChunks.single.text, 'session-2');
+    test('session manager replaces only matching IDs and cancels queued work', () async {
+      final manager = RuntimeSessionManager();
+      final first = manager.startSession('first');
+      expect(await manager.acquireLocal(first), isTrue);
+      final other = manager.startSession('other');
+      final waiting = manager.acquireLocal(other);
+      expect(first.cancellationToken.isCancelled, isFalse);
+      final replacement = manager.startSession('other');
+      expect(await waiting, isFalse);
+      expect(other.cancellationToken.isCancelled, isTrue);
+      expect(replacement.cancellationToken.isCancelled, isFalse);
+      manager.complete(other);
+      manager.cancel('other');
+      expect(replacement.cancellationToken.isCancelled, isTrue);
+      expect(first.cancellationToken.isCancelled, isFalse);
+      manager.complete(first);
+      manager.complete(replacement);
+      expect(manager.activeSession, isNull);
     });
 
     test('returns error when cloud mode has no API key and no local model',
