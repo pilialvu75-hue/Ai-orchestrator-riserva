@@ -121,6 +121,32 @@ const beforeProject = await cloudflare('GET');
 const beforeVars = productionVars(beforeProject);
 const beforeRoutes = decodeRoutes(beforeVars);
 const key = safeBase(beforeVars, beforeRoutes);
+
+// Sanitized read-only builder readiness audit. Do not output values of
+// authentication bindings, API keys, route JSON, or any secret.
+const builderGate = beforeVars.AIVEXUS_WEB_BUILDER_NIM_FREE_VERIFIED;
+const gateState = builderGate?.type === 'plain_text'
+  ? (builderGate.value === 'true' ? 'ON' : 'OFF')
+  : 'UNVERIFIED';
+console.log(gate + '_BUILDER_GLOBAL_' + gateState);
+const adminBinding = beforeVars.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT;
+const adminConfigured = adminBinding?.type === 'secret_text' ||
+  (adminBinding?.type === 'plain_text' &&
+    typeof adminBinding.value === 'string' && adminBinding.value.trim().length > 0);
+console.log(gate + '_ADMIN_SUBJECT_' +
+  (adminConfigured ? 'PRESENT' : 'UNVERIFIED'));
+for (const item of [{ id: ultraId, model: 'nvidia/nemotron-3-ultra-550b-a55b' }, ...expected]) {
+  const route = beforeRoutes.orchestration.find((row) => row.id === item.id);
+  const approved = route?.model === item.model &&
+    route.endpoint === apiEndpoint &&
+    route.apiKeySecret === key &&
+    route.manualOnly === true &&
+    route.selfTestFree === true &&
+    route.builderFreeVerified === true;
+  console.log(gate + '_BUILDER_ROUTE_' +
+    item.id.toUpperCase().replace(/-/g, '_') + '_' +
+    (approved ? 'APPROVED' : 'NOT_APPROVED'));
+}
 if (request.operation === 'read_only') {
   console.log(gate + '_READ_ONLY_PREFLIGHT_PASS');
   process.exit(0);
