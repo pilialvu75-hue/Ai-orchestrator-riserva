@@ -1,3 +1,12 @@
+import 'dart:math';
+
+/// Generate a 128-bit random device identifier, independent of wall time.
+String generateSyncNodeId() {
+  final random = Random.secure();
+  return List.generate(16, (_) => random.nextInt(256)
+      .toRadixString(16).padLeft(2, '0')).join();
+}
+
 /// Resolve the identity before registering any sync services.
 /// Preserve existing identifiers verbatim; never publish an unconfirmed new ID.
 Future<String> resolveSyncNodeId({
