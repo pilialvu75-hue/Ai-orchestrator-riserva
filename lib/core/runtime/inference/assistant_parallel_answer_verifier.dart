@@ -126,7 +126,7 @@ final class AssistantParallelAnswerVerifier {
       if (webActive() && revisedTerminal != null &&
           revisedTerminal.terminalState == InferenceTerminalState.success &&
           revised.trim().isNotEmpty &&
-          _onlyRetrievedLinks(revised, evidence.urls)) {
+          _hasRetrievedCitations(revised, evidence.urls)) {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PARALLEL_VERIFY] outcome=reviewed changed=${revised.trim() != text.trim()}',
         );
@@ -176,11 +176,11 @@ final class AssistantParallelAnswerVerifier {
     return (text: blocks.join('\n\n'), urls: Set.unmodifiable(urls));
   }
 
-  static bool _onlyRetrievedLinks(String answer, Set<String> urls) {
+  static bool _hasRetrievedCitations(String answer, Set<String> urls) {
     final cited = RegExp(r'https?://[^\s<>\])]+')
         .allMatches(answer).map((match) =>
             match.group(0)!.replaceFirst(RegExp(r'[.,;!]+$'), ''));
-    return cited.every(urls.contains);
+    return cited.isNotEmpty && cited.every(urls.contains);
   }
 
   // Narrow, exact arithmetic check: only a complete binary integer
