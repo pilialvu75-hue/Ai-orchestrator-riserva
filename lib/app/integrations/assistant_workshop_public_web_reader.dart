@@ -13,8 +13,10 @@ final class AssistantWorkshopPublicWebReader implements AssistantPublicWebReader
   Future<AssistantPublicWebExcerpt?> read(AssistantPublicWebLink link) async {
     final stack = WorkshopSafeWebPageFetchStack.create(
       timeout: const Duration(seconds: 6),
-      maxBytes: 96 * 1024,
-      maxTextChars: 1800,
+      // Modern public pages often exceed the old 96 KiB cap.
+      // Keep a finite body budget and the existing DNS-pinned transport.
+      maxBytes: 512 * 1024,
+      maxTextChars: 8000,
       maxRedirects: 2,
     );
 
