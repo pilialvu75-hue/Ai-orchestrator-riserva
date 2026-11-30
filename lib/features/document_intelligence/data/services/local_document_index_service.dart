@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
+import 'package:ai_orchestrator/core/search/semantic_top_k.dart';
 import 'package:path/path.dart' as p;
 
 class LocalDocumentMatch {
@@ -116,19 +117,16 @@ class LocalDocumentIndexService {
     final normalized = query.trim();
     if (normalized.isEmpty || limit <= 0) return const [];
 
-    final queryVector = _embedText(normalized);
+    final scorer = SemanticCosineScorer(_embedText(normalized));
     final rows = await _databaseHelper.getAllDocumentChunks(limit: 4000);
 
-    final scored = <LocalDocumentMatch>[];
+    final scored = SemanticTopK<LocalDocumentMatch>(limit);
     for (final row in rows) {
       final vectorRaw = row[AppConstants.colVectorJson] as String? ?? '[]';
       final vector = _parseVector(vectorRaw);
       if (vector.isEmpty) continue;
-      final score = _cosineSimilarity(queryVector, vector);
-      if (score <= 0) continue;
-
-      scored.add(
-        LocalDocumentMatch(
+      final score = scorer.score(vector, allowPrefix: true);
+      scored.offer(score, () => LocalDocumentMatch(
           documentId: row[AppConstants.colDocumentId] as String? ?? '',
           documentPath: row[AppConstants.colDocumentPath] as String? ?? '',
           documentTitle: row[AppConstants.colDocumentTitle] as String? ?? '',
@@ -138,8 +136,7 @@ class LocalDocumentIndexService {
       );
     }
 
-    scored.sort((a, b) => b.score.compareTo(a.score));
-    return scored.take(limit).toList(growable: false);
+    return scored.results();
   }
 
   Future<String> _readDocumentText(File file) async {
@@ -214,18 +211,4 @@ class LocalDocumentIndexService {
     }
   }
 
-  double _cosineSimilarity(List<double> a, List<double> b) {
-    final len = math.min(a.length, b.length);
-    if (len == 0) return 0;
-    var dot = 0.0;
-    var normA = 0.0;
-    var normB = 0.0;
-    for (var i = 0; i < len; i++) {
-      dot += a[i] * b[i];
-      normA += a[i] * a[i];
-      normB += b[i] * b[i];
-    }
-    if (normA == 0 || normB == 0) return 0;
-    return dot / (math.sqrt(normA) * math.sqrt(normB));
-  }
 }
