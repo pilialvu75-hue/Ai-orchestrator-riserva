@@ -31,4 +31,13 @@ void main() {
       reason: 'LRU eviction must never free a potentially generating session synchronously.',
     );
   });
+  test('shutdown timeout fails closed and pending shutdown blocks reuse', () {
+    final source = readSource();
+    final wait = source.substring(source.indexOf('Future<void> _awaitSessionTermination('));
+    expect(wait, contains("throw StateError('Previous local generation has not stopped safely.')"));
+    expect(source, contains('_pendingShutdowns[sessionId] = effectiveModelPath'));
+    expect(source, contains("reason: 'retry_pending_shutdown'"));
+    expect(source, contains('_pendingShutdowns.remove(sessionId)'));
+    expect(source, isNot(contains('_owner._nativeSessionsByModel.clear()')));
+  });
 }
