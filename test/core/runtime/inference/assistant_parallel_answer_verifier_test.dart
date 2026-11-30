@@ -140,6 +140,18 @@ void main() {
     expect(result.last.text, 'draft');
   });
 
+  test('revision without any source citation is not accepted as reviewed', () async {
+    final search = _Search();
+    search.result.complete(_source);
+    final result = await AssistantParallelAnswerVerifier(search).verify(
+      draft: Stream.value(_answer('draft')), question: 'What planet has two moons?',
+      systemPrompt: null, automaticPublicWeb: () => true, isActive: () => true,
+      revise: (_, __, ___) => Stream.value(_answer('Mars.')),
+    ).toList();
+    expect(result.first.runtimeNotice, contains('Web verification'));
+    expect(result.last.text, 'draft');
+  });
+
   test('unretrieved revision citation is rejected', () async {
     final search = _Search();
     search.result.complete(_source);
