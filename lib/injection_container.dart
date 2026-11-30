@@ -35,6 +35,7 @@ import 'package:ai_orchestrator/core/runtime/llm_role_assignment_service.dart';
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/search_cache.dart';
+import 'package:ai_orchestrator/core/tools/search/expiring_search_cache.dart';
 import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/sherpa_onnx_voice_engine.dart';
@@ -544,7 +545,7 @@ Future<void> initDependencies({
   sl.registerLazySingleton<SearchProvider>(
     () => DuckDuckGoProvider(client: sl<http.Client>()),
   );
-  sl.registerLazySingleton<SearchCache>(() => InMemorySearchCache());
+  sl.registerLazySingleton<SearchCache>(() => ExpiringSearchCache());
   sl.registerLazySingleton<WebSearchTool>(
     () => WebSearchTool(
       searchProvider: sl<SearchProvider>(),
