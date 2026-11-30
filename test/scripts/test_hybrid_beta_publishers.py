@@ -81,9 +81,17 @@ class HybridBetaPublishersContractTest(unittest.TestCase):
         ):
             with self.subTest(workflow=path):
                 workflow = source(path)
+                # Desktop QA follows changed paths, not branch names.
+                self.assertNotIn("startsWith(github.head_ref", workflow)
+                self.assertIn("  pull_request:", workflow)
+                self.assertIn("    paths:", workflow)
+                self.assertIn("- 'lib/**'", workflow)
+                self.assertIn("- 'test/**'", workflow)
+                self.assertIn("contents: read", workflow)
+                self.assertNotIn("workflow_dispatch:", workflow)
                 self.assertEqual(
-                    workflow.count("startsWith(github.head_ref, 'feat/hybrid-')"),
-                    job_count,
+                    workflow.count("--dart-define=" + FLAG + "=true"),
+                    job_count * 2,
                 )
                 self.assertEqual(
                     workflow.count(
