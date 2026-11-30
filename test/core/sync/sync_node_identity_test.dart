@@ -1,9 +1,37 @@
 import 'dart:async';
 
+import 'package:ai_orchestrator/core/sync/crdt/hlc.dart';
+
 import 'package:ai_orchestrator/core/sync/sync_node_identity.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('new IDs are 128-bit lowercase hex and distinct in a sample', () {
+    final ids = List.generate(1024, (_) => generateSyncNodeId());
+    expect(ids.every((id) => RegExp(r'^[0-9a-f]{32}$').hasMatch(id)), isTrue);
+    expect(ids.toSet().length, ids.length);
+  });
+
+  test('new identity persists across resolution and HLC serialization', () async {
+    String? stored;
+    Future<String> resolve() => resolveSyncNodeId(
+      read: () => stored,
+      persist: (id) async {
+        stored = id;
+        return true;
+      },
+      reload: () async {},
+      generate: generateSyncNodeId,
+    );
+    final id = await resolve();
+    expect(await resolve(), id);
+    final clock = Hlc(wallMs: 42, counter: 1, nodeId: id);
+    expect(Hlc.parse(clock.toString()), clock);
+    const legacy = Hlc(wallMs: 42, counter: 1, nodeId: '0123456789abcdef');
+    expect(Hlc.parse(legacy.toString()), legacy);
+    expect(clock.compareTo(legacy), id.compareTo(legacy.nodeId));
+  });
+
   test('preserves existing legacy identity without writing', () async {
     final id = await resolveSyncNodeId(
       read: () => 'legacy-node',
