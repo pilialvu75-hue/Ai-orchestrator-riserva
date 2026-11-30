@@ -96,7 +96,7 @@ void main() {
     final result = await AssistantParallelAnswerVerifier(search).verify(
       draft: Stream.value(_answer('408')), question: '408 × 2',
       systemPrompt: null, automaticPublicWeb: () => false, isActive: () => true,
-      revise: (_, _, _) => throw StateError('unexpected revision'),
+      revise: (_, __, ___) => throw StateError('unexpected revision'),
     ).toList();
     expect(result.single.text, '816');
     expect(search.calls, 0);
@@ -107,7 +107,7 @@ void main() {
     final result = await AssistantParallelAnswerVerifier(search).verify(
       draft: Stream.value(_answer('ok')), question: 'Quali treni ci sono domani?',
       systemPrompt: null, automaticPublicWeb: () => true, isActive: () => true,
-      revise: (_, _, _) => throw StateError('unexpected revision'),
+      revise: (_, __, ___) => throw StateError('unexpected revision'),
     ).toList();
     expect(result.single.text, 'ok');
     expect(search.calls, 0);
@@ -121,7 +121,7 @@ void main() {
         systemPrompt: null,
         automaticPublicWeb: () => question.contains('my'),
         isActive: () => true,
-        revise: (_, _, _) => throw StateError('unexpected revision'),
+        revise: (_, __, ___) => throw StateError('unexpected revision'),
       ).toList();
       expect(result.single.text, 'ok');
       expect(search.calls, 0);
@@ -134,7 +134,7 @@ void main() {
     final result = await AssistantParallelAnswerVerifier(search).verify(
       draft: Stream.value(_answer('draft')), question: 'What planet has two moons?',
       systemPrompt: null, automaticPublicWeb: () => true, isActive: () => true,
-      revise: (_, _, _) => throw StateError('unexpected revision'),
+      revise: (_, __, ___) => throw StateError('unexpected revision'),
     ).toList();
     expect(result.first.runtimeNotice, contains('Web verification'));
     expect(result.last.text, 'draft');
@@ -146,7 +146,7 @@ void main() {
     final result = await AssistantParallelAnswerVerifier(search).verify(
       draft: Stream.value(_answer('draft')), question: 'What planet has two moons?',
       systemPrompt: null, automaticPublicWeb: () => true, isActive: () => true,
-      revise: (_, _, _) => Stream.value(_answer('Mars. https://invented.test/source')),
+      revise: (_, __, ___) => Stream.value(_answer('Mars. https://invented.test/source')),
     ).toList();
     expect(result.first.runtimeNotice, contains('Web verification'));
     expect(result.last.text, 'draft');
@@ -161,7 +161,7 @@ void main() {
       systemPrompt: null,
       automaticPublicWeb: () => allowed,
       isActive: () => true,
-      revise: (_, _, _) => throw StateError('unexpected revision'),
+      revise: (_, __, ___) => throw StateError('unexpected revision'),
     ).toList();
     await search.started.future;
     allowed = false;
