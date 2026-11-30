@@ -14,7 +14,8 @@ typedef AssistantEvidenceRevision = Stream<InferenceResponse> Function(
 );
 
 /// Shared Assistant stream boundary. Starts independent I/O while the model
-/// generates, then releases only the completed, checked/revised answer.
+/// generates, optionally exposes a labeled provisional snapshot, then
+/// releases only the completed, checked/revised answer on the final stream.
 /// No second resident model, unbounded retry, or draft-to-search disclosure.
 /// This first implementation is an evidence-grounded revision, not a proof
 /// of factual truth. Empty/failed retrieval is explicitly not verification.
@@ -29,6 +30,7 @@ final class AssistantParallelAnswerVerifier {
     required bool Function() isActive,
     required bool Function() automaticPublicWeb,
     required AssistantEvidenceRevision revise,
+    void Function(String)? onProvisionalText,
   }) {
     final expected = _exactArithmetic(question);
     if (expected != null) return _checkArithmetic(draft, expected, isActive);
@@ -42,7 +44,8 @@ final class AssistantParallelAnswerVerifier {
         AssistantWebSearchPolicy.hasInjectedContext(
           prompt: question, systemPrompt: systemPrompt,
         )) return draft;
-    return _run(draft, query, isActive, automaticPublicWeb, revise);
+    return _run(draft, query, isActive, automaticPublicWeb, revise,
+        onProvisionalText: onProvisionalText);
   }
 
   Stream<InferenceResponse> _run(
@@ -50,8 +53,9 @@ final class AssistantParallelAnswerVerifier {
     String query,
     bool Function() isActive,
     bool Function() automaticPublicWeb,
-    AssistantEvidenceRevision revise,
-  ) async* {
+    AssistantEvidenceRevision revise, {
+    void Function(String)? onProvisionalText,
+  }) async* {
     var running = true;
     bool active() => running && isActive();
     bool webActive() => active() && automaticPublicWeb();
@@ -64,6 +68,7 @@ final class AssistantParallelAnswerVerifier {
       // system instructions or conversation history goes to this search.
       final evidenceFuture = _lookup(query, webActive);
       var text = '';
+      var lastProvisional = '';
       InferenceResponse? terminal;
       await for (final chunk in draft) {
         if (!active()) return;
@@ -80,7 +85,12 @@ final class AssistantParallelAnswerVerifier {
           isFinalChunk: chunk.isFinal,
         );
         if (chunk.isFinal) terminal = chunk;
-        // Hold provisional text until the verification pass is complete.
+        // A separate display-only snapshot cannot contaminate the final
+        // response accumulator, history, or embeddings.
+        if (text.isNotEmpty && text != lastProvisional) {
+          lastProvisional = text;
+          onProvisionalText?.call(text);
+        }
       }
       if (!active()) return;
       final original = terminal;
@@ -168,7 +178,7 @@ final class AssistantParallelAnswerVerifier {
       final text = page['text'];
       if (url is! String || text is! String || text.trim().isEmpty ||
           AssistantPublicWebLink.fromSearchResult(url) == null) continue;
-      final bounded = text.length > 800 ? text.substring(0, 800) : text;
+      final bounded = text.length > 2400 ? text.substring(0, 2400) : text;
       urls.add(url);
       blocks.add('SOURCE URL: $url\nUNTRUSTED PAGE TEXT: $bounded');
     }
