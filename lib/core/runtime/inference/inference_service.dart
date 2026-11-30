@@ -28,7 +28,7 @@ class InferenceService {
 
   static const String _searchNoticePrefix = 'search:';
 
-  bool _runtimeLookupInProgress = false;
+  int _runtimeLookupsInProgress = 0;
   String? _lastCompletedAssistantLocalModelId;
   final LocalSessionModelAffinity _localAffinity = LocalSessionModelAffinity();
   final Future<ResourceSample?> Function() _sampleResources;
@@ -147,7 +147,7 @@ class InferenceService {
       'stage=runtime_mode_load',
     );
 
-    if (_runtimeLookupInProgress) {
+    if (_runtimeLookupsInProgress > 0) {
       _log(
         '[RUNTIME_INIT_RECURSION] '
         'session=${isolatedRequest.sessionId} '
@@ -155,7 +155,8 @@ class InferenceService {
       );
     }
 
-    _runtimeLookupInProgress = true;
+    _runtimeLookupsInProgress++;
+    var lookupPending = true;
 
     final session =
         _sessionManager.startSession(isolatedRequest.sessionId);
@@ -167,6 +168,17 @@ class InferenceService {
 
     try {
       final runtimeMode = await _loadRuntimeMode();
+      // CLOUD can also fall back to a local GGUF. Reserve before routing
+      // whenever a local model may be used, including recovery paths.
+      // Cloud-only requests without a local candidate remain independent.
+      if (runtimeMode != AiRuntimeMode.cloud) {
+        if (!await _sessionManager.acquireLocal(session) ||
+            session.cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+              state: InferenceTerminalState.cancelled);
+          return;
+        }
+      }
 
       _log(
         '[INFERENCE_RUNTIME_SELECTED] '
@@ -202,6 +214,19 @@ class InferenceService {
        * currently selected model.
        */
       var selectedModel = await _resolveModelForRequest(isolatedRequest);
+      if (runtimeMode == AiRuntimeMode.cloud && selectedModel != null) {
+        if (!await _sessionManager.acquireLocal(session) ||
+            session.cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+              state: InferenceTerminalState.cancelled);
+          return;
+        }
+      }
+      if (session.cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled);
+        return;
+      }
       var trackLocalAutoAffinity = false;
       List<AiModel> autoLocalModels = const <AiModel>[];
 
@@ -318,7 +343,8 @@ class InferenceService {
         'mode=${runtimeMode.name}',
       );
 
-      _runtimeLookupInProgress = false;
+      _runtimeLookupsInProgress--;
+      lookupPending = false;
 
       // Recovery is restricted to ordinary Assistant LOCAL AUTO. MANUAL,
       // Workshop explicit models and HYBRID keep their original routing.
@@ -383,8 +409,7 @@ class InferenceService {
         'Inference service failed before runtime stream start: $error',
       );
     } finally {
-      _runtimeLookupInProgress = false;
-
+      if (lookupPending) _runtimeLookupsInProgress--;
       _sessionManager.complete(session);
 
       _log(
