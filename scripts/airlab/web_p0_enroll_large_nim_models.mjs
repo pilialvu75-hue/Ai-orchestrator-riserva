@@ -29,7 +29,7 @@ let request;
 try { request = JSON.parse(await readFile(requestFile, 'utf8')); }
 catch { abort('REQUEST_INVALID'); }
 ensure(request?.schemaVersion === 1 &&
-  ['read_only', 'enable_manual'].includes(request.operation) &&
+  ['read_only', 'enable_manual', 'enable_private_trial_builder'].includes(request.operation) &&
   request.confirmation === 'OWNER_APPROVED_TWO_NVIDIA_NIM_PROTOTYPE_MODELS' &&
   request.environment === 'web-private-production' &&
   request.models?.length === 2 &&
@@ -147,6 +147,109 @@ for (const item of [{ id: ultraId, model: 'nvidia/nemotron-3-ultra-550b-a55b' },
     item.id.toUpperCase().replace(/-/g, '_') + '_' +
     (approved ? 'APPROVED' : 'NOT_APPROVED'));
 }
+if (request.operation === 'enable_private_trial_builder') {
+  // Explicit owner-only internal evaluation, no billable provider fallback.
+  // This workflow configures availability but never sends an inference request.
+  ensure(
+    request.requestId === 'aivexus-nim-private-manual-builder-owner-20261130',
+    'BUILDER_TRIAL_REQUEST_NOT_APPROVED',
+  );
+  const configured = (binding) =>
+    binding?.type === 'secret_text' ||
+    (binding?.type === 'plain_text' &&
+      typeof binding.value === 'string' && binding.value.trim().length > 0);
+  ensure(
+    configured(beforeVars.AIVEXUS_WEB_OWNER_EMAIL) ||
+      configured(beforeVars.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT),
+    'OWNER_IDENTITY_BINDING_MISSING',
+  );
+  const flagName = 'AIVEXUS_WEB_BUILDER_NIM_FREE_VERIFIED';
+  const previousFlag = beforeVars[flagName];
+  ensure(!previousFlag || previousFlag.type === 'plain_text', 'BUILDER_FLAG_TYPE_CONFLICT');
+
+  const nextRoutes = structuredClone(beforeRoutes);
+  // Only the two previously enrolled, strictly manual trial routes.
+  // Keep Nemotron, AUTO, provider ordering and every other route unchanged.
+  for (const item of expected) {
+    const route = nextRoutes.orchestration.find((row) => row.id === item.id);
+    ensure(route?.model === item.model &&
+      route.endpoint === apiEndpoint &&
+      route.apiKeySecret === key &&
+      route.manualOnly === true &&
+      route.selfTestFree === true,
+      'TRIAL_ROUTE_MISSING_OR_NOT_MANUAL');
+    route.builderFreeVerified = true;
+  }
+  const routeValue = JSON.stringify(nextRoutes);
+  const oldRouteValue = beforeVars[variable].value;
+  const newVars = {
+    [variable]: { type: 'plain_text', value: routeValue },
+    [flagName]: { type: 'plain_text', value: 'true' },
+  };
+  if (oldRouteValue === routeValue &&
+      previousFlag?.type === 'plain_text' && previousFlag.value === 'true') {
+    console.log(gate + '_PRIVATE_TRIAL_BUILDER_ALREADY_ENABLED');
+    process.exit(0);
+  }
+  const patchVars = (env_vars) => ({
+    deployment_configs: { production: { env_vars } },
+  });
+  const restore = async () => {
+    try {
+      await cloudflare('PATCH', patchVars({
+        [variable]: { type: 'plain_text', value: oldRouteValue },
+        // A missing former flag is restored to a safe OFF state, not ON.
+        [flagName]: { type: 'plain_text', value:
+          previousFlag?.type === 'plain_text' ? previousFlag.value : 'false' },
+      }));
+      console.error(gate + '_BUILDER_ROLLBACK_ATTEMPTED');
+    } catch {
+      console.error(gate + '_BUILDER_ROLLBACK_FAILED_MANUAL_CHECK_REQUIRED');
+    }
+  };
+  console.log(gate + '_OWNER_PRIVATE_TRIAL_PREFLIGHT_PASS');
+  await cloudflare('PATCH', patchVars(newVars));
+  let verified = false;
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const currentVars = productionVars(await cloudflare('GET'));
+      // The flag is the only allowed addition; no unrelated setting changes.
+      const namesWithoutFlag = (vars) => Object.keys(vars)
+        .filter((name) => name !== flagName).sort();
+      ensure(equal(namesWithoutFlag(beforeVars), namesWithoutFlag(currentVars)),
+        'BUILDER_UNRELATED_BINDING_NAMES_CHANGED');
+      for (const name of Object.keys(beforeVars)) {
+        if (name === variable || name === flagName) continue;
+        ensure(currentVars[name]?.type === beforeVars[name]?.type,
+          'BUILDER_UNRELATED_BINDING_TYPE_CHANGED');
+        if (beforeVars[name]?.type === 'plain_text') {
+          ensure(currentVars[name]?.value === beforeVars[name]?.value,
+            'BUILDER_UNRELATED_BINDING_CHANGED');
+        }
+      }
+      const currentRoutes = decodeRoutes(currentVars);
+      safeBase(currentVars, currentRoutes);
+      if (equal(currentRoutes, nextRoutes) &&
+          currentVars[flagName]?.type === 'plain_text' &&
+          currentVars[flagName].value === 'true') {
+        verified = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
+  } catch {
+    await restore();
+    abort('BUILDER_POST_WRITE_CHECK_FAILED');
+  }
+  if (!verified) {
+    await restore();
+    abort('BUILDER_POST_WRITE_NOT_VISIBLE');
+  }
+  console.log(gate + '_PRIVATE_TRIAL_BUILDER_MANUAL_ROUTES_VERIFIED');
+  console.log('NEXT: protected Pages deploy, then owner-only manual trial smoke test.');
+  process.exit(0);
+}
+
 if (request.operation === 'read_only') {
   console.log(gate + '_READ_ONLY_PREFLIGHT_PASS');
   process.exit(0);
