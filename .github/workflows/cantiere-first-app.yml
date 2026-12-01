@@ -12,6 +12,7 @@ on:
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'test/app_factory/workshop/workshop_craft_comparison_test.dart'
+      - 'test/app_factory/workshop/workshop_craft_native_acceptance_test.dart'
       - 'test/app_factory/workshop/workshop_local_build_resource_test.dart'
       - 'test/app_factory/workshop/workshop_local_build_provider_fast_process_test.dart'
       - 'test/app_factory/workshop/workshop_process_output_encoding_test.dart'
@@ -31,6 +32,7 @@ on:
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'test/app_factory/workshop/workshop_craft_comparison_test.dart'
+      - 'test/app_factory/workshop/workshop_craft_native_acceptance_test.dart'
       - 'test/app_factory/workshop/workshop_local_build_resource_test.dart'
       - 'test/app_factory/workshop/workshop_local_build_provider_fast_process_test.dart'
       - 'test/app_factory/workshop/workshop_process_output_encoding_test.dart'
@@ -107,6 +109,30 @@ jobs:
             test/app_factory/workshop/workshop_project_notification_service_test.dart \
             test/core/runtime/inference/inference_service_test.dart \
             test/core/diagnostics/public_log_projection_test.dart
+
+      - name: Verify published Craft CLI against genuine evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$(mktemp -d "$RUNNER_TEMP/craft-native.XXXXXX")"
+          trap 'rm -rf "$ROOT"' EXIT
+          ASSET=craft-anything-0.6.1-linux-x86_64.deb
+          API=https://api.github.com/repos/storytold/craft-anything/releases/tags/v0.6.1
+          curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' "$API" -o "$ROOT/release.json"
+          DIGEST="$(jq -er --arg name "$ASSET" '
+            select(.tag_name == "v0.6.1" and .draft == false and .prerelease == false)
+            | .assets[] | select(.name == $name and (.digest | type == "string"))
+            | .digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:"; "")
+          ' "$ROOT/release.json")"
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 --max-filesize 120000000 --proto '=https' --proto-redir '=https' "https://github.com/storytold/craft-anything/releases/download/v0.6.1/$ASSET" -o "$ROOT/$ASSET"
+          printf '%s  %s\n' "$DIGEST" "$ROOT/$ASSET" | sha256sum --check
+          dpkg-deb --extract "$ROOT/$ASSET" "$ROOT/extract"
+          CLI="$(find "$ROOT/extract" -type f -name craft-anything-cli -print -quit)"
+          test -n "$CLI"
+          test -x "$CLI"
+          mkdir -p "$ROOT/config"
+          CRAFT_NATIVE_CLI="$CLI" XDG_CONFIG_HOME="$ROOT/config" flutter test --reporter expanded test/app_factory/workshop/workshop_craft_native_acceptance_test.dart
 
       - name: Create deterministic Android starter workspace
         id: workspace
