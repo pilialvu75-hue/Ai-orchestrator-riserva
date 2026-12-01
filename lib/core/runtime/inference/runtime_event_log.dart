@@ -66,6 +66,17 @@ class RuntimeEventLog {
   static const int maxEntries = 600;
 
   final Queue<RuntimeEventEntry> _entries = Queue<RuntimeEventEntry>();
+  int _revision = 0;
+
+  /// Changes on every emit and clear, even after the ring reaches capacity.
+  int get revision => _revision;
+
+  /// A bounded snapshot for consumers that need only recent telemetry.
+  List<RuntimeEventEntry> recentEntries(int limit) {
+    if (limit <= 0) return const [];
+    final skip = _entries.length > limit ? _entries.length - limit : 0;
+    return List.unmodifiable(_entries.skip(skip));
+  }
   final StreamController<RuntimeEventEntry> _controller =
       StreamController<RuntimeEventEntry>.broadcast();
 
@@ -110,10 +121,10 @@ class RuntimeEventLog {
 
     if (_entries.length >= maxEntries) _entries.removeFirst();
     _entries.addLast(entry);
+    _revision++;
 
-    // Fail closed: only the known nonterminal chunk markers with both
-    // flags explicitly false are eligible. All unknown/error/terminal
-    // events flush the preceding queue before broadcasting.
+    // Fail closed: known chunk flags, exact numeric timing, and explicitly
+    // marked Android token telemetry only. All other events flush the queue.
     final routineProgress =
         ((tag == 'TOKEN_STREAM' || tag == 'FINAL_RESPONSE') &&
             _ordinaryChunkFlags.hasMatch(safeMessage) &&
@@ -137,6 +148,7 @@ class RuntimeEventLog {
   /// explicitly.
   void clear() {
     _entries.clear();
+    _revision++;
 
     if (!_clearController.isClosed) {
       _clearController.add(null);
