@@ -45,6 +45,44 @@ void main() {
     await documents.delete(recursive: true);
   });
 
+  test('ranked snapshot only hydrates exact winners after scoped vector scan', () async {
+    final batch = database.batch();
+    for (var i = 0; i < 4000; i++) {
+      batch.insert(AppConstants.tableDocumentChunks, {
+        AppConstants.colId: 'rank-$i',
+        AppConstants.colDocumentId: i % 2 == 0 ? 'scope-a' : 'scope-b',
+        AppConstants.colDocumentPath: '/fixture.txt',
+        AppConstants.colDocumentTitle: 'fixture.txt',
+        AppConstants.colChunkIndex: i,
+        AppConstants.colChunkText: List.filled(200, 'text ').join(),
+        AppConstants.colVectorJson: jsonEncode([i + 1]),
+        AppConstants.colTimestamp: 100,
+      });
+    }
+    await batch.commit(noResult: true);
+    var scored = 0;
+    final watch = Stopwatch()..start();
+    final winners = await helper.rankDocumentChunks(
+      documentId: 'scope-a', topK: 6,
+      score: (encoded) {
+        scored++;
+        return ((jsonDecode(encoded) as List).single as num).toDouble();
+      },
+    );
+    watch.stop();
+    print('RAG_SCOPE_STRESS candidates=$scored hydrated=${winners.length} elapsed_us=${watch.elapsedMicroseconds}');
+    expect(scored, 2000);
+    expect(winners.map((item) => item.score).toList(),
+      [3999.0, 3997.0, 3995.0, 3993.0, 3991.0, 3989.0]);
+    expect(winners.every((item) =>
+      item.row[AppConstants.colDocumentId] == 'scope-a' &&
+      !item.row.containsKey(AppConstants.colVectorJson)), isTrue);
+    expect(await helper.rankDocumentChunks(
+      documentId: 'scope-a', topK: 0,
+      score: (_) => throw StateError('must not score'),
+    ), isEmpty);
+  });
+
   test('worker preserves every historical 96-dimensional vector across batches',
       () async {
     final text = List.generate(48,

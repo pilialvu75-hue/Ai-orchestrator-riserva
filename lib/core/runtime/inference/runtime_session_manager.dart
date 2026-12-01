@@ -34,7 +34,13 @@ class RuntimeSessionManager {
   /// One local-capable request at a time across all services sharing this
   /// manager. Cancelled waiters never acquire the engine.
   Future<bool> acquireLocal(RuntimeSession session) {
-    if (session.cancellationToken.isCancelled) return Future.value(false);
+    if (!_isCurrent(session) || session.cancellationToken.isCancelled) {
+      return Future.value(false);
+    }
+    if (identical(_localOwner, session)) return Future.value(true);
+    for (final entry in _waiting) {
+      if (identical(entry.session, session)) return entry.result.future;
+    }
     final result = Completer<bool>();
     final entry = (session: session, result: result);
     _waiting.addLast(entry);
@@ -49,7 +55,7 @@ class RuntimeSessionManager {
     if (_localOwner != null) return;
     while (_waiting.isNotEmpty) {
       final entry = _waiting.removeFirst();
-      if (entry.session.cancellationToken.isCancelled) {
+      if (!_isCurrent(entry.session) || entry.session.cancellationToken.isCancelled) {
         entry.result.complete(false);
         continue;
       }
@@ -59,7 +65,17 @@ class RuntimeSessionManager {
     }
   }
 
+  bool _isCurrent(RuntimeSession session) =>
+      identical(_sessions[session.sessionId], session);
+
   void complete(RuntimeSession session) {
+    // Completing a queued session must also resolve and remove its lease.
+    // Otherwise it may acquire the engine later without a caller to release it.
+    final abandoned = _waiting.where((entry) => identical(entry.session, session)).toList();
+    for (final entry in abandoned) {
+      _waiting.remove(entry);
+      entry.result.complete(false);
+    }
     if (identical(_sessions[session.sessionId], session)) {
       _sessions.remove(session.sessionId);
     }

@@ -126,25 +126,20 @@ class LocalDocumentIndexService {
 
     final queryVector = (await _embedBatch([normalized])).single;
     final scorer = SemanticCosineScorer(queryVector);
-    final rows = await _databaseHelper.getAllDocumentChunks(limit: 4000);
-
-    final scored = SemanticTopK<LocalDocumentMatch>(limit);
-    for (final row in rows) {
-      final vectorRaw = row[AppConstants.colVectorJson] as String? ?? '[]';
-      final vector = _parseVector(vectorRaw);
-      if (vector.isEmpty) continue;
-      final score = scorer.score(vector, allowPrefix: true);
-      scored.offer(score, () => LocalDocumentMatch(
-          documentId: row[AppConstants.colDocumentId] as String? ?? '',
-          documentPath: row[AppConstants.colDocumentPath] as String? ?? '',
-          documentTitle: row[AppConstants.colDocumentTitle] as String? ?? '',
-          chunkText: row[AppConstants.colChunkText] as String? ?? '',
-          score: score,
+    final rows = await _databaseHelper.rankDocumentChunks(
+      topK: limit,
+      score: (encoded) => scorer.score(_parseVector(encoded), allowPrefix: true),
+    );
+    return [
+      for (final match in rows)
+        LocalDocumentMatch(
+          documentId: match.row[AppConstants.colDocumentId] as String? ?? '',
+          documentPath: match.row[AppConstants.colDocumentPath] as String? ?? '',
+          documentTitle: match.row[AppConstants.colDocumentTitle] as String? ?? '',
+          chunkText: match.row[AppConstants.colChunkText] as String? ?? '',
+          score: match.score,
         ),
-      );
-    }
-
-    return scored.results();
+    ];
   }
 
   Future<String> _readDocumentText(File file) async {

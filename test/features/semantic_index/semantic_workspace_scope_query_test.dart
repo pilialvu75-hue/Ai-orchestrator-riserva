@@ -54,10 +54,10 @@ void main() {
       'lib/features/semantic_index/semantic_workspace_index.dart',
     ).readAsStringSync();
 
-    expect(dbSource, contains('getDocumentChunksByDocumentId'));
+    expect(dbSource, contains('rankDocumentChunks'));
     expect(
       indexSource,
-      contains('await _databaseHelper.getDocumentChunksByDocumentId'),
+      contains('await _databaseHelper.rankDocumentChunks('),
     );
   });
 }

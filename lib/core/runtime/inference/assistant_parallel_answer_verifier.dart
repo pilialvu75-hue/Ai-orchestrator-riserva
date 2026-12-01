@@ -31,9 +31,15 @@ final class AssistantParallelAnswerVerifier {
     required bool Function() automaticPublicWeb,
     required AssistantEvidenceRevision revise,
     void Function(String)? onProvisionalText,
+    bool directArithmetic = false,
   }) {
     final expected = _exactArithmetic(question);
-    if (expected != null) return _checkArithmetic(draft, expected, isActive);
+    if (expected != null) {
+      // The exact parser already establishes the complete answer. In Local
+      // or Hybrid chat it need not subscribe to a model stream at all.
+      if (directArithmetic) return _directArithmetic(expected, isActive);
+      return _checkArithmetic(draft, expected, isActive);
+    }
     // Already searched or mandatory fresh queries keep their existing
     // pre-generation retrieval path. Never duplicate that search.
     final query = AssistantPublicQueryPolicy.admit(question);
@@ -215,6 +221,18 @@ final class AssistantParallelAnswerVerifier {
       _ => null,
     };
     return result?.toString();
+  }
+
+  static Stream<InferenceResponse> _directArithmetic(
+    String expected, bool Function() isActive,
+  ) async* {
+    if (!isActive()) return;
+    RuntimeEventLog.instance.emit(
+      '[ASSISTANT_PARALLEL_VERIFY] outcome=exact_arithmetic_direct',
+    );
+    yield InferenceResponse.finalChunk(
+      text: expected, tokensGenerated: 0, providerId: 'local',
+    );
   }
 
   static Stream<InferenceResponse> _checkArithmetic(

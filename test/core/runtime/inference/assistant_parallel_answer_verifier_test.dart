@@ -106,6 +106,57 @@ void main() {
     expect(search.calls, 0);
   });
 
+  test('local exact arithmetic never subscribes to the model draft', () async {
+    final search = _Search();
+    var subscribed = false;
+    Stream<InferenceResponse> draft() async* {
+      subscribed = true;
+      yield InferenceResponse.error('Model unavailable');
+    }
+    for (final (question, answer) in [
+      ('408 × 2', '816'), ('quanto fa 408 / 4?', '102'),
+      ('what is -7 + 4?', '-3'),
+    ]) {
+      final result = await AssistantParallelAnswerVerifier(search).verify(
+        draft: draft(), question: question, systemPrompt: null,
+        automaticPublicWeb: () => true, isActive: () => true,
+        directArithmetic: true,
+        revise: (_, __, ___) => throw StateError('unexpected revision'),
+      ).toList();
+      expect(result.single.text, answer);
+      expect(result.single.tokensGenerated, 0);
+      expect(result.single.terminalState, InferenceTerminalState.success);
+    }
+    expect(subscribed, isFalse);
+    expect(search.calls, 0);
+  });
+
+  test('direct arithmetic respects inactive request and leaves unsupported math to model', () async {
+    final search = _Search();
+    var subscribed = false;
+    Stream<InferenceResponse> draft() async* {
+      subscribed = true;
+      yield _answer('model result');
+    }
+    final cancelled = await AssistantParallelAnswerVerifier(search).verify(
+      draft: draft(), question: '408 × 2', systemPrompt: null,
+      automaticPublicWeb: () => false, isActive: () => false,
+      directArithmetic: true,
+      revise: (_, __, ___) => throw StateError('unexpected revision'),
+    ).toList();
+    expect(cancelled, isEmpty);
+    expect(subscribed, isFalse);
+    final unsupported = await AssistantParallelAnswerVerifier(search).verify(
+      draft: draft(), question: '3 / 2', systemPrompt: null,
+      automaticPublicWeb: () => false, isActive: () => true,
+      directArithmetic: true,
+      revise: (_, __, ___) => throw StateError('unexpected revision'),
+    ).toList();
+    expect(unsupported.single.text, 'model result');
+    expect(subscribed, isTrue);
+    expect(search.calls, 0);
+  });
+
   test('mandatory fresh lookup is not duplicated', () async {
     final search = _Search();
     final result = await AssistantParallelAnswerVerifier(search).verify(

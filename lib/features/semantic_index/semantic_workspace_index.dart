@@ -63,36 +63,21 @@ class SemanticWorkspaceIndex {
   }) async {
     if (topK <= 0 || queryVector.isEmpty) return const [];
     final scorer = SemanticCosineScorer(queryVector);
-    final normalizedWorkspaceId = workspaceId?.trim();
-    final rows = normalizedWorkspaceId != null &&
-            normalizedWorkspaceId.isNotEmpty
-        ? await _databaseHelper.getDocumentChunksByDocumentId(
-            normalizedWorkspaceId,
-            limit: 4000,
-          )
-        : await _databaseHelper.getAllDocumentChunks(limit: 4000);
-
-    final out = SemanticTopK<SemanticChunkMatch>(topK);
-    for (final row in rows) {
-      if (normalizedWorkspaceId != null &&
-          normalizedWorkspaceId.isNotEmpty &&
-          row[AppConstants.colDocumentId] != normalizedWorkspaceId) {
-        continue;
-      }
-      final vectorJson = row[AppConstants.colVectorJson] as String? ?? '[]';
-      final vector = _decodeVector(vectorJson);
-      if (vector.length != queryVector.length) continue;
-      final score = scorer.score(vector);
-      out.offer(score, () => SemanticChunkMatch(
-          documentPath: row[AppConstants.colDocumentPath] as String? ?? '',
-          documentTitle: row[AppConstants.colDocumentTitle] as String? ?? '',
-          chunkIndex: row[AppConstants.colChunkIndex] as int? ?? 0,
-          chunkText: row[AppConstants.colChunkText] as String? ?? '',
-          score: score,
+    final rows = await _databaseHelper.rankDocumentChunks(
+      documentId: workspaceId,
+      topK: topK,
+      score: (encoded) => scorer.score(_decodeVector(encoded)),
+    );
+    return [
+      for (final match in rows)
+        SemanticChunkMatch(
+          documentPath: match.row[AppConstants.colDocumentPath] as String? ?? '',
+          documentTitle: match.row[AppConstants.colDocumentTitle] as String? ?? '',
+          chunkIndex: match.row[AppConstants.colChunkIndex] as int? ?? 0,
+          chunkText: match.row[AppConstants.colChunkText] as String? ?? '',
+          score: match.score,
         ),
-      );
-    }
-    return out.results();
+    ];
   }
 
   List<double> _decodeVector(String json) {

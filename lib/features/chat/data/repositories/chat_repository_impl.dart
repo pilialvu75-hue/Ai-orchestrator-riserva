@@ -490,7 +490,8 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                   ? const <ChatTurn>[]
                   : context,
             );
-            final draftStream = _buildInferenceStream(
+            Stream<InferenceResponse> buildDraftStream() async* {
+              yield* _buildInferenceStream(
               sessionId: sessionId,
               prompt: effectivePrompt,
               documentContext: hasDocumentContext,
@@ -507,7 +508,8 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                   (hasDocumentContext && documentPromptProvenance != null &&
                       attachmentsSnapshot.every((item) =>
                           item.type == ChatAttachmentType.file)),
-            );
+              );
+            }
             final streamCompleter = Completer<void>();
             final abortSignal = Completer<void>();
             _sessionAbortSignals[sessionId] = abortSignal;
@@ -518,7 +520,9 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                     verificationSettings != null && attachmentsSnapshot.isEmpty &&
                     !hasDocumentContext && effectivePrompt == normalizedPrompt
                 ? verifier.verify(
-                    draft: draftStream,
+                    draft: buildDraftStream(),
+                    directArithmetic: mode == AiRuntimeMode.local ||
+                        mode == AiRuntimeMode.hybrid,
                     question: normalizedPrompt,
                     systemPrompt: systemPrompt,
                     automaticPublicWeb: () => verificationSettings.automaticPublicWeb,
@@ -569,7 +573,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                         preserveMaxTokens: true,
                       ));
                     },
-                  ) : draftStream;
+                  ) : buildDraftStream();
 
             // Ensures listener setup failures still release the abort signal.
             try {
