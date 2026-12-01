@@ -824,6 +824,62 @@ void main() {
     expect(request.systemPrompt, contains('https://example.test/fixture'));
   });
 
+  test('protected HYBRID keeps actual page excerpts if local model is unavailable', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    when(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    )).thenAnswer((_) async => const ToolResult(
+      toolId: 'web_search', output: 'Retrieved evidence',
+      metadata: {'source_pages': [
+        {'url': 'https://example.test/fixture', 'text': 'Synthetic public evidence.'},
+      ]},
+    ));
+    when(() => inference.stream(any())).thenAnswer((_) => Stream.value(
+      InferenceResponse.error('No local model',
+          state: InferenceTerminalState.modelUnavailable),
+    ));
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async => () => true).handleStream(
+      'Chi gioca stasera con il PSG?', sessionId: 'source-fallback',
+    ).toList();
+    expect(result.single.providerId, 'web_search_sources');
+    expect(result.single.text, contains('non è disponibile'));
+    expect(result.single.text, contains('Synthetic public evidence.'));
+    expect(result.single.text, contains('https://example.test/fixture'));
+    expect(result.single.tokensGenerated, 0);
+    verifyNever(() => webSearch.execute(any()));
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.routeDirective, InferenceRouteDirective.localOnly);
+    expect(request.allowWebSearchTool, isFalse);
+  });
+
+  test('model-unavailable fallback never promotes snippets to page evidence', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    when(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    )).thenAnswer((_) async => const ToolResult(
+      toolId: 'web_search', output: 'Discovery only',
+      metadata: {'results': [
+        {'url': 'https://example.test/fixture', 'snippet': 'unverified snippet'},
+      ]},
+    ));
+    when(() => inference.stream(any())).thenAnswer((_) => Stream.value(
+      InferenceResponse.error('No local model',
+          state: InferenceTerminalState.modelUnavailable),
+    ));
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async => () => true).handleStream(
+      'Chi gioca stasera con il PSG?', sessionId: 'snippet-only',
+    ).toList();
+    expect(result.single.terminalState, InferenceTerminalState.modelUnavailable);
+    expect(result.single.isError, isTrue);
+  });
+
   test('protected HYBRID actual offline never presents Web review', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.consentGated).thenReturn(true);
