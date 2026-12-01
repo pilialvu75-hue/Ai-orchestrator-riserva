@@ -1,126 +1,118 @@
-# AIVEXUS Image Studio — beta 1
+# AIVEXUS Image Studio — beta candidate
 
-This candidate adds an independently callable image engine and a screen in the
-existing mobile/desktop shell. No change to chat model selection, signing,
-update channels, or the existing Computer Use feature.
+Image Studio is a separate capability in the existing desktop/mobile shell.
+It supports creation from text, reference-based editing, creative style
+profiles and preview/export. No changes to the chat inference engine,
+signing, updater or Computer Use settings.
 
-## Try it on Windows 11
+## Windows x64: managed offline setup
 
-1. Obtain a compatible stable-diffusion.cpp **sd-server** release and model
-   from the original publisher. Choose the CUDA build on a compatible NVIDIA
-   machine; CPU/Vulkan builds are alternatives. Review the model licence.
-   https://github.com/leejet/stable-diffusion.cpp/releases
-2. Follow the upstream model setup and start the server on loopback:
-   https://github.com/leejet/stable-diffusion.cpp/tree/master/examples/server
-   Its default address is http://127.0.0.1:1234. Select a supported image
-   model in the server UI and complete an upstream test generation first.
-   AUTOMATIC1111 with its API enabled is also supported (usually port 7860).
-3. Open AIVEXUS -> AIVEXUS Image Studio. Choose LOCAL, enter the server URL
-   and, if configured, its API token. Start with 512 x 512.
-4. Type a description (e.g. "a blue ceramic mug on a wooden table"),
-   then Generate image. Save the result. Select Edit result, type
-   "a green ceramic mug on a wooden table", and submit with the photographic preset at strength 0.30; increase only if needed.
-5. For partial editing, load a matching black/white mask with the input
-   photo; white marks the area to edit. Model/backend support is required.
+1. Open AIVEXUS -> AIVEXUS Image Studio -> LOCAL (or HYBRID).
+2. Select Install engine and model (auto). Confirm the optional download
+   of approximately 2.2 GB; reserve at least 3 GB of free storage.
+3. The application retrieves the pinned stable-diffusion.cpp release
+   master-1163-0915ceb from the official GitHub distribution. It checks
+   the published release-asset SHA-256 before extraction.
+   If a Vulkan loader is present, it may install the Vulkan build and
+   select it only if the runtime device probe succeeds. The CPU build
+   remains available as a manual fallback. CUDA is not auto-installed.
+4. The initial general-purpose model is Comfy-Org Stable Diffusion 1.5
+   FP16 (2.13 GB), pinned to revision
+   ce8e3e3657a9b767b33fc0171ff91fb04aed1b2f, with published SHA-256
+   e9476a13728cd75d8279f6ec8bad753a66a1957ca375a1464dc63b37db6e3916.
+   License: CreativeML Open RAIL-M. Review the license and permitted uses.
+5. The managed installation lives in the app support directory. Verified
+   assets are staged first, and a completion marker is written only on
+   successful setup. A later launch rediscovers the installation without
+   downloading again. Keep the disk files; no network or separate server
+   is needed for direct local inference after setup.
+6. Start with a simple 512x512 image. Use Edit result for a second request.
+   Select CPU fallback if the GPU path is unavailable. Low-memory devices
+   may need smaller dimensions, and CPU inference may be slow.
 
-## Network and privacy
+Sources:
+- https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1163-0915ceb
+- https://huggingface.co/Comfy-Org/stable-diffusion-1.5/blob/ce8e3e3657a9b767b33fc0171ff91fb04aed1b2f/v1-5-pruned-emaonly-fp16.safetensors
 
-LOCAL is loopback-only. HYBRID starts locally and offers a cloud request on
-network failure if a remote endpoint is configured; the user must approve
-the transfer. It does not retry server refusals, malformed responses,
-or timeouts. CLOUD requires a user-configured HTTPS SDAPI-compatible endpoint.
-Basic or bearer authentication is optional and held in the current screen
-only. A remote server may charge fees or retain images; no provider is
-preconfigured and no paid request is made automatically. Never expose a
-private image server directly to the Internet without authentication/TLS.
+A trusted manually selected sd-cli binary and a compatible full safetensors
+or GGUF checkpoint can also be used on supported Windows/Linux/macOS
+devices. Models that require separate text encoders/VAEs are not supported
+by the initial launcher. Manual executable selection is not an OS sandbox.
+Native command arguments can be visible to local process inspection.
+Temporary job files are removed best effort, but crashes may leave files.
+The app invokes the selected binary without a shell or network request of
+its own. Only run trusted executables.
 
-Android can use a configured HTTPS server; there is no embedded Android
-inference runtime in this candidate. Local loopback depends on the device
-having a compatible server and network configuration. Older Windows
-compatibility depends on the existing app build/runtime.
+## CLOUD and HYBRID
 
-## Scope and safeguards
+Cloudflare FLUX.2 Klein 4B is a preconfigured provider adapter for creation
+and reference editing. The user must supply a valid Workers AI account ID
+and scoped token; optional saving uses OS secure storage. Quotas and
+pricing depend on the account; no paid request is sent automatically.
+The provider's API uses multipart form data and may resize the transmitted
+reference to fit its documented input constraints. Original photos remain
+unchanged. This model does not expose a mask, edit-strength or separate
+negative prompt parameter. Use LOCAL or SDAPI for those controls.
+Cloudflare documentation:
+https://developers.cloudflare.com/changelog/post/2026-01-15-flux-2-klein-4b-workers-ai/
 
-- Actual SDAPI txt2img and img2img requests, optional input mask, prompt,
-  negative prompt, resolution, edit strength; PNG/JPEG/WebP response support.
-- One active image inference per process; initial 20 MiB source/output
-  limit, 32 MiB response limit and 2048-pixel dimensions are resource guards.
-- Models are separate, not silently downloaded. Neither training nor model
-  licensing is altered. Provider restrictions are respected.
-- Preview/export and successive edits are supported; no generated images
-  are stored automatically by AIVEXUS.
-- The transport tests use fixtures, not a live diffusion model. A passing
-  CI build does not prove real image inference on the user's GPU.
+The SDAPI-compatible server alternative uses actual txt2img/img2img
+requests, optional masks and basic/bearer authentication. LOCAL SDAPI
+requires loopback; CLOUD requires HTTPS.
 
-## Beta acceptance
+HYBRID can prefer a configured, reachable CLOUD provider for speed.
+Before sending any prompt or photo, the app requests consent and warns of
+possible charges. If the connectivity probe fails, it selects LOCAL.
+Declining a cloud transfer can use the configured local engine.
+A provider rejection or failure after dispatch is not silently retried.
+LOCAL never probes or calls the cloud. The app does not alter provider
+safety policies or guarantee unlimited use.
 
-- CI passes Flutter analysis, tests and Windows/Android builds.
-- On actual supported hardware, a configured engine generates a nonempty,
-  decodable image from a benign prompt; a real edit changes the output.
-- Verify export, repeat edit, optional mask, refusal/error handling,
-  local-only behavior, and preservation of existing chat workflows.
-- Until those checks are completed, this is a beta candidate, not a verified
-  standalone installer. Bundling/model download, persistent projects,
-  direct conversation integration, Library publication and Workshop access
-  are subsequent work.
+Android currently supports the configured cloud/SDAPI path; the embedded
+Android native model/runtime is not implemented. Linux/macOS require
+manual runtime/model selection. Older Windows versions remain unverified.
 
+## Creative and photographic modes
 
-## Photographic quality acceptance
+Optional presets: Photograph, Free, Photo to cartoon, Illustration to
+photo, Game character, Sprite sheet, Concept art, Icon. Free mode adds
+no style guidance. Photograph uses lower initial edit strength (0.30);
+conversion profiles start at 0.75. These values remain adjustable where
+the backend supports them. These profiles are prompt guidance, not
+specialized models or guarantees of photorealism, character consistency,
+transparent backgrounds or ready-to-use sprite alignment.
 
-The photographic preset is enabled by default and can be disabled for
-cartoons, icons, sprites and other artistic styles. It adds natural texture,
-lighting and perspective guidance without replacing the requested edit.
-For reference photos it starts at denoising strength 0.30, which remains
-adjustable; inpainting or a stronger value may be required for larger edits.
-Results depend on the chosen model and backend.
+The application should retain unrelated details, realistic anatomy,
+natural texture, lighting, reflections, perspective and edges. For game
+assets, compare character geometry, colors, clothing, scale and pose.
+Keep original photos unchanged and identify AI-processed outputs as such.
+Do not equate photorealistic appearance with authenticity.
 
-Use consented sample photographs of a landscape, a household object and a
-person. Evaluate both LOCAL (network disconnected after model setup) and
-CLOUD separately. Compare the original with the processed result in the
-studio. Check requested change, unrelated details, natural skin/material
-textures, anatomy, lighting, reflections, perspective, edges, resolution,
-and artifacts at 100% zoom. Reject visibly degraded results; record model,
-parameters and failure cases. Keep the original file unchanged and label
-processed outputs as such in the UI. Do not equate photorealistic appearance
-with authenticity, or promise that forensic analysis cannot detect edits.
+## Verification
 
-These checks require actual model outputs, not the mock transport fixtures.
+- Contract tests check prompts, request routing, cloud payloads, response
+  validation, archive path safety, local process arguments and failure
+  handling. Mock tests do not demonstrate real inference.
+- The Image Studio Native Smoke workflow stages exact source files with
+  isolated dependencies (no unrelated SQLite hook), runs analysis and
+  contract tests, then installs the actual pinned runtime/model.
+- The native CPU smoke test rediscovers the assets without download,
+  blocks outbound network access for the selected sd-cli executable
+  via Windows Firewall, generates a 256x256 image and edits it using
+  the resulting reference. It requires successful image decoding and
+  changed pixels, and uploads PNG evidence. This verifies native
+  inference under a process-specific network rule, not a fully disconnected
+  physical device or artistic quality.
+- A release must still pass the full application CI and the hardware
+  acceptance checks: Wi-Fi disconnected on the user's actual device,
+  model reuse, local generation/edit, export, cloud generation/edit with
+  the owner's configured account, no unintended transfers, and review
+  of photographic/game asset quality.
 
+Remaining work includes automatic native Android runtime, automated
+installation on Linux/macOS, dedicated high-quality models, direct
+chat and Workshop integration, reusable Library packaging, actual GPU
+benchmarks, character continuity and production-ready sprite processing.
 
-## Direct desktop LOCAL runtime and creative profiles
-
-The desktop UI defaults to direct native execution. Download a trusted upstream
-stable-diffusion.cpp binary and a compatible full .safetensors or .gguf model
-separately, verify the publisher's integrity information, and select sd-cli
-and the model inside Image Studio. Use the distribution appropriate to your
-device (CPU, CUDA, Vulkan or Metal). No server has to be started manually.
-The adapter starts one native process per generation, without a shell or a
-network request of its own. It uses temporary input/output files and deletes
-them on completion, best effort; a crash may leave temporary files behind.
-Native command arguments can be visible to local process inspection. This
-is not an OS sandbox for the selected executable. Only select trusted binaries.
-A compatible full checkpoint is required; models that require separately
-loaded text encoders/VAEs are not supported by this initial launcher.
-
-The existing SDAPI server option remains available on desktop. Android
-does not yet have a native embedded runtime; use the configured server
-option. HYBRID does not send photographs to a remote provider without approval.
-If the local binary/model is not configured, select CLOUD explicitly or
-configure LOCAL; a local configuration error is not silently retried remotely.
-
-Optional presets: Photograph, Free, Photo to cartoon, Illustration to photo,
-Game character, Sprite sheet, Concept art, Icon. Free mode does not add
-style guidance. Conversion presets start at strength 0.75, which can be
-adjusted to preserve more or less of the reference. All presets preserve the
-user's prompt. These are prompt profiles, not specialized models or a guarantee
-of consistent character geometry, transparency, or aligned sprite frames.
-
-Additional acceptance cases:
-- Photograph to cartoon and fictional illustration to photograph.
-- Fictional character with different clothing, hair, beard or age.
-- Create a game character and request another pose from the prior result.
-- Generate an illustrative sprite sheet; verify layout manually.
-- Repeat desktop creation and editing with networking disabled, using
-  the direct runtime and a preinstalled model.
-- Check original image retention, export, and absence of unexpected changes.
-- No claims of tested image quality until actual model outputs are reviewed.
+Do not label the candidate as verified or fully autonomous before the
+real inference and application release checks succeed.
