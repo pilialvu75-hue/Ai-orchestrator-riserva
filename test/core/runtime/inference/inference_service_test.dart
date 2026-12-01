@@ -92,6 +92,39 @@ void main() {
   }
 
 
+  test('missing local model returns typed terminal without opening any provider', () async {
+    for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
+      var localCalls = 0;
+      var cloudCalls = 0;
+      final service = buildService(
+        mode: mode,
+        selectedModel: null,
+        localRuntimeProvider: FakeLocalRuntimeProvider(
+          streamBuilder: (_, __) async* {
+            localCalls++;
+            yield InferenceResponse.error('unexpected local call');
+          },
+        ),
+        cloudRuntimeProvider: buildCloudProvider(
+          sendQuery: (_, __) async {
+            cloudCalls++;
+            throw StateError('unexpected cloud call');
+          },
+        ),
+      );
+      final chunks = await service.stream(const InferenceRequest(
+        sessionId: 'missing-model', prompt: 'Public question',
+        routeDirective: InferenceRouteDirective.localOnly,
+        allowWebSearchTool: false,
+      )).toList();
+      final terminal = chunks.where((chunk) => chunk.isFinal).single;
+      expect(terminal.terminalState, InferenceTerminalState.modelUnavailable);
+      expect(terminal.isError, isTrue);
+      expect(localCalls, 0);
+      expect(cloudCalls, 0);
+    }
+  });
+
   test('LOCAL AUTO pre-token load failure tries one compatible GGUF, '
       'preserving approved context, single final and no Cloud', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
