@@ -3,6 +3,26 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+/// Optional photographic quality profile. It does not replace the user's
+/// description, remove provenance, or promise that a result is authentic.
+class ImageStudioPhotoProfile {
+  static const defaultEditStrength = 0.30;
+  static const _quality =
+      'photographic rendering, natural textures, coherent lighting, '
+      'realistic shadows and perspective, accurate anatomy';
+  static const _preserve =
+      'preserve the unrequested details of the reference photograph';
+  static const _avoid =
+      'cartoon, illustration, waxy skin, malformed anatomy, '
+      'inconsistent shadows, distorted perspective, excessive smoothing';
+
+  static String positive(String prompt, {required bool editing}) =>
+      [prompt, _quality, if (editing) _preserve].join(', ');
+
+  static String negative(String prompt) =>
+      [if (prompt.trim().isNotEmpty) prompt, _avoid].join(', ');
+}
+
 /// Stateless adapter for the documented Stable Diffusion WebUI API.
 /// Also compatible with recent stable-diffusion.cpp sd-server versions.
 class ImageStudioEngine {
@@ -58,6 +78,7 @@ class ImageStudioEngine {
     required bool local,
     required String prompt,
     String negativePrompt = '',
+    bool photographic = false,
     Uint8List? source,
     Uint8List? mask,
     int width = 512,
@@ -93,8 +114,12 @@ class ImageStudioEngine {
         ..followRedirects = false
         ..headers['Content-Type'] = 'application/json'
         ..body = jsonEncode({
-          'prompt': prompt,
-          'negative_prompt': negativePrompt,
+          'prompt': photographic
+              ? ImageStudioPhotoProfile.positive(prompt, editing: source != null)
+              : prompt,
+          'negative_prompt': photographic
+              ? ImageStudioPhotoProfile.negative(negativePrompt)
+              : negativePrompt,
           'width': width,
           'height': height,
           'steps': steps,
