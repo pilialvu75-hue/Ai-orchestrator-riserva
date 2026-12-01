@@ -41,7 +41,7 @@ class ImageChatIntent {
     if (explicitEdit.hasMatch(s)) {
       return const ImageChatIntent(ImageChatAction.edit);
     }
-    if (hasReference && RegExp(r'^(aggiungi|togli|rimuovi|cambia|add|remove|change|ajoute|enlève|change|añade|quita|cambia)\s+').hasMatch(s)) {
+    if (hasReference && RegExp(r'^(aggiungi|togli|rimuovi|cambia|add|remove|change|ajoute|enlève|añade|quita|cambia)\s+(?:(?:un|una|la|il|le|lo|i|a|an|the|une|les|el|las|los)\s+)?(?:barba|baffi|capelli|occhiali|sfondo|vestito|colore|beard|mustache|hair|glasses|background|dress|color|barbe|cheveux|lunettes|fond|couleur|pelo|gafas|fondo|ropa)\b').hasMatch(s)) {
       return const ImageChatIntent(ImageChatAction.edit);
     }
     return null;
