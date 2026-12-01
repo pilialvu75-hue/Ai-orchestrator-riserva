@@ -19,7 +19,7 @@ update channels, or the existing Computer Use feature.
    and, if configured, its API token. Start with 512 x 512.
 4. Type a description (e.g. "a blue ceramic mug on a wooden table"),
    then Generate image. Save the result. Select Edit result, type
-   "a green ceramic mug on a wooden table", and submit with strength 0.55.
+   "a green ceramic mug on a wooden table", and submit with the photographic preset at strength 0.30; increase only if needed.
 5. For partial editing, load a matching black/white mask with the input
    photo; white marks the area to edit. Model/backend support is required.
 
@@ -49,7 +49,7 @@ compatibility depends on the existing app build/runtime.
   licensing is altered. Provider restrictions are respected.
 - Preview/export and successive edits are supported; no generated images
   are stored automatically by AIVEXUS.
-- The six transport tests use fixtures, not a live diffusion model. A passing
+- The transport tests use fixtures, not a live diffusion model. A passing
   CI build does not prove real image inference on the user's GPU.
 
 ## Beta acceptance
@@ -63,3 +63,25 @@ compatibility depends on the existing app build/runtime.
   standalone installer. Bundling/model download, persistent projects,
   direct conversation integration, Library publication and Workshop access
   are subsequent work.
+
+
+## Photographic quality acceptance
+
+The photographic preset is enabled by default and can be disabled for
+cartoons, icons, sprites and other artistic styles. It adds natural texture,
+lighting and perspective guidance without replacing the requested edit.
+For reference photos it starts at denoising strength 0.30, which remains
+adjustable; inpainting or a stronger value may be required for larger edits.
+Results depend on the chosen model and backend.
+
+Use consented sample photographs of a landscape, a household object and a
+person. Evaluate both LOCAL (network disconnected after model setup) and
+CLOUD separately. Compare the original with the processed result in the
+studio. Check requested change, unrelated details, natural skin/material
+textures, anatomy, lighting, reflections, perspective, edges, resolution,
+and artifacts at 100% zoom. Reject visibly degraded results; record model,
+parameters and failure cases. Keep the original file unchanged and label
+processed outputs as such in the UI. Do not equate photorealistic appearance
+with authenticity, or promise that forensic analysis cannot detect edits.
+
+These checks require actual model outputs, not the mock transport fixtures.
