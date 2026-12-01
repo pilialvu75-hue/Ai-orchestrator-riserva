@@ -12,6 +12,9 @@ on:
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'test/app_factory/workshop/workshop_craft_comparison_test.dart'
+      - 'test/app_factory/workshop/workshop_local_build_resource_test.dart'
+      - 'test/app_factory/workshop/workshop_local_build_provider_fast_process_test.dart'
+      - 'test/app_factory/workshop/workshop_process_output_encoding_test.dart'
       - 'lib/app_factory/**'
       - 'test/app_factory/workshop/durable/**'
       - 'lib/core/runtime/inference/**'
@@ -28,6 +31,9 @@ on:
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'test/app_factory/workshop/workshop_craft_comparison_test.dart'
+      - 'test/app_factory/workshop/workshop_local_build_resource_test.dart'
+      - 'test/app_factory/workshop/workshop_local_build_provider_fast_process_test.dart'
+      - 'test/app_factory/workshop/workshop_process_output_encoding_test.dart'
       - 'lib/app_factory/**'
       - 'test/app_factory/workshop/durable/**'
       - 'lib/core/runtime/inference/**'
@@ -86,6 +92,9 @@ jobs:
             test/app_factory/workshop/workshop_craft_audit_intake_test.dart \
             test/app_factory/workshop/workshop_craft_audit_page_test.dart \
             test/app_factory/workshop/workshop_craft_comparison_test.dart \
+            test/app_factory/workshop/workshop_local_build_resource_test.dart \
+            test/app_factory/workshop/workshop_local_build_provider_fast_process_test.dart \
+            test/app_factory/workshop/workshop_process_output_encoding_test.dart \
             test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart \
             test/app_factory/workshop/workshop_dynamic_project_planner_test.dart \
             test/app_factory/workshop/workshop_build_repair_test.dart \
