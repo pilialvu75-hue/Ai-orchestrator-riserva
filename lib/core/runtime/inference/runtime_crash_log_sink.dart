@@ -110,10 +110,10 @@ class RuntimeCrashLogSink {
     if (!routineProgress ||
         _pending.length >= _maxPendingLines ||
         _pendingBytes >= _maxPendingBytes) {
-      _flushPending();
+      _flushPending(durable: !routineProgress);
       return;
     }
-    _flushTimer ??= Timer(_progressFlushInterval, _flushPending);
+    _flushTimer ??= Timer(_progressFlushInterval, () => _flushPending(durable: false));
   }
 
   void _discardPending() {
@@ -123,7 +123,7 @@ class RuntimeCrashLogSink {
     _pendingBytes = 0;
   }
 
-  void _flushPending() {
+  void _flushPending({bool durable = true}) {
     final file = _file;
     _flushTimer?.cancel();
     _flushTimer = null;
@@ -133,7 +133,9 @@ class RuntimeCrashLogSink {
     if (!_ready || file == null) return;
     try {
       final bytes = utf8.encode(batch);
-      file.writeAsBytesSync(bytes, mode: FileMode.append, flush: true);
+      // Routine batches reach the OS cache without a forced disk sync.
+      // A critical boundary still flushes synchronously, including queued progress.
+      file.writeAsBytesSync(bytes, mode: FileMode.append, flush: durable);
       final previous = _knownFileBytes;
       if (previous != null) _knownFileBytes = previous + bytes.length;
       // Avoid a synchronous filesystem stat on every ordinary batch and
