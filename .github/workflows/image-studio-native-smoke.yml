@@ -1,0 +1,73 @@
+name: Image Studio Native Smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lib/features/image_studio/**'
+      - 'test/features/image_studio/**'
+      - '.github/workflows/image-studio-native-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-studio-native-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-cpu-smoke:
+    runs-on: windows-2022
+    timeout-minutes: 85
+    env:
+      AIVEXUS_IMAGE_SMOKE_ROOT: ${{ runner.temp }}\aivexus-image-studio-smoke
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Image Studio contract tests
+        run: flutter test test/features/image_studio/
+
+      - name: Install pinned runtime and model
+        shell: pwsh
+        env:
+          AIVEXUS_IMAGE_NATIVE_SMOKE: install
+        run: flutter test test/features/image_studio/image_studio_native_smoke_test.dart
+
+      - name: Deny native runtime outbound networking and test inference
+        shell: pwsh
+        env:
+          AIVEXUS_IMAGE_NATIVE_SMOKE: offline
+        run: |
+          $marker = Get-Content -Raw (Join-Path $env:AIVEXUS_IMAGE_SMOKE_ROOT 'ready.json') | ConvertFrom-Json
+          $exe = Join-Path (Join-Path $env:AIVEXUS_IMAGE_SMOKE_ROOT 'runtime') $marker.executable
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Installed runtime missing' }
+          $rule = 'AIVEXUSImageNativeSmoke'
+          New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any -ErrorAction Stop | Out-Null
+          try {
+            flutter test test/features/image_studio/image_studio_native_smoke_test.dart
+            if ($LASTEXITCODE -ne 0) { throw 'Real native image generation/edit failed' }
+          } finally {
+            Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload real inference evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-studio-native-smoke-evidence
+          path: ${{ env.AIVEXUS_IMAGE_SMOKE_ROOT }}\evidence\*.png
+          if-no-files-found: warn
+          retention-days: 7
