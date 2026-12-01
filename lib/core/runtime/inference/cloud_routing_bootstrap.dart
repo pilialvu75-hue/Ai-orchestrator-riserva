@@ -231,6 +231,11 @@ abstract final class CloudRoutingBootstrap {
     sl.registerLazySingleton<Orchestrator>(
       () => AssistantWebAwareOrchestrator(
         publicWebReader: publicWebReader,
+        hybridPublicLinkReview: assistantConsentBundle == null ? null :
+            ({required String chatSessionId, required String query}) =>
+                HybridCloudChatConsentGateway.instance.askWeb(
+                  chatSessionId: chatSessionId, query: query, directLink: true,
+                ),
         hybridWebQueryReview: assistantConsentBundle == null ? null :
             ({required String chatSessionId, required String query}) async {
           final settings = sl<AiRuntimeSettingsService>();
