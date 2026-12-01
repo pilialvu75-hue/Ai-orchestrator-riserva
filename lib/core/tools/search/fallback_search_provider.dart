@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 
@@ -80,10 +82,13 @@ final class FallbackSearchProvider implements SearchProvider {
                 'primary_error_type=${primaryError?.runtimeType ?? 'none'} '
                 'fallback_error_type=${fallbackError.runtimeType}',
       );
-      if (primaryError != null) {
-        if (!includeErrorDetailsInDiagnostics) {
-          throw StateError('Both search providers failed.');
+      if (!includeErrorDetailsInDiagnostics) {
+        if (primaryError == null && fallbackError is TimeoutException) {
+          throw TimeoutException('Search fallback timed out.');
         }
+        throw StateError('Search providers failed.');
+      }
+      if (primaryError != null) {
         throw StateError(
           'Both search providers failed. Primary: $primaryError; '
           'fallback: $fallbackError',
