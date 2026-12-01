@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_engine.dart';
@@ -132,7 +131,11 @@ SOFTWARE.
         }
         final recorder = ui.PictureRecorder();
         final canvas = ui.Canvas(recorder);
-        final paint = ui.Paint()..filterQuality = ui.FilterQuality.high;
+        // Exact orthogonal transforms must not interpolate adjacent pixels.
+        final paint = ui.Paint()
+          ..isAntiAlias = false
+          ..filterQuality = operation == ImageStudioRasterOperation.resize
+              ? ui.FilterQuality.high : ui.FilterQuality.none;
         switch (operation) {
           case ImageStudioRasterOperation.rotateRight:
             canvas.translate(h.toDouble(), 0);
