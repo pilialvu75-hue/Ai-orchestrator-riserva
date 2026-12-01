@@ -9,6 +9,12 @@ on:
     branches: [main]
     paths:
       - 'lib/core/**'
+      - 'lib/app_factory/workshop/workshop_pinned_public_http_client.dart'
+      - 'lib/app_factory/workshop/workshop_pinned_dns_resolver.dart'
+      - 'lib/app_factory/workshop/workshop_public_web_page_fetcher.dart'
+      - 'test/app_factory/workshop/workshop_pinned_public_http_client_test.dart'
+      - 'test/app_factory/workshop/workshop_pinned_dns_resolver_test.dart'
+      - 'test/app_factory/workshop/workshop_public_web_page_fetcher_test.dart'
       - 'lib/presentation/chat/**'
       - 'lib/features/chat/presentation/pages/chat_page.dart'
       - 'lib/features/semantic_index/**'
@@ -72,6 +78,9 @@ jobs:
           test/core/tools/assistant_web_search_policy_test.dart
           test/core/tools/search/assistant_youtube_link_metadata_test.dart
           test/core/tools/search/assistant_public_web_link_test.dart
+          test/app_factory/workshop/workshop_pinned_public_http_client_test.dart
+          test/app_factory/workshop/workshop_pinned_dns_resolver_test.dart
+          test/app_factory/workshop/workshop_public_web_page_fetcher_test.dart
           test/core/orchestrator/assistant_web_aware_orchestrator_test.dart
           test/features/chat/presentation/hybrid_cloud_chat_consent_gateway_test.dart
           test/presentation/chat/components/chat_audio_playback_bar_test.dart
