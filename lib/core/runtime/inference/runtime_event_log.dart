@@ -130,7 +130,7 @@ class RuntimeEventLog {
             _ordinaryChunkFlags.hasMatch(safeMessage) &&
             !_unsafeChunkFlags.hasMatch(safeMessage)) ||
         _ordinaryTokenEval.hasMatch(safeMessage) ||
-        (routineTokenTelemetry && _explicitTokenTags.contains(tag) &&
+        (routineTokenTelemetry && _isExplicitTokenProgress(tag, safeMessage) &&
             !_unsafeChunkFlags.hasMatch(safeMessage));
     RuntimeCrashLogSink.instance.append(
       entry.toString(),
@@ -173,8 +173,22 @@ class RuntimeEventLog {
   // error, terminal, or native boundary markers may enter this batch path.
   static const _explicitTokenTags = <String>{
     'DART_TOKEN_RECEIVED', 'FFI_TOKEN', 'TOKEN_STREAM', 'TOKEN_EVAL',
-    'TOKEN_DECODE',
+    'TOKEN_DECODE', 'TOKEN_EMIT',
   };
+
+  static bool _isExplicitTokenProgress(String tag, String message) {
+    if (_explicitTokenTags.contains(tag)) return true;
+    if (tag == 'STREAM_ADD' || tag == 'STREAM_FLUSH') {
+      return message.startsWith('[$tag] event=token ');
+    }
+    if (tag == 'DART_STREAM_RECEIVE' || tag == 'DART_STREAM_RENDER') {
+      return message.endsWith(' subscription_alive=true');
+    }
+    if (tag == 'FFI_CALLBACK_PAYLOAD') {
+      return message.endsWith(' status=1') || message.endsWith(' status=0');
+    }
+    return tag == 'FFI_CALLBACK_ENTER';
+  }
   static final _ordinaryTokenEval =
       RegExp(r'^\[TOKEN_EVAL\] token_index=\d+ elapsed_ms=\d+$');
   static final _ordinaryChunkFlags =
