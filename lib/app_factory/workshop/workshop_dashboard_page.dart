@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_craft_audit_page.dart';
 import 'package:ai_orchestrator/app/desktop/desktop_workspace_scope.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_read_aloud_button.dart';
 
@@ -842,6 +843,22 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
                     ),
                   ));
                 },
+              ),
+              ListTile(
+                leading: const Icon(Icons.fact_check_outlined),
+                title: const Text('Audit Craft Anything'),
+                subtitle: const Text('Importa evidenze locali'),
+                enabled: !widget.productionBusy,
+                onTap: widget.productionBusy
+                    ? null
+                    : () {
+                        Navigator.of(context).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const WorkshopCraftAuditPage(),
+                          ),
+                        );
+                      },
               ),
               ListTile(
                 leading: const Icon(Icons.bug_report_outlined),
