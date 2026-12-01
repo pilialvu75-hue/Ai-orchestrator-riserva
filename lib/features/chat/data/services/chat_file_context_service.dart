@@ -105,15 +105,21 @@ class ChatFileContextService {
         if (text.contains('\u0000') || text.trim().isEmpty) {
           throw StateError('File: il documento non contiene testo leggibile.');
         }
-        await _indexService.indexDocument(
-          filePath: source.path,
+        // Reuse already validated UTF-8 rather than reading the file again.
+        await _indexService.indexExtractedText(
           documentId: documentId,
+          documentPath: source.path,
+          documentTitle: p.basename(source.path),
+          text: text,
           replaceExistingPath: false,
         );
       }
     }
 
-    final rows = await _databaseHelper.getAllDocumentChunks(limit: 4000);
+    final rows = await _databaseHelper.getChatFileContextChunks(
+      sessionId: sessionId,
+      attachmentId: files.isEmpty ? null : files.single.id,
+    );
     final prefix = 'chat_file:$sessionId:';
     final attachedId = files.isEmpty
         ? null
