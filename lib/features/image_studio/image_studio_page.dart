@@ -14,12 +14,13 @@ class ImageStudioPage extends StatefulWidget {
 }
 
 class _ImageStudioPageState extends State<ImageStudioPage> {
-  final _localOrigin = TextEditingController(text: 'http://127.0.0.1:7860');
+  final _localOrigin = TextEditingController(text: 'http://127.0.0.1:1234');
   final _cloudOrigin = TextEditingController();
   final _prompt = TextEditingController();
   final _negative = TextEditingController();
   final _user = TextEditingController();
   final _password = TextEditingController();
+  final _apiToken = TextEditingController();
   Uint8List? _source;
   Uint8List? _mask;
   Uint8List? _output;
@@ -43,7 +44,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   @override
   void dispose() {
     _active?.close();
-    for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password]) {
+    for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password, _apiToken]) {
       c.dispose();
     }
     super.dispose();
@@ -121,6 +122,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         width: _width, height: _height, strength: _strength,
         username: _local ? '' : _user.text,
         password: _local ? '' : _password.text,
+        apiToken: _apiToken.text,
       );
       if (!mounted) return;
       setState(() => _output = output);
@@ -180,7 +182,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
 
   Widget _preview(Uint8List bytes) => ConstrainedBox(
     constraints: const BoxConstraints(maxHeight: 420),
-    child: Image.memory(bytes, fit: BoxFit.contain,
+    child: Image.memory(bytes, fit: BoxFit.contain, cacheWidth: 1024,
       errorBuilder: (_, __, ___) => const Text('Invalid image')),
   );
 
@@ -220,6 +222,8 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
           TextField(controller: _password, enabled: !_busy, obscureText: true,
               decoration: const InputDecoration(labelText: 'Password (optional)')),
         ],
+        TextField(controller: _apiToken, enabled: !_busy, obscureText: true,
+          decoration: const InputDecoration(labelText: 'Bearer API token (optional)')),
         const SizedBox(height: 16),
         TextField(controller: _prompt, enabled: !_busy, minLines: 3, maxLines: 8,
           decoration: InputDecoration(border: const OutlineInputBorder(),
