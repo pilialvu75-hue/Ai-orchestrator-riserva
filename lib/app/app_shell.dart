@@ -16,6 +16,7 @@ import 'package:ai_orchestrator/core/system/update/update_manager.dart';
 import 'package:ai_orchestrator/core/system/update/update_manifest.dart';
 import 'package:ai_orchestrator/core/system/update/update_state.dart';
 import 'package:ai_orchestrator/features/chat/presentation/pages/chat_page.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_page.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_bloc.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/settings_page.dart';
 import 'package:ai_orchestrator/app/desktop/desktop_workspace_scope.dart';
@@ -444,6 +445,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               },
               icon: const Icon(Icons.chat_bubble_outline),
               label: const Text('Apri Assistente'),
+            ),
+            const SizedBox(height: 24),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const ImageStudioPage()),
+              ),
+              icon: const Icon(Icons.image_outlined),
+              label: const Text('AIVEXUS Image Studio'),
             ),
             const SizedBox(height: 24),
             Text('Cantiere', style: Theme.of(context).textTheme.headlineSmall),
