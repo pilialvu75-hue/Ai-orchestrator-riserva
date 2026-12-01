@@ -1,0 +1,107 @@
+name: Image Studio Native Smoke
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-studio-native-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-cpu-smoke:
+    runs-on: windows-2022
+    timeout-minutes: 85
+    steps:
+      - name: Set runner-local workspace paths
+        shell: pwsh
+        run: |
+          "AIVEXUS_IMAGE_TEST_PROJECT=$(Join-Path $env:RUNNER_TEMP 'aivexus-image-studio-test-project')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AIVEXUS_IMAGE_SMOKE_ROOT=$(Join-Path $env:RUNNER_TEMP 'aivexus-image-studio-smoke')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Stage exact Image Studio sources independently of SQLite native hooks
+        shell: pwsh
+        run: |
+          $project = $env:AIVEXUS_IMAGE_TEST_PROJECT
+          New-Item -ItemType Directory -Force (Join-Path $project 'lib/features'), (Join-Path $project 'test/features') | Out-Null
+          Copy-Item -Recurse 'lib/features/image_studio' (Join-Path $project 'lib/features')
+          Copy-Item -Recurse 'test/features/image_studio' (Join-Path $project 'test/features')
+          @'
+          name: ai_orchestrator
+          publish_to: none
+          environment:
+            sdk: '>=3.4.0 <4.0.0'
+          dependencies:
+            flutter:
+              sdk: flutter
+            archive: 3.6.1
+            crypto: 3.0.7
+            http: 1.6.0
+            path: 1.9.1
+            path_provider: 2.1.6
+            file_picker: 8.3.7
+            flutter_secure_storage: 10.3.4
+          dev_dependencies:
+            flutter_test:
+              sdk: flutter
+          '@ | Set-Content -Encoding utf8 (Join-Path $project 'pubspec.yaml')
+
+      - name: Resolve isolated dependencies
+        working-directory: ${{ env.AIVEXUS_IMAGE_TEST_PROJECT }}
+        run: flutter pub get
+
+      - name: Analyze Image Studio
+        working-directory: ${{ env.AIVEXUS_IMAGE_TEST_PROJECT }}
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Image Studio contract tests
+        working-directory: ${{ env.AIVEXUS_IMAGE_TEST_PROJECT }}
+        run: flutter test test/features/image_studio/
+
+      - name: Install pinned runtime and model
+        working-directory: ${{ env.AIVEXUS_IMAGE_TEST_PROJECT }}
+        shell: pwsh
+        env:
+          AIVEXUS_IMAGE_NATIVE_SMOKE: install
+        run: flutter test test/features/image_studio/image_studio_native_smoke_test.dart
+
+      - name: Deny native runtime outbound networking and test inference
+        working-directory: ${{ env.AIVEXUS_IMAGE_TEST_PROJECT }}
+        shell: pwsh
+        env:
+          AIVEXUS_IMAGE_NATIVE_SMOKE: offline
+        run: |
+          $marker = Get-Content -Raw (Join-Path $env:AIVEXUS_IMAGE_SMOKE_ROOT 'ready.json') | ConvertFrom-Json
+          $exe = Join-Path (Join-Path $env:AIVEXUS_IMAGE_SMOKE_ROOT 'runtime') $marker.executable
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Installed runtime missing' }
+          $rule = 'AIVEXUSImageNativeSmoke'
+          New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any -ErrorAction Stop | Out-Null
+          try {
+            flutter test test/features/image_studio/image_studio_native_smoke_test.dart
+            if ($LASTEXITCODE -ne 0) { throw 'Real native image generation/edit failed' }
+          } finally {
+            Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload real inference evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-studio-native-smoke-evidence
+          path: ${{ env.AIVEXUS_IMAGE_SMOKE_ROOT }}\evidence\*.png
+          if-no-files-found: warn
+          retention-days: 7
