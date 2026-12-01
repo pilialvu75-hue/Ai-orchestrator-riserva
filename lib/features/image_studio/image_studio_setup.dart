@@ -9,9 +9,10 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 class ImageStudioInstallation {
-  const ImageStudioInstallation(this.executable, this.model);
+  const ImageStudioInstallation(this.executable, this.model, {this.cpuExecutable});
   final String executable;
   final String model;
+  final String? cpuExecutable;
 }
 
 /// Optional, explicitly requested Windows x64 bootstrap. No paid endpoints,
@@ -22,6 +23,7 @@ class ImageStudioSetup {
   final Directory? _managedRoot;
   static const release = 'master-1163-0915ceb';
   static const asset = 'sd-master-0915ceb-bin-win-cpu-x64.zip';
+  static const vulkanAsset = 'sd-master-0915ceb-bin-win-vulkan-x64.zip';
   static const modelName = 'v1-5-pruned-emaonly-fp16.safetensors';
   static const modelHash =
       'e9476a13728cd75d8279f6ec8bad753a66a1957ca375a1464dc63b37db6e3916';
@@ -58,7 +60,16 @@ class ImageStudioSetup {
       if (!await bin.exists() || !await model.exists() ||
           await model.length() != data['modelBytes'] ||
           await bin.length() != data['executableBytes']) return null;
-      return ImageStudioInstallation(bin.path, model.path);
+      final gpuRelative = data['gpuExecutable'];
+      if (gpuRelative is String && safeArchivePath(gpuRelative) &&
+          p.posix.basename(gpuRelative.replaceAll('\\', '/')).toLowerCase() == 'sd-cli.exe' &&
+          _vulkanLoaderAvailable) {
+        final gpu = File(p.join(root.path, 'vulkan', gpuRelative));
+        if (await gpu.exists() && await gpu.length() == data['gpuExecutableBytes']) {
+          return ImageStudioInstallation(gpu.path, model.path, cpuExecutable: bin.path);
+        }
+      }
+      return ImageStudioInstallation(bin.path, model.path, cpuExecutable: bin.path);
     } catch (_) {
       return null;
     }
@@ -109,7 +120,7 @@ class ImageStudioSetup {
     throw StateError('Too many download redirects');
   }
 
-  Future<Map> _releaseAsset() async {
+  Future<Map> _releaseAsset(String selectedAsset) async {
     final response = await _get(Uri.parse(
       'https://api.github.com/repos/leejet/stable-diffusion.cpp/releases/tags/$release'));
     final buffer = <int>[];
@@ -124,7 +135,7 @@ class ImageStudioSetup {
       throw const FormatException('Unexpected upstream release');
     }
     final entries = (data['assets'] as List).whereType<Map>()
-        .where((a) => a['name'] == asset).toList();
+        .where((a) => a['name'] == selectedAsset).toList();
     if (entries.length != 1) throw StateError('Runtime asset unavailable');
     final entry = entries.single;
     final digest = entry['digest'];
@@ -132,7 +143,7 @@ class ImageStudioSetup {
       throw const FormatException('Official runtime checksum unavailable');
     }
     final expectedUrl =
-        'https://github.com/leejet/stable-diffusion.cpp/releases/download/$release/$asset';
+        'https://github.com/leejet/stable-diffusion.cpp/releases/download/$release/$selectedAsset';
     if (entry['browser_download_url'] != expectedUrl) {
       throw const FormatException('Unexpected runtime URL');
     }
@@ -222,9 +233,47 @@ class ImageStudioSetup {
     }
   }
 
+  static bool get _vulkanLoaderAvailable {
+    final system = Platform.environment['SystemRoot'];
+    return Platform.isWindows && system != null &&
+        File(p.join(system, 'System32', 'vulkan-1.dll')).existsSync();
+  }
+
+  /// Probe only a checksum-verified upstream executable. No model or prompt is
+  /// loaded. A missing loader/device or failed probe keeps the CPU baseline.
+  static Future<bool> probeVulkan(String executable) async {
+    Process? process;
+    try {
+      process = await Process.start(executable, ['--list-devices'],
+          workingDirectory: File(executable).parent.path, runInShell: false);
+      final output = <int>[];
+      Future<void> read(Stream<List<int>> stream) async {
+        await for (final chunk in stream) {
+          if (output.length < 65536) {
+            output.addAll(chunk.take(65536 - output.length));
+          }
+        }
+      }
+      final streams = Future.wait([read(process.stdout), read(process.stderr)]);
+      final code = await process.exitCode.timeout(const Duration(seconds: 15),
+        onTimeout: () {
+          process?.kill();
+          return -1;
+        });
+      await streams.timeout(const Duration(seconds: 5));
+      return code == 0 && RegExp(r'\bvulkan[0-9]+\b', caseSensitive: false)
+          .hasMatch(utf8.decode(output, allowMalformed: true));
+    } catch (_) {
+      return false;
+    } finally {
+      process?.kill();
+    }
+  }
+
   Future<ImageStudioInstallation> install(
-    void Function(String phase, int received, int? total) progress,
-  ) async {
+    void Function(String phase, int received, int? total) progress, {
+    bool preferGpu = true,
+  }) async {
     if (!supported) throw StateError('Managed setup currently requires Windows x64');
     if (_installing || _closed) throw StateError('Image setup already running or closed');
     _installing = true;
@@ -238,7 +287,7 @@ class ImageStudioSetup {
       }
       await root.parent.create(recursive: true);
       stage = await root.parent.createTemp('setup-');
-      final entry = await _releaseAsset();
+      final entry = await _releaseAsset(asset);
       final zip = File(p.join(stage.path, 'runtime.zip'));
       await _download(
         url: Uri.parse(entry['browser_download_url'] as String),
@@ -253,6 +302,29 @@ class ImageStudioSetup {
       final relative = await Isolate.run(() => extractRuntime(zipPath, destination));
       if (_closed) throw StateError('Setup cancelled');
       await zip.delete();
+      String? gpuRelative;
+      if (preferGpu && _vulkanLoaderAvailable && !_closed) {
+        final gpuEntry = await _releaseAsset(vulkanAsset);
+        final gpuZip = File(p.join(stage.path, 'vulkan.zip'));
+        await _download(
+          url: Uri.parse(gpuEntry['browser_download_url'] as String),
+          target: gpuZip, hash: (gpuEntry['digest'] as String).substring(7),
+          maxBytes: _maxArchive, exactSize: gpuEntry['size'] as int,
+          progress: (n, total) => progress('gpu', n, total),
+        );
+        final gpuDestination = p.join(stage.path, 'vulkan');
+        await Directory(gpuDestination).create();
+        final gpuZipPath = gpuZip.path;
+        progress('extract', 0, null);
+        final candidate = await Isolate.run(() => extractRuntime(gpuZipPath, gpuDestination));
+        await gpuZip.delete();
+        if (await probeVulkan(p.join(gpuDestination, candidate))) {
+          gpuRelative = candidate;
+        } else {
+          await Directory(gpuDestination).delete(recursive: true);
+        }
+      }
+      if (_closed) throw StateError('Setup cancelled');
       final model = File(p.join(stage.path, modelName));
       await _download(url: Uri.parse(modelUrl), target: model, hash: modelHash,
         maxBytes: _maxModel, progress: (n, total) => progress('model', n, total));
@@ -263,6 +335,10 @@ class ImageStudioSetup {
         'executable': relative,
         'executableBytes': await exe.length(),
         'modelBytes': await model.length(),
+        if (gpuRelative != null) ...{
+          'gpuExecutable': gpuRelative,
+          'gpuExecutableBytes': await File(p.join(stage.path, 'vulkan', gpuRelative)).length(),
+        },
       }), flush: true);
       // Do not replace an existing valid installation or delete user files.
       if (await root.exists()) {
@@ -270,8 +346,10 @@ class ImageStudioSetup {
       }
       await stage.rename(root.path);
       stage = null;
+      final cpu = p.join(root.path, 'runtime', relative);
       return ImageStudioInstallation(
-        p.join(root.path, 'runtime', relative), p.join(root.path, modelName));
+        gpuRelative == null ? cpu : p.join(root.path, 'vulkan', gpuRelative),
+        p.join(root.path, modelName), cpuExecutable: cpu);
     } finally {
       try {
         if (stage != null && await stage.exists()) await stage.delete(recursive: true);
