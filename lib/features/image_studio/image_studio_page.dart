@@ -3,8 +3,11 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 import 'image_studio_engine.dart';
+
+enum _ImageMode { local, hybrid, cloud }
 
 class ImageStudioPage extends StatefulWidget {
   const ImageStudioPage({super.key});
@@ -21,11 +24,12 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   final _user = TextEditingController();
   final _password = TextEditingController();
   final _apiToken = TextEditingController();
+  final _localToken = TextEditingController();
   Uint8List? _source;
   Uint8List? _mask;
   Uint8List? _output;
   ImageStudioEngine? _active;
-  bool _local = true;
+  _ImageMode _mode = _ImageMode.hybrid;
   bool _busy = false;
   int _width = 512;
   int _height = 512;
@@ -44,7 +48,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   @override
   void dispose() {
     _active?.close();
-    for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password, _apiToken]) {
+    for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password, _apiToken, _localToken]) {
       c.dispose();
     }
     super.dispose();
@@ -81,6 +85,49 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     }
   }
 
+  Future<bool> _confirmCloud(Uri uri) async {
+    return await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('CLOUD'),
+        content: Text('${t(
+          'Inviare descrizione ed eventuali immagini al server? Il provider può applicare costi.',
+          'Send the description and any images to the server? Provider charges may apply.',
+          'Envoyer la description et les images au serveur ? Le fournisseur peut facturer.',
+          '¿Enviar la descripción y las imágenes al servidor? El proveedor puede cobrar.'
+        )}\n${uri.origin}'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false),
+            child: Text(t('Annulla', 'Cancel', 'Annuler', 'Cancelar'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true),
+            child: Text(t('Invia', 'Send', 'Envoyer', 'Enviar'))),
+        ],
+      ),
+    ) ?? false;
+  }
+
+  Future<Uint8List?> _request({required bool local}) async {
+    final origin = (local ? _localOrigin : _cloudOrigin).text;
+    final uri = ImageStudioEngine.endpoint(origin, local: local, edit: _source != null);
+    if (!local && !await _confirmCloud(uri)) return null;
+    if (!mounted) return null;
+    final engine = ImageStudioEngine();
+    _active = engine;
+    try {
+      return await engine.generate(
+        origin: origin, local: local, prompt: _prompt.text,
+        negativePrompt: _negative.text, source: _source, mask: _mask,
+        width: _width, height: _height, strength: _strength,
+        username: local ? '' : _user.text,
+        password: local ? '' : _password.text,
+        apiToken: local ? _localToken.text : _apiToken.text,
+      );
+    } finally {
+      engine.close();
+      _active = null;
+    }
+  }
+
   Future<void> _run() async {
     if (_busy) return;
     if (_prompt.text.trim().isEmpty) {
@@ -89,42 +136,25 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
       return;
     }
     setState(() { _busy = true; _error = null; });
-    ImageStudioEngine? engine;
     try {
-      final origin = (_local ? _localOrigin : _cloudOrigin).text;
-      final uri = ImageStudioEngine.endpoint(origin, local: _local, edit: _source != null);
-      if (!_local) {
-        final accepted = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('CLOUD'),
-            content: Text('${t(
-              'Inviare descrizione ed eventuali immagini al server? Il provider può applicare costi.',
-              'Send the description and any images to the server? Provider charges may apply.',
-              'Envoyer la description et les images au serveur ? Le fournisseur peut facturer.',
-              '¿Enviar la descripción y las imágenes al servidor? El proveedor puede cobrar.'
-            )}\n${uri.origin}'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false),
-                child: Text(t('Annulla', 'Cancel', 'Annuler', 'Cancelar'))),
-              FilledButton(onPressed: () => Navigator.pop(context, true),
-                child: Text(t('Invia', 'Send', 'Envoyer', 'Enviar'))),
-            ],
-          ),
-        );
-        if (accepted != true || !mounted) return;
+      Uint8List? output;
+      if (_mode == _ImageMode.cloud) {
+        output = await _request(local: false);
+      } else {
+        try {
+          output = await _request(local: true);
+        } catch (e) {
+          // No fallback on a provider refusal, malformed result, or timeout
+          // after dispatch. Only network failures may offer a cloud request.
+          if (_mode != _ImageMode.hybrid ||
+              (e is! http.ClientException && e is! SocketException) ||
+              _cloudOrigin.text.trim().isEmpty || !mounted) {
+            rethrow;
+          }
+          output = await _request(local: false);
+        }
       }
-      engine = ImageStudioEngine();
-      _active = engine;
-      final output = await engine.generate(
-        origin: origin, local: _local, prompt: _prompt.text,
-        negativePrompt: _negative.text, source: _source, mask: _mask,
-        width: _width, height: _height, strength: _strength,
-        username: _local ? '' : _user.text,
-        password: _local ? '' : _password.text,
-        apiToken: _apiToken.text,
-      );
-      if (!mounted) return;
+      if (!mounted || output == null) return;
       setState(() => _output = output);
     } catch (e) {
       if (!mounted) return;
@@ -135,8 +165,6 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
               'Serveur indisponible ou délai dépassé.',
               'Servidor no disponible o tiempo agotado.'));
     } finally {
-      engine?.close();
-      _active = null;
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -192,38 +220,46 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     body: SafeArea(child: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        SegmentedButton<bool>(
+        SegmentedButton<_ImageMode>(
           segments: const [
-            ButtonSegment(value: true, label: Text('LOCAL')),
-            ButtonSegment(value: false, label: Text('CLOUD')),
+            ButtonSegment(value: _ImageMode.local, label: Text('LOCAL')),
+            ButtonSegment(value: _ImageMode.hybrid, label: Text('HYBRID')),
+            ButtonSegment(value: _ImageMode.cloud, label: Text('CLOUD')),
           ],
-          selected: {_local},
-          onSelectionChanged: _busy ? null : (v) => setState(() => _local = v.single),
+          selected: {_mode},
+          onSelectionChanged: _busy ? null : (v) => setState(() => _mode = v.single),
         ),
         const SizedBox(height: 12),
-        Text(_local ? t(
-          'Avvia un server Stable Diffusion compatibile sul dispositivo (modelli non inclusi).',
-          'Start a compatible Stable Diffusion server on this device (models not bundled).',
-          'Démarrez un serveur Stable Diffusion compatible sur cet appareil (modèles non inclus).',
-          'Inicia un servidor Stable Diffusion compatible en este dispositivo (modelos no incluidos).'
-        ) : t(
-          'Server SDAPI HTTPS scelto da te. Nessun invio o costo automatico.',
-          'Your chosen HTTPS SDAPI server. No automatic uploads or charges.',
-          'Serveur SDAPI HTTPS de votre choix. Aucun envoi ni coût automatique.',
-          'Servidor SDAPI HTTPS elegido por ti. Sin envíos ni costes automáticos.'
-        )),
-        TextField(controller: _local ? _localOrigin : _cloudOrigin,
-          key: ValueKey(_local), enabled: !_busy,
-          keyboardType: TextInputType.url,
-          decoration: const InputDecoration(labelText: 'Server URL')),
-        if (!_local) ...[
-          TextField(controller: _user, enabled: !_busy,
-              decoration: const InputDecoration(labelText: 'Username (optional)')),
-          TextField(controller: _password, enabled: !_busy, obscureText: true,
-              decoration: const InputDecoration(labelText: 'Password (optional)')),
+        if (_mode != _ImageMode.cloud) ...[
+          Text(t(
+            'Avvia un server Stable Diffusion compatibile sul dispositivo (modelli non inclusi).',
+            'Start a compatible Stable Diffusion server on this device (models not bundled).',
+            'Démarrez un serveur Stable Diffusion compatible sur cet appareil (modèles non inclus).',
+            'Inicia un servidor Stable Diffusion compatible en este dispositivo (modelos no incluidos).'
+          )),
+          TextField(controller: _localOrigin, enabled: !_busy,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(labelText: 'LOCAL server URL')),
+          TextField(controller: _localToken, enabled: !_busy, obscureText: true,
+            decoration: const InputDecoration(labelText: 'LOCAL API token (optional)')),
         ],
-        TextField(controller: _apiToken, enabled: !_busy, obscureText: true,
-          decoration: const InputDecoration(labelText: 'Bearer API token (optional)')),
+        if (_mode != _ImageMode.local) ...[
+          Text(t(
+            'Server SDAPI HTTPS scelto da te. Nessun invio o costo automatico.',
+            'Your chosen HTTPS SDAPI server. No automatic uploads or charges.',
+            'Serveur SDAPI HTTPS de votre choix. Aucun envoi ni coût automatique.',
+            'Servidor SDAPI HTTPS elegido por ti. Sin envíos ni costes automáticos.'
+          )),
+          TextField(controller: _cloudOrigin, enabled: !_busy,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(labelText: 'CLOUD server URL')),
+          TextField(controller: _user, enabled: !_busy,
+            decoration: const InputDecoration(labelText: 'Username (optional)')),
+          TextField(controller: _password, enabled: !_busy, obscureText: true,
+            decoration: const InputDecoration(labelText: 'Password (optional)')),
+          TextField(controller: _apiToken, enabled: !_busy, obscureText: true,
+            decoration: const InputDecoration(labelText: 'Bearer API token (optional)')),
+        ],
         const SizedBox(height: 16),
         TextField(controller: _prompt, enabled: !_busy, minLines: 3, maxLines: 8,
           decoration: InputDecoration(border: const OutlineInputBorder(),
