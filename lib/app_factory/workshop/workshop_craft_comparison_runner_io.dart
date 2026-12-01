@@ -26,6 +26,7 @@ Future<WorkshopCraftComparison> runCraftComparison({
   }
   _running = true;
   Process? process;
+  Directory? scratch;
   try {
     final expectedName =
         Platform.isWindows ? 'craft-anything-cli.exe' : 'craft-anything-cli';
@@ -34,6 +35,9 @@ Future<WorkshopCraftComparison> runCraftComparison({
         !await File(executable).exists()) {
       throw const FormatException('Select the installed Craft CLI executable.');
     }
+    final temporary = await Directory.systemTemp.createTemp('aivexus-craft-');
+    scratch = temporary;
+    final snapshots = <String>[];
     for (final path in [olderPath, newerPath]) {
       if (!p.isAbsolute(path) || p.extension(path).toLowerCase() != '.json') {
         throw const FormatException('Select local JSON exports.');
@@ -51,7 +55,11 @@ Future<WorkshopCraftComparison> runCraftComparison({
         }
         bytes.add(chunk);
       }
-      WorkshopCraftAuditIntake.inspect(bytes.takeBytes());
+      final data = bytes.takeBytes();
+      WorkshopCraftAuditIntake.inspect(data);
+      final snapshot = File(p.join(temporary.path, 'bundle-${snapshots.length}.json'));
+      await snapshot.writeAsBytes(data, flush: true);
+      snapshots.add(snapshot.path);
     }
     final environment = <String, String>{
       for (final key in [
@@ -63,7 +71,7 @@ Future<WorkshopCraftComparison> runCraftComparison({
     };
     final child = await Process.start(
       executable,
-      WorkshopCraftComparison.arguments(olderPath, newerPath),
+      WorkshopCraftComparison.arguments(snapshots[0], snapshots[1]),
       runInShell: false,
       includeParentEnvironment: false,
       environment: environment,
@@ -95,7 +103,7 @@ Future<WorkshopCraftComparison> runCraftComparison({
       }
     }
 
-    final completed = await Future.wait<void>([
+    await Future.wait<void>([
       readOutput(),
       drainErrors(),
       child.exitCode.then<void>((code) {
@@ -103,12 +111,19 @@ Future<WorkshopCraftComparison> runCraftComparison({
       }),
     ]).timeout(const Duration(seconds: 45));
     // Keep the result local; never persist stdout or stderr.
-    if (completed.length != 3 || exceeded) {
+    if (exceeded) {
       throw const FormatException('Craft comparison output exceeds limit.');
     }
     return WorkshopCraftComparison.parse(output.takeBytes());
   } finally {
     process?.kill();
-    _running = false;
+    try {
+      if (scratch != null) await scratch.delete(recursive: true);
+    } on FileSystemException {
+      // The CLI might still have an open file on a cancelled Windows run.
+      // No source files were modified.
+    } finally {
+      _running = false;
+    }
   }
 }
