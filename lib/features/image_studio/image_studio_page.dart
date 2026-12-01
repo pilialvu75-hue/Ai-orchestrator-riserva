@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
 import 'package:ai_orchestrator/features/image_studio/image_studio_engine.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_style.dart';
 
 enum _ImageMode { local, hybrid, cloud }
 
@@ -27,7 +28,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   final _localToken = TextEditingController();
   Uint8List? _source;
   Uint8List? _original;
-  bool _photographic = true;
+  ImageStudioStyle _style = ImageStudioStyle.photographic;
   Uint8List? _mask;
   Uint8List? _output;
   ImageStudioEngine? _active;
@@ -46,6 +47,17 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
       _ => en,
     };
   }
+
+  String _styleLabel(ImageStudioStyle style) => switch (style) {
+    ImageStudioStyle.photographic => t('Fotografia', 'Photograph', 'Photo', 'Fotografía'),
+    ImageStudioStyle.free => t('Libero', 'Free', 'Libre', 'Libre'),
+    ImageStudioStyle.photoToCartoon => t('Foto → cartoon', 'Photo → cartoon', 'Photo → dessin', 'Foto → dibujo'),
+    ImageStudioStyle.illustrationToPhoto => t('Disegno → foto', 'Illustration → photo', 'Dessin → photo', 'Dibujo → foto'),
+    ImageStudioStyle.gameCharacter => t('Personaggio gioco', 'Game character', 'Personnage de jeu', 'Personaje de juego'),
+    ImageStudioStyle.spriteSheet => t('Tavola sprite', 'Sprite sheet', 'Planche sprites', 'Hoja de sprites'),
+    ImageStudioStyle.conceptArt => 'Concept art',
+    ImageStudioStyle.icon => t('Icona', 'Icon', 'Icône', 'Icono'),
+  };
 
   @override
   void dispose() {
@@ -78,8 +90,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
           _original = bytes;
           _output = null;
           _mask = null;
-          _strength = _photographic
-              ? ImageStudioPhotoProfile.defaultEditStrength : 0.55;
+          _strength = _style.editStrength;
         }
       });
     } catch (e) {
@@ -121,8 +132,8 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     _active = engine;
     try {
       return await engine.generate(
-        origin: origin, local: local, prompt: _prompt.text,
-        negativePrompt: _negative.text, photographic: _photographic,
+        origin: origin, local: local, prompt: _style.apply(_prompt.text),
+        negativePrompt: _negative.text, photographic: _style.photographicQuality,
         source: _source, mask: _mask,
         width: _width, height: _height, strength: _strength,
         username: local ? '' : _user.text,
@@ -271,20 +282,21 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         TextField(controller: _prompt, enabled: !_busy, minLines: 3, maxLines: 8,
           decoration: InputDecoration(border: const OutlineInputBorder(),
             labelText: t('Descrizione', 'Description', 'Description', 'Descripción'))),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(t('Qualità fotografica', 'Photographic quality',
-              'Qualité photographique', 'Calidad fotográfica')),
-          subtitle: Text(t('Mantiene un aspetto naturale; disattiva per altri stili.',
-              'Natural appearance; turn off for other styles.',
-              'Rendu naturel ; désactivez pour les autres styles.',
-              'Aspecto natural; desactiva para otros estilos.')),
-          value: _photographic,
+        DropdownButtonFormField<ImageStudioStyle>(
+          value: _style,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: t('Stile', 'Style', 'Style', 'Estilo')),
+          items: ImageStudioStyle.values.map((style) =>
+            DropdownMenuItem(value: style, child: Text(_styleLabel(style)))).toList(),
           onChanged: _busy ? null : (value) => setState(() {
-            _photographic = value;
-            _strength = value ? ImageStudioPhotoProfile.defaultEditStrength : 0.55;
+            _style = value!;
+            _strength = _style.editStrength;
           }),
         ),
+        Text(t('I preset sono facoltativi. Per qualsiasi altro stile scegli Libero.',
+          'Presets are optional. Choose Free for any other style.',
+          'Les préréglages sont facultatifs. Choisissez Libre pour tout autre style.',
+          'Los ajustes son opcionales. Elige Libre para cualquier otro estilo.')),
         TextField(controller: _negative, enabled: !_busy,
           decoration: InputDecoration(labelText: t('Da evitare (facoltativo)',
               'Negative prompt (optional)', 'À éviter (facultatif)', 'Evitar (opcional)'))),
