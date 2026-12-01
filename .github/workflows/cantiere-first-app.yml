@@ -10,6 +10,7 @@ on:
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
+      - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'lib/app_factory/**'
       - 'test/app_factory/workshop/durable/**'
       - 'lib/core/runtime/inference/**'
@@ -24,6 +25,7 @@ on:
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
+      - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'lib/app_factory/**'
       - 'test/app_factory/workshop/durable/**'
       - 'lib/core/runtime/inference/**'
@@ -80,6 +82,7 @@ jobs:
         run: |
           flutter test --reporter expanded \
             test/app_factory/workshop/workshop_craft_audit_intake_test.dart \
+            test/app_factory/workshop/workshop_craft_audit_page_test.dart \
             test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart \
             test/app_factory/workshop/workshop_dynamic_project_planner_test.dart \
             test/app_factory/workshop/workshop_build_repair_test.dart \
