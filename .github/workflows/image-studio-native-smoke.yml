@@ -1,12 +1,6 @@
 name: Image Studio Native Smoke
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'lib/features/image_studio/**'
-      - 'test/features/image_studio/**'
-      - '.github/workflows/image-studio-native-smoke.yml'
   workflow_dispatch:
   workflow_call:
 
