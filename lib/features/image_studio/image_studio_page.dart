@@ -1,15 +1,18 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import 'package:ai_orchestrator/features/image_studio/image_studio_engine.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_style.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_local_runtime.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_setup.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_cloudflare.dart';
 
 enum _ImageMode { local, hybrid, cloud }
 
@@ -23,6 +26,12 @@ class ImageStudioPage extends StatefulWidget {
 class _ImageStudioPageState extends State<ImageStudioPage> {
   final _localOrigin = TextEditingController(text: 'http://127.0.0.1:1234');
   final _cloudOrigin = TextEditingController();
+  final _cfAccount = TextEditingController();
+  final _cfToken = TextEditingController();
+  final _secure = const FlutterSecureStorage();
+  static const _cfKey = 'aivexus.image_studio.cloudflare.v1';
+  bool _useCloudflare = true;
+  bool _preferCloud = true;
   final _prompt = TextEditingController();
   final _negative = TextEditingController();
   final _user = TextEditingController();
@@ -35,6 +44,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   Uint8List? _mask;
   Uint8List? _output;
   ImageStudioEngine? _active;
+  ImageStudioCloudflare? _activeCloudflare;
   ImageStudioLocalRuntime? _activeLocal;
   ImageStudioSetup? _setup;
   double? _setupProgress;
@@ -73,6 +83,61 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   void initState() {
     super.initState();
     unawaited(_restoreInstallation());
+    unawaited(_restoreCloud());
+  }
+
+  Future<void> _restoreCloud() async {
+    try {
+      final raw = await _secure.read(key: _cfKey);
+      if (!mounted || raw == null || _busy ||
+          _cfAccount.text.isNotEmpty || _cfToken.text.isNotEmpty) return;
+      final data = jsonDecode(raw) as Map;
+      final account = data['account'];
+      final token = data['token'];
+      if (account is String && token is String) {
+        ImageStudioCloudflare.endpoint(account);
+        setState(() {
+          _cfAccount.text = account;
+          _cfToken.text = token;
+        });
+      }
+    } catch (_) {
+      // Secure storage may be unavailable on older OS versions.
+    }
+  }
+
+  Future<void> _storeCloud({bool clear = false}) async {
+    if (_busy) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      if (clear) {
+        await _secure.delete(key: _cfKey);
+        if (mounted) setState(() {
+          _cfAccount.clear();
+          _cfToken.clear();
+        });
+      } else {
+        ImageStudioCloudflare.endpoint(_cfAccount.text);
+        if (_cfToken.text.trim().isEmpty) {
+          throw const FormatException('Cloudflare token required');
+        }
+        await _secure.write(key: _cfKey, value: jsonEncode({
+          'account': _cfAccount.text.trim(),
+          'token': _cfToken.text.trim(),
+        }));
+      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(clear
+          ? t('Credenziali eliminate', 'Credentials removed', 'Identifiants supprimés', 'Credenciales eliminadas')
+          : t('Credenziali salvate in modo protetto', 'Credentials stored securely', 'Identifiants stockés de façon sécurisée', 'Credenciales guardadas de forma segura')),
+      ));
+    } catch (e) {
+      if (mounted) setState(() => _error = e is FormatException ? e.message
+          : t('Archivio protetto non disponibile', 'Secure storage unavailable',
+              'Stockage sécurisé indisponible', 'Almacenamiento seguro no disponible'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _restoreInstallation() async {
@@ -151,9 +216,10 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   @override
   void dispose() {
     _setup?.close();
+    _activeCloudflare?.close();
     _active?.close();
     _activeLocal?.close();
-    for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password, _apiToken, _localToken]) {
+    for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password, _apiToken, _localToken, _cfAccount, _cfToken]) {
       c.dispose();
     }
     super.dispose();
@@ -242,6 +308,34 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   }
 
   Future<Uint8List?> _request({required bool local}) async {
+    if (!local && _useCloudflare) {
+      if (_mask != null) {
+        throw StateError(t('FLUX.2 non supporta la maschera: usa LOCAL o SDAPI.',
+          'FLUX.2 does not support masks: use LOCAL or SDAPI.',
+          'FLUX.2 ne prend pas en charge les masques : utilisez LOCAL ou SDAPI.',
+          'FLUX.2 no admite máscaras: usa LOCAL o SDAPI.'));
+      }
+      final uri = ImageStudioCloudflare.endpoint(_cfAccount.text);
+      if (_cfToken.text.trim().isEmpty) {
+        throw const FormatException('Cloudflare token required');
+      }
+      if (!await _confirmCloud(uri) || !mounted) return null;
+      final engine = ImageStudioCloudflare();
+      _activeCloudflare = engine;
+      try {
+        final styled = _style.apply(_prompt.text);
+        final prompt = _style.photographicQuality
+            ? ImageStudioPhotoProfile.positive(styled, editing: _source != null)
+            : styled;
+        return await engine.generate(
+          accountId: _cfAccount.text, token: _cfToken.text, prompt: prompt,
+          width: _width, height: _height, source: _source,
+        );
+      } finally {
+        engine.close();
+        _activeCloudflare = null;
+      }
+    }
     if (local && _directLocal && ImageStudioLocalRuntime.supported) {
       final executable = _executable;
       final model = _model;
@@ -287,6 +381,32 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     }
   }
 
+  Uri? _configuredCloud() {
+    try {
+      if (_useCloudflare) {
+        if (_cfToken.text.trim().isEmpty || _mask != null ||
+            _width > 1920 || _height > 1920) return null;
+        return ImageStudioCloudflare.endpoint(_cfAccount.text);
+      }
+      return ImageStudioEngine.endpoint(_cloudOrigin.text, local: false, edit: _source != null);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<bool> _reachable(Uri uri) async {
+    Socket? socket;
+    try {
+      socket = await Socket.connect(uri.host, uri.port,
+          timeout: const Duration(seconds: 3));
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      socket?.destroy();
+    }
+  }
+
   Future<void> _run() async {
     if (_busy) return;
     if (_prompt.text.trim().isEmpty) {
@@ -297,19 +417,31 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     setState(() { _busy = true; _error = null; });
     try {
       Uint8List? output;
+      final cloud = _mode == _ImageMode.hybrid ? _configuredCloud() : null;
+      final localConfigured = !_directLocal ||
+          (_executable != null && _model != null);
       if (_mode == _ImageMode.cloud) {
         output = await _request(local: false);
+      } else if (_mode == _ImageMode.hybrid && cloud != null &&
+          (_preferCloud || !localConfigured) && await _reachable(cloud)) {
+        if (!mounted) return;
+        // A denied transfer may use the local runtime, but a provider
+        // rejection or failure after dispatch is not silently retried.
+        output = await _request(local: false);
+        if (output == null && localConfigured && mounted) {
+          output = await _request(local: true);
+        }
       } else {
+        if (!mounted) return;
         try {
           output = await _request(local: true);
         } catch (e) {
-          // No fallback on a provider refusal, malformed result, or timeout
-          // after dispatch. Only network failures may offer a cloud request.
-          if (_mode != _ImageMode.hybrid ||
+          if (_mode != _ImageMode.hybrid || cloud == null ||
               (e is! http.ClientException && e is! SocketException) ||
-              _cloudOrigin.text.trim().isEmpty || !mounted) {
+              !mounted || !await _reachable(cloud)) {
             rethrow;
           }
+          if (!mounted) return;
           output = await _request(local: false);
         }
       }
@@ -448,6 +580,46 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
           ],
         ],
         if (_mode != _ImageMode.local) ...[
+          if (_mode == _ImageMode.hybrid) SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(t('Preferisci CLOUD quando disponibile',
+                'Prefer CLOUD when available', 'Préférer CLOUD si disponible',
+                'Preferir CLOUD si está disponible')),
+            subtitle: Text(t('Senza rete usa LOCAL; conferma prima di inviare.',
+                'Offline uses LOCAL; confirm before sending.',
+                'Hors ligne utilise LOCAL ; confirmez avant l’envoi.',
+                'Sin red usa LOCAL; confirma antes de enviar.')),
+            value: _preferCloud,
+            onChanged: _busy ? null : (v) => setState(() => _preferCloud = v),
+          ),
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: true, label: Text('Cloudflare FLUX.2')),
+              ButtonSegment(value: false, label: Text('SDAPI')),
+            ],
+            selected: {_useCloudflare},
+            onSelectionChanged: _busy ? null : (v) => setState(() => _useCloudflare = v.single),
+          ),
+          if (_useCloudflare) ...[
+            Text(t('Account Workers AI. Quota e costi dipendono dal piano; nessun invio automatico.',
+                'Workers AI account. Quota and charges depend on your plan; no automatic uploads.',
+                'Compte Workers AI. Quota et coûts selon le forfait ; aucun envoi automatique.',
+                'Cuenta Workers AI. Cuota y costes según el plan; sin envíos automáticos.')),
+            TextField(controller: _cfAccount, enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Cloudflare Account ID')),
+            TextField(controller: _cfToken, enabled: !_busy, obscureText: true,
+              decoration: const InputDecoration(labelText: 'Workers AI API token')),
+            Wrap(spacing: 8, children: [
+              OutlinedButton(onPressed: _busy ? null : () => _storeCloud(),
+                child: Text(t('Salva credenziali', 'Save credentials', 'Enregistrer', 'Guardar credenciales'))),
+              OutlinedButton(onPressed: _busy ? null : () => _storeCloud(clear: true),
+                child: Text(t('Dimentica credenziali', 'Forget credentials', 'Oublier', 'Olvidar credenciales'))),
+            ]),
+            Text(t('FLUX.2 usa immagini di riferimento ridotte e non supporta maschere, intensità o prompt negativo dedicato.',
+                'FLUX.2 uses resized reference images and does not support masks, edit strength or a separate negative prompt.',
+                'FLUX.2 redimensionne les références et ne prend pas en charge masques, intensité ni prompt négatif séparé.',
+                'FLUX.2 reduce las referencias y no admite máscaras, intensidad ni prompt negativo separado.')),
+          ] else ...[
           Text(t(
             'Server SDAPI HTTPS scelto da te. Nessun invio o costo automatico.',
             'Your chosen HTTPS SDAPI server. No automatic uploads or charges.',
@@ -463,6 +635,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
             decoration: const InputDecoration(labelText: 'Password (optional)')),
           TextField(controller: _apiToken, enabled: !_busy, obscureText: true,
             decoration: const InputDecoration(labelText: 'Bearer API token (optional)')),
+          ],
         ],
         const SizedBox(height: 16),
         TextField(controller: _prompt, enabled: !_busy, minLines: 3, maxLines: 8,
