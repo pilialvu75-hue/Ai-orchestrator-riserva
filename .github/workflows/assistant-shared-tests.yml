@@ -123,6 +123,7 @@ jobs:
           test/core/tools/global_search_cache_contract_test.dart
           test/core/tools/fallback_search_lease_test.dart
           test/core/runtime/inference/runtime_crash_log_batching_test.dart
+          test/presentation/chat/controllers/execution_hardware_controller_test.dart
           test/features/chat/data/services/chat_file_context_service_test.dart
           test/features/document_intelligence/local_rag_sqlite_reset_integration_test.dart
           test/core/memory/assistant_memory_preference_candidate_test.dart
