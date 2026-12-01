@@ -42,6 +42,42 @@ void main() {
         prompt: 'Paint the mug green', source: png, mask: png, strength: 0.3), png);
   });
 
+  test('photographic edit retains user request and adds fidelity hints', () async {
+    final engine = ImageStudioEngine(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map;
+      expect(body['prompt'], startsWith('Change the mug color'));
+      expect(body['prompt'], contains('natural textures'));
+      expect(body['prompt'], contains('preserve the unrequested details'));
+      expect(body['negative_prompt'], startsWith('blur'));
+      expect(body['negative_prompt'], contains('inconsistent shadows'));
+      expect(body['denoising_strength'], 0.30);
+      return http.Response(jsonEncode({'images': [base64Encode(png)]}), 200);
+    }));
+    addTearDown(engine.close);
+    await engine.generate(origin: local, local: true,
+        prompt: 'Change the mug color', negativePrompt: 'blur', source: png,
+        photographic: true, strength: ImageStudioPhotoProfile.defaultEditStrength);
+  });
+
+  test('photographic creation has no reference preservation hint', () {
+    final prompt = ImageStudioPhotoProfile.positive(
+        'A landscape', editing: false);
+    expect(prompt, startsWith('A landscape'));
+    expect(prompt, isNot(contains('reference photograph')));
+  });
+
+  test('artistic opt-out sends the exact original prompts', () async {
+    final engine = ImageStudioEngine(client: MockClient((request) async {
+      final body = jsonDecode(request.body) as Map;
+      expect(body['prompt'], 'A cartoon sheep');
+      expect(body['negative_prompt'], 'blur');
+      return http.Response(jsonEncode({'images': [base64Encode(png)]}), 200);
+    }));
+    addTearDown(engine.close);
+    await engine.generate(origin: local, local: true,
+        prompt: 'A cartoon sheep', negativePrompt: 'blur', photographic: false);
+  });
+
   test('local never routes to remote and cloud requires HTTPS', () {
     expect(() => ImageStudioEngine.endpoint('https://example.com',
         local: true, edit: false), throwsFormatException);
