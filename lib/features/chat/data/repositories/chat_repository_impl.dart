@@ -53,6 +53,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
     this.videoStoryboardService,
     this.fileContextService,
     this.consentGatedAssistantCloud = false,
+    this.imageOutputDirectory,
   })  : _orchestrator = orchestrator,
         _orchestratorProvider = orchestratorProvider;
 
@@ -77,6 +78,8 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
   /// True only for the explicitly enabled consent-gated Assistant runtime.
   /// The legacy Chat and on-device vision are unchanged by default.
   final bool consentGatedAssistantCloud;
+  /// Optional isolated output root for integration tests.
+  final Future<Directory> Function()? imageOutputDirectory;
 
   void _enforceCloudVisualConsentBoundary(List<ChatAttachment> attachments) {
     if (HybridCloudVisualAttachmentGuard.shouldDeny(
@@ -813,9 +816,10 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
       if (cancelled()) return user;
       final ext = ImageStudioEngine.extension(bytes);
       final id = _uuid.v4();
-      final directory = Directory(p.join(
-        (await getApplicationSupportDirectory()).path, 'chat-generated-images',
-      ));
+      final directory = imageOutputDirectory == null
+          ? Directory(p.join((await getApplicationSupportDirectory()).path,
+              'chat-generated-images'))
+          : await imageOutputDirectory!();
       await directory.create(recursive: true);
       output = File(p.join(directory.path, '$id.$ext'));
       await output.writeAsBytes(bytes, flush: true);
