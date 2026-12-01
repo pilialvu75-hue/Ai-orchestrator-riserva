@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
+import 'package:ai_orchestrator/core/tools/search/fallback_search_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/search_cache.dart';
 import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
@@ -93,11 +94,12 @@ class WebSearchTool implements Tool {
             ? '[WEBSEARCH_CACHE_HIT] query_chars=${query.length}'
             : '[WEBSEARCH_CACHE_MISS] query_chars=${query.length}',
       );
+      final provider = _searchProvider;
       final results = cached ??
-          await _searchProvider.search(
-            query,
-            limit: searchResultsLimit,
-          ).timeout(
+          await (provider is FallbackSearchProvider
+              ? provider.searchWhileActive(query, limit: searchResultsLimit,
+                  isActive: isRequestActive)
+              : provider.search(query, limit: searchResultsLimit)).timeout(
             _searchProvider.timeout,
             onTimeout: () {
               throw TimeoutException(
