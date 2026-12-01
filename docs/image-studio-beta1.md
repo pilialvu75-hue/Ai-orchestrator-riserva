@@ -15,7 +15,11 @@ signing, updater or Computer Use settings.
    the published release-asset SHA-256 before extraction.
    If a Vulkan loader is present, it may install the Vulkan build and
    select it only if the runtime device probe succeeds. The CPU build
-   remains available as a manual fallback. CUDA is not auto-installed.
+   remains available as a manual fallback. CUDA 12 is an optional additional
+   download (roughly 428 MB compressed); its setup is offered when the NVIDIA
+   driver is present. The native device probe must identify a CUDA device
+   before selection. The existing managed checkpoint is reused. Reserve
+   at least 5 GB of free storage for full initial CUDA setup.
 4. The initial general-purpose model is Comfy-Org Stable Diffusion 1.5
    FP16 (2.13 GB), pinned to revision
    ce8e3e3657a9b767b33fc0171ff91fb04aed1b2f, with published SHA-256
@@ -116,3 +120,26 @@ benchmarks, character continuity and production-ready sprite processing.
 
 Do not label the candidate as verified or fully autonomous before the
 real inference and application release checks succeed.
+
+
+## Lightweight raster tools and CRAFT reuse
+
+The local raster editor uses Flutter's native image codecs and rendering,
+with PhotoCraft's sRGB transfer functions adapted for exposure adjustment.
+The original reference bytes are retained. The six initial operations are
+rotate left/right, horizontal mirror, shrink to a maximum side, brighten
+and darken. These are deterministic edits, not generative AI, and need
+neither model download nor cloud connection. PNG output preserves alpha
+where supported. The editor bounds image dimensions and output size.
+The accompanying tests verify decoded pixel order, alpha and exposure.
+
+PhotoCraft source provenance: storytold/photocraft at
+c5ca44cd2f13f2098b7895283343472702b03b2a, crates/color/src/convert.rs.
+See docs/licenses/photocraft-MIT.txt and the in-app license registry.
+The full upstream editor identifies itself as early alpha. It is not
+bundled. Selected native, color and geometry source snapshots and
+upstream references are in the Module Library intake PR #422:
+https://github.com/pilialvu75-hue/AI-Orchestrator-Module-Library/pull/422
+They are not certified or authorized for automatic reuse. The native
+Rust engine, full codecs, layers/PSD, and Android native GPU services
+still require integration, dependency audit and independent tests.
