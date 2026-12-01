@@ -1,0 +1,279 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+
+import 'image_studio_engine.dart';
+
+class ImageStudioPage extends StatefulWidget {
+  const ImageStudioPage({super.key});
+
+  @override
+  State<ImageStudioPage> createState() => _ImageStudioPageState();
+}
+
+class _ImageStudioPageState extends State<ImageStudioPage> {
+  final _localOrigin = TextEditingController(text: 'http://127.0.0.1:7860');
+  final _cloudOrigin = TextEditingController();
+  final _prompt = TextEditingController();
+  final _negative = TextEditingController();
+  final _user = TextEditingController();
+  final _password = TextEditingController();
+  Uint8List? _source;
+  Uint8List? _mask;
+  Uint8List? _output;
+  ImageStudioEngine? _active;
+  bool _local = true;
+  bool _busy = false;
+  int _width = 512;
+  int _height = 512;
+  double _strength = 0.55;
+  String? _error;
+
+  String t(String it, String en, String fr, String es) {
+    return switch (Localizations.localeOf(context).languageCode) {
+      'it' => it,
+      'fr' => fr,
+      'es' => es,
+      _ => en,
+    };
+  }
+
+  @override
+  void dispose() {
+    _active?.close();
+    for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _pick({bool mask = false}) async {
+    setState(() { _busy = true; _error = null; });
+    try {
+      final result = await FilePicker.platform.pickFiles(type: FileType.image);
+      if (result == null || !mounted) return;
+      final selected = result.files.single;
+      final path = selected.path;
+      if (path == null) throw StateError('File path unavailable');
+      if (selected.size > ImageStudioEngine.maxImageBytes) {
+        throw const FormatException('Image exceeds memory budget');
+      }
+      final bytes = await File(path).readAsBytes();
+      ImageStudioEngine.extension(bytes);
+      if (!mounted) return;
+      setState(() {
+        if (mask) {
+          _mask = bytes;
+        } else {
+          _source = bytes;
+          _mask = null;
+        }
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e is FormatException
+          ? e.message : t('Impossibile aprire il file', 'Unable to open file',
+              'Impossible d’ouvrir le fichier', 'No se pudo abrir el archivo'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _run() async {
+    if (_busy) return;
+    if (_prompt.text.trim().isEmpty) {
+      setState(() => _error = t('Inserisci una descrizione', 'Enter a description',
+          'Saisissez une description', 'Introduce una descripción'));
+      return;
+    }
+    setState(() { _busy = true; _error = null; });
+    ImageStudioEngine? engine;
+    try {
+      final origin = (_local ? _localOrigin : _cloudOrigin).text;
+      final uri = ImageStudioEngine.endpoint(origin, local: _local, edit: _source != null);
+      if (!_local) {
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('CLOUD'),
+            content: Text('${t(
+              'Inviare descrizione ed eventuali immagini al server? Il provider può applicare costi.',
+              'Send the description and any images to the server? Provider charges may apply.',
+              'Envoyer la description et les images au serveur ? Le fournisseur peut facturer.',
+              '¿Enviar la descripción y las imágenes al servidor? El proveedor puede cobrar.'
+            )}\n${uri.origin}'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false),
+                child: Text(t('Annulla', 'Cancel', 'Annuler', 'Cancelar'))),
+              FilledButton(onPressed: () => Navigator.pop(context, true),
+                child: Text(t('Invia', 'Send', 'Envoyer', 'Enviar'))),
+            ],
+          ),
+        );
+        if (accepted != true || !mounted) return;
+      }
+      engine = ImageStudioEngine();
+      _active = engine;
+      final output = await engine.generate(
+        origin: origin, local: _local, prompt: _prompt.text,
+        negativePrompt: _negative.text, source: _source, mask: _mask,
+        width: _width, height: _height, strength: _strength,
+        username: _local ? '' : _user.text,
+        password: _local ? '' : _password.text,
+      );
+      if (!mounted) return;
+      setState(() => _output = output);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e is FormatException ? e.message
+          : e is StateError ? e.message.toString()
+          : t('Server non raggiungibile o richiesta scaduta.',
+              'Server unavailable or request timed out.',
+              'Serveur indisponible ou délai dépassé.',
+              'Servidor no disponible o tiempo agotado.'));
+    } finally {
+      engine?.close();
+      _active = null;
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _save() async {
+    final bytes = _output;
+    if (bytes == null || _busy) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final ext = ImageStudioEngine.extension(bytes);
+      final name = 'aivexus_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final mobile = Platform.isAndroid || Platform.isIOS;
+      final path = await FilePicker.platform.saveFile(
+        fileName: name,
+        type: FileType.custom,
+        allowedExtensions: [ext],
+        bytes: mobile ? bytes : null,
+      );
+      if (path != null && !mobile) {
+        await File(path).writeAsBytes(bytes, flush: true);
+      }
+      if (path != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+          t('Immagine salvata', 'Image saved', 'Image enregistrée', 'Imagen guardada'))));
+      }
+    } catch (_) {
+      if (mounted) setState(() => _error = t('Salvataggio non riuscito',
+          'Save failed', 'Échec de l’enregistrement', 'Error al guardar'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _dimension(int value, ValueChanged<int?> onChanged, String label) {
+    return Expanded(child: DropdownButtonFormField<int>(
+      value: value,
+      decoration: InputDecoration(labelText: label),
+      items: [256, 384, 512, 640, 768, 896, 1024, 1536, 2048]
+          .map((n) => DropdownMenuItem(value: n, child: Text('$n'))).toList(),
+      onChanged: _busy ? null : onChanged,
+    ));
+  }
+
+  Widget _preview(Uint8List bytes) => ConstrainedBox(
+    constraints: const BoxConstraints(maxHeight: 420),
+    child: Image.memory(bytes, fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => const Text('Invalid image')),
+  );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('AIVEXUS Image Studio • Beta')),
+    body: SafeArea(child: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: true, label: Text('LOCAL')),
+            ButtonSegment(value: false, label: Text('CLOUD')),
+          ],
+          selected: {_local},
+          onSelectionChanged: _busy ? null : (v) => setState(() => _local = v.single),
+        ),
+        const SizedBox(height: 12),
+        Text(_local ? t(
+          'Avvia un server Stable Diffusion compatibile sul dispositivo (modelli non inclusi).',
+          'Start a compatible Stable Diffusion server on this device (models not bundled).',
+          'Démarrez un serveur Stable Diffusion compatible sur cet appareil (modèles non inclus).',
+          'Inicia un servidor Stable Diffusion compatible en este dispositivo (modelos no incluidos).'
+        ) : t(
+          'Server SDAPI HTTPS scelto da te. Nessun invio o costo automatico.',
+          'Your chosen HTTPS SDAPI server. No automatic uploads or charges.',
+          'Serveur SDAPI HTTPS de votre choix. Aucun envoi ni coût automatique.',
+          'Servidor SDAPI HTTPS elegido por ti. Sin envíos ni costes automáticos.'
+        )),
+        TextField(controller: _local ? _localOrigin : _cloudOrigin,
+          key: ValueKey(_local), enabled: !_busy,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(labelText: 'Server URL')),
+        if (!_local) ...[
+          TextField(controller: _user, enabled: !_busy,
+              decoration: const InputDecoration(labelText: 'Username (optional)')),
+          TextField(controller: _password, enabled: !_busy, obscureText: true,
+              decoration: const InputDecoration(labelText: 'Password (optional)')),
+        ],
+        const SizedBox(height: 16),
+        TextField(controller: _prompt, enabled: !_busy, minLines: 3, maxLines: 8,
+          decoration: InputDecoration(border: const OutlineInputBorder(),
+            labelText: t('Descrizione', 'Description', 'Description', 'Descripción'))),
+        TextField(controller: _negative, enabled: !_busy,
+          decoration: InputDecoration(labelText: t('Da evitare (facoltativo)',
+              'Negative prompt (optional)', 'À éviter (facultatif)', 'Evitar (opcional)'))),
+        Row(children: [
+          _dimension(_width, (v) => setState(() => _width = v!), 'Width'),
+          const SizedBox(width: 12),
+          _dimension(_height, (v) => setState(() => _height = v!), 'Height'),
+        ]),
+        const SizedBox(height: 12),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          OutlinedButton.icon(onPressed: _busy ? null : () => _pick(),
+            icon: const Icon(Icons.image_outlined),
+            label: Text(t('Carica foto', 'Load image', 'Charger une image', 'Cargar imagen'))),
+          if (_source != null) OutlinedButton(
+            onPressed: _busy ? null : () => setState(() { _source = null; _mask = null; }),
+            child: Text(t('Rimuovi foto', 'Remove image', 'Retirer image', 'Quitar imagen'))),
+          if (_source != null) OutlinedButton(
+            onPressed: _busy ? null : () => _pick(mask: true),
+            child: Text(t('Carica maschera', 'Load mask', 'Charger un masque', 'Cargar máscara'))),
+          if (_mask != null) OutlinedButton(
+            onPressed: _busy ? null : () => setState(() => _mask = null),
+            child: Text(t('Rimuovi maschera', 'Remove mask', 'Retirer masque', 'Quitar máscara'))),
+        ]),
+        if (_source != null) ...[
+          _preview(_source!),
+          if (_mask != null) _preview(_mask!),
+          Text('${t('Intensità modifica', 'Edit strength', 'Intensité', 'Intensidad')}: ${_strength.toStringAsFixed(2)}'),
+          Slider(value: _strength, onChanged: _busy ? null : (v) => setState(() => _strength = v)),
+        ],
+        FilledButton.icon(onPressed: _busy ? null : _run,
+          icon: const Icon(Icons.auto_awesome),
+          label: Text(_source == null
+            ? t('Genera immagine', 'Generate image', 'Générer', 'Generar imagen')
+            : t('Modifica immagine', 'Edit image', 'Modifier', 'Modificar imagen'))),
+        if (_busy) const LinearProgressIndicator(),
+        if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        if (_output != null) ...[
+          const SizedBox(height: 16),
+          _preview(_output!),
+          Wrap(spacing: 8, children: [
+            OutlinedButton.icon(onPressed: _busy ? null : _save,
+              icon: const Icon(Icons.save_alt),
+              label: Text(t('Salva', 'Save', 'Enregistrer', 'Guardar'))),
+            OutlinedButton(onPressed: _busy ? null : () => setState(() {
+              _source = _output;
+              _mask = null;
+            }), child: Text(t('Modifica risultato', 'Edit result', 'Modifier le résultat', 'Editar resultado'))),
+          ]),
+        ],
+      ],
+    )),
+  );
+}
