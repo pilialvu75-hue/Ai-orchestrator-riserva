@@ -60,12 +60,17 @@ class _RecordingPublicReader implements AssistantPublicWebReader {
   final urls = <String>[];
   final bool unavailable;
 
-  _RecordingPublicReader({this.unavailable = false});
+  final Set<String> unavailableHosts;
+  final void Function()? onRead;
+
+  _RecordingPublicReader({this.unavailable = false,
+    this.unavailableHosts = const {}, this.onRead});
 
   @override
   Future<AssistantPublicWebExcerpt?> read(AssistantPublicWebLink link) async {
     urls.add(link.url.toString());
-    if (unavailable) return null;
+    onRead?.call();
+    if (unavailable || unavailableHosts.contains(link.url.host)) return null;
     return AssistantPublicWebExcerpt(
       host: link.url.host,
       text: 'Synthetic dated evidence from ${link.url.host}.',
@@ -117,6 +122,63 @@ void main() {
     expect(result.output, contains('Synthetic dated evidence from example.org'));
     expect(result.output, contains('retrieval alone does not establish accuracy'));
     expect(result.output, contains('Generic calendar with no date'));
+  });
+
+  const alternateSources = [
+    SearchResult(title: 'First', url: 'https://example.com/a', snippet: 'First'),
+    SearchResult(title: 'Second', url: 'https://example.org/b', snippet: 'Second'),
+    SearchResult(title: 'Third', url: 'https://example.net/c', snippet: 'Third'),
+    SearchResult(title: 'Fourth', url: 'https://example.edu/d', snippet: 'Fourth'),
+    SearchResult(title: 'Fifth', url: 'https://example.info/e', snippet: 'Fifth'),
+  ];
+
+  test('failed initial reads recover from two alternate public hosts only', () async {
+    final reader = _RecordingPublicReader(
+      unavailableHosts: {'example.com', 'example.org'},
+    );
+    final tool = WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    );
+    final result = await tool.execute({'query': 'current public fact'});
+    expect(reader.urls, alternateSources.take(4).map((source) => source.url).toList());
+    expect(result.metadata['source_pages_read'], 2);
+    expect(result.output, contains('Synthetic dated evidence from example.net'));
+    expect(result.output, contains('Synthetic dated evidence from example.edu'));
+  });
+
+  test('all failed sources never exceed four attempts', () async {
+    final reader = _RecordingPublicReader(unavailable: true);
+    final result = await WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    ).execute({'query': 'public question'});
+    expect(reader.urls.length, 4);
+    expect(result.metadata['source_pages_read'], 0);
+  });
+
+  test('one successful initial source avoids unnecessary extra requests', () async {
+    final reader = _RecordingPublicReader(unavailableHosts: {'example.com'});
+    final result = await WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    ).execute({'query': 'public question'});
+    expect(reader.urls.length, 2);
+    expect(result.metadata['source_pages_read'], 1);
+  });
+
+  test('revocation during initial read prevents alternate source dispatch', () async {
+    var active = true;
+    final reader = _RecordingPublicReader(unavailable: true, onRead: () {
+      active = false;
+    });
+    final result = await WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    ).executeApprovedQuery(query: 'public question', isRequestActive: () => active);
+    expect(reader.urls.length, 1);
+    expect(result.success, isFalse);
+    expect(result.metadata['failure_reason'], 'cancelled');
   });
 
   test('failed page reading is distinguished from successful search discovery', () async {
