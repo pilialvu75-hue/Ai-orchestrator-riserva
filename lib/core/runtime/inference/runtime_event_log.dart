@@ -97,7 +97,7 @@ class RuntimeEventLog {
   /// The category and tag are inferred automatically from the first
   /// `[TAG]` token in [message]. Sensitive legacy Web-search query fields are
   /// redacted here, before they can reach memory, listeners or disk.
-  void emit(String message) {
+  void emit(String message, {bool routineTokenTelemetry = false}) {
     final safeMessage = redactSensitiveFields(message);
     final tag = _extractTag(safeMessage);
     final category = _categoryFor(tag);
@@ -118,7 +118,9 @@ class RuntimeEventLog {
         ((tag == 'TOKEN_STREAM' || tag == 'FINAL_RESPONSE') &&
             _ordinaryChunkFlags.hasMatch(safeMessage) &&
             !_unsafeChunkFlags.hasMatch(safeMessage)) ||
-        _ordinaryTokenEval.hasMatch(safeMessage);
+        _ordinaryTokenEval.hasMatch(safeMessage) ||
+        (routineTokenTelemetry && _explicitTokenTags.contains(tag) &&
+            !_unsafeChunkFlags.hasMatch(safeMessage));
     RuntimeCrashLogSink.instance.append(
       entry.toString(),
       routineProgress: routineProgress,
@@ -157,6 +159,10 @@ class RuntimeEventLog {
 
   // Exact numeric Android per-token telemetry; no user/model text and no
   // error, terminal, or native boundary markers may enter this batch path.
+  static const _explicitTokenTags = <String>{
+    'DART_TOKEN_RECEIVED', 'FFI_TOKEN', 'TOKEN_STREAM', 'TOKEN_EVAL',
+    'TOKEN_DECODE',
+  };
   static final _ordinaryTokenEval =
       RegExp(r'^\[TOKEN_EVAL\] token_index=\d+ elapsed_ms=\d+$');
   static final _ordinaryChunkFlags =
