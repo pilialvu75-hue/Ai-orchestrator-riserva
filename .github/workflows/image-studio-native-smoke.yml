@@ -8,6 +8,7 @@ on:
       - 'test/features/image_studio/**'
       - '.github/workflows/image-studio-native-smoke.yml'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
