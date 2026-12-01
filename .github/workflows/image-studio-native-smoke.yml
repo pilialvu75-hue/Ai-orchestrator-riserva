@@ -21,10 +21,13 @@ jobs:
   native-cpu-smoke:
     runs-on: windows-2022
     timeout-minutes: 85
-    env:
-      AIVEXUS_IMAGE_TEST_PROJECT: ${{ runner.temp }}\aivexus-image-studio-test-project
-      AIVEXUS_IMAGE_SMOKE_ROOT: ${{ runner.temp }}\aivexus-image-studio-smoke
     steps:
+      - name: Set runner-local workspace paths
+        shell: pwsh
+        run: |
+          "AIVEXUS_IMAGE_TEST_PROJECT=$(Join-Path $env:RUNNER_TEMP 'aivexus-image-studio-test-project')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "AIVEXUS_IMAGE_SMOKE_ROOT=$(Join-Path $env:RUNNER_TEMP 'aivexus-image-studio-smoke')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - uses: actions/checkout@v6
         with:
           submodules: recursive
