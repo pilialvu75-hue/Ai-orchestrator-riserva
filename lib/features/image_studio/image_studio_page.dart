@@ -86,6 +86,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   @override
   void initState() {
     super.initState();
+    ImageStudioRaster.registerLicense();
     unawaited(_restoreInstallation());
     unawaited(_restoreCloud());
   }
