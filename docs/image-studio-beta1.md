@@ -1,0 +1,65 @@
+# AIVEXUS Image Studio — beta 1
+
+This candidate adds an independently callable image engine and a screen in the
+existing mobile/desktop shell. No change to chat model selection, signing,
+update channels, or the existing Computer Use feature.
+
+## Try it on Windows 11
+
+1. Obtain a compatible stable-diffusion.cpp **sd-server** release and model
+   from the original publisher. Choose the CUDA build on a compatible NVIDIA
+   machine; CPU/Vulkan builds are alternatives. Review the model licence.
+   https://github.com/leejet/stable-diffusion.cpp/releases
+2. Follow the upstream model setup and start the server on loopback:
+   https://github.com/leejet/stable-diffusion.cpp/tree/master/examples/server
+   Its default address is http://127.0.0.1:1234. Select a supported image
+   model in the server UI and complete an upstream test generation first.
+   AUTOMATIC1111 with its API enabled is also supported (usually port 7860).
+3. Open AIVEXUS -> AIVEXUS Image Studio. Choose LOCAL, enter the server URL
+   and, if configured, its API token. Start with 512 x 512.
+4. Type a description (e.g. "a blue ceramic mug on a wooden table"),
+   then Generate image. Save the result. Select Edit result, type
+   "a green ceramic mug on a wooden table", and submit with strength 0.55.
+5. For partial editing, load a matching black/white mask with the input
+   photo; white marks the area to edit. Model/backend support is required.
+
+## Network and privacy
+
+LOCAL is loopback-only. HYBRID starts locally and offers a cloud request on
+network failure if a remote endpoint is configured; the user must approve
+the transfer. It does not retry server refusals, malformed responses,
+or timeouts. CLOUD requires a user-configured HTTPS SDAPI-compatible endpoint.
+Basic or bearer authentication is optional and held in the current screen
+only. A remote server may charge fees or retain images; no provider is
+preconfigured and no paid request is made automatically. Never expose a
+private image server directly to the Internet without authentication/TLS.
+
+Android can use a configured HTTPS server; there is no embedded Android
+inference runtime in this candidate. Local loopback depends on the device
+having a compatible server and network configuration. Older Windows
+compatibility depends on the existing app build/runtime.
+
+## Scope and safeguards
+
+- Actual SDAPI txt2img and img2img requests, optional input mask, prompt,
+  negative prompt, resolution, edit strength; PNG/JPEG/WebP response support.
+- One active image inference per process; initial 20 MiB source/output
+  limit, 32 MiB response limit and 2048-pixel dimensions are resource guards.
+- Models are separate, not silently downloaded. Neither training nor model
+  licensing is altered. Provider restrictions are respected.
+- Preview/export and successive edits are supported; no generated images
+  are stored automatically by AIVEXUS.
+- The six transport tests use fixtures, not a live diffusion model. A passing
+  CI build does not prove real image inference on the user's GPU.
+
+## Beta acceptance
+
+- CI passes Flutter analysis, tests and Windows/Android builds.
+- On actual supported hardware, a configured engine generates a nonempty,
+  decodable image from a benign prompt; a real edit changes the output.
+- Verify export, repeat edit, optional mask, refusal/error handling,
+  local-only behavior, and preservation of existing chat workflows.
+- Until those checks are completed, this is a beta candidate, not a verified
+  standalone installer. Bundling/model download, persistent projects,
+  direct conversation integration, Library publication and Workshop access
+  are subsequent work.
