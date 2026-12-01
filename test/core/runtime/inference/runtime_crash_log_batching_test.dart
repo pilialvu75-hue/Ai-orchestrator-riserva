@@ -38,6 +38,32 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('numeric token timing batches but unknown token markers flush', () async {
+    log.emit('[GENERATION_START] timing_case');
+    final before = file.readAsStringSync();
+    for (var i = 1; i <= 24; i++) {
+      log.emit('[TOKEN_EVAL] token_index=$i elapsed_ms=100');
+    }
+    expect(file.readAsStringSync(), before);
+    log.emit('[TOKEN_EVAL] token_index=25 elapsed_ms=100 error=true');
+    final persisted = file.readAsStringSync();
+    expect(persisted, contains('token_index=24 elapsed_ms=100'));
+    expect(persisted, contains('error=true'));
+  });
+
+  test('ring retains the latest 600 entries in chronological order', () {
+    for (var i = 0; i < RuntimeEventLog.maxEntries + 20; i++) {
+      log.emit('[TOKEN_EVAL] token_index=$i elapsed_ms=100');
+    }
+    final entries = log.entries;
+    expect(entries, hasLength(RuntimeEventLog.maxEntries));
+    expect(entries.first.message, '[TOKEN_EVAL] token_index=20 elapsed_ms=100');
+    expect(entries.last.message, contains('token_index=619 '));
+    expect(() => entries.clear(), throwsUnsupportedError);
+    log.clear();
+    expect(log.entries, isEmpty);
+  });
+
   test('ordinary progress does not synchronously write every chunk', () async {
     log.emit('[GENERATION_START] case=batch');
     final before = file.readAsStringSync();
