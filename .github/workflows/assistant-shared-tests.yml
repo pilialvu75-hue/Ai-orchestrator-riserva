@@ -109,6 +109,7 @@ jobs:
           test/core/runtime/inference/nemotron_prompt_template_test.dart
           test/core/runtime/inference/local_prompt_templates_test.dart
           test/core/runtime/inference/inference_service_test.dart
+          test/core/runtime/inference/runtime_session_manager_stress_test.dart
           test/core/runtime/inference/local_model_orchestrator_test.dart
           test/core/runtime/ai_runtime_settings_test.dart
           test/features/local_ai/data/services/model_download_service_remove_test.dart
