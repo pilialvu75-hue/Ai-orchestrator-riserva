@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'package:ai_orchestrator/features/image_studio/image_studio_engine.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_style.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_local_runtime.dart';
 
 enum _ImageMode { local, hybrid, cloud }
 
@@ -32,6 +33,10 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   Uint8List? _mask;
   Uint8List? _output;
   ImageStudioEngine? _active;
+  ImageStudioLocalRuntime? _activeLocal;
+  String? _executable;
+  String? _model;
+  bool _directLocal = ImageStudioLocalRuntime.supported;
   _ImageMode _mode = _ImageMode.hybrid;
   bool _busy = false;
   int _width = 512;
@@ -62,6 +67,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   @override
   void dispose() {
     _active?.close();
+    _activeLocal?.close();
     for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password, _apiToken, _localToken]) {
       c.dispose();
     }
@@ -102,6 +108,33 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     }
   }
 
+  Future<void> _pickRuntime({required bool model}) async {
+    if (_busy) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: model ? FileType.custom : FileType.any,
+        allowedExtensions: model ? ['safetensors', 'gguf'] : null,
+      );
+      if (!mounted || result == null) return;
+      final selected = result.files.single.path;
+      if (selected == null) throw StateError('File path unavailable');
+      setState(() {
+        if (model) {
+          _model = selected;
+        } else {
+          _executable = selected;
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => _error = t('Impossibile selezionare il file',
+          'Unable to select file', 'Impossible de sélectionner le fichier',
+          'No se pudo seleccionar el archivo'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<bool> _confirmCloud(Uri uri) async {
     return await showDialog<bool>(
       context: context,
@@ -124,6 +157,29 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   }
 
   Future<Uint8List?> _request({required bool local}) async {
+    if (local && _directLocal && ImageStudioLocalRuntime.supported) {
+      final executable = _executable;
+      final model = _model;
+      if (executable == null || model == null) {
+        throw StateError(t('Seleziona runtime e modello locale',
+            'Select local runtime and model', 'Sélectionnez le moteur et le modèle',
+            'Selecciona el motor y el modelo local'));
+      }
+      final runtime = ImageStudioLocalRuntime();
+      _activeLocal = runtime;
+      try {
+        return await runtime.generate(
+          executable: executable, model: model,
+          prompt: _style.apply(_prompt.text), negativePrompt: _negative.text,
+          photographic: _style.photographicQuality,
+          width: _width, height: _height, strength: _strength,
+          source: _source, mask: _mask,
+        );
+      } finally {
+        runtime.close();
+        _activeLocal = null;
+      }
+    }
     final origin = (local ? _localOrigin : _cloudOrigin).text;
     final uri = ImageStudioEngine.endpoint(origin, local: local, edit: _source != null);
     if (!local && !await _confirmCloud(uri)) return null;
@@ -249,6 +305,31 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         ),
         const SizedBox(height: 12),
         if (_mode != _ImageMode.cloud) ...[
+          if (ImageStudioLocalRuntime.supported) SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(t('Motore locale diretto', 'Direct local runtime',
+                'Moteur local direct', 'Motor local directo')),
+            value: _directLocal,
+            onChanged: _busy ? null : (v) => setState(() => _directLocal = v),
+          ),
+          if (_directLocal && ImageStudioLocalRuntime.supported) ...[
+            Text(t('Seleziona sd-cli ufficiale e un modello completo compatibile. Nessun server da avviare.',
+                'Select trusted upstream sd-cli and a compatible full model. No server to start.',
+                'Sélectionnez sd-cli officiel et un modèle complet compatible. Aucun serveur à lancer.',
+                'Selecciona sd-cli oficial y un modelo completo compatible. Sin servidor.')),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : () => _pickRuntime(model: false),
+              icon: const Icon(Icons.memory),
+              label: Text(t('Seleziona runtime', 'Select runtime', 'Choisir le moteur', 'Seleccionar motor')),
+            ),
+            if (_executable != null) Text(_executable!, maxLines: 2, overflow: TextOverflow.ellipsis),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : () => _pickRuntime(model: true),
+              icon: const Icon(Icons.folder_open),
+              label: Text(t('Seleziona modello', 'Select model', 'Choisir le modèle', 'Seleccionar modelo')),
+            ),
+            if (_model != null) Text(_model!, maxLines: 2, overflow: TextOverflow.ellipsis),
+          ] else ...[
           Text(t(
             'Avvia un server Stable Diffusion compatibile sul dispositivo (modelli non inclusi).',
             'Start a compatible Stable Diffusion server on this device (models not bundled).',
@@ -260,6 +341,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
             decoration: const InputDecoration(labelText: 'LOCAL server URL')),
           TextField(controller: _localToken, enabled: !_busy, obscureText: true,
             decoration: const InputDecoration(labelText: 'LOCAL API token (optional)')),
+          ],
         ],
         if (_mode != _ImageMode.local) ...[
           Text(t(
