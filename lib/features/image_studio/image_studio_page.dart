@@ -13,6 +13,7 @@ import 'package:ai_orchestrator/features/image_studio/image_studio_style.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_local_runtime.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_setup.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_cloudflare.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_raster.dart';
 
 enum _ImageMode { local, hybrid, cloud }
 
@@ -59,6 +60,8 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   int _height = 512;
   double _strength = ImageStudioPhotoProfile.defaultEditStrength;
   String? _error;
+  bool _outputIsRaster = false;
+  ImageStudioRasterOperation _rasterOperation = ImageStudioRasterOperation.brighten;
 
   String t(String it, String en, String fr, String es) {
     return switch (Localizations.localeOf(context).languageCode) {
@@ -410,6 +413,36 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     }
   }
 
+  String _rasterLabel(ImageStudioRasterOperation op) => switch (op) {
+    ImageStudioRasterOperation.rotateRight => t('Ruota a destra', 'Rotate right', 'Rotation droite', 'Girar derecha'),
+    ImageStudioRasterOperation.rotateLeft => t('Ruota a sinistra', 'Rotate left', 'Rotation gauche', 'Girar izquierda'),
+    ImageStudioRasterOperation.mirror => t('Specchia', 'Mirror', 'Miroir', 'Reflejar'),
+    ImageStudioRasterOperation.resize => t('Riduci dimensioni', 'Resize smaller', 'Réduire', 'Reducir tamaño'),
+    ImageStudioRasterOperation.brighten => t('Aumenta esposizione', 'Increase exposure', 'Augmenter exposition', 'Aumentar exposición'),
+    ImageStudioRasterOperation.darken => t('Riduci esposizione', 'Decrease exposure', 'Réduire exposition', 'Reducir exposición'),
+  };
+
+  Future<void> _runRaster() async {
+    final source = _source;
+    if (_busy || source == null) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final result = await ImageStudioRaster.apply(source, _rasterOperation,
+          maxSide: _width);
+      if (!mounted) return;
+      setState(() {
+        _output = result;
+        _outputIsRaster = true;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e is FormatException ? e.message
+          : t('Elaborazione grafica non riuscita', 'Raster edit failed',
+              'Échec de la retouche', 'Error de edición gráfica'));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _run() async {
     if (_busy) return;
     if (_prompt.text.trim().isEmpty) {
@@ -449,7 +482,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         }
       }
       if (!mounted || output == null) return;
-      setState(() => _output = output);
+      setState(() { _output = output; _outputIsRaster = false; });
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e is FormatException ? e.message
@@ -692,6 +725,17 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
           Text(t('Immagine di riferimento', 'Reference image',
               'Image de référence', 'Imagen de referencia')),
           _preview(_source!),
+          Text(t('Ritocco locale senza modello', 'Local edits without a model', 'Retouche locale sans modèle', 'Edición local sin modelo')),
+          DropdownButtonFormField<ImageStudioRasterOperation>(
+            value: _rasterOperation,
+            isExpanded: true,
+            items: ImageStudioRasterOperation.values.map((op) => DropdownMenuItem(
+              value: op, child: Text(_rasterLabel(op)))).toList(),
+            onChanged: _busy ? null : (op) => setState(() => _rasterOperation = op!),
+          ),
+          OutlinedButton.icon(onPressed: _busy ? null : _runRaster,
+            icon: const Icon(Icons.tune),
+            label: Text(t('Applica ritocco offline', 'Apply offline edit', 'Appliquer hors ligne', 'Aplicar sin conexión'))),
           if (_mask != null) _preview(_mask!),
           Text('${t('Intensità modifica', 'Edit strength', 'Intensité', 'Intensidad')}: ${_strength.toStringAsFixed(2)}'),
           Slider(value: _strength, onChanged: _busy ? null : (v) => setState(() => _strength = v)),
@@ -705,7 +749,9 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         if (_output != null) ...[
           const SizedBox(height: 16),
-          Text(t('Risultato elaborato da IA', 'AI-processed result',
+          Text(_outputIsRaster ? t('Risultato del ritocco locale', 'Local raster result',
+              'Résultat de la retouche locale', 'Resultado de edición local')
+            : t('Risultato elaborato da IA', 'AI-processed result',
               'Résultat traité par IA', 'Resultado procesado por IA')),
           _preview(_output!),
           if (_original != null) ExpansionTile(
