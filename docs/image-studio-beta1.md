@@ -85,3 +85,42 @@ processed outputs as such in the UI. Do not equate photorealistic appearance
 with authenticity, or promise that forensic analysis cannot detect edits.
 
 These checks require actual model outputs, not the mock transport fixtures.
+
+
+## Direct desktop LOCAL runtime and creative profiles
+
+The desktop UI defaults to direct native execution. Download a trusted upstream
+stable-diffusion.cpp binary and a compatible full .safetensors or .gguf model
+separately, verify the publisher's integrity information, and select sd-cli
+and the model inside Image Studio. Use the distribution appropriate to your
+device (CPU, CUDA, Vulkan or Metal). No server has to be started manually.
+The adapter starts one native process per generation, without a shell or a
+network request of its own. It uses temporary input/output files and deletes
+them on completion, best effort; a crash may leave temporary files behind.
+Native command arguments can be visible to local process inspection. This
+is not an OS sandbox for the selected executable. Only select trusted binaries.
+A compatible full checkpoint is required; models that require separately
+loaded text encoders/VAEs are not supported by this initial launcher.
+
+The existing SDAPI server option remains available on desktop. Android
+does not yet have a native embedded runtime; use the configured server
+option. HYBRID does not send photographs to a remote provider without approval.
+If the local binary/model is not configured, select CLOUD explicitly or
+configure LOCAL; a local configuration error is not silently retried remotely.
+
+Optional presets: Photograph, Free, Photo to cartoon, Illustration to photo,
+Game character, Sprite sheet, Concept art, Icon. Free mode does not add
+style guidance. Conversion presets start at strength 0.75, which can be
+adjusted to preserve more or less of the reference. All presets preserve the
+user's prompt. These are prompt profiles, not specialized models or a guarantee
+of consistent character geometry, transparency, or aligned sprite frames.
+
+Additional acceptance cases:
+- Photograph to cartoon and fictional illustration to photograph.
+- Fictional character with different clothing, hair, beard or age.
+- Create a game character and request another pose from the prior result.
+- Generate an illustrative sprite sheet; verify layout manually.
+- Repeat desktop creation and editing with networking disabled, using
+  the direct runtime and a preinstalled model.
+- Check original image retention, export, and absence of unexpected changes.
+- No claims of tested image quality until actual model outputs are reviewed.
