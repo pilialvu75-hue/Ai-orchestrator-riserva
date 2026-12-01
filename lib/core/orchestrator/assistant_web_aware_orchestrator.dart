@@ -48,8 +48,10 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     AssistantYouTubeMetadataLookup? youtubeMetadataLookup,
     AssistantPublicWebReader? publicWebReader,
     HybridWebQueryReview? hybridWebQueryReview,
+    HybridWebQueryReview? hybridPublicLinkReview,
   })  : _publicWebReader = publicWebReader,
         _hybridWebQueryReview = hybridWebQueryReview,
+        _hybridPublicLinkReview = hybridPublicLinkReview,
         _approvedWebInference = inferenceService,
         _youTubeMetadataLookup =
             youtubeMetadataLookup ?? AssistantYouTubeMetadataService(),
@@ -75,6 +77,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
   final AssistantPublicWebReader? _publicWebReader;
   final WebSearchTool _webSearchTool;
   final HybridWebQueryReview? _hybridWebQueryReview;
+  final HybridWebQueryReview? _hybridPublicLinkReview;
   final InferenceService _approvedWebInference;
   final AiRuntimeSettingsService _runtimeSettingsService;
   final CloudRuntimeProvider _cloudRuntimeProvider;
@@ -164,13 +167,14 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     }
     // A user-supplied YouTube URL is not a transcript or an ordinary Web
     // search query. Resolve strictly public metadata before generating text.
-    // Never run this path for document excerpts, CLOUD or consent-gated HYBRID.
+    // Documents and CLOUD use separate paths. Protected HYBRID can read
+    // an explicit public page only after a distinct direct-link review.
     final linkIntent = _intentAnalyzer.analyze(input);
-    if (_runtimeSettingsService.runtimeMode == AiRuntimeMode.local &&
+    if ((_runtimeSettingsService.runtimeMode == AiRuntimeMode.local || _gatedHybrid) &&
         linkIntent != TaskType.command &&
         linkIntent != TaskType.plan &&
         linkIntent != TaskType.coding) {
-      final youtubeLink = AssistantYouTubeLink.fromUserMessage(input);
+      final youtubeLink = _gatedHybrid ? null : AssistantYouTubeLink.fromUserMessage(input);
       if (youtubeLink != null) {
         final doNotOpen = _explicitDoNotOpenLink(input);
         final webDisabled = isOffline ||
@@ -240,10 +244,26 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
           return;
         }
 
+        final protectedLink = _gatedHybrid;
+        bool Function()? linkLease;
+        if (protectedLink) {
+          try {
+            linkLease = await _hybridPublicLinkReview?.call(
+              chatSessionId: sessionId, query: publicLink.url.toString(),
+            );
+          } catch (_) {
+            linkLease = null;
+          }
+          if (linkLease == null || !linkLease() || !_gatedHybrid) {
+            yield _webUnavailable(input, 'web_consent_required');
+            return;
+          }
+        }
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PUBLIC_LINK] stage=fetch_start',
         );
         final page = await publicReader.read(publicLink);
+        if (protectedLink && (!_gatedHybrid || linkLease?.call() != true)) return;
         if (page == null) {
           RuntimeEventLog.instance.emit(
             '[ASSISTANT_PUBLIC_LINK] stage=fetch_end status=unavailable',
