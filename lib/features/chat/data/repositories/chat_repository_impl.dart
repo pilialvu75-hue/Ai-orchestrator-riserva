@@ -199,7 +199,16 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
             // Route explicit image commands before text/vision inference.
             // Cloud image generation has no chat consent gateway yet: fail closed.
             final prompt = userPrompt.trim();
-            final previous = attachmentsSnapshot.isEmpty
+            final attachedImage = attachmentsSnapshot.length == 1 &&
+                    attachmentsSnapshot.single.isImage
+                ? attachmentsSnapshot.single : null;
+            // Do not add a database read to ordinary text-only requests.
+            final candidate = runtimeSettingsService != null &&
+                    (attachmentsSnapshot.isEmpty || attachedImage != null)
+                ? ImageChatIntent.parse(prompt, hasReference: true)
+                : null;
+            final previous = candidate != null && attachmentsSnapshot.isEmpty &&
+                    candidate.action != ImageChatAction.create
                 ? await localDataSource.getMessages(sessionId)
                 : const <ChatMessage>[];
             final previousImage = previous.isNotEmpty &&
@@ -207,13 +216,9 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                     previous.last.provider == 'image-studio-local'
                 ? previous.last.attachments.where((item) => item.isImage).firstOrNull
                 : null;
-            final attachedImage = attachmentsSnapshot.length == 1 &&
-                    attachmentsSnapshot.single.isImage
-                ? attachmentsSnapshot.single : null;
-            final imageIntent = (attachmentsSnapshot.isEmpty || attachedImage != null)
-                ? ImageChatIntent.parse(prompt,
-                    hasReference: attachedImage != null || previousImage != null)
-                : null;
+            final imageIntent = candidate == null ? null :
+                ImageChatIntent.parse(prompt,
+                    hasReference: attachedImage != null || previousImage != null);
             if (imageIntent != null && runtimeSettingsService != null) {
               if (runtimeSettingsService!.runtimeMode == AiRuntimeMode.cloud) {
                 throw const ServerFailure(
