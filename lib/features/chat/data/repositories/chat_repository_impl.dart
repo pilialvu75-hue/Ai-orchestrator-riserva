@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:ai_orchestrator/features/image_studio/image_studio_chat.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_engine.dart';
+import 'package:path/path.dart' as p;
 
 import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
@@ -90,6 +93,8 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
 
   static const _uuid = Uuid();
   final Set<String> _activeSendSessions = <String>{};
+  final Map<String, ImageStudioChatJob> _imageJobs = {};
+  final Map<String, Completer<void>> _imageJobDone = {};
   final Map<String, Completer<void>> _sessionAbortSignals =
       <String, Completer<void>>{};
   final Map<String, StreamSubscription<InferenceResponse>>
@@ -191,6 +196,37 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
           try {
             final attachmentsSnapshot =
                 List<ChatAttachment>.unmodifiable(attachments);
+            // Route explicit image commands before text/vision inference.
+            // Cloud image generation has no chat consent gateway yet: fail closed.
+            final prompt = userPrompt.trim();
+            final previous = attachmentsSnapshot.isEmpty
+                ? await localDataSource.getMessages(sessionId)
+                : const <ChatMessage>[];
+            final previousImage = previous.isNotEmpty &&
+                    previous.last.role == 'assistant' &&
+                    previous.last.provider == 'image-studio-local'
+                ? previous.last.attachments.where((item) => item.isImage).firstOrNull
+                : null;
+            final attachedImage = attachmentsSnapshot.length == 1 &&
+                    attachmentsSnapshot.single.isImage
+                ? attachmentsSnapshot.single : null;
+            final imageIntent = (attachmentsSnapshot.isEmpty || attachedImage != null)
+                ? ImageChatIntent.parse(prompt,
+                    hasReference: attachedImage != null || previousImage != null)
+                : null;
+            if (imageIntent != null && runtimeSettingsService != null) {
+              if (runtimeSettingsService!.runtimeMode == AiRuntimeMode.cloud) {
+                throw const ServerFailure(
+                    'Image Studio: generazione dalla chat CLOUD non ancora disponibile. Nessun dato inviato.');
+              }
+              return await _sendImageTurn(
+                sessionId: sessionId, prompt: prompt, intent: imageIntent,
+                attachments: attachmentsSnapshot,
+                referencePath: (attachedImage ?? previousImage)?.path,
+                onPartialResponse: onPartialResponse,
+                onRuntimeNotice: onRuntimeNotice,
+              );
+            }
             // Fail closed before local persistence or any visual pre-processing.
             _enforceCloudVisualConsentBoundary(attachmentsSnapshot);
             RuntimeEventLog.instance.emit(
@@ -742,6 +778,79 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
     }
   }
 
+  Future<ChatMessage> _sendImageTurn({
+    required String sessionId,
+    required String prompt,
+    required ImageChatIntent intent,
+    required List<ChatAttachment> attachments,
+    required String? referencePath,
+    void Function(String)? onPartialResponse,
+    void Function(String)? onRuntimeNotice,
+  }) async {
+    final job = ImageStudioChatJob();
+    final done = Completer<void>();
+    _imageJobs[sessionId] = job;
+    _imageJobDone[sessionId] = done;
+    File? output;
+    var persisted = false;
+    bool cancelled() => !identical(_imageJobs[sessionId], job);
+    try {
+      final user = ChatMessageModel(
+        id: _uuid.v4(), sessionId: sessionId, role: 'user',
+        content: prompt, timestamp: DateTime.now().millisecondsSinceEpoch,
+        attachments: attachments,
+      );
+      await localDataSource.insertMessage(user);
+      if (cancelled()) return user;
+      onRuntimeNotice?.call('Image Studio LOCAL');
+      onPartialResponse?.call('Elaborazione immagine in locale…');
+      final bytes = await job.run(intent, prompt, referencePath: referencePath);
+      if (cancelled()) return user;
+      final ext = ImageStudioEngine.extension(bytes);
+      final id = _uuid.v4();
+      final directory = Directory(p.join(
+        (await getApplicationSupportDirectory()).path, 'chat-generated-images',
+      ));
+      await directory.create(recursive: true);
+      output = File(p.join(directory.path, '$id.$ext'));
+      await output.writeAsBytes(bytes, flush: true);
+      if (cancelled()) return user;
+      final response = ChatMessageModel(
+        id: id, sessionId: sessionId, role: 'assistant',
+        content: intent.action == ImageChatAction.raster
+            ? 'Ritocco locale completato.' : 'Immagine generata in locale.',
+        timestamp: DateTime.now().millisecondsSinceEpoch,
+        provider: 'image-studio-local',
+        attachments: [ChatAttachment(
+          id: id, type: ChatAttachmentType.image, path: output.path,
+          name: 'Image Studio.$ext', thumbnailPath: output.path,
+          mimeType: ext == 'jpg' ? 'image/jpeg' : 'image/$ext',
+          sizeBytes: bytes.length,
+        )],
+      );
+      await localDataSource.insertMessage(response);
+      persisted = true;
+      if (!cancelled()) onPartialResponse?.call(response.content);
+      return response;
+    } catch (error) {
+      if (error is StateError || error is FormatException) rethrow;
+      throw const ServerFailure('Image Studio: elaborazione locale non riuscita.');
+    } finally {
+      job.close();
+      try {
+        if (!persisted && output != null && await output.exists()) {
+          await output.delete();
+        }
+      } on FileSystemException {
+        // Do not hide the original operation error.
+      } finally {
+        if (identical(_imageJobs[sessionId], job)) _imageJobs.remove(sessionId);
+        _imageJobDone.remove(sessionId);
+        done.complete();
+      }
+    }
+  }
+
   Stream<InferenceResponse> _buildInferenceStream({
     required String sessionId,
     required String prompt,
@@ -865,6 +974,9 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
   @override
   Future<void> clearSession(String sessionId) async {
     try {
+      final imageDone = _imageJobDone[sessionId];
+      _imageJobs.remove(sessionId)?.close();
+      if (imageDone != null) await imageDone.future;
       final abortSignal = _sessionAbortSignals.remove(sessionId);
       if (abortSignal != null && !abortSignal.isCompleted) {
         abortSignal.complete();
