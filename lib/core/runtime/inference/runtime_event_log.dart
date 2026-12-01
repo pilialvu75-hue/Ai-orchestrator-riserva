@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
@@ -64,7 +65,18 @@ class RuntimeEventLog {
   /// Maximum number of entries retained in memory.
   static const int maxEntries = 600;
 
-  final List<RuntimeEventEntry> _entries = [];
+  final Queue<RuntimeEventEntry> _entries = Queue<RuntimeEventEntry>();
+  int _revision = 0;
+
+  /// Changes on every emit and clear, even after the ring reaches capacity.
+  int get revision => _revision;
+
+  /// A bounded snapshot for consumers that need only recent telemetry.
+  List<RuntimeEventEntry> recentEntries(int limit) {
+    if (limit <= 0) return const [];
+    final skip = _entries.length > limit ? _entries.length - limit : 0;
+    return List.unmodifiable(_entries.skip(skip));
+  }
   final StreamController<RuntimeEventEntry> _controller =
       StreamController<RuntimeEventEntry>.broadcast();
 
@@ -96,7 +108,7 @@ class RuntimeEventLog {
   /// The category and tag are inferred automatically from the first
   /// `[TAG]` token in [message]. Sensitive legacy Web-search query fields are
   /// redacted here, before they can reach memory, listeners or disk.
-  void emit(String message) {
+  void emit(String message, {bool routineTokenTelemetry = false}) {
     final safeMessage = redactSensitiveFields(message);
     final tag = _extractTag(safeMessage);
     final category = _categoryFor(tag);
@@ -107,16 +119,19 @@ class RuntimeEventLog {
       message: safeMessage,
     );
 
-    if (_entries.length >= maxEntries) _entries.removeAt(0);
-    _entries.add(entry);
+    if (_entries.length >= maxEntries) _entries.removeFirst();
+    _entries.addLast(entry);
+    _revision++;
 
-    // Fail closed: only the known nonterminal chunk markers with both
-    // flags explicitly false are eligible. All unknown/error/terminal
-    // events flush the preceding queue before broadcasting.
+    // Fail closed: known chunk flags, exact numeric timing, and explicitly
+    // marked Android token telemetry only. All other events flush the queue.
     final routineProgress =
-        (tag == 'TOKEN_STREAM' || tag == 'FINAL_RESPONSE') &&
-        _ordinaryChunkFlags.hasMatch(safeMessage) &&
-        !_unsafeChunkFlags.hasMatch(safeMessage);
+        ((tag == 'TOKEN_STREAM' || tag == 'FINAL_RESPONSE') &&
+            _ordinaryChunkFlags.hasMatch(safeMessage) &&
+            !_unsafeChunkFlags.hasMatch(safeMessage)) ||
+        _ordinaryTokenEval.hasMatch(safeMessage) ||
+        (routineTokenTelemetry && _explicitTokenTags.contains(tag) &&
+            !_unsafeChunkFlags.hasMatch(safeMessage));
     RuntimeCrashLogSink.instance.append(
       entry.toString(),
       routineProgress: routineProgress,
@@ -133,6 +148,7 @@ class RuntimeEventLog {
   /// explicitly.
   void clear() {
     _entries.clear();
+    _revision++;
 
     if (!_clearController.isClosed) {
       _clearController.add(null);
@@ -153,6 +169,14 @@ class RuntimeEventLog {
 
   // ── Private helpers ──────────────────────────────────────────────────────────
 
+  // Exact numeric Android per-token telemetry; no user/model text and no
+  // error, terminal, or native boundary markers may enter this batch path.
+  static const _explicitTokenTags = <String>{
+    'DART_TOKEN_RECEIVED', 'FFI_TOKEN', 'TOKEN_STREAM', 'TOKEN_EVAL',
+    'TOKEN_DECODE',
+  };
+  static final _ordinaryTokenEval =
+      RegExp(r'^\[TOKEN_EVAL\] token_index=\d+ elapsed_ms=\d+$');
   static final _ordinaryChunkFlags =
       RegExp(r'\bisFinal=false\s+isError=false(?:\s|$)');
   static final _unsafeChunkFlags = RegExp(r'\b(?:isFinal|isError)=true\b');

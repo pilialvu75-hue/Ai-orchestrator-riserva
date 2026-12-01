@@ -506,21 +506,24 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
           
           AndroidFfiRuntimeProvider._log(
             '[DART_TOKEN_RECEIVED] elapsed_ms=${streamingElapsed.inMilliseconds} thread_id=$dartThreadId token_id=-1 token_text_length=${sanitizedPiece.length} queue_size=-1 poll_iteration=${attemptState.pollIterations}',
+            routineTokenTelemetry: true,
           );
-          AndroidFfiRuntimeProvider._log('[FFI_TOKEN] session=$nativeSessionId chars=${sanitizedPiece.length}');
+          AndroidFfiRuntimeProvider._log('[FFI_TOKEN] session=$nativeSessionId chars=${sanitizedPiece.length}', routineTokenTelemetry: true);
           
           if (attemptState.estimatedTokens % 16 == 0) {
-            AndroidFfiRuntimeProvider._log('[TOKEN_STREAM] token_count=${attemptState.estimatedTokens}');
+            AndroidFfiRuntimeProvider._log('[TOKEN_STREAM] token_count=${attemptState.estimatedTokens}', routineTokenTelemetry: true);
           }
           
           AndroidFfiRuntimeProvider._log(
             '[TOKEN_STREAM] piece token_index=${attemptState.estimatedTokens} text="${sanitizedPiece.replaceAll('\n', r'\n')}"'
             ' total_chars=${state.fullText.length} since_first_token_ms=${sinceFirstToken?.inMilliseconds ?? 0}',
+            routineTokenTelemetry: true,
           );
-          AndroidFfiRuntimeProvider._log('[TOKEN_EVAL] token_index=${attemptState.estimatedTokens} elapsed_ms=${streamingElapsed.inMilliseconds}');
+          AndroidFfiRuntimeProvider._log('[TOKEN_EVAL] token_index=${attemptState.estimatedTokens} elapsed_ms=${streamingElapsed.inMilliseconds}', routineTokenTelemetry: true);
           AndroidFfiRuntimeProvider._log(
             '[TOKEN_DECODE] token_index=${attemptState.estimatedTokens} chars=${sanitizedPiece.length}'
             ' text="${sanitizedPiece.replaceAll('\n', r'\n')}"',
+            routineTokenTelemetry: true,
           );
           
           // Prevenzione Loop Allucinatori Ciclici di Token Identici

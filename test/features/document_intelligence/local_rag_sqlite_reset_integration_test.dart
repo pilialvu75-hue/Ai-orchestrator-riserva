@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
@@ -41,6 +43,27 @@ void main() {
   tearDown(() async {
     await database.close();
     await documents.delete(recursive: true);
+  });
+
+  test('worker preserves every historical 96-dimensional vector across batches',
+      () async {
+    final text = List.generate(48,
+        (i) => List.filled(25, 'Rayleigh ciel bleu azzurro article $i ').join()).join(' ');
+    final count = await index.indexExtractedText(
+      documentId: 'batch-doc', documentPath: '/batch.txt',
+      documentTitle: 'batch.txt', text: text,
+    );
+    expect(count, greaterThan(16));
+    final rows = await helper.getDocumentChunksByDocumentId('batch-doc');
+    expect(rows, hasLength(count));
+    for (final row in rows) {
+      final chunk = row[AppConstants.colChunkText] as String;
+      final expected = _historicalEmbedding(chunk);
+      final saved = (jsonDecode(row[AppConstants.colVectorJson] as String)
+          as List).cast<num>();
+      expect(saved, orderedEquals(expected));
+    }
+    expect(await index.search('Rayleigh'), isNotEmpty);
   });
 
   test('local document search works and deleting index preserves source',
@@ -132,4 +155,22 @@ void main() {
     expect(rows.single[AppConstants.colChunkText], contains('680'));
     expect(rows.single[AppConstants.colChunkText], isNot(contains('910')));
   });
+}
+
+List<double> _historicalEmbedding(String text) {
+  final vector = List<double>.filled(96, 0);
+  final tokens = RegExp(r"[a-zA-Z0-9_']+")
+      .allMatches(text.toLowerCase())
+      .map((m) => m.group(0)!)
+      .where((token) => token.length >= 2);
+  for (final token in tokens) {
+    final hash = token.hashCode & 0x7fffffff;
+    vector[hash % 96] += (hash & 1) == 0 ? 1.0 : -1.0;
+  }
+  final norm = math.sqrt(vector.fold<double>(0, (sum, v) => sum + v * v));
+  if (norm == 0) return vector;
+  for (var i = 0; i < vector.length; i++) {
+    vector[i] /= norm;
+  }
+  return vector;
 }
