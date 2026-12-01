@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/directive_aware_inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
 import 'dart:async';
 
@@ -96,10 +97,11 @@ void main() {
     for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
       var localCalls = 0;
       var cloudCalls = 0;
-      final service = buildService(
-        mode: mode,
-        selectedModel: null,
-        localRuntimeProvider: FakeLocalRuntimeProvider(
+      final service = DirectiveAwareInferenceService(
+        loadRuntimeMode: () async => mode,
+        loadSelectedModel: () async => null,
+        sessionManager: RuntimeSessionManager(),
+        runtimeProvider: FakeLocalRuntimeProvider(
           streamBuilder: (_, __) async* {
             localCalls++;
             yield InferenceResponse.error('unexpected local call');
