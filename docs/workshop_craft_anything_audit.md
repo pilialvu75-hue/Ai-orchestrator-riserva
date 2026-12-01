@@ -1,12 +1,12 @@
 # Craft Anything audit intake
 
-Baseline AIVEXUS: 47115a8b249fa4ad852df1d48ac5f125e323d09a (PR #1358).
+Original AIVEXUS baseline: 47115a8b249fa4ad852df1d48ac5f125e323d09a (PR #1358). Reapplied to main 416437b23dbd7993a076b772119cd48148980d93 (Image Studio merge) without overwriting subsequent changes.
 Upstream inspected: [Craft Anything README](https://github.com/storytold/craft-anything/blob/5eb87e3054d17131b8433beebda273595a3c7a78/README.md), [evidence schema](https://github.com/storytold/craft-anything/blob/5eb87e3054d17131b8433beebda273595a3c7a78/crates/evidence/src/lib.rs), [bundle export](https://github.com/storytold/craft-anything/blob/5eb87e3054d17131b8433beebda273595a3c7a78/crates/engine/src/tools/session_tools.rs).
 Upstream workspace declares MIT OR Apache-2.0, early alpha, Rust 1.97 and pinned craft-libs git dependencies. This change is an original Dart adapter for the documented JSON format, not a vendored upstream implementation.
 
 ## Scope
 
-The intake inspects bytes supplied by a caller and returns counts of external claims (observed/derived/inferred, incomplete coverage, limitations and unresolved-or-other unknown entries). It does not retain source text, identifiers or target contents; it does not invoke subprocesses, network, inference, or apply changes. It does not verify upstream canonical evidence hashes or provenance. Even an apparently complete export cannot certify a build. No UI, model defaults, HYBRID, existing MCP bridge, Computer Use, or release workflows change.
+The intake inspects bytes supplied by a caller and returns counts of external claims (observed/derived/inferred, incomplete coverage, limitations and unresolved-or-other unknown entries). It does not retain source text, identifiers or target contents; it does not invoke subprocesses, network, inference, or apply changes. It does not verify upstream canonical evidence hashes or provenance. Even an apparently complete export cannot certify a build. The Cantiere drawer now offers Audit Craft Anything: an explicit JSON file picker and local counts-only viewer. No model defaults, HYBRID, existing MCP bridge, Computer Use or release workflows change. The picker rejects files exceeding 2 MiB and platforms without readable streams; the viewer clears prior counts on a new selection, cancellation or error. Widget tests use injected loaders; native picker acceptance and real upstream exports remain unverified.
 
 ## Next validation gates
 
@@ -17,3 +17,7 @@ The intake inspects bytes supplied by a caller and returns counts of external cl
 - For Assistant reuse, expose only verified, scoped facts via existing tool boundaries; never send raw external evidence as instructions. No automatic provider calls.
 - No new Rust dependency on legacy Windows, Android or other app targets until compatibility, licenses and transitive dependencies are reviewed. Keep unsupported tools unavailable.
 - Do not advertise integration or ship a new ordinary beta until tests, artifact signing and real compatibility evidence meet existing release gates.
+
+## CI checkpoint
+
+PR #1361: seven of nine workflows passed, including Cantiere First App APK. Assistant Android Source Validation failed during sqlite3 native asset building; Windows release failed during build_hooks native asset generation. Windows unit tests passed. These failures are not yet proven to be unrelated to the candidate. Main advanced 51 commits; re-run all relevant gates on the new baseline. Do not waive failures or publish an unverified ordinary beta.
