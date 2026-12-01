@@ -250,8 +250,13 @@ class ImageStudioSetup {
 
   static bool containsBackend(String output, String backend) {
     if (backend != 'cuda' && backend != 'vulkan') return false;
-    return const LineSplitter().convert(output).any((line) =>
-        RegExp('^$backend[0-9]+\\\\t', caseSensitive: false).hasMatch(line));
+    return const LineSplitter().convert(output).any((line) {
+      final fields = line.split(String.fromCharCode(9));
+      if (fields.length < 2) return false;
+      final device = fields.first.toLowerCase();
+      return device.startsWith(backend) &&
+          RegExp(r'^(cuda|vulkan)[0-9]+$').hasMatch(device);
+    });
   }
 
   static Future<bool> probeBackend(String executable, String backend) async {
