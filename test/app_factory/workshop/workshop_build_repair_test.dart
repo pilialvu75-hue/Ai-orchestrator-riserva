@@ -82,6 +82,55 @@ void main() {
       }
     });
 
+    test('mixed project and infrastructure failures never enter AI repair', () {
+      for (final code in <String>[
+        'remote_infrastructure_failed',
+        'remote_build_timeout',
+        'local_toolchain_unavailable',
+        'file_hash_mismatch',
+        'unrecognized_failure',
+      ]) {
+        final assessment = planner.assess(
+          _build(
+            status: WorkshopBuildStatus.failed,
+            errors: <String>['local_build_failed', code],
+          ),
+        );
+        expect(assessment.isRepairable, isFalse, reason: code);
+        expect(assessment.errorCodes, contains(code));
+      }
+    });
+
+    test('nonterminal states never enter AI repair', () {
+      for (final status in [
+        WorkshopBuildStatus.queued,
+        WorkshopBuildStatus.preparing,
+        WorkshopBuildStatus.running,
+        WorkshopBuildStatus.testing,
+      ]) {
+        expect(
+          planner.assess(_build(
+            status: status,
+            errors: const ['local_build_failed'],
+          )).isRepairable,
+          isFalse,
+        );
+      }
+    });
+
+    test('nonzero exit code contradicts claimed build success', () {
+      final result = _build(
+        status: WorkshopBuildStatus.succeeded,
+        artifactPath: '/tmp/app.apk',
+        formatPassed: true,
+        analysisPassed: true,
+        testsPassed: true,
+        exitCode: 1,
+      );
+      expect(planner.assess(result).isVerifiedSuccess, isFalse);
+      expect(planner.assess(result).isRepairable, isFalse);
+    });
+
     test('cancelled build never enters repair loop', () {
       final assessment = planner.assess(
         _build(
