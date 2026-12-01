@@ -51,6 +51,24 @@ void main() {
     expect(persisted, contains('error=true'));
   });
 
+  test('explicit nonterminal token telemetry batches without delaying boundaries', () {
+    log.emit('[GENERATION_START] typed-case');
+    final before = file.readAsStringSync();
+    log.emit('[DART_TOKEN_RECEIVED] elapsed_ms=12', routineTokenTelemetry: true);
+    log.emit('[TOKEN_DECODE] token_index=1 chars=3 text="abc"',
+      routineTokenTelemetry: true);
+    log.emit('[FFI_TOKEN] session=1 chars=3', routineTokenTelemetry: true);
+    expect(file.readAsStringSync(), before);
+    log.emit('[NATIVE_CONTEXT_FAILURE] typed-case', routineTokenTelemetry: true);
+    final persisted = file.readAsStringSync();
+    expect(persisted, contains('[DART_TOKEN_RECEIVED]'));
+    expect(persisted, contains('[TOKEN_DECODE]'));
+    expect(persisted, contains('[FFI_TOKEN]'));
+    expect(persisted, contains('[NATIVE_CONTEXT_FAILURE]'));
+    expect(persisted.indexOf('[TOKEN_DECODE]'),
+        lessThan(persisted.indexOf('[NATIVE_CONTEXT_FAILURE]')));
+  });
+
   test('ring retains the latest 600 entries in chronological order', () {
     for (var i = 0; i < RuntimeEventLog.maxEntries + 20; i++) {
       log.emit('[TOKEN_EVAL] token_index=$i elapsed_ms=100');
