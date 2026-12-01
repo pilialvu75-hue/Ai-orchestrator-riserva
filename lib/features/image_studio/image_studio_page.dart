@@ -5,7 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
-import 'image_studio_engine.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_engine.dart';
 
 enum _ImageMode { local, hybrid, cloud }
 
@@ -26,6 +26,8 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   final _apiToken = TextEditingController();
   final _localToken = TextEditingController();
   Uint8List? _source;
+  Uint8List? _original;
+  bool _photographic = true;
   Uint8List? _mask;
   Uint8List? _output;
   ImageStudioEngine? _active;
@@ -33,7 +35,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   bool _busy = false;
   int _width = 512;
   int _height = 512;
-  double _strength = 0.55;
+  double _strength = ImageStudioPhotoProfile.defaultEditStrength;
   String? _error;
 
   String t(String it, String en, String fr, String es) {
@@ -73,7 +75,11 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
           _mask = bytes;
         } else {
           _source = bytes;
+          _original = bytes;
+          _output = null;
           _mask = null;
+          _strength = _photographic
+              ? ImageStudioPhotoProfile.defaultEditStrength : 0.55;
         }
       });
     } catch (e) {
@@ -116,7 +122,8 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     try {
       return await engine.generate(
         origin: origin, local: local, prompt: _prompt.text,
-        negativePrompt: _negative.text, source: _source, mask: _mask,
+        negativePrompt: _negative.text, photographic: _photographic,
+        source: _source, mask: _mask,
         width: _width, height: _height, strength: _strength,
         username: local ? '' : _user.text,
         password: local ? '' : _password.text,
@@ -264,6 +271,20 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         TextField(controller: _prompt, enabled: !_busy, minLines: 3, maxLines: 8,
           decoration: InputDecoration(border: const OutlineInputBorder(),
             labelText: t('Descrizione', 'Description', 'Description', 'Descripción'))),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(t('Qualità fotografica', 'Photographic quality',
+              'Qualité photographique', 'Calidad fotográfica')),
+          subtitle: Text(t('Mantiene un aspetto naturale; disattiva per altri stili.',
+              'Natural appearance; turn off for other styles.',
+              'Rendu naturel ; désactivez pour les autres styles.',
+              'Aspecto natural; desactiva para otros estilos.')),
+          value: _photographic,
+          onChanged: _busy ? null : (value) => setState(() {
+            _photographic = value;
+            _strength = value ? ImageStudioPhotoProfile.defaultEditStrength : 0.55;
+          }),
+        ),
         TextField(controller: _negative, enabled: !_busy,
           decoration: InputDecoration(labelText: t('Da evitare (facoltativo)',
               'Negative prompt (optional)', 'À éviter (facultatif)', 'Evitar (opcional)'))),
@@ -278,7 +299,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
             icon: const Icon(Icons.image_outlined),
             label: Text(t('Carica foto', 'Load image', 'Charger une image', 'Cargar imagen'))),
           if (_source != null) OutlinedButton(
-            onPressed: _busy ? null : () => setState(() { _source = null; _mask = null; }),
+            onPressed: _busy ? null : () => setState(() { _source = null; _mask = null; _original = null; }),
             child: Text(t('Rimuovi foto', 'Remove image', 'Retirer image', 'Quitar imagen'))),
           if (_source != null) OutlinedButton(
             onPressed: _busy ? null : () => _pick(mask: true),
@@ -288,6 +309,8 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
             child: Text(t('Rimuovi maschera', 'Remove mask', 'Retirer masque', 'Quitar máscara'))),
         ]),
         if (_source != null) ...[
+          Text(t('Immagine di riferimento', 'Reference image',
+              'Image de référence', 'Imagen de referencia')),
           _preview(_source!),
           if (_mask != null) _preview(_mask!),
           Text('${t('Intensità modifica', 'Edit strength', 'Intensité', 'Intensidad')}: ${_strength.toStringAsFixed(2)}'),
@@ -302,12 +325,20 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         if (_error != null) Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
         if (_output != null) ...[
           const SizedBox(height: 16),
+          Text(t('Risultato elaborato da IA', 'AI-processed result',
+              'Résultat traité par IA', 'Resultado procesado por IA')),
           _preview(_output!),
+          if (_original != null) ExpansionTile(
+            title: Text(t('Confronta con la foto originale', 'Compare with original',
+                'Comparer à la photo originale', 'Comparar con la foto original')),
+            children: [_preview(_original!)],
+          ),
           Wrap(spacing: 8, children: [
             OutlinedButton.icon(onPressed: _busy ? null : _save,
               icon: const Icon(Icons.save_alt),
               label: Text(t('Salva', 'Save', 'Enregistrer', 'Guardar'))),
             OutlinedButton(onPressed: _busy ? null : () => setState(() {
+              _original ??= _output;
               _source = _output;
               _mask = null;
             }), child: Text(t('Modifica risultato', 'Edit result', 'Modifier le résultat', 'Editar resultado'))),
