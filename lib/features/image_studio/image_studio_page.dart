@@ -50,6 +50,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   double? _setupProgress;
   String? _setupPhase;
   String? _executable;
+  String? _cpuExecutable;
   String? _model;
   bool _directLocal = ImageStudioLocalRuntime.supported;
   _ImageMode _mode = _ImageMode.hybrid;
@@ -148,6 +149,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
       if (!mounted || installed == null || _busy) return;
       setState(() {
         _executable ??= installed.executable;
+        _cpuExecutable = installed.cpuExecutable;
         _model ??= installed.model;
       });
     } catch (_) {
@@ -169,10 +171,10 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
           title: Text(t('Installa motore locale', 'Install local engine',
               'Installer le moteur local', 'Instalar motor local')),
           content: Text(t(
-              'Scarica circa 2,2 GB da GitHub e Hugging Face. Richiede spazio libero e connessione solo per la prima installazione. Licenza modello CreativeML Open RAIL-M. Nessun costo automatico.',
-              'Downloads about 2.2 GB from GitHub and Hugging Face. Free disk space and internet are needed for initial setup only. Model license: CreativeML Open RAIL-M. No automatic charge.',
-              'Télécharge environ 2,2 Go depuis GitHub et Hugging Face. Espace libre et Internet requis à la première installation. Licence CreativeML Open RAIL-M. Aucun coût automatique.',
-              'Descarga unos 2,2 GB de GitHub y Hugging Face. Espacio libre e Internet solo para la instalación inicial. Licencia CreativeML Open RAIL-M. Sin cobro automático.')),
+              'Scarica circa 2,2 GB da GitHub e Hugging Face (CPU e GPU Vulkan se rilevata). Richiede almeno 3 GB liberi e connessione solo per la prima installazione. Licenza modello CreativeML Open RAIL-M. Nessun costo automatico.',
+              'Downloads about 2.2 GB from GitHub and Hugging Face (CPU and Vulkan when detected). At least 3 GB free disk space and internet are needed for initial setup only. Model license: CreativeML Open RAIL-M. No automatic charge.',
+              'Télécharge environ 2,2 Go depuis GitHub et Hugging Face (CPU et Vulkan si détecté). Au moins 3 Go libres et Internet requis à la première installation. Licence CreativeML Open RAIL-M. Aucun coût automatique.',
+              'Descarga unos 2,2 GB de GitHub y Hugging Face (CPU y Vulkan si se detecta). Al menos 3 GB libres e Internet solo para la instalación inicial. Licencia CreativeML Open RAIL-M. Sin cobro automático.')),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false),
                 child: Text(t('Annulla', 'Cancel', 'Annuler', 'Cancelar'))),
@@ -194,6 +196,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
       if (!mounted) return;
       setState(() {
         _executable = installed.executable;
+        _cpuExecutable = installed.cpuExecutable;
         _model = installed.model;
         _directLocal = true;
       });
@@ -534,14 +537,15 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
               FilledButton.tonalIcon(
                 onPressed: _busy ? null : _install,
                 icon: const Icon(Icons.download),
-                label: Text(t('Installa motore e modello (CPU)',
-                    'Install engine and model (CPU)',
-                    'Installer moteur et modèle (CPU)',
-                    'Instalar motor y modelo (CPU)')),
+                label: Text(t('Installa motore e modello (auto)',
+                    'Install engine and model (auto)',
+                    'Installer moteur et modèle (auto)',
+                    'Instalar motor y modelo (auto)')),
               ),
             if (_setupPhase != null) ...[
               Text(switch (_setupPhase) {
                 'runtime' => t('Scaricamento motore', 'Downloading engine', 'Téléchargement moteur', 'Descargando motor'),
+                'gpu' => t('Scaricamento motore GPU', 'Downloading GPU engine', 'Téléchargement moteur GPU', 'Descargando motor GPU'),
                 'extract' => t('Estrazione motore', 'Extracting engine', 'Extraction moteur', 'Extrayendo motor'),
                 _ => t('Scaricamento modello', 'Downloading model', 'Téléchargement modèle', 'Descargando modelo'),
               }),
@@ -559,6 +563,11 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
               label: Text(t('Seleziona runtime', 'Select runtime', 'Choisir le moteur', 'Seleccionar motor')),
             ),
             if (_executable != null) Text(_executable!, maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (_cpuExecutable != null && _executable != _cpuExecutable)
+              TextButton(onPressed: _busy ? null : () => setState(() {
+                _executable = _cpuExecutable;
+              }), child: Text(t('Usa CPU di riserva', 'Use CPU fallback',
+                'Utiliser CPU de secours', 'Usar CPU de reserva'))),
             OutlinedButton.icon(
               onPressed: _busy ? null : () => _pickRuntime(model: true),
               icon: const Icon(Icons.folder_open),
