@@ -1666,8 +1666,11 @@ class InferenceService {
 
         return Stream<InferenceResponse>.value(
           InferenceResponse.error(
-            'Local AI mode requires the requested Workshop model to be '
-            'installed, validated and connected to the local runtime.',
+            cloudRequest.modelId != null || cloudRequest.modelPath != null
+                ? 'Local AI mode requires the requested Workshop model to be '
+                    'installed, validated and connected to the local runtime.'
+                : 'No validated local model is available.',
+            state: InferenceTerminalState.modelUnavailable,
           ),
         );
 

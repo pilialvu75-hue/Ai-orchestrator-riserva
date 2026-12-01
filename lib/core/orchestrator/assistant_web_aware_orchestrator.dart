@@ -18,6 +18,7 @@ import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart
 import 'package:ai_orchestrator/core/tools/search/assistant_device_clock.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_conversation_recall.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_shopping_results.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_source_fallback.dart';
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 
@@ -314,6 +315,8 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
 
     // Protected Web requests are handled above, independently of connection.
     final safeOffline = isOffline;
+    ToolResult? retrieved;
+    final wasLocal = _runtimeSettingsService.runtimeMode == AiRuntimeMode.local;
     final effectiveSystemPrompt = await _enrichIfNeeded(
       input: inferenceTopic,
       sessionId: sessionId,
@@ -322,6 +325,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       isOffline: safeOffline,
       maxTokens: maxTokens,
       temperature: temperature,
+      onRetrieved: (result) => retrieved = result,
     );
 
     final unavailable =
@@ -331,7 +335,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       return;
     }
 
-    yield* super.handleStream(
+    final stream = super.handleStream(
       inferenceTopic,
       sessionId: sessionId,
       context: context,
@@ -347,6 +351,13 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
               ? trustedCloudSourceEvidence
               : null,
     );
+    final evidence = retrieved;
+    if (wasLocal && evidence != null) {
+      yield* _withLocalSourceFallback(stream, inferenceTopic, evidence,
+        () => _runtimeSettingsService.runtimeMode == AiRuntimeMode.local);
+    } else {
+      yield* stream;
+    }
   }
 
   bool _requiresWebReview(String input) {
@@ -456,7 +467,36 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       temperature: temperature ?? InferenceRequest.defaultTemperature,
     );
     if (!requestActive()) return;
-    yield* _approvedWebInference.stream(request);
+    yield* _withLocalSourceFallback(
+      _approvedWebInference.stream(request), topic, result, requestActive,
+    );
+  }
+
+  /// Replace only a typed model-unavailable terminal before any generated
+  /// text. Other errors and partial generations retain their original semantics.
+  TokenStream _withLocalSourceFallback(
+    TokenStream stream, String topic, ToolResult result,
+    bool Function() active,
+  ) async* {
+    var emittedText = false;
+    await for (final chunk in stream) {
+      if (!active()) return;
+      if (!emittedText && chunk.isFinal &&
+          chunk.terminalState == InferenceTerminalState.modelUnavailable) {
+        final preview = AssistantWebSourceFallback.render(topic, result);
+        if (preview != null) {
+          RuntimeEventLog.instance.emit(
+            '[ASSISTANT_WEB_SOURCE_FALLBACK] reason=model_unavailable',
+          );
+          yield InferenceResponse.finalChunk(
+            text: preview, tokensGenerated: 0, providerId: 'web_search_sources',
+          );
+          return;
+        }
+      }
+      if (chunk.text.trim().isNotEmpty) emittedText = true;
+      yield chunk;
+    }
   }
 
   static bool _explicitDoNotOpenLink(String input) {
@@ -507,6 +547,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     required bool isOffline,
     int? maxTokens,
     double? temperature,
+    void Function(ToolResult)? onRetrieved,
   }) async {
     final local = _runtimeSettingsService.runtimeMode == AiRuntimeMode.local;
     if (_gatedHybrid) {
@@ -616,6 +657,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
         'status=success result_chars=${result.output.length}',
       );
 
+      onRetrieved?.call(result);
       return _mergeSystemPrompt(systemPrompt, result.output);
     } catch (error) {
       RuntimeEventLog.instance.emit(

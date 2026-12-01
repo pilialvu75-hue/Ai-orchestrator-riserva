@@ -69,6 +69,49 @@ void main() {
         lessThan(persisted.indexOf('[NATIVE_CONTEXT_FAILURE]')));
   });
 
+  test('complete successful Android token delivery batches until terminal boundary', () {
+    log.emit('[GENERATION_START] full-token-path');
+    final before = file.readAsStringSync();
+    const iteration = [
+      '[FFI_CALLBACK_ENTER] elapsed_ms=10 thread_id=1 token_id=-1 token_text_length=0 poll_iteration=2',
+      '[FFI_CALLBACK_PAYLOAD] elapsed_ms=10 thread_id=1 token_id=-1 token_text_length=0 poll_iteration=2 status=1',
+      '[FFI_CALLBACK_PAYLOAD] elapsed_ms=10 thread_id=1 token_id=-1 token_text_length=3 poll_iteration=2 status=1',
+      '[DART_STREAM_RECEIVE] elapsed_ms=10 thread_id=1 token_id=-1 token_text_length=3 poll_iteration=2 subscription_alive=true',
+      '[DART_TOKEN_RECEIVED] elapsed_ms=10',
+      '[FFI_TOKEN] session=1 chars=3',
+      '[TOKEN_STREAM] piece token_index=2 text="abc"',
+      '[TOKEN_EVAL] token_index=2 elapsed_ms=10',
+      '[TOKEN_DECODE] token_index=2 chars=3 text="abc"',
+      '[TOKEN_EMIT] token_index=2 chars=3 session=1',
+      '[DART_STREAM_RENDER] elapsed_ms=10 subscription_alive=true',
+      '[STREAM_ADD] event=token session=1',
+      '[STREAM_FLUSH] event=token session=1 flush_us=9',
+    ];
+    for (final event in iteration) {
+      log.emit(event, routineTokenTelemetry: true);
+    }
+    expect(file.readAsStringSync(), before);
+    log.emit('[STREAM_ADD] event=final_chunk session=1', routineTokenTelemetry: true);
+    final persisted = file.readAsStringSync();
+    for (final event in iteration) {
+      expect(persisted, contains(event));
+      expect(persisted.indexOf(event),
+          lessThan(persisted.indexOf('[STREAM_ADD] event=final_chunk')));
+    }
+  });
+
+  test('marked polling failures and closed streams remain immediate', () {
+    for (final event in [
+      '[FFI_CALLBACK_PAYLOAD] elapsed_ms=12 status=-1',
+      '[FFI_CALLBACK_PAYLOAD] elapsed_ms=12 status=2',
+      '[DART_STREAM_RENDER] elapsed_ms=12 subscription_alive=false',
+      '[STREAM_FLUSH] event=final_chunk session=1 flush_us=9',
+    ]) {
+      log.emit(event, routineTokenTelemetry: true);
+      expect(file.readAsStringSync(), contains(event));
+    }
+  });
+
   test('ring retains the latest 600 entries in chronological order', () {
     for (var i = 0; i < RuntimeEventLog.maxEntries + 20; i++) {
       log.emit('[TOKEN_EVAL] token_index=$i elapsed_ms=100');
