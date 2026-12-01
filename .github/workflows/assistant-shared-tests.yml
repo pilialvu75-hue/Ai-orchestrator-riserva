@@ -131,6 +131,7 @@ jobs:
           test/core/sync/sync_node_identity_test.dart
           test/core/tools/global_search_cache_contract_test.dart
           test/core/tools/fallback_search_lease_test.dart
+          test/core/tools/web_search_tool_test.dart
           test/core/runtime/inference/runtime_crash_log_batching_test.dart
           test/presentation/chat/controllers/execution_hardware_controller_test.dart
           test/features/chat/data/services/chat_file_context_service_test.dart
