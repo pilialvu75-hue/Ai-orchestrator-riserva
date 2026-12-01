@@ -162,7 +162,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     }
   }
 
-  Future<void> _install() async {
+  Future<void> _install({bool cuda = false}) async {
     if (_busy || !ImageStudioSetup.supported) return;
     setState(() { _busy = true; _error = null; });
     final setup = ImageStudioSetup();
@@ -173,7 +173,11 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         builder: (context) => AlertDialog(
           title: Text(t('Installa motore locale', 'Install local engine',
               'Installer le moteur local', 'Instalar motor local')),
-          content: Text(t(
+          content: Text(cuda ? t(
+              'Installa CUDA 12 (circa 428 MB aggiuntivi). Se il modello è già presente, viene riutilizzato. Riserva almeno 5 GB liberi per la prima installazione completa.',
+              'Install CUDA 12 (about 428 MB additional download). An existing managed model is reused. Reserve at least 5 GB for a complete first installation.',
+              'Installe CUDA 12 (environ 428 Mo supplémentaires). Le modèle existant est réutilisé. Prévoyez 5 Go libres pour la première installation complète.',
+              'Instala CUDA 12 (unos 428 MB adicionales). Reutiliza el modelo existente. Reserva 5 GB libres para la primera instalación completa.') : t(
               'Scarica circa 2,2 GB da GitHub e Hugging Face (CPU e GPU Vulkan se rilevata). Richiede almeno 3 GB liberi e connessione solo per la prima installazione. Licenza modello CreativeML Open RAIL-M. Nessun costo automatico.',
               'Downloads about 2.2 GB from GitHub and Hugging Face (CPU and Vulkan when detected). At least 3 GB free disk space and internet are needed for initial setup only. Model license: CreativeML Open RAIL-M. No automatic charge.',
               'Télécharge environ 2,2 Go depuis GitHub et Hugging Face (CPU et Vulkan si détecté). Au moins 3 Go libres et Internet requis à la première installation. Licence CreativeML Open RAIL-M. Aucun coût automatique.',
@@ -187,7 +191,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
         ),
       );
       if (!mounted || accepted != true) return;
-      final installed = await setup.install((phase, received, total) {
+      void onProgress(String phase, int received, int? total) {
         if (!mounted) return;
         final progress = total == null || total <= 0 ? null
             : (received / total).clamp(0.0, 1.0).toDouble();
@@ -195,7 +199,16 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
             _setupProgress != null && progress - _setupProgress! < 0.01 &&
             progress < 1) return;
         setState(() { _setupPhase = phase; _setupProgress = progress; });
+      }
+      var installed = await setup.install(onProgress, preferGpu: !cuda);
+      if (!mounted) return;
+      setState(() {
+        _executable = installed.executable;
+        _cpuExecutable = installed.cpuExecutable;
+        _model = installed.model;
+        _directLocal = true;
       });
+      if (cuda) installed = await setup.installCuda(onProgress);
       if (!mounted) return;
       setState(() {
         _executable = installed.executable;
@@ -568,16 +581,23 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
           if (_directLocal && ImageStudioLocalRuntime.supported) ...[
             if (ImageStudioSetup.supported)
               FilledButton.tonalIcon(
-                onPressed: _busy ? null : _install,
+                onPressed: _busy ? null : () => _install(),
                 icon: const Icon(Icons.download),
                 label: Text(t('Installa motore e modello (auto)',
                     'Install engine and model (auto)',
                     'Installer moteur et modèle (auto)',
                     'Instalar motor y modelo (auto)')),
               ),
+            if (ImageStudioSetup.cudaDriverAvailable)
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _install(cuda: true),
+                icon: const Icon(Icons.speed),
+                label: Text(t('Installa accelerazione CUDA 12', 'Install CUDA 12 acceleration', 'Installer CUDA 12', 'Instalar CUDA 12')),
+              ),
             if (_setupPhase != null) ...[
               Text(switch (_setupPhase) {
                 'runtime' => t('Scaricamento motore', 'Downloading engine', 'Téléchargement moteur', 'Descargando motor'),
+                'cuda' => t('Scaricamento CUDA', 'Downloading CUDA', 'Téléchargement CUDA', 'Descargando CUDA'),
                 'gpu' => t('Scaricamento motore GPU', 'Downloading GPU engine', 'Téléchargement moteur GPU', 'Descargando motor GPU'),
                 'extract' => t('Estrazione motore', 'Extracting engine', 'Extraction moteur', 'Extrayendo motor'),
                 _ => t('Scaricamento modello', 'Downloading model', 'Téléchargement modèle', 'Descargando modelo'),
