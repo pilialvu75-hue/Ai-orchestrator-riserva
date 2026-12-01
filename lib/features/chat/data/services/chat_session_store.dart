@@ -1,5 +1,6 @@
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
+import 'package:ai_orchestrator/core/database/generated_chat_image_cleanup.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_store.dart';
 import 'package:sqflite/sqflite.dart';
@@ -184,7 +185,8 @@ class ChatSessionStore {
     if (id.isEmpty) throw ArgumentError('Session id must not be empty');
 
     final db = await _database;
-    return db.transaction<int>((txn) async {
+    final paths = <String>[];
+    final removed = await db.transaction<int>((txn) async {
       final exists = await txn.query(
         AppConstants.tableChatSessions,
         columns: const <String>['id'],
@@ -211,6 +213,9 @@ class ChatSessionStore {
         where: '${AppConstants.colDocumentId} = ?',
         whereArgs: <String>['chat_memory:$id'],
       );
+      paths.addAll(GeneratedChatImageCleanup.candidates(
+        await txn.query(AppConstants.tableChatHistory,
+          where: '${AppConstants.colSessionId} = ?', whereArgs: [id])));
       final messagesRemoved = await txn.delete(
         AppConstants.tableChatHistory,
         where: '${AppConstants.colSessionId} = ?',
@@ -244,6 +249,8 @@ class ChatSessionStore {
       );
       return messagesRemoved;
     });
+    await GeneratedChatImageCleanup.removeUnreferenced(db, paths);
+    return removed;
   }
 
   /// Pinned sessions first, then most recent. User titles override titles

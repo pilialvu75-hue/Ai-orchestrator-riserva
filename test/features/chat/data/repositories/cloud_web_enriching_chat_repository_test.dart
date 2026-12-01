@@ -9,6 +9,24 @@ import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repositor
 
 void main() {
   group('CloudWebEnrichingChatRepository', () {
+    test('image creation descriptions never reach web search', () async {
+      final delegate = _CapturingChatRepository();
+      final tool = _FakeWebSearchTool(result: const ToolResult(
+        toolId: 'web_search', output: 'Unexpected external search',
+      ));
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate, webSearchTool: tool,
+        runtimeMode: () => AiRuntimeMode.cloud,
+      );
+      await repository.sendMessage(
+        sessionId: 'image', userPrompt: 'Crea una fotografia di Parigi oggi',
+        systemPrompt: 'Original prompt.',
+      );
+      expect(tool.calls, 0);
+      expect(delegate.sendCalls, 1);
+      expect(delegate.lastSystemPrompt, 'Original prompt.');
+    });
+
     test('injects fresh web context before explicit Cloud inference', () async {
       final delegate = _CapturingChatRepository();
       final tool = _FakeWebSearchTool(
