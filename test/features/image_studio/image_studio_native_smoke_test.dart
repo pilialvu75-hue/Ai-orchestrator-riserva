@@ -29,7 +29,7 @@ void main() {
   test('managed setup downloads and verifies real native assets', () async {
     final setup = ImageStudioSetup(managedRoot: Directory(root!));
     addTearDown(setup.close);
-    final installed = await setup.install((_, __, ___) {});
+    final installed = await setup.install((_, __, ___) {}, preferGpu: false);
     expect(File(installed.executable).existsSync(), true);
     expect(await File(installed.model).length(), greaterThan(1024 * 1024 * 1024));
     expect((await setup.discover())?.model, installed.model);
@@ -40,12 +40,13 @@ void main() {
     final setup = ImageStudioSetup(managedRoot: Directory(root!));
     addTearDown(setup.close);
     // Only discovery; never download or call a cloud provider in this phase.
-    final installed = await setup.discover();
-    expect(installed, isNotNull);
+    final discovered = await setup.discover();
+    expect(discovered, isNotNull);
+    final installed = discovered!;
     final runtime = ImageStudioLocalRuntime();
     addTearDown(runtime.close);
     final original = await runtime.generate(
-      executable: installed!.executable, model: installed.model,
+      executable: installed.executable, model: installed.model,
       prompt: 'A blue ceramic mug on a white table, photograph',
       negativePrompt: '', photographic: true, width: 256, height: 256,
       strength: 0.3, steps: 8, seed: 42,
@@ -65,7 +66,7 @@ void main() {
           (originalPixels[i + 2] - modifiedPixels[i + 2]).abs() > 5) changed++;
     }
     expect(changed, greaterThan(256 * 256 * 0.01));
-    final evidence = Directory(p.join(root, 'evidence'));
+    final evidence = Directory(p.join(root!, 'evidence'));
     await evidence.create(recursive: true);
     await File(p.join(evidence.path, 'original.png')).writeAsBytes(original);
     await File(p.join(evidence.path, 'edited.png')).writeAsBytes(modified);
