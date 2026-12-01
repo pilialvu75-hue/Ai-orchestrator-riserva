@@ -36,7 +36,7 @@ class ExecutionHardwareController extends ValueNotifier<HardwareSnapshot> {
   StreamSubscription<RuntimeEventEntry>? _runtimeEventSubscription;
   StreamSubscription<void>? _runtimeLogClearSubscription;
   String? _cachedBackendFromLogs;
-  int _cachedLogCount = 0;
+  int _cachedLogRevision = -1;
 
   ExecutionHardwareController() : super(const HardwareSnapshot()) {
     _runtimeEventSubscription = RuntimeEventLog.instance.stream.listen((entry) {
@@ -48,7 +48,7 @@ class ExecutionHardwareController extends ValueNotifier<HardwareSnapshot> {
     });
     _runtimeLogClearSubscription = RuntimeEventLog.instance.onClear.listen((_) {
       _cachedBackendFromLogs = null;
-      _cachedLogCount = 0;
+      _cachedLogRevision = -1;
       refreshHardwareStatus();
     });
   }
@@ -81,31 +81,21 @@ class ExecutionHardwareController extends ValueNotifier<HardwareSnapshot> {
   }
 
   String? _resolveBackendFromRuntimeLogs() {
-    final entries = RuntimeEventLog.instance.entries;
-    if (_cachedBackendFromLogs != null && entries.length == _cachedLogCount) {
+    final log = RuntimeEventLog.instance;
+    final revision = log.revision;
+    if (revision == _cachedLogRevision) {
       return _cachedBackendFromLogs;
     }
-
-    final startIndex = entries.length > _kLogScanWindowSize
-        ? entries.length - _kLogScanWindowSize
-        : 0;
-    for (var index = entries.length - 1; index >= startIndex; index--) {
-      final entry = entries[index];
+    _cachedLogRevision = revision;
+    final entries = log.recentEntries(_kLogScanWindowSize);
+    for (final entry in entries.reversed) {
       final backend = backendFromRuntimeLog(entry.message);
       if (backend != null) {
         _cachedBackendFromLogs = backend;
-        _cachedLogCount = entries.length;
         return backend;
       }
     }
-
-    if (_cachedBackendFromLogs != null) {
-      _cachedLogCount = entries.length;
-      return _cachedBackendFromLogs;
-    }
-
-    _cachedLogCount = entries.length;
-    return null;
+    return _cachedBackendFromLogs;
   }
 
   static bool _entryContainsBackendInfo(String message) {
