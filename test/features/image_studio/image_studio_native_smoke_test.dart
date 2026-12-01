@@ -21,18 +21,27 @@ Future<Uint8List> _pixels(Uint8List bytes) async {
   }
 }
 
+// Explicit real networking only for the opt-in installation acceptance phase.
+// Flutter's default test HTTP override returns synthetic 400 responses.
+class _RealInstallHttp extends HttpOverrides {}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final phase = Platform.environment['AIVEXUS_IMAGE_NATIVE_SMOKE'];
   final root = Platform.environment['AIVEXUS_IMAGE_SMOKE_ROOT'];
 
   test('managed setup downloads and verifies real native assets', () async {
-    final setup = ImageStudioSetup(managedRoot: Directory(root!));
-    addTearDown(setup.close);
-    final installed = await setup.install((_, __, ___) {}, preferGpu: false);
-    expect(File(installed.executable).existsSync(), true);
-    expect(await File(installed.model).length(), greaterThan(1024 * 1024 * 1024));
-    expect((await setup.discover())?.model, installed.model);
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final setup = ImageStudioSetup(managedRoot: Directory(root!));
+      try {
+        final installed = await setup.install((_, __, ___) {}, preferGpu: false);
+        expect(File(installed.executable).existsSync(), true);
+        expect(await File(installed.model).length(), greaterThan(1024 * 1024 * 1024));
+        expect((await setup.discover())?.model, installed.model);
+      } finally {
+        setup.close();
+      }
+    }, _RealInstallHttp());
   }, skip: phase != 'install' || root == null || !Platform.isWindows,
       timeout: const Timeout(Duration(minutes: 25)));
 
