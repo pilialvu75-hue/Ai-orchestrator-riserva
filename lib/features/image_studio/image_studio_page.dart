@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:ai_orchestrator/features/image_studio/image_studio_engine.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_style.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_local_runtime.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_setup.dart';
 
 enum _ImageMode { local, hybrid, cloud }
 
@@ -34,6 +36,9 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   Uint8List? _output;
   ImageStudioEngine? _active;
   ImageStudioLocalRuntime? _activeLocal;
+  ImageStudioSetup? _setup;
+  double? _setupProgress;
+  String? _setupPhase;
   String? _executable;
   String? _model;
   bool _directLocal = ImageStudioLocalRuntime.supported;
@@ -65,7 +70,87 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   };
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(_restoreInstallation());
+  }
+
+  Future<void> _restoreInstallation() async {
+    if (!ImageStudioSetup.supported) return;
+    final setup = ImageStudioSetup();
+    try {
+      final installed = await setup.discover();
+      if (!mounted || installed == null || _busy) return;
+      setState(() {
+        _executable ??= installed.executable;
+        _model ??= installed.model;
+      });
+    } catch (_) {
+      // Setup remains available if app support storage is unavailable.
+    } finally {
+      setup.close();
+    }
+  }
+
+  Future<void> _install() async {
+    if (_busy || !ImageStudioSetup.supported) return;
+    setState(() { _busy = true; _error = null; });
+    final setup = ImageStudioSetup();
+    _setup = setup;
+    try {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(t('Installa motore locale', 'Install local engine',
+              'Installer le moteur local', 'Instalar motor local')),
+          content: Text(t(
+              'Scarica circa 2,2 GB da GitHub e Hugging Face. Richiede spazio libero e connessione solo per la prima installazione. Licenza modello CreativeML Open RAIL-M. Nessun costo automatico.',
+              'Downloads about 2.2 GB from GitHub and Hugging Face. Free disk space and internet are needed for initial setup only. Model license: CreativeML Open RAIL-M. No automatic charge.',
+              'Télécharge environ 2,2 Go depuis GitHub et Hugging Face. Espace libre et Internet requis à la première installation. Licence CreativeML Open RAIL-M. Aucun coût automatique.',
+              'Descarga unos 2,2 GB de GitHub y Hugging Face. Espacio libre e Internet solo para la instalación inicial. Licencia CreativeML Open RAIL-M. Sin cobro automático.')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false),
+                child: Text(t('Annulla', 'Cancel', 'Annuler', 'Cancelar'))),
+            FilledButton(onPressed: () => Navigator.pop(context, true),
+                child: Text(t('Scarica', 'Download', 'Télécharger', 'Descargar'))),
+          ],
+        ),
+      );
+      if (!mounted || accepted != true) return;
+      final installed = await setup.install((phase, received, total) {
+        if (!mounted) return;
+        final progress = total == null || total <= 0 ? null
+            : (received / total).clamp(0.0, 1.0).toDouble();
+        if (_setupPhase == phase && progress != null &&
+            _setupProgress != null && progress - _setupProgress! < 0.01 &&
+            progress < 1) return;
+        setState(() { _setupPhase = phase; _setupProgress = progress; });
+      });
+      if (!mounted) return;
+      setState(() {
+        _executable = installed.executable;
+        _model = installed.model;
+        _directLocal = true;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e is FormatException ? e.message
+          : e is StateError ? e.message.toString()
+          : t('Installazione non riuscita. Controlla rete e spazio libero.',
+              'Setup failed. Check network and disk space.',
+              'Installation échouée. Vérifiez le réseau et l’espace disque.',
+              'Error de instalación. Comprueba red y espacio libre.'));
+    } finally {
+      setup.close();
+      _setup = null;
+      if (mounted) setState(() {
+        _busy = false; _setupPhase = null; _setupProgress = null;
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    _setup?.close();
     _active?.close();
     _activeLocal?.close();
     for (final c in [_localOrigin, _cloudOrigin, _prompt, _negative, _user, _password, _apiToken, _localToken]) {
@@ -313,6 +398,25 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
             onChanged: _busy ? null : (v) => setState(() => _directLocal = v),
           ),
           if (_directLocal && ImageStudioLocalRuntime.supported) ...[
+            if (ImageStudioSetup.supported)
+              FilledButton.tonalIcon(
+                onPressed: _busy ? null : _install,
+                icon: const Icon(Icons.download),
+                label: Text(t('Installa motore e modello (CPU)',
+                    'Install engine and model (CPU)',
+                    'Installer moteur et modèle (CPU)',
+                    'Instalar motor y modelo (CPU)')),
+              ),
+            if (_setupPhase != null) ...[
+              Text(switch (_setupPhase) {
+                'runtime' => t('Scaricamento motore', 'Downloading engine', 'Téléchargement moteur', 'Descargando motor'),
+                'extract' => t('Estrazione motore', 'Extracting engine', 'Extraction moteur', 'Extrayendo motor'),
+                _ => t('Scaricamento modello', 'Downloading model', 'Téléchargement modèle', 'Descargando modelo'),
+              }),
+              LinearProgressIndicator(value: _setupProgress),
+              TextButton(onPressed: () => _setup?.close(),
+                child: Text(t('Annulla', 'Cancel', 'Annuler', 'Cancelar'))),
+            ],
             Text(t('Seleziona sd-cli ufficiale e un modello completo compatibile. Nessun server da avviare.',
                 'Select trusted upstream sd-cli and a compatible full model. No server to start.',
                 'Sélectionnez sd-cli officiel et un modèle complet compatible. Aucun serveur à lancer.',
