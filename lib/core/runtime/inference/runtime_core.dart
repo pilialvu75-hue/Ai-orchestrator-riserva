@@ -914,8 +914,10 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
         modelPath: modelPath,
       );
 
-  static void _log(String message) {
-    _AndroidFfiRuntimeLoggingService.log(message);
+  static void _log(String message, {bool routineTokenTelemetry = false}) {
+    _AndroidFfiRuntimeLoggingService.log(
+      message, routineTokenTelemetry: routineTokenTelemetry,
+    );
   }
 
   static void _logAi(String message) {
