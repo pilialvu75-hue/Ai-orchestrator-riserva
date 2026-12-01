@@ -596,6 +596,37 @@ class DatabaseHelper {
     );
   }
 
+  /// Retrieve only this chat's file excerpts. Apply scope before the row
+  /// limit, and never materialize vectors or paths for lexical retrieval.
+  Future<List<Map<String, dynamic>>> getChatFileContextChunks({
+    required String sessionId,
+    String? attachmentId,
+    int limit = 4000,
+  }) async {
+    if (sessionId.isEmpty || limit <= 0) return const [];
+    final prefix = 'chat_file:$sessionId:';
+    final db = await database;
+    // The existing document ID index uses BINARY collation. A range ending
+    // at the next ASCII delimiter is a literal prefix match (no LIKE wildcards).
+    return db.query(
+      AppConstants.tableDocumentChunks,
+      columns: [
+        AppConstants.colDocumentId,
+        AppConstants.colDocumentTitle,
+        AppConstants.colChunkText,
+        AppConstants.colTimestamp,
+      ],
+      where: attachmentId == null
+          ? '${AppConstants.colDocumentId} >= ? AND ${AppConstants.colDocumentId} < ?'
+          : '${AppConstants.colDocumentId} = ?',
+      whereArgs: attachmentId == null
+          ? [prefix, 'chat_file:$sessionId;']
+          : ['$prefix$attachmentId'],
+      orderBy: '${AppConstants.colTimestamp} DESC',
+      limit: limit,
+    );
+  }
+
   // ── user_preferences CRUD ───────────────────────────────────────────────────
 
   Future<void> setPreference(String key, String value) async {
