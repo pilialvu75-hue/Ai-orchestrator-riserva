@@ -26,16 +26,17 @@ class ImageStudioLocalRuntime {
     String? source,
     String? mask,
     int seed = -1,
+    int steps = 20,
   }) {
     if (prompt.trim().isEmpty || width < 64 || height < 64 ||
         width > 2048 || height > 2048 || width % 8 != 0 ||
         height % 8 != 0 || !strength.isFinite || strength < 0 ||
-        strength > 1 || (mask != null && source == null)) {
+        strength > 1 || steps < 1 || steps > 100 || (mask != null && source == null)) {
       throw const FormatException('Invalid local image parameters');
     }
     return [
       '-m', model, '-p', prompt, '-n', negativePrompt,
-      '-W', '$width', '-H', '$height', '--steps', '20',
+      '-W', '$width', '-H', '$height', '--steps', '$steps',
       '--seed', '$seed', '-o', output,
       if (source != null) ...['-i', source, '--strength', '$strength'],
       if (mask != null) ...['--mask', mask],
@@ -54,6 +55,7 @@ class ImageStudioLocalRuntime {
     Uint8List? source,
     Uint8List? mask,
     int seed = -1,
+    int steps = 20,
   }) async {
     if (!supported || _closed) throw StateError('Desktop runtime unavailable');
     if (_running) throw StateError('Another local image job is running');
@@ -90,7 +92,7 @@ class ImageStudioLocalRuntime {
         negativePrompt: photographic
             ? ImageStudioPhotoProfile.negative(negativePrompt) : negativePrompt,
         width: width, height: height, strength: strength,
-        source: input, mask: selection, seed: seed,
+        source: input, mask: selection, seed: seed, steps: steps,
       );
       if (_closed) throw StateError('Image operation cancelled');
       final process = await Process.start(executable, args,
