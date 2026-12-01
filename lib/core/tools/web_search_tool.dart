@@ -95,13 +95,15 @@ class WebSearchTool implements Tool {
             : '[WEBSEARCH_CACHE_MISS] query_chars=${query.length}',
       );
       final provider = _searchProvider;
+      var withinBudget = true;
       final results = cached ??
           await (provider is FallbackSearchProvider
               ? provider.searchWhileActive(query, limit: searchResultsLimit,
-                  isActive: isRequestActive)
+                  isActive: () => withinBudget && isRequestActive?.call() != false)
               : provider.search(query, limit: searchResultsLimit)).timeout(
             _searchProvider.timeout,
             onTimeout: () {
+              withinBudget = false;
               throw TimeoutException(
                 'Web search timed out after ${_searchProvider.timeout.inSeconds}s.',
               );
