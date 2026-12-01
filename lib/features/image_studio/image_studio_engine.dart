@@ -67,6 +67,7 @@ class ImageStudioEngine {
     int seed = -1,
     String username = '',
     String password = '',
+    String apiToken = '',
   }) async {
     if (prompt.trim().isEmpty ||
         width < 64 || height < 64 ||
@@ -107,7 +108,9 @@ class ImageStudioEngine {
             if (mask != null) 'mask': base64Encode(mask),
           },
         });
-      if (username.isNotEmpty || password.isNotEmpty) {
+      if (apiToken.isNotEmpty) {
+        request.headers['Authorization'] = 'Bearer $apiToken';
+      } else if (username.isNotEmpty || password.isNotEmpty) {
         request.headers['Authorization'] =
             'Basic ${base64Encode(utf8.encode('$username:$password'))}';
       }
