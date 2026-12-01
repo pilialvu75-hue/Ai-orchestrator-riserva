@@ -24,6 +24,7 @@ class ImageStudioSetup {
   static const release = 'master-1163-0915ceb';
   static const asset = 'sd-master-0915ceb-bin-win-cpu-x64.zip';
   static const vulkanAsset = 'sd-master-0915ceb-bin-win-vulkan-x64.zip';
+  static const cudaAsset = 'sd-master-0915ceb-bin-win-cuda12-x64.zip';
   static const modelName = 'v1-5-pruned-emaonly-fp16.safetensors';
   static const modelHash =
       'e9476a13728cd75d8279f6ec8bad753a66a1957ca375a1464dc63b37db6e3916';
@@ -60,6 +61,10 @@ class ImageStudioSetup {
       if (!await bin.exists() || !await model.exists() ||
           await model.length() != data['modelBytes'] ||
           await bin.length() != data['executableBytes']) return null;
+      final cuda = await _discoverCuda(root);
+      if (cuda != null) {
+        return ImageStudioInstallation(cuda, model.path, cpuExecutable: bin.path);
+      }
       final gpuRelative = data['gpuExecutable'];
       if (gpuRelative is String && safeArchivePath(gpuRelative) &&
           p.posix.basename(gpuRelative.replaceAll('\\', '/')).toLowerCase() == 'sd-cli.exe' &&
@@ -186,7 +191,8 @@ class ImageStudioSetup {
     }
   }
 
-  static String extractRuntime(String zipPath, String destination) {
+  static String extractRuntime(String zipPath, String destination,
+      {int maxExpandedBytes = 256 * 1024 * 1024}) {
     final input = InputFileStream(zipPath);
     try {
       final archive = ZipDecoder().decodeBuffer(input);
@@ -202,7 +208,7 @@ class ImageStudioSetup {
           throw const FormatException('Duplicate archive entry');
         }
         bytes += entry.size;
-        if (bytes > 256 * 1024 * 1024 || archive.files.length > 1000) {
+        if (bytes > maxExpandedBytes || archive.files.length > 1000) {
           throw const FormatException('Runtime archive exceeds budget');
         }
         if (entry.isFile && p.posix.basename(name).toLowerCase() == 'sd-cli.exe') {
@@ -240,7 +246,15 @@ class ImageStudioSetup {
   }
 
   /// Probe only a checksum-verified upstream executable.
-  static Future<bool> probeVulkan(String executable) async {
+  static Future<bool> probeVulkan(String executable) => probeBackend(executable, 'vulkan');
+
+  static bool containsBackend(String output, String backend) {
+    if (backend != 'cuda' && backend != 'vulkan') return false;
+    return const LineSplitter().convert(output).any((line) =>
+        RegExp('^$backend[0-9]+\\\\t', caseSensitive: false).hasMatch(line));
+  }
+
+  static Future<bool> probeBackend(String executable, String backend) async {
     Process? process;
     try {
       final child = await Process.start(executable, ['--list-devices'],
@@ -261,12 +275,92 @@ class ImageStudioSetup {
           return -1;
         });
       await streams.timeout(const Duration(seconds: 5));
-      return code == 0 && RegExp(r'\bvulkan[0-9]+\b', caseSensitive: false)
-          .hasMatch(utf8.decode(output, allowMalformed: true));
+      return code == 0 && containsBackend(utf8.decode(output, allowMalformed: true), backend);
     } catch (_) {
       return false;
     } finally {
       process?.kill();
+    }
+  }
+
+  /// Driver preflight uses only the OS driver location, not a PATH lookup.
+  static bool get cudaDriverAvailable {
+    final system = Platform.environment['SystemRoot'];
+    return supported && system != null && p.windows.isAbsolute(system) &&
+        File(p.join(system, 'System32', 'nvcuda.dll')).existsSync();
+  }
+
+  Future<String?> _discoverCuda(Directory root) async {
+    if (!cudaDriverAvailable) return null;
+    final dir = Directory(p.join(root.path, 'cuda'));
+    try {
+      final marker = File(p.join(dir.path, 'ready.json'));
+      if (!await marker.exists()) return null;
+      final data = jsonDecode(await marker.readAsString()) as Map;
+      final relative = data['executable'];
+      if (relative is! String || !safeArchivePath(relative) ||
+          p.posix.basename(relative.replaceAll('\\', '/')).toLowerCase() != 'sd-cli.exe') return null;
+      final file = File(p.join(dir.path, relative));
+      if (!await file.exists() || await file.length() != data['executableBytes']) return null;
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Optional CUDA 12 upgrade; shares the previously installed model.
+  /// Only a detected NVIDIA driver and a successful native device probe
+  /// permit CUDA selection. Does not replace or redownload CPU/model files.
+  Future<ImageStudioInstallation> installCuda(
+      void Function(String phase, int received, int? total) progress) async {
+    if (!cudaDriverAvailable) throw StateError('Compatible NVIDIA driver not detected');
+    if (_installing || _closed) throw StateError('Image setup already running or closed');
+    _installing = true;
+    Directory? stage;
+    try {
+      final baseline = await discover();
+      if (baseline == null) throw StateError('Install the local model first');
+      final root = await _root();
+      final previous = await _discoverCuda(root);
+      if (previous != null) return baseline;
+      final target = Directory(p.join(root.path, 'cuda'));
+      if (await target.exists()) throw StateError('CUDA directory already exists; repair manually');
+      stage = await root.createTemp('cuda-setup-');
+      final zip = File(p.join(stage.path, 'cuda.zip'));
+      final entry = await _releaseAsset(cudaAsset);
+      await _download(
+        url: Uri.parse(entry['browser_download_url'] as String),
+        target: zip, hash: (entry['digest'] as String).substring(7),
+        maxBytes: 512 * 1024 * 1024, exactSize: entry['size'] as int,
+        progress: (n, total) => progress('cuda', n, total),
+      );
+      final extracted = Directory(p.join(stage.path, 'extracted'));
+      await extracted.create();
+      final zipPath = zip.path;
+      final dest = extracted.path;
+      progress('extract', 0, null);
+      final relative = await Isolate.run(() => extractRuntime(zipPath, dest,
+          maxExpandedBytes: 1536 * 1024 * 1024));
+      if (_closed) throw StateError('Setup cancelled');
+      await zip.delete();
+      final exe = File(p.join(dest, relative));
+      if (!await probeBackend(exe.path, 'cuda')) {
+        throw StateError('CUDA runtime did not detect a compatible GPU');
+      }
+      if (_closed) throw StateError('Setup cancelled');
+      await File(p.join(dest, 'ready.json')).writeAsString(jsonEncode({
+        'executable': relative,
+        'executableBytes': await exe.length(),
+      }), flush: true);
+      await extracted.rename(target.path);
+      return ImageStudioInstallation(p.join(target.path, relative),
+          baseline.model, cpuExecutable: baseline.cpuExecutable);
+    } finally {
+      try {
+        if (stage != null && await stage.exists()) await stage.delete(recursive: true);
+      } finally {
+        _installing = false;
+      }
     }
   }
 
