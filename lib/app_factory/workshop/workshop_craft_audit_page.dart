@@ -1,5 +1,8 @@
 import 'dart:typed_data';
 
+import 'workshop_craft_comparison_page.dart';
+import 'workshop_craft_comparison_runner.dart';
+
 import 'package:ai_orchestrator/app_factory/workshop/workshop_craft_audit_intake.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -81,6 +84,18 @@ class _WorkshopCraftAuditPageState extends State<WorkshopCraftAuditPage> {
             icon: const Icon(Icons.file_open_outlined),
             label: const Text('Importa audit JSON'),
           ),
+          if (craftComparisonAvailable)
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const WorkshopCraftComparisonPage(),
+                        ),
+                      ),
+              icon: const Icon(Icons.compare_arrows),
+              label: const Text('Confronta due audit'),
+            ),
           if (_busy) const LinearProgressIndicator(),
           if (_failed)
             const Text(
