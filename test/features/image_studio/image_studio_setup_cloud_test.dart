@@ -16,6 +16,18 @@ void main() {
   final png = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=');
 
+  test('GPU discovery accepts only actual device list entries', () {
+    final tab = String.fromCharCode(9);
+    final newline = String.fromCharCode(10);
+    final devices = ['CPU${tab}Host CPU', 'CUDA0${tab}NVIDIA GeForce RTX 4060',
+        'Vulkan0${tab}Integrated graphics'].join(newline);
+    expect(ImageStudioSetup.containsBackend(devices, 'cuda'), true);
+    expect(ImageStudioSetup.containsBackend(devices, 'vulkan'), true);
+    expect(ImageStudioSetup.containsBackend('message: CUDA0 available', 'cuda'), false);
+    expect(ImageStudioSetup.containsBackend('CPU${tab}cuda0 in description', 'cuda'), false);
+    expect(ImageStudioSetup.containsBackend(devices, 'cpu'), false);
+  });
+
   test('installer only accepts HTTPS official distribution hosts', () {
     for (final url in [
       'https://api.github.com/repos/leejet/stable-diffusion.cpp',
