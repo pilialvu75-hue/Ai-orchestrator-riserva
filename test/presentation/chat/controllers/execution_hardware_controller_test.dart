@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/presentation/chat/controllers/execution_hardware_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,6 +39,30 @@ void main() {
         ),
         'cpu',
       );
+    });
+
+    test('backend cache updates when log ring is saturated', () {
+      final log = RuntimeEventLog.instance;
+      log.clear();
+      final controller = ExecutionHardwareController();
+      try {
+        for (var i = 0; i < RuntimeEventLog.maxEntries; i++) {
+          log.emit('[TEST] sequence=$i');
+        }
+        log.emit('[GPU_ASSIGN] backend=cuda');
+        controller.refreshHardwareStatus();
+        expect(controller.value.gpuBackend, 'cuda');
+        expect(controller.value.gpuAccelerationActive, isTrue);
+        expect(log.entries, hasLength(RuntimeEventLog.maxEntries));
+        log.emit('[GPU_ASSIGN] backend=cpu');
+        controller.refreshHardwareStatus();
+        expect(controller.value.gpuBackend, 'cpu');
+        expect(controller.value.gpuAccelerationActive, isFalse);
+        expect(log.entries, hasLength(RuntimeEventLog.maxEntries));
+      } finally {
+        controller.dispose();
+        log.clear();
+      }
     });
 
     test('normalizes backend labels consistently', () {
