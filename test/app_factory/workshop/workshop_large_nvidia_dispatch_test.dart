@@ -24,12 +24,14 @@ void main() {
       final local = _CountingLocalRuntime();
       String? capturedProvider;
       String? capturedModel;
+      int? capturedBudget;
       sl.registerSingleton<LocalRuntimeProvider>(local);
       sl.registerSingleton<CloudRuntimeProvider>(
         CloudRuntimeProvider(
           sendQuery: (provider, request) async {
             capturedProvider = provider;
             capturedModel = request.modelId;
+            capturedBudget = request.maxTokens;
             return AiResponse(
               text: 'PROPOSAL: Synthetic success',
               model: request.modelId ?? '',
@@ -40,7 +42,7 @@ void main() {
           supportedProviders: () => const <String>['nvidiaNim'],
           isProviderAvailable: (provider) => provider == 'nvidiaNim',
           providerDisplayName: ([provider]) => provider ?? 'NVIDIA NIM',
-          modelForProvider: (_) => modelId,
+          modelForProvider: (_) => NvidiaNimLargeModels.nemotronUltra,
         ),
       );
       sl.registerSingleton<RuntimeSessionManager>(RuntimeSessionManager());
@@ -60,6 +62,8 @@ void main() {
           prompt: 'Return a synthetic proposal.',
           projectId: 'synthetic:project',
           taskId: 'synthetic:task',
+          maxTokens: 640,
+          preserveMaxTokens: true,
         ),
         cancellationToken: CancellationToken(),
       ).drain<void>();
@@ -67,6 +71,7 @@ void main() {
       expect(local.calls, 0);
       expect(capturedProvider, 'nvidiaNim');
       expect(capturedModel, modelId);
+      expect(capturedBudget, 4096);
       await sl.reset();
     });
   }

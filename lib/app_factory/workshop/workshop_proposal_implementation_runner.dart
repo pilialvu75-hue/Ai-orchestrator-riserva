@@ -1459,7 +1459,8 @@ requested. Do not review, approve or apply.
 
     if (_isCriticalMemoryError(result) ||
         _isPromptBudgetError(result) ||
-        _isRetryableIncompleteCloudOutput(result)) {
+        _isRetryableIncompleteCloudOutput(result) ||
+        _isRetryableEmptyNvidiaOutput(result)) {
       return true;
     }
 
@@ -1493,7 +1494,17 @@ requested. Do not review, approve or apply.
         error.contains('(max_tokens_reached)');
   }
 
+  // Match only the sanitized empty completion emitted by the NVIDIA
+  // repository. Existing runner permits one compact retry.
+  static bool _isRetryableEmptyNvidiaOutput(WorkshopInferenceResult result) {
+    final message = (result.errorMessage ?? '').trim().toLowerCase();
+    return result.terminalState == InferenceTerminalState.failed &&
+        (message == 'nvidia nim returned an empty response.' ||
+         message == 'nvidia nim returned an empty response');
+  }
+
   static String _retryReason(WorkshopInferenceResult result) {
+    if (_isRetryableEmptyNvidiaOutput(result)) return 'empty_cloud_output';
     if (_isPromptBudgetError(result)) return 'prompt_budget';
     if (_isCriticalMemoryError(result)) return 'memory_pressure';
     if (_isRetryableIncompleteCloudOutput(result)) return 'incomplete_output';
