@@ -138,12 +138,15 @@ class _StartupAppState extends State<StartupApp> {
   final StartupTransitionController _transitionController =
       StartupTransitionController();
   final RuntimeBootstrap _bootstrap = const RuntimeBootstrap();
+  final RuntimeEventLogLifecycleObserver _logLifecycle =
+      RuntimeEventLogLifecycleObserver(RuntimeEventLog.instance);
 
   Object? _startupError;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(_logLifecycle);
     _startBootstrap();
   }
 
@@ -162,6 +165,8 @@ class _StartupAppState extends State<StartupApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(_logLifecycle);
+    RuntimeEventLog.instance.flushPending();
     _transitionController.dispose();
     super.dispose();
   }
