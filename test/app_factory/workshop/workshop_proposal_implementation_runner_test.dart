@@ -53,11 +53,12 @@ void main() {
     });
 
     test('repeated empty NVIDIA output stops without further retries', () async {
-      final engineer = _StaticGateway(result: const WorkshopInferenceResult(
+      const empty = WorkshopInferenceResult(
         text: '',
         terminalState: InferenceTerminalState.failed,
         errorMessage: 'NVIDIA NIM returned an empty response.',
-      ));
+      );
+      final engineer = _StaticGateway(results: const [empty, empty]);
       final gateway = _RecordingWorkspaceGateway(files: {'lib/app.dart': 'old'});
       final session = await _session(gateway);
       await expectLater(
