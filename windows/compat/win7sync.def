@@ -1,5 +1,0 @@
-LIBRARY ai-orchestrator-sync-win7fix
-EXPORTS
-  WaitOnAddress=CompatWaitOnAddress
-  WakeByAddressSingle=CompatWakeByAddressSingle
-  WakeByAddressAll=CompatWakeByAddressAll

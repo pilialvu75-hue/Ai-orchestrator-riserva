@@ -1,9 +1,0 @@
-/*
-  X-Content-Type-Options: nosniff
-  X-Frame-Options: DENY
-  Referrer-Policy: no-referrer
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
-  X-Robots-Tag: noindex, nofollow, noarchive
-
-/__aivexus_web_deployment.json
-  Cache-Control: no-store
