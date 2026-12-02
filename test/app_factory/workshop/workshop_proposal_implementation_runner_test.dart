@@ -28,6 +28,49 @@ void main() {
   // Execute the actual SDK/AAPT2 negative fixture in the first-app CI suite.
   star_negative.main();
   group('WorkshopProposalImplementationRunner', () {
+
+    test('empty NVIDIA Engineer response retries once without applying', () async {
+      final engineer = _StaticGateway(results: const [
+        WorkshopInferenceResult(
+          text: '',
+          terminalState: InferenceTerminalState.failed,
+          errorMessage: 'NVIDIA NIM returned an empty response.',
+        ),
+        WorkshopInferenceResult(
+          text: '{"explanation":"Change requested file","changes":[{"path":"lib/app.dart","type":"modification","content":"new"}],"validationNotes":[],"warnings":[]}',
+          terminalState: InferenceTerminalState.success,
+        ),
+      ]);
+      final gateway = _RecordingWorkspaceGateway(files: {'lib/app.dart': 'old'});
+      final session = await _session(gateway);
+      await WorkshopProposalImplementationRunner(
+        inference: _stageInference(_gateways(engineer)),
+      ).run(session: session);
+      expect(engineer.calls, 2);
+      expect(session.status, WorkspaceSessionStatus.review);
+      expect(session.isApplyApproved, isFalse);
+      expect(gateway.writeCalls, 0);
+    });
+
+    test('repeated empty NVIDIA output stops without further retries', () async {
+      final engineer = _StaticGateway(result: const WorkshopInferenceResult(
+        text: '',
+        terminalState: InferenceTerminalState.failed,
+        errorMessage: 'NVIDIA NIM returned an empty response.',
+      ));
+      final gateway = _RecordingWorkspaceGateway(files: {'lib/app.dart': 'old'});
+      final session = await _session(gateway);
+      await expectLater(
+        WorkshopProposalImplementationRunner(
+          inference: _stageInference(_gateways(engineer)),
+        ).run(session: session),
+        throwsA(isA<StateError>()),
+      );
+      expect(engineer.calls, 2);
+      expect(session.workspace.read('lib/app.dart'), 'old');
+      expect(gateway.writeCalls, 0);
+    });
+
     test('host budgets reach primary and malformed retry without weakening gates', () async {
       const valid = WorkshopInferenceResult(
         text: '{"explanation":"Change requested file","changes":[{"path":"lib/app.dart","type":"modification","content":"new"}],"validationNotes":[],"warnings":[]}',
