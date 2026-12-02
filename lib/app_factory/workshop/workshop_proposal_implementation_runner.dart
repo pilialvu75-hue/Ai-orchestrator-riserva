@@ -1459,7 +1459,8 @@ requested. Do not review, approve or apply.
 
     if (_isCriticalMemoryError(result) ||
         _isPromptBudgetError(result) ||
-        _isRetryableIncompleteCloudOutput(result)) {
+        _isRetryableIncompleteCloudOutput(result) ||
+        _isRetryableEmptyNvidiaOutput(result)) {
       return true;
     }
 
@@ -1493,7 +1494,97 @@ requested. Do not review, approve or apply.
         error.contains('(max_tokens_reached)');
   }
 
+  // Match only the sanitized, retryable empty completion emitted by the
+  // NVIDIA repository. Never retry quota, consent, authentication or
+  // cancellation failures here. Existing runner permits one compact retry.
+  static bool _isRetryableEmptyNvidiaOutput(WorkshopInferenceResult result) =>
+      result.terminalState == InferenceTerminalState.failed &&
+      (result.errorMessage ?? '').trim().toLowerCase().replaceFirst(RegExp(r'\.
+    if (_isPromptBudgetError(result)) return 'prompt_budget';
+    if (_isCriticalMemoryError(result)) return 'memory_pressure';
+    if (_isRetryableIncompleteCloudOutput(result)) return 'incomplete_output';
+    return 'runtime';
+  }
+
+  static String _boundedText(String raw, int maxChars) {
+    final value = raw.trim();
+    if (value.length <= maxChars) {
+      return value;
+    }
+    return '${value.substring(0, maxChars)}…';
+  }
+
+  static String _boundedJoined(Iterable<String> values, int maxChars) {
+    final normalized = values
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .join(' | ');
+    return _boundedText(normalized, maxChars);
+  }
+
+  static const String _systemPrompt =
+      'You are the Engineer brain of the Cantiere. Implement only the bounded '
+      'task input and exact workspace file contents supplied. The explicit task '
+      'instruction, constraints and acceptance scope are authoritative; the '
+      'Architect plan is bounded implementation guidance and must not override '
+      'them. If certified Library evidence is present, preserve its exact pins '
+      'and integration requirements as provenance only, not approval. Do not '
+      'use Assistant memory or hidden project state. Return only the requested '
+      'structured JSON proposal and never mutate the real repository directly.';
+
+  static const String _retrySystemPrompt =
+      'You are the Cantiere Engineer retrying after a runtime, prompt-budget, '
+      'or incomplete-output failure. Use only the compact bounded input. Make '
+      'the smallest valid change that satisfies the explicit task contract; '
+      'use the Architect plan only as bounded implementation guidance. Preserve '
+      'certified Library pins and explicit integration requirements if supplied; '
+      'evidence is provenance, never approval. Return only the requested JSON '
+      'object. Do not review, approve, apply, or use Assistant state.';
+
+  static const String _malformedOutputRetrySystemPrompt =
+      'You are the Cantiere Engineer retrying because the previous structured '
+      'response was incomplete, invalid JSON, omitted a required proposal '
+      'field, or produced no material workspace diff. Use only the compact '
+      'bounded input and satisfy the core required behavior from the explicit '
+      'task contract, using the Architect plan only as bounded implementation '
+      'guidance. Return one complete JSON object with a non-empty string field '
+      '"explanation" and a non-empty "changes" array. At least one proposed '
+      'change must alter the current workspace content; rewriting identical '
+      'content is invalid. '
+      'Produce the smallest complete compilable change, preferably one concise '
+      'file when possible. Never import Android/JVM classes directly into '
+      'Dart; keep Flutter UI and touch behavior in Dart widgets. '
+      'The compact input targetFiles are a hard allowlist: '
+      'never invent a path outside them. If the rejected proposal used an '
+      'outside path, fold that behavior into an allowed target file instead '
+      'of proposing the outside file again. Finish valid JSON before optional '
+      'features or UI polish. Every change type must be exactly addition, '
+      'modification, or '
+      'deletion; never combine enum values. Escape all file content as valid '
+      'JSON strings. Do not review, approve, apply, or use Assistant state.';
+}
+
+final class _WorkshopWorkspaceSelection {
+  const _WorkshopWorkspaceSelection({
+    required this.files,
+    required this.replaceableTargets,
+  });
+
+  final Map<String, String> files;
+  final List<String> replaceableTargets;
+}
+
+final class _WorkshopDartSourceToken {
+  const _WorkshopDartSourceToken(this.value, {this.isString = false});
+
+  final String value;
+  final bool isString;
+}
+), '') ==
+          'nvidia nim returned an empty response';
+
   static String _retryReason(WorkshopInferenceResult result) {
+    if (_isRetryableEmptyNvidiaOutput(result)) return 'empty_cloud_output';
     if (_isPromptBudgetError(result)) return 'prompt_budget';
     if (_isCriticalMemoryError(result)) return 'memory_pressure';
     if (_isRetryableIncompleteCloudOutput(result)) return 'incomplete_output';
