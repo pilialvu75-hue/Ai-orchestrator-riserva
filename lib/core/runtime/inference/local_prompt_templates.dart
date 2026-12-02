@@ -4,6 +4,7 @@ import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.da
 
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
+import 'package:ai_orchestrator/core/runtime/inference/qwen3_vl_reference.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_forensics.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 
@@ -246,6 +247,14 @@ class LocalPromptTemplates {
     if (assistantModelCompatibility &&
         (modelId.toLowerCase().contains('spark_x2_5') || modelId.toLowerCase().contains('spark-x2.5'))) {
       final composed = _buildSparkAssistantPrompt(finalSystemPrompt, boundedContext, userPrompt);
+      _logFinalPromptMetrics(composed, userPrompt.length);
+      return composed;
+    }
+
+    if (Qwen3VlReference.isInstruct(modelId)) {
+      final composed = _buildQwenVlInstructTextPrompt(
+        finalSystemPrompt, boundedContext, userPrompt,
+      );
       _logFinalPromptMetrics(composed, userPrompt.length);
       return composed;
     }
@@ -520,6 +529,25 @@ class LocalPromptTemplates {
     );
 
     return composed;
+  }
+
+  // Text-only ChatML layout of Qwen3-VL-Instruct. The GGUF's actual
+  // embedded template must still be compared during native qualification.
+  // Never inject /no_think or fake visual placeholders into a text request.
+  static String _buildQwenVlInstructTextPrompt(
+    String system, List<ChatTurn> context, String user,
+  ) {
+    final out = StringBuffer();
+    void append(String role, String value) {
+      out.write('<|im_start|>$role\n$value<|im_end|>\n');
+    }
+    append('system', system);
+    for (final turn in context) {
+      append(_roleName(turn.role), turn.content);
+    }
+    append('user', user);
+    out.write('<|im_start|>assistant\n');
+    return out.toString();
   }
 
   static String _buildQwenChatPrompt({
