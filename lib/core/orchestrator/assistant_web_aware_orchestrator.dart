@@ -715,7 +715,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       'For repeated current-fact questions, reassess against these fresh sources; '
       'do not repeat a historical answer merely because it is in the chat.',
     );
-    sections.add('[WEB SEARCH RESULTS]\n${searchOutput.trim()}');
+    sections.add('[WEB SEARCH RESULTS]\n${searchOutput.trim()}\n[END WEB SEARCH RESULTS]');
 
     return sections.join('\n\n');
   }
