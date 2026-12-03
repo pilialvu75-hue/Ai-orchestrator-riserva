@@ -8,7 +8,7 @@ void main() {
   test('stream cleanup releases claimed slot and monitor before queue exit', () {
     final source = File(
       '${root}android_ffi_runtime_provider_streaming.part.dart',
-    ).readAsStringSync();
+    ).readAsStringSync().replaceAll('\r\n', '\n');
     final cleanup = source.indexOf('// Even a failed native shutdown');
     expect(cleanup, greaterThanOrEqualTo(0));
     final end = source.indexOf('});', cleanup);
@@ -24,7 +24,7 @@ void main() {
   test('terminal reset failures still free native token buffer', () {
     final source = File(
       '${root}android_ffi_runtime_provider_terminal_state.part.dart',
-    ).readAsStringSync();
+    ).readAsStringSync().replaceAll('\r\n', '\n');
     expect(source, contains('await _safeResetRuntime('));
     expect(source, contains('} finally {\n      calloc.free(context.tokenBufRaw);\n    }'));
   });
