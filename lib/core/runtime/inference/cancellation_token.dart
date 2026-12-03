@@ -7,10 +7,24 @@ class CancellationToken {
   void cancel() {
     if (_isCancelled) return;
     _isCancelled = true;
-    for (final listener in List<void Function()>.from(_listeners)) {
-      listener();
-    }
+    final listeners = List<void Function()>.from(_listeners);
     _listeners.clear();
+    Object? firstError;
+    StackTrace? firstStackTrace;
+    for (final listener in listeners) {
+      try {
+        listener();
+      } catch (error, stackTrace) {
+        // Cancellation must reach every registered cleanup callback, even
+        // when an earlier callback fails. Preserve the existing synchronous
+        // error contract after all callbacks have been notified.
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
+      }
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstStackTrace!);
+    }
   }
 
   void onCancel(void Function() listener) {
