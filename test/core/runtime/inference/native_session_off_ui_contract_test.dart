@@ -85,6 +85,37 @@ void main() {
       );
     });
 
+    test('isolated verification waits for resident cleanup and samples RAM again', () {
+      final source = readSource(verificationPath);
+      final admission = source.indexOf(
+        'await _nativeSessionSubsystem.prepareIsolatedVerification(',
+      );
+      final sample = source.indexOf('final sample = await resources.sample();', admission);
+      final guard = source.indexOf('sample?.critical == true || cancellationToken.isCancelled', sample);
+      final create = source.indexOf('final verificationSessionId = await createNativeSessionOffUi(');
+      expect(admission, greaterThanOrEqualTo(0));
+      expect(sample, greaterThan(admission));
+      expect(guard, greaterThan(sample));
+      expect(create, greaterThan(guard));
+      expect(source, contains('memoryConstrained: resources.isMemoryConstrained(modelId)'));
+    });
+
+    test('verification admission retries pending shutdowns before releasing cached sessions', () {
+      final source = readSource(sessionSubsystemPath);
+      final start = source.indexOf('Future<void> prepareIsolatedVerification(');
+      final end = source.indexOf('Future<void> releaseAllNativeSessions(', start);
+      expect(start, greaterThanOrEqualTo(0));
+      expect(end, greaterThan(start));
+      final admission = source.substring(start, end);
+      expect(admission, contains('await shutdownNativeSessionGracefully('));
+      expect(admission, contains("reason: 'verification_pending_shutdown'"));
+      expect(admission, contains("await releaseAllNativeSessions(bindings, reason: 'verification_admission')"));
+      expect(admission, contains('_owner._nativeSessionsByModel.isNotEmpty || _pendingShutdowns.isNotEmpty'));
+      expect(admission, contains("throw StateError('Previous local session has not stopped safely.')"));
+      expect(admission.indexOf('await shutdownNativeSessionGracefully('),
+          lessThan(admission.indexOf('await releaseAllNativeSessions(')));
+    });
+
     test('real requests do not load a throwaway synthetic generation first', () {
       final source = readSource(startupPath);
       expect(source, isNot(contains('await _ensureWarmup(')));
