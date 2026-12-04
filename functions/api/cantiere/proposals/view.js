@@ -8,7 +8,10 @@ export function onRequest({ request, env }) {
     accessIssuer: env.AIVEXUS_WEB_ACCESS_ISSUER,
     accessAudience: env.AIVEXUS_WEB_ACCESS_AUDIENCE,
     db: env.AIVEXUS_WEB_D1,
-    ownerOnly: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED !== 'true',
+    appMemberInvitesEnabled: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED === 'true',
+    ownerOnly: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED !== 'true' &&
+      env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     ownerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
   })(request);

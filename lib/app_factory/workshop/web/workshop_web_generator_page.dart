@@ -29,10 +29,12 @@ class WorkshopWebGeneratorPage extends StatefulWidget {
     this.client,
     this.modelPreference,
     this.initialPrompt,
+    this.accountScope,
   });
 
   final http.Client? client;
   final String? initialPrompt;
+  final String? accountScope;
   /// Uses the already-configured Web Cloud/AUTO route; no new backend.
   final WorkshopWebModelPreference? modelPreference;
 
@@ -49,7 +51,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     'kimi-k26-orchestrator': 'Kimi K2.6 · 1T',
     'deepseek-v41-flash-orchestrator': 'DeepSeek V4.1 Flash · 552B',
   };
-  static const _storageKey = 'aivexus.web.lastGeneration.v1';
+  String get _storageKey => widget.accountScope == null
+      ? 'aivexus.web.lastGeneration.v1'
+      : 'aivexus.web.lastGeneration.v1.${widget.accountScope}';
   static const _platformStorageKey = 'aivexus.web.generationPreviewPlatform.v1';
   static final _idPattern = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
