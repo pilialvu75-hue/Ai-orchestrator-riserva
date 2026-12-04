@@ -10,6 +10,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -27,6 +29,8 @@ object VideoStoryboardBridge {
     private const val FRAME_WIDTH = 320
     private const val FRAME_HEIGHT = 260
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val busy = AtomicBoolean(false)
+    private val worker = Executors.newSingleThreadExecutor()
 
     fun register(engine: FlutterEngine) {
         MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL)
@@ -41,7 +45,12 @@ object VideoStoryboardBridge {
                     return@setMethodCallHandler
                 }
 
-                Thread {
+                if (!busy.compareAndSet(false, true)) {
+                    result.error("VIDEO_BUSY", "A video storyboard is already being extracted.", null)
+                    return@setMethodCallHandler
+                }
+
+                worker.execute {
                     try {
                         val source = File(path)
                         if (!source.isFile || !source.canRead() ||
@@ -62,8 +71,10 @@ object VideoStoryboardBridge {
                                 null,
                             )
                         }
+                    } finally {
+                        busy.set(false)
                     }
-                }.start()
+                }
             }
     }
 
@@ -87,9 +98,12 @@ object VideoStoryboardBridge {
                 times.forEachIndexed { index, fraction ->
                     val atUs = (duration.toDouble() * fraction * 1000.0)
                         .roundToInt().toLong()
-                    val frame = retriever.getFrameAtTime(
+                    // Request a bounded thumbnail instead of allocating a full-resolution frame.
+                    val frame = retriever.getScaledFrameAtTime(
                         atUs,
                         MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        FRAME_WIDTH,
+                        FRAME_HEIGHT,
                     ) ?: error("Frame not available.")
                     try {
                         val scale = minOf(
