@@ -5,6 +5,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.da
 import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_browser_audio.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_access_admin_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
@@ -255,6 +256,39 @@ class WorkshopWebHome extends StatefulWidget {
 
 class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   int _selectedIndex = 0;
+  Timer? _presenceTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.projectStorage.accountScope != null) {
+      unawaited(_recordPresence());
+      _presenceTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+        unawaited(_recordPresence());
+      });
+    }
+  }
+
+  Future<void> _recordPresence() async {
+    try {
+      final response = await http.post(Uri.base.resolve('/api/cantiere/access/presence'),
+        headers: {'Content-Type': 'application/json'}, body: '{}',
+      ).timeout(const Duration(seconds: 10));
+      if (mounted && (response.statusCode == 401 || response.statusCode == 403)) {
+        _presenceTimer?.cancel();
+        await main();
+      }
+    } catch (_) {
+      // Presence is best-effort. The server independently checks access on every operation.
+    }
+  }
+
+  @override
+  void dispose() {
+    _presenceTimer?.cancel();
+    super.dispose();
+  }
+
   void _openCloudTools(int initialTab) {
     Navigator.of(context).pop(); // close the hamburger drawer
     Navigator.of(context).push(
@@ -326,6 +360,18 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                   ));
                 },
               ),
+              if (widget.projectStorage.accountScope == null)
+                ListTile(
+                  leading: const Icon(Icons.admin_panel_settings_outlined),
+                  title: const Text('Gestione accessi'),
+                  onTap: () {
+                    final navigator = Navigator.of(context);
+                    navigator.pop();
+                    navigator.push(MaterialPageRoute<void>(
+                      builder: (_) => const WorkshopWebAccessAdminPage(),
+                    ));
+                  },
+                ),
               const Divider(),
               ListTile(
                 key: const Key('web_drawer_self_test'),

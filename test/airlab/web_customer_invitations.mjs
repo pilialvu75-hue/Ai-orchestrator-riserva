@@ -14,7 +14,7 @@ const origin = 'https://aivexus.pages.dev';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql']) {
+  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql']) {
     sqlite.exec(readFileSync('scripts/web/sql/' + file, 'utf8'));
   }
   const db = {
@@ -141,6 +141,10 @@ test('existing owner creates/list/revokes invitations; invited Access client is 
   assert.equal((await parse(await call('status', owner))).role, 'owner');
   assert.equal((await parse(await call('status', owner))).canUseStudio, true);
   assert.equal((await parse(await call('status', wrong))).role, 'uninvited');
+  assert.equal((await call('presence', wrong, 'POST', {})).status, 403);
+  assert.equal((await call('presence', alice, 'POST', {})).status, 200);
+  const activeList = await parse(await call('list', owner));
+  assert.equal(activeList.invitations.find(invite => invite.invitationId === created.invitationId).online, true);
 
   const gate = createAuthenticatedWebProjectOperation({
     operation: 'generation_quota', expectedOrigin: origin,
@@ -183,6 +187,9 @@ test('existing owner creates/list/revokes invitations; invited Access client is 
     invitationId: created.invitationId,
   })).status, 200);
   assert.equal((await gate(quotaRequest(alice))).status, 403);
+  assert.equal((await call('presence', alice, 'POST', {})).status, 403);
+  const revokedList = await parse(await call('list', owner));
+  assert.equal(revokedList.invitations.find(invite => invite.invitationId === created.invitationId).online, false);
   assert.equal(await activeWebCustomerGrant({
     db, principal: { verifiedBy: 'cloudflare-access-jwt',
       subject: 'alice-sub', email: 'alice@example.test' },

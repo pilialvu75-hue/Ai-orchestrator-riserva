@@ -9,7 +9,7 @@ import { existingWebOwnerSubject } from './web_owner_role.mjs';
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const EMAIL = /^[^\s@<>]{1,64}@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const MAX_BODY = 2048;
-const OPERATIONS = new Set(['create', 'list', 'claim', 'revoke', 'status']);
+const OPERATIONS = new Set(['create', 'list', 'claim', 'revoke', 'status', 'presence']);
 
 function normalizedEmail(value) {
   if (typeof value !== 'string' || value.length > 254) return null;
@@ -74,19 +74,36 @@ export async function listWebClientInvitations({ db, ownerSubject }) {
     recipient_email AS recipientEmail,
     CASE WHEN status != 'revoked' AND expires_at <= unixepoch()
       THEN 'expired' ELSE status END AS status,
-    created_at AS createdAt, expires_at AS expiresAt,
+    created_at AS createdAt, expires_at AS expiresAt, last_seen_at AS lastSeenAt,
+    CASE WHEN status = 'accepted' AND expires_at > unixepoch()
+      AND last_seen_at >= unixepoch() - 150 THEN 1 ELSE 0 END AS online,
     CASE WHEN customer_subject IS NULL THEN 0 ELSE 1 END AS linked
     FROM web_client_invitations WHERE owner_subject = ?1
-    ORDER BY created_at DESC, invitation_id DESC LIMIT 100`)
+    ORDER BY (status != 'revoked' AND expires_at > unixepoch()) DESC,
+      created_at DESC, invitation_id DESC LIMIT 100`)
     .bind(ownerSubject).all();
   const data = Array.isArray(rows) ? rows : rows?.results;
   if (!Array.isArray(data)) throw new Error('D1 query failed');
   return { ok: true, invitations: data.map(x => ({
     invitationId: x.invitationId, recipientEmail: x.recipientEmail,
     status: x.status, linked: x.linked === 1,
+    online: x.online === 1,
+    lastSeenAt: x.lastSeenAt == null ? null : new Date(x.lastSeenAt * 1000).toISOString(),
     createdAt: new Date(x.createdAt * 1000).toISOString(),
     expiresAt: new Date(x.expiresAt * 1000).toISOString(),
   })) };
+}
+
+async function updateClientPresence({ db, principal }) {
+  const email = normalizedEmail(principal.email);
+  if (!email || !await activeWebCustomerGrant({ db, principal })) {
+    return { ok: false, error: 'client_access_required', httpStatus: 403 };
+  }
+  await db.prepare(`UPDATE web_client_invitations SET last_seen_at = unixepoch()
+    WHERE customer_subject = ?1 AND recipient_email = ?2 AND status = 'accepted'
+      AND expires_at > unixepoch() AND (last_seen_at IS NULL OR last_seen_at <= unixepoch() - 45)`)
+    .bind(principal.subject, email).run();
+  return { ok: true };
 }
 
 export async function revokeWebClientInvitation({ db, ownerSubject, invitationId }) {
@@ -151,7 +168,7 @@ async function boundedBody(request) {
 export function createWebCustomerAccessHandler({
   operation, expectedOrigin, accessIssuer, accessAudience,
   configuredOwnerSubject, configuredOwnerEmail, clientAccessEnabled = false,
-  enrollmentPaused = true, db, fetchImpl,
+  enrollmentPaused = true, allowPausedAdministration = false, db, fetchImpl,
 } = {}) {
   const resolver = createCloudflareAccessPrincipalResolver({
     expectedIssuer: accessIssuer, expectedAudience: accessAudience,
@@ -184,20 +201,19 @@ export function createWebCustomerAccessHandler({
       principal, configuredSubject: configuredOwnerSubject,
       configuredEmail: configuredOwnerEmail,
     });
-    // Customer service has been shelved by the owner. Default closed, and
-    // production wrappers never override it. Keep role status read-only for
-    // existing owner diagnostics; do not query invitation D1 when paused.
-    if (enrollmentPaused && operation !== 'status') {
+    const administrative = ['create', 'list', 'revoke'].includes(operation);
+    if (enrollmentPaused && operation !== 'status' &&
+        !(allowPausedAdministration && administrative)) {
       return deny(403, 'client_service_paused');
     }
-    if (enrollmentPaused) {
+    if (enrollmentPaused && operation === 'status') {
       return result(200, {
         ok: true, role: owner ? 'owner' : 'uninvited',
         clientEnabled: false, canUseStudio: !!owner,
         customerService: 'paused',
       });
     }
-    if (['create', 'list', 'revoke'].includes(operation) && !owner) {
+    if (administrative && !owner) {
       return deny(403, 'owner_required');
     }
     const body = readonly ? null : await boundedBody(request);
@@ -220,6 +236,9 @@ export function createWebCustomerAccessHandler({
         output = await revokeWebClientInvitation({
           db, ownerSubject: owner, invitationId: body.invitationId,
         });
+      } else if (operation === 'presence') {
+        if (Object.keys(body).length) return deny(400, 'invalid_request');
+        output = await updateClientPresence({ db, principal });
       } else if (operation === 'claim') {
         if (Object.keys(body).join(',') !== 'invitationId') {
           return deny(400, 'invalid_request');
