@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/web-studio-3d.yml'
       - 'scripts/web/studio_3d_open_box.mjs'
+      - 'scripts/web/prepare_studio_3d_mesh.py'
       - 'scripts/web/studio_3d_tapered_box.mjs'
       - 'scripts/web/build_studio_3d_box_result.mjs'
       - 'scripts/web/run_studio_3d_box_job.mjs'
@@ -50,10 +51,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install OpenSCAD
+      - name: Install OpenSCAD and Blender
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y openscad
+          sudo apt-get install --no-install-recommends -y openscad blender
       - name: Render and measure both box revisions
         run: |
           openscad --version
@@ -70,6 +71,18 @@ jobs:
           node scripts/web/build_studio_3d_box_result.mjs box-80mm 80 60 30 2 3
           node scripts/web/build_studio_3d_box_result.mjs box-90mm 90 60 30 2 3
           AIVEXUS_CAD_TEST_ARTIFACTS=. AIVEXUS_CAD_REAL_RUNNER=1 node --test test/airlab/web_studio_3d_revisions.mjs
+      - name: Prepare and verify an STL through Blender
+        run: |
+          blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            --python scripts/web/prepare_studio_3d_mesh.py -- box-80mm/box.stl box-80mm/prepared.stl 60
+          node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFile } from 'node:fs/promises';
+          import { readStudioStl } from './web/studio_3d_preview.mjs';
+          const bytes = await readFile('box-80mm/prepared.stl');
+          const { bounds } = readStudioStl(Uint8Array.from(bytes).buffer);
+          assert.deepEqual(bounds, [[-80,80],[-60,60],[0,60]]);
+          JS
       - uses: actions/upload-artifact@v4
         with:
           name: studio-3d-open-box
@@ -108,6 +121,9 @@ jobs:
             printf 'Box %s mm: %s layers, G-code SHA-256 ' "$width" "$layers"
             sha256sum "$output" | cut -d' ' -f1
           done
+          xvfb-run -a prusa-slicer --export-gcode --layer-height 0.2 --nozzle-diameter 0.4 \
+            --output "$RUNNER_TEMP/blender-prepared.gcode" cad-samples/box-80mm/prepared.stl
+          test -s "$RUNNER_TEMP/blender-prepared.gcode"
 
   render-private-cad:
     if: >-

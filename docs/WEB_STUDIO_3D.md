@@ -41,3 +41,18 @@ Il collaudo locale ha decodificato i JPEG di Wikimedia Commons e ridimensionato 
 
 I campioni non includono un riferimento metrico verificato sul piano dell'oggetto. Nessuna delle tre foto ha quindi prodotto una misura in millimetri o uno STL. Il test evidenzia la differenza tra rilevare una sagoma 2D e ricostruire la geometria. Per verificare le dimensioni di una scatola servono viste dello stesso oggetto con un riferimento metrico, inclusa una vista superiore utile per le pareti.
 La ripetizione del collaudo con il filtro rettangolare ha escluso la scatola ripresa in obliquo dalle stime automatiche. La sagoma occupava circa il 59% del suo rettangolo esterno. Gli altri due campioni continuano a non produrre un contorno accettato.
+## Preparazione STL con Blender
+
+Il collaudo Web esegue Blender in modalità headless su uno STL prodotto da
+OpenSCAD. Lo script controlla la mesh, la centra, posa la base a Z=0 e applica
+un'altezza in millimetri. La CI verifica l'ingombro nell'anteprima Web e prova
+l'output in PrusaSlicer. Questo passo prepara una mesh esistente e serve anche
+come prova di interoperabilità per un futuro generatore da foto.
+
+Lo script è nostro e usa la CLI di Blender. Il plugin
+[MCP for Blender](https://github.com/ahujasid/mcp-for-blender) dichiara GPL-3.0
+e offre anche esecuzione Python arbitraria. Per Studio Web il primo comando
+accetta solo file STL e un'altezza. [HyperFrames](https://github.com/heygen-com/hyperframes/blob/main/LICENSE)
+è Apache-2.0 ed è un candidato per l'esportazione video di Image Studio,
+con rendering a frame ed encoding separati dal runner CAD.
+
