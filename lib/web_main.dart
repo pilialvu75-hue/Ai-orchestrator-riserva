@@ -6,6 +6,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.d
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_browser_audio.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_access_admin_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_account_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
@@ -124,7 +125,14 @@ class _WorkspaceInvitationPageState extends State<_WorkspaceInvitationPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('AIVEXUS Web')),
+    appBar: AppBar(title: const Text('AIVEXUS Web'), actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => const WorkshopWebAccountPage(),
+        )),
+        child: const Text('Account'),
+      ),
+    ]),
     body: Center(child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 450),
       child: Padding(
@@ -357,6 +365,17 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                   navigator.pop();
                   navigator.push(MaterialPageRoute<void>(
                     builder: (_) => const WorkshopWebCounterPage(),
+                  ));
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.account_circle_outlined),
+                title: const Text('Account'),
+                onTap: () {
+                  final navigator = Navigator.of(context);
+                  navigator.pop();
+                  navigator.push(MaterialPageRoute<void>(
+                    builder: (_) => const WorkshopWebAccountPage(),
                   ));
                 },
               ),
