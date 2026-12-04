@@ -6,6 +6,7 @@ on:
       - '.github/workflows/web-studio-3d.yml'
       - 'scripts/web/studio_3d_open_box.mjs'
       - 'scripts/web/prepare_studio_3d_mesh.py'
+      - 'scripts/web/prepare_studio_3d_mesh.mjs'
       - 'scripts/web/studio_3d_tapered_box.mjs'
       - 'scripts/web/build_studio_3d_box_result.mjs'
       - 'scripts/web/run_studio_3d_box_job.mjs'
@@ -60,7 +61,7 @@ jobs:
           openscad --version
           export AIVEXUS_WEB_CHROMIUM="$(command -v google-chrome)"
           test -x "$AIVEXUS_WEB_CHROMIUM"
-          node --test test/airlab/web_studio_3d_open_box.mjs
+          AIVEXUS_CAD_VERIFY_WITH_BLENDER=true node --test test/airlab/web_studio_3d_open_box.mjs
 
       - name: Render the measured tapered container
         run: |
@@ -139,12 +140,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install OpenSCAD
+      - name: Install OpenSCAD and Blender
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y openscad
+          sudo apt-get install --no-install-recommends -y openscad blender
       - name: Render authenticated CAD job
         env:
+          AIVEXUS_CAD_VERIFY_WITH_BLENDER: 'true'
           AIVEXUS_WEB_BUILDER_JOB_PRIVATE_KEY: ${{ secrets.AIVEXUS_WEB_BUILDER_JOB_PRIVATE_KEY }}
           AIVEXUS_WEB_BUILDER_JOB_AUTH_KEY: ${{ secrets.AIVEXUS_WEB_BUILDER_JOB_AUTH_KEY }}
         run: node scripts/web/build_web_application_runner_result.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/cad.aivexus" cad
