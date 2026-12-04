@@ -8,9 +8,9 @@ const encoder = new TextEncoder();
 const fail = reason => ({ ok: false, reason });
 const validId = id => typeof id === 'string' && GENERATION_ID.test(id);
 
-export async function resolveWebApplicationAccess({ db, viewerSubject, generationId }) {
+export async function resolveWebApplicationAccess({ db, viewerSubject, generationId, allowOwn = true }) {
   if (!validId(generationId)) return fail('invalid_request');
-  const own = await db.prepare(`SELECT owner_subject AS projectOwner, COALESCE(project_id, generation_id) AS projectId
+  const own = allowOwn && await db.prepare(`SELECT owner_subject AS projectOwner, COALESCE(project_id, generation_id) AS projectId
     FROM web_app_generations WHERE owner_subject = ?1 AND generation_id = ?2`).bind(viewerSubject, generationId).first();
   if (own) return { ok: true, ...own };
   const memberships = await db.prepare(`SELECT g.owner_subject AS projectOwner, COALESCE(g.project_id, g.generation_id) AS projectId
@@ -24,8 +24,8 @@ export async function resolveWebApplicationAccess({ db, viewerSubject, generatio
   return { ok: true, ...memberships.results[0] };
 }
 
-export async function readMemberWebApplicationSource({ db, ownerSubject: viewerSubject, generationId }) {
-  const access = await resolveWebApplicationAccess({ db, viewerSubject, generationId });
+export async function readMemberWebApplicationSource({ db, ownerSubject: viewerSubject, generationId, allowOwn }) {
+  const access = await resolveWebApplicationAccess({ db, viewerSubject, generationId, allowOwn });
   if (!access.ok) return access;
   return readVerifiedWebApplicationSource({ db, ownerSubject: access.projectOwner, generationId });
 }

@@ -134,7 +134,10 @@ test('existing owner creates/list/revokes invitations; invited Access client is 
     invitationId: created.invitationId,
   })).status, 404);
   assert.equal((await parse(await call('status', alice))).role, 'client');
-  assert.equal((await parse(await call('status', alice))).canUseStudio, true);
+  const aliceStatus = await parse(await call('status', alice));
+  assert.equal(aliceStatus.canUseStudio, true);
+  assert.match(aliceStatus.storageScope, /^[a-f0-9]{64}$/);
+  assert.equal((await parse(await call('status', wrong))).storageScope, undefined);
   assert.equal((await parse(await call('status', owner))).role, 'owner');
   assert.equal((await parse(await call('status', owner))).canUseStudio, true);
   assert.equal((await parse(await call('status', wrong))).role, 'uninvited');
@@ -156,6 +159,22 @@ test('existing owner creates/list/revokes invitations; invited Access client is 
   const ownerQuota = await parse(await gate(quotaRequest(owner)));
   assert.equal(ownerQuota.tier, 'administrator');
   assert.equal(ownerQuota.userLimit, 72);
+
+  const generation = crypto.randomUUID();
+  sqlite.prepare(`INSERT INTO web_app_generations
+    (owner_subject, generation_id, prompt_sha256, status)
+    VALUES ('owner-subject', ?, ?, 'generating')`).run(generation, 'a'.repeat(64));
+  const statusGate = createAuthenticatedWebProjectOperation({
+    operation: 'generation_status', expectedOrigin: origin,
+    accessIssuer: issuer, accessAudience: audience,
+    adminSubject: 'owner-subject', clientAccessEnabled: true,
+    fetchImpl: auth.fetchImpl, db,
+  });
+  const generationRequest = token => request({
+    token, path: '/api/cantiere/proposals/generate?generationId=' + generation,
+  });
+  assert.equal((await statusGate(generationRequest(owner))).status, 200);
+  assert.equal((await statusGate(generationRequest(alice))).status, 404);
 
   assert.equal((await call('revoke', alice, 'POST', {
     invitationId: created.invitationId,

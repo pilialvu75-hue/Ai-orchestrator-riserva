@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.dart';
@@ -18,11 +19,17 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_shell.dart
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:http/http.dart' as http;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  final projectStorage = await WorkshopWebProjectStorage.open();
+  final access = await _readWorkspaceAccess();
+  if (access == null) {
+    runApp(const MaterialApp(home: _WorkspaceInvitationPage()));
+    return;
+  }
+  final projectStorage = await WorkshopWebProjectStorage.open(accountScope: access.scope);
   final cloudBroker = WorkshopWebCloudBrokerClient();
   final webLanguage = await WorkshopWebLanguage.open();
   final webModelPreference = await WorkshopWebModelPreference.open();
@@ -42,13 +49,94 @@ Future<void> main() async {
 
   runApp(
     WorkshopWebApp(
-      checkpointStore: WorkshopWebCheckpointStorage.open(),
+      checkpointStore: access.owner ? WorkshopWebCheckpointStorage.open()
+          : Future.value(InMemoryWorkshopCheckpointStore()),
       cloudHealth: cloudBroker.health(),
       chatController: chatController,
       projectStorage: projectStorage,
       language: webLanguage,
       modelPreference: webModelPreference,
     ),
+  );
+}
+
+Future<({bool owner, String? scope})?> _readWorkspaceAccess() async {
+  try {
+    final response = await http.get(Uri.base.resolve('/api/cantiere/access/status'))
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 200) return null;
+    final data = jsonDecode(response.body);
+    if (data is! Map || data['ok'] != true || data['canUseStudio'] != true) return null;
+    if (data['role'] == 'owner') return (owner: true, scope: null);
+    final scope = data['storageScope'];
+    if (data['role'] == 'client' && scope is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(scope)) {
+      return (owner: false, scope: scope);
+    }
+  } catch (_) {
+    // Fail closed rather than loading the owner's browser-local workspace.
+  }
+  return null;
+}
+
+class _WorkspaceInvitationPage extends StatefulWidget {
+  const _WorkspaceInvitationPage();
+
+  @override
+  State<_WorkspaceInvitationPage> createState() => _WorkspaceInvitationPageState();
+}
+
+class _WorkspaceInvitationPageState extends State<_WorkspaceInvitationPage> {
+  final _invitation = TextEditingController();
+  bool _busy = false;
+  String? _message;
+
+  Future<void> _claim() async {
+    final id = _invitation.text.trim();
+    if (_busy || !RegExp(r'^[a-f0-9-]{36}$').hasMatch(id)) {
+      setState(() => _message = 'Inserisci il codice ricevuto dal proprietario.');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final response = await http.post(Uri.base.resolve('/api/cantiere/access/claim'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'invitationId': id}),
+      ).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200 && await _readWorkspaceAccess() != null) {
+        await main();
+        return;
+      }
+      if (mounted) setState(() => _message = 'Invito non utilizzabile per questo account.');
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Verifica dell’invito non disponibile.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _invitation.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('AIVEXUS Web')),
+    body: Center(child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 450),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Cantiere riservato. Accedi con un account abilitato.'),
+          TextField(controller: _invitation, maxLength: 36,
+            decoration: const InputDecoration(labelText: 'Codice di invito'),
+            onSubmitted: (_) => _claim()),
+          FilledButton(onPressed: _busy ? null : _claim, child: const Text('Attiva accesso')),
+          if (_message != null) Text(_message!),
+        ]),
+      ),
+    )),
   );
 }
 
@@ -214,6 +302,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                       language: widget.language,
                       child: WorkshopWebGeneratorPage(
                         modelPreference: widget.modelPreference,
+                        accountScope: widget.projectStorage.accountScope,
                       ),
                     ),
                   ));
@@ -300,6 +389,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                   child: WorkshopWebGeneratorPage(
                     modelPreference: widget.modelPreference,
                     initialPrompt: brief,
+                    accountScope: widget.projectStorage.accountScope,
                   ),
                 ),
               ),

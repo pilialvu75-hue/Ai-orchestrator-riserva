@@ -231,6 +231,10 @@ export function createWebCustomerAccessHandler({
         output = { ok: true, role: owner ? 'owner' : active ? 'client' : 'uninvited',
           clientEnabled: clientAccessEnabled === true,
           canUseStudio: !!owner || (clientAccessEnabled === true && active) };
+        if (output.role === 'client' && output.canUseStudio) {
+          const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(principal.subject));
+          output.storageScope = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+        }
       }
       const { httpStatus = 200, ...safe } = output;
       return result(httpStatus, safe);

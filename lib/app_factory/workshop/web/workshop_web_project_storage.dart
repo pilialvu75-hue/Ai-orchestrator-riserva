@@ -173,17 +173,22 @@ final class WorkshopWebProject {
 }
 
 final class WorkshopWebProjectStorage {
-  WorkshopWebProjectStorage._(this._preferences);
+  WorkshopWebProjectStorage._(this._preferences, this.accountScope);
 
-  static const String _storageKey = 'workshop.web.projects.v1';
+  static const String _legacyStorageKey = 'workshop.web.projects.v1';
   static const String backupKey =
       'workshop.web.projects.v1.backup.before-extension-v1';
 
   final SharedPreferences _preferences;
+  final String? accountScope;
+  String get _storageKey => accountScope == null
+      ? _legacyStorageKey : '$_legacyStorageKey.$accountScope';
+  String get _backupKey => accountScope == null
+      ? backupKey : '$backupKey.$accountScope';
 
-  static Future<WorkshopWebProjectStorage> open() async {
+  static Future<WorkshopWebProjectStorage> open({String? accountScope}) async {
     final preferences = await SharedPreferences.getInstance();
-    return WorkshopWebProjectStorage._(preferences);
+    return WorkshopWebProjectStorage._(preferences, accountScope);
   }
 
   Future<List<WorkshopWebProject>> loadAll() async {
@@ -426,8 +431,8 @@ final class WorkshopWebProjectStorage {
     final result = action(envelope);
     final encoded = jsonEncode(envelope);
     if (encoded == original) return result;
-    if (original != null && _preferences.getString(backupKey) == null) {
-      if (!await _preferences.setString(backupKey, original)) {
+    if (original != null && _preferences.getString(_backupKey) == null) {
+      if (!await _preferences.setString(_backupKey, original)) {
         throw StateError(
           'Impossibile salvare la copia recuperabile dei progetti.',
         );
