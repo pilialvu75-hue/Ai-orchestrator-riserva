@@ -164,16 +164,13 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
         );
 
         try {
-          var slotClaimed = false;
-          var pollingLoopEntered = false;
-
           final sessionId =
               request.sessionId.trim().isEmpty
                   ? 'unknown'
                   : request.sessionId.trim();
 
-          try {
-            await _concurrencyManager.runInferenceSerially(() async {
+          await _concurrencyManager.runInferenceSerially(() async {
+              var slotClaimed = false;
               final resources = ResourceMonitor.instance;
               resources.retain();
               void handleCriticalMemory() {
@@ -366,8 +363,6 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                 return;
               }
 
-              pollingLoopEntered = true;
-
               /*
                * Questo listener rimane il ponte definitivo tra il
                * CancellationToken e la sessione nativa.
@@ -430,24 +425,31 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                 'controller_closed=${controller.isClosed}',
               );
               } finally {
-                resources.removeCriticalListener(handleCriticalMemory);
-                if (flowState.memoryCancellationSent && _bindings != null) {
-                  await _nativeSessionSubsystem.releaseAllNativeSessions(
-                      _bindings!, reason: 'critical_memory');
-                  resources.readNative = null;
-                  _updateRuntimeStatus(LocalRuntimeStatus.failed,
-                      message: _StreamFlowControlState.memoryPressureMessage);
+                try {
+                  resources.removeCriticalListener(handleCriticalMemory);
+                  if (flowState.memoryCancellationSent && _bindings != null) {
+                    await _nativeSessionSubsystem.releaseAllNativeSessions(
+                        _bindings!, reason: 'critical_memory');
+                    resources.readNative = null;
+                    _updateRuntimeStatus(LocalRuntimeStatus.failed,
+                        message: _StreamFlowControlState.memoryPressureMessage);
+                  }
+                } finally {
+                  // Even a failed native shutdown must not leak the monitor
+                  // lease or leave this request's slot in the serial queue.
+                  try {
+                    if (slotClaimed &&
+                        _activeInferenceSessions.contains(sessionId)) {
+                      _releaseInferenceSlot(sessionId);
+                      _flushPendingRuntimeVerificationClear();
+                    }
+                  } finally {
+                    resources.phase = 'idle';
+                    resources.release();
+                  }
                 }
-                resources.phase = 'idle';
-                resources.release();
               }
             });
-          } finally {
-            if (slotClaimed && !pollingLoopEntered) {
-              _releaseInferenceSlot(sessionId);
-              _flushPendingRuntimeVerificationClear();
-            }
-          }
 
           AndroidFfiRuntimeProvider._log(
             '[AI_RUNTIME_MONITOR] FORENSIC - File: android_ffi_runtime_provider.dart | Line: 1655 | Function: streamInference() | AFTER calling _runInferenceSerially()',
