@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS web_image_edit_quota (
+  day TEXT PRIMARY KEY,
+  uses INTEGER NOT NULL CHECK(uses BETWEEN 1 AND 5)
+);

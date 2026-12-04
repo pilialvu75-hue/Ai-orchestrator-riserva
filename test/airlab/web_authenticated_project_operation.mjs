@@ -215,6 +215,21 @@ async function body(response) {
   return value;
 }
 
+test('image editing denies other users and leaves inference off without the free binding', async () => {
+  const signing = await signer();
+  const ownerEmail = 'image-owner@example.test';
+  const db = { prepare() { assert.fail('No quota reservation expected'); } };
+  const gate = setup({ db }, signing, 'image_edit', { ownerEmail });
+  const payload = {
+    image: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN1sAAAAASUVORK5CYII=',
+    prompt: 'Rendi il cielo azzurro',
+  };
+  assert.equal((await gate.handler(webRequest(await signing.sign({ email: 'other@example.test' }), payload))).status, 403);
+  const response = await gate.handler(webRequest(await signing.sign({ email: ownerEmail }), payload));
+  assert.equal(response.status, 503);
+  assert.equal((await body(response)).error, 'image_edit_unavailable');
+});
+
 test('authenticated approval writes only the stored proposal digest and then rejects replay', async () => {
   const signing = await signer();
   const f = d1Fixture();
