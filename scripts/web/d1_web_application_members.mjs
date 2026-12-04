@@ -8,11 +8,12 @@ const encoder = new TextEncoder();
 const fail = reason => ({ ok: false, reason });
 const validId = id => typeof id === 'string' && GENERATION_ID.test(id);
 
-export async function resolveWebApplicationAccess({ db, viewerSubject, generationId, allowOwn = true }) {
+export async function resolveWebApplicationAccess({ db, viewerSubject, generationId, allowOwn = true, allowMembership = true }) {
   if (!validId(generationId)) return fail('invalid_request');
   const own = allowOwn && await db.prepare(`SELECT owner_subject AS projectOwner, COALESCE(project_id, generation_id) AS projectId
     FROM web_app_generations WHERE owner_subject = ?1 AND generation_id = ?2`).bind(viewerSubject, generationId).first();
   if (own) return { ok: true, ...own };
+  if (!allowMembership) return fail('generation_not_found');
   const memberships = await db.prepare(`SELECT g.owner_subject AS projectOwner, COALESCE(g.project_id, g.generation_id) AS projectId
     FROM web_app_generations AS g
     WHERE g.generation_id = ?2 AND EXISTS (

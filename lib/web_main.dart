@@ -9,6 +9,7 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_generator_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_joined_app_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_tools_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_models.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
@@ -133,6 +134,12 @@ class _WorkspaceInvitationPageState extends State<_WorkspaceInvitationPage> {
             decoration: const InputDecoration(labelText: 'Codice di invito'),
             onSubmitted: (_) => _claim()),
           FilledButton(onPressed: _busy ? null : _claim, child: const Text('Attiva accesso')),
+          TextButton(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => const WorkshopWebJoinedAppPage(),
+            )),
+            child: const Text('Apri un’app condivisa'),
+          ),
           if (_message != null) Text(_message!),
         ]),
       ),

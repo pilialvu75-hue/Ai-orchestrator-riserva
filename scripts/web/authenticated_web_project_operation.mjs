@@ -266,7 +266,7 @@ export function createAuthenticatedWebProjectOperation({
       } catch (_) {
         return reject(503, 'storage_unavailable');
       }
-      if (!granted && !((previewsApp || readsHost) && appMemberInvitesEnabled)) {
+      if (!granted && !((previewsApp || readsHost || exportsRecords || operation === 'app_records') && appMemberInvitesEnabled)) {
         return reject(403, 'client_access_required');
       }
     }
@@ -354,7 +354,8 @@ export function createAuthenticatedWebProjectOperation({
       if (!generationId || searchParams.size !== parameterCount) return reject(400, 'invalid_request');
       try {
         const records = await exportWebApplicationRecords({ db, ownerSubject: verified.principal.subject,
-          generationId, afterCollection, afterRecordId });
+          generationId, afterCollection, afterRecordId,
+          allowOwn: Boolean(authorizedOwnerSubject || granted), allowMembership: appMemberInvitesEnabled });
         if (!records.ok) return operationFailure(records);
         const response = respond(200, records);
         response.headers.set('Content-Disposition', 'attachment; filename="aivexus-app-data.json"');
@@ -448,7 +449,8 @@ export function createAuthenticatedWebProjectOperation({
       } else if (operation === 'select_app_revision') {
         result = await selectWebApplicationRevision({ request: parsed.value, ownerSubject: principal.subject, db });
       } else if (operation === 'app_records') {
-        result = await operateWebApplicationRecords({ request: parsed.value, ownerSubject: principal.subject, db });
+        result = await operateWebApplicationRecords({ request: parsed.value, ownerSubject: principal.subject, db,
+          allowOwn: Boolean(authorizedOwnerSubject || granted), allowMembership: appMemberInvitesEnabled });
       } else if (operation === 'app_invite') {
         result = await createWebApplicationInvite({ request: parsed.value, ownerSubject: principal.subject, db });
       } else if (operation === 'app_join') {
