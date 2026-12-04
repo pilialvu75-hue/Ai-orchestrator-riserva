@@ -31,6 +31,7 @@ import { collectWebCadJob, findActiveWebCadJob, startWebCadJob } from './d1_web_
 import { listWebCadRevisions, readWebCadRevision, selectWebCadRevision, WEB_CAD_PROJECT_ID } from './d1_web_cad_revisions.mjs';
 import { WEB_RUNNER_TICKET } from './web_runner_envelope.mjs';
 import { previewWebApplication } from './web_application_preview.mjs';
+import { editWebImage, MAX_IMAGE_EDIT_JSON_BYTES } from './web_image_edit.mjs';
 
 const MAX_JSON_BYTES = 2048;
 // Generation prompts may be up to 8000 graphemes including multibyte text.
@@ -38,7 +39,7 @@ const MAX_JSON_BYTES = 2048;
 const MAX_GENERATION_JSON_BYTES = 49152;
 const OPERATIONS = new Set([
   'stage_counter', 'approve', 'revoke', 'reserve', 'status', 'download', 'advance',
-  'cad_revision_read', 'cad_job',
+  'cad_revision_read', 'cad_job', 'image_edit',
   'create_app_revision', 'app_revision_history', 'select_app_revision',
   'generate_app', 'generation_status', 'generation_quota', 'generation_reuse',
   'verify_app', 'verification_status', 'download_app', 'read_app_source', 'preview_app',
@@ -137,6 +138,7 @@ function operationFailure(result) {
   if (reason === 'generation_not_found') return reject(404, 'generation_not_found');
   if (reason === 'generation_conflict') return reject(409, 'generation_conflict');
   if (reason === 'generation_quota_exceeded') return reject(429, reason);
+  if (reason === 'image_edit_unavailable') return reject(503, reason);
   if (reason === 'generation_unavailable') return reject(503, 'generation_unavailable');
   if (reason === 'generation_model_unavailable') return reject(503, 'generation_model_unavailable');
   if (reason === 'verification_checks_missing') return reject(409, 'verification_checks_missing');
@@ -176,7 +178,7 @@ function zipResponse(bytes, filename) {
 export function createAuthenticatedWebProjectOperation({
   operation, expectedOrigin, accessIssuer, accessAudience, db, bucket, runner,
   infer, integrationConfig, releasesEnabled = false, appMemberInvitesEnabled = false, adminSubject, ownerEmail, clientAccessEnabled = false,
-  ownerOnly = false, fetchImpl, nowSeconds,
+  ownerOnly = false, fetchImpl, nowSeconds, imageAi,
 } = {}) {
   const config = { operation, expectedOrigin, db };
   const readsStatus = operation === 'status';
@@ -250,7 +252,7 @@ export function createAuthenticatedWebProjectOperation({
     if ((operation === 'app_invite' || operation === 'app_join') && !appMemberInvitesEnabled) {
       return reject(404, 'invite_not_found');
     }
-    if ((ownerOnly || readsCad || operation === 'cad_job') && !authorizedOwnerSubject) {
+    if ((ownerOnly || readsCad || operation === 'cad_job' || operation === 'image_edit') && !authorizedOwnerSubject) {
       return reject(403, 'owner_required');
     }
 
@@ -429,14 +431,17 @@ export function createAuthenticatedWebProjectOperation({
     }
 
     const modelInput = operation === 'generate_app' || operation === 'create_app_revision';
-    const maxBytes = operation === 'app_records' ? 24576 : modelInput ? MAX_GENERATION_JSON_BYTES : MAX_JSON_BYTES;
+    const maxBytes = operation === 'image_edit' ? MAX_IMAGE_EDIT_JSON_BYTES
+      : operation === 'app_records' ? 24576 : modelInput ? MAX_GENERATION_JSON_BYTES : MAX_JSON_BYTES;
     const parsed = await readJson(request, maxBytes);
     if (!parsed.ok) return reject(parsed.status, parsed.reason);
 
     let result;
     try {
       const principal = verified.principal;
-      if (operation === 'generate_app') {
+      if (operation === 'image_edit') {
+        result = await editWebImage({ request: parsed.value, db, imageAi });
+      } else if (operation === 'generate_app') {
         result = await generateWebApplication({ request: parsed.value, ownerSubject: principal.subject, adminSubject: authorizedOwnerSubject, db, infer });
       } else if (operation === 'create_app_revision') {
         result = await createWebApplicationRevision({

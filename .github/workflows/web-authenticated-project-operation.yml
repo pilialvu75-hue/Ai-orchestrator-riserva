@@ -155,6 +155,7 @@ jobs:
       - name: Verify authenticated HTTP-to-D1 operation contract
         run: |
           node --test test/airlab/web_authenticated_project_operation.mjs
+          node --test test/airlab/web_image_edit.mjs
           node --test test/airlab/web_customer_invitations.mjs
           node --test test/airlab/web_counter_runner_envelope.mjs test/airlab/web_github_counter_runner_client.mjs
       - name: Bundle Cloudflare Pages Functions

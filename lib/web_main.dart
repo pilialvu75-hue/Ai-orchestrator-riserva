@@ -18,6 +18,7 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_shell.dart
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -217,6 +218,15 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                       ),
                     ),
                   ));
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.image_outlined),
+                title: const Text('Image Studio'),
+                onTap: () async {
+                  Navigator.of(context).pop();
+                  await launchUrl(Uri.base.resolve('/image-studio.html'),
+                    webOnlyWindowName: '_self');
                 },
               ),
               ListTile(
