@@ -52,8 +52,7 @@ class WorkshopModelResolver {
   /// If [assignments] is omitted, the current Workshop defaults are used.
   Future<WorkshopModelResolution?> resolveRole(
     AppAiRole role, {
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) async {
     final modelId = WorkshopModelAssignments.modelIdFor(
       role,
@@ -85,15 +84,16 @@ class WorkshopModelResolver {
 
   /// Resolve all configured Workshop roles.
   Future<List<WorkshopModelResolution>> resolveAll({
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) async {
     final result = <WorkshopModelResolution>[];
 
-    for (final assignment in assignments) {
+    final effectiveAssignments = assignments ??
+        WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform);
+    for (final assignment in effectiveAssignments) {
       final resolution = await resolveRole(
         assignment.role,
-        assignments: assignments,
+        assignments: effectiveAssignments,
       );
 
       if (resolution != null) {
@@ -106,8 +106,7 @@ class WorkshopModelResolver {
 
   /// Returns only roles whose assigned model is currently available locally.
   Future<List<WorkshopModelResolution>> resolveReady({
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) async {
     final resolutions = await resolveAll(
       assignments: assignments,
@@ -122,8 +121,7 @@ class WorkshopModelResolver {
 
   /// Returns roles whose assigned model is missing.
   Future<List<WorkshopModelResolution>> resolveMissing({
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) async {
     final resolutions = await resolveAll(
       assignments: assignments,
@@ -140,18 +138,17 @@ class WorkshopModelResolver {
   ///
   /// This does not require models to be downloaded.
   bool validateAssignments({
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) {
     return WorkshopModelAssignments.isValid(
-      assignments,
+      assignments ??
+          WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform),
     );
   }
 
   /// Returns a human-readable list of configuration errors.
   List<String> validateAssignmentErrors({
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) {
     return WorkshopModelAssignments.validate(
       assignments,
