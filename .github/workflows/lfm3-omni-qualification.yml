@@ -1,0 +1,70 @@
+name: LFM3 Omni isolated qualification
+on:
+  push:
+    branches: [qualification/lfm3-omni-2b]
+    paths: ['.github/workflows/lfm3-omni-qualification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream-cpu-smoke:
+    if: github.ref == 'refs/heads/qualification/lfm3-omni-2b'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Fetch and verify official runtime and model
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/omni/bin"
+          cd "$RUNNER_TEMP/omni"
+          curl -fL --retry 3 https://github.com/ggml-org/llama.cpp/releases/download/b11960/llama-b11960-bin-ubuntu-x64.tar.gz -o runtime.tar.gz
+          echo '31cc3a6bc638ac6c48dc4b1b74888f1eaadf3d14227c1e5f67daf9a49541d97a  runtime.tar.gz' | sha256sum -c
+          tar -xzf runtime.tar.gz -C bin
+          for f in LFM3-Omni-2B-Q4_K_M.gguf mmproj-LFM3-Omni-2B-Q4_K_M.gguf; do
+            curl -fL --retry 3 "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88/$f" -o "$f"
+          done
+          sha256sum *.gguf
+      - name: Exercise local text and image endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/omni"
+          server=$(find "$PWD/bin" -type f -name llama-server -print -quit)
+          if [[ -z "$server" ]]; then echo "Missing llama-server"; exit 1; fi
+          export LD_LIBRARY_PATH="$(dirname "$server"):${LD_LIBRARY_PATH:-}"
+          "$server" --version
+          "$server" -m LFM3-Omni-2B-Q4_K_M.gguf --mmproj mmproj-LFM3-Omni-2B-Q4_K_M.gguf --host 127.0.0.1 --port 18080 --reasoning off --temp 0 -c 2048 -ngl 0 -t 4 >server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 100 server.log' EXIT
+          python3 - <<'PY'
+          import base64, json, struct, time, urllib.request, zlib, re
+          root = "http://127.0.0.1:18080"
+          for attempt in range(180):
+              try:
+                  with urllib.request.urlopen(root + "/health", timeout=2) as r:
+                      if json.load(r).get("status") == "ok":
+                          break
+              except Exception:
+                  time.sleep(2)
+          else:
+              raise RuntimeError("Server never became ready")
+          def chat(content):
+              data = json.dumps({"messages":[{"role":"user","content":content}],"temperature":0,"max_tokens":32}).encode()
+              req = urllib.request.Request(root + "/v1/chat/completions", data=data, headers={"Content-Type":"application/json"})
+              start=time.monotonic()
+              with urllib.request.urlopen(req,timeout=180) as r:
+                  result=json.load(r)
+              answer=result["choices"][0]["message"]["content"]
+              assert isinstance(answer,str) and answer.strip(), result
+              print(json.dumps({"answer":answer,"elapsed_s":round(time.monotonic()-start,3),"usage":result.get("usage")},ensure_ascii=False))
+              return answer
+          assert re.search(r"\b408\b", chat("Quanto fa 17 moltiplicato per 24? Rispondi solo con il numero.")), "Arithmetic failed"
+          def chunk(name, data):
+              return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data)&0xffffffff)
+          png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",224,224,8,2,0,0,0))+chunk(b"IDAT",zlib.compress((b"\x00"+b"\xff\x00\x00"*224)*224))+chunk(b"IEND",b"")
+          image="data:image/png;base64,"+base64.b64encode(png).decode()
+          answer=chat([{"type":"text","text":"What is the dominant color of this image? Answer with one English color word."},{"type":"image_url","image_url":{"url":image}}])
+          assert re.search(r"\bred\b",answer,re.I), "Vision failed"
+          print("PASS: upstream Linux CPU text and image only; not Android, audio, Live or AIVEXUS integration.")
+          PY
