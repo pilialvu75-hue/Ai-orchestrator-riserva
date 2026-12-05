@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
+import '../../../features/image_studio/image_studio_cloudflare.dart';
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
@@ -28,6 +31,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   Uint8List? _revision;
   bool _busy = false;
   bool _showOriginal = false;
+  bool _cloudEdit = false;
   String? _error;
 
   Future<void> _pick() async {
@@ -102,6 +106,80 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     }
   }
 
+  Future<void> _applyCloudEdit() async {
+    final source = _revision ?? _original;
+    final prompt = _prompt.text.trim();
+    if (_busy || source == null || prompt.isEmpty || prompt.length > 500)
+      return;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Elaborare la foto con Cloudflare?'),
+        content: const Text(
+            'Il testo e una copia ridotta della foto saranno inviati a Workers AI.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Annulla')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Invia e modifica')),
+        ],
+      ),
+    );
+    if (approved != true || !mounted || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final client = http.Client();
+    try {
+      final reference = await ImageStudioCloudflare.prepareReference(source);
+      if (!mounted) return;
+      final request =
+          http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
+            ..followRedirects = false
+            ..headers['Content-Type'] = 'application/json'
+            ..body = jsonEncode(
+                {'prompt': prompt, 'reference': base64Encode(reference)});
+      final response = await http.Response.fromStream(
+        await client.send(request).timeout(const Duration(seconds: 90)),
+      ).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        if (mounted)
+          setState(() {
+            _error = switch (response.statusCode) {
+              401 ||
+              403 =>
+                'La modifica generativa richiede un account amministratore attivo.',
+              503 => 'La rotta gratuita per le immagini non è disponibile.',
+              _ => 'Cloudflare non ha completato la modifica.',
+            };
+          });
+        return;
+      }
+      final result = jsonDecode(response.body);
+      if (result is! Map<String, dynamic> || result['image'] is! String) {
+        throw const FormatException('Missing edited image');
+      }
+      final image = base64Decode(result['image'] as String);
+      final png = await ImageStudioRaster.apply(
+          image, ImageStudioRasterOperation.resize,
+          maxSide: 4096);
+      if (mounted)
+        setState(() {
+          _revision = png;
+          _showOriginal = false;
+          _prompt.clear();
+        });
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Modifica generativa non riuscita.');
+    } finally {
+      client.close();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   void dispose() {
     _prompt.dispose();
@@ -122,26 +200,43 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             label: const Text('Carica fotografia'),
           ),
           if (_original != null) ...[
+            SwitchListTile(
+              title: const Text('Modifica generativa'),
+              value: _cloudEdit,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() {
+                        _cloudEdit = value;
+                        _error = null;
+                        _prompt.clear();
+                      }),
+            ),
             TextField(
               controller: _prompt,
               enabled: !_busy,
-              maxLength: 100,
-              onSubmitted: (_) => _apply(),
-              decoration:
-                  const InputDecoration(labelText: 'Ritocco fotografico'),
+              maxLength: _cloudEdit ? 500 : 100,
+              onSubmitted: (_) => _cloudEdit ? _applyCloudEdit() : _apply(),
+              decoration: InputDecoration(
+                labelText: _cloudEdit
+                    ? 'Descrivi cosa cambiare nella foto'
+                    : 'Ritocco fotografico',
+              ),
             ),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final command in _commands.keys)
-                  ActionChip(
-                    label: Text(command),
-                    onPressed: _busy ? null : () => _prompt.text = command,
-                  ),
-              ],
-            ),
+            if (!_cloudEdit)
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final command in _commands.keys)
+                    ActionChip(
+                      label: Text(command),
+                      onPressed: _busy ? null : () => _prompt.text = command,
+                    ),
+                ],
+              ),
             FilledButton(
-                onPressed: _busy ? null : _apply, child: const Text('Applica')),
+                onPressed:
+                    _busy ? null : (_cloudEdit ? _applyCloudEdit : _apply),
+                child: const Text('Applica')),
           ],
           if (_busy)
             const LinearProgressIndicator(
