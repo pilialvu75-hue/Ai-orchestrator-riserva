@@ -223,8 +223,7 @@ class _WorkshopModelSelectionPageState
       }
 
       setState(() {
-        _assignments =
-            WorkshopModelAssignments.defaults;
+        _assignments = defaults;
         _saving = false;
       });
 
