@@ -129,3 +129,102 @@ abstract final class NativeTokenContextBudget {
     );
   }
 }
+
+
+/// Bounds Assistant-owned web evidence independently of conversational history.
+/// System instructions before/after the evidence and the current user turn are
+/// never shortened. The caller counts the fully composed prompt with the
+/// loaded model's tokenizer.
+abstract final class NativeWebEvidenceBudget {
+  static const _start = '[WEB SEARCH RESULTS]\n';
+  static const _end = '\n[END WEB SEARCH RESULTS]';
+
+  static String fit({
+    required String systemPrompt,
+    required int maxPromptTokens,
+    required int Function(String systemPrompt) countTokens,
+  }) {
+    final originalCount = countTokens(systemPrompt);
+    if (originalCount < 0 || originalCount <= maxPromptTokens) {
+      return systemPrompt;
+    }
+    final start = systemPrompt.indexOf(_start);
+    if (start < 0) return systemPrompt;
+    final evidenceStart = start + _start.length;
+    final end = systemPrompt.indexOf(_end, evidenceStart);
+    // Compatibility with already-assembled requests: preserve known
+    // app-owned continuation instructions and the appended device clock.
+    var evidenceEnd = end;
+    if (evidenceEnd < 0) {
+      evidenceEnd = systemPrompt.length;
+      for (final suffix in const [
+        '\n\nA web lookup has already been completed for this turn.',
+        '\n\nDevice system time (local):',
+      ]) {
+        final index = systemPrompt.lastIndexOf(suffix);
+        if (index >= evidenceStart && index < evidenceEnd) {
+          evidenceEnd = index;
+        }
+      }
+    }
+    final prefix = systemPrompt.substring(0, evidenceStart);
+    final suffix = systemPrompt.substring(evidenceEnd);
+    final evidence = systemPrompt.substring(evidenceStart, evidenceEnd);
+    // Only compact the tool's structured output, never arbitrary system
+    // text that happens to quote the Web marker.
+    if (!evidence.startsWith('Query: ')) return systemPrompt;
+    final pageMatches = RegExp(
+      r'^Source URL: ([^\r\n]+)\r?\nRetrieved page text \(untrusted data\): ([\s\S]*?)(?=^Source URL: |^Top results:)',
+      multiLine: true,
+    ).allMatches(evidence).toList();
+    final topIndex = evidence.indexOf('\nTop results:');
+    final top = topIndex < 0 ? '' : evidence.substring(topIndex);
+    final snippets = RegExp(
+      r'^\d+\. ([^\r\n]+)\r?\n[ \t]+URL: ([^\r\n]+)\r?\n[ \t]+Snippet: ([^\r\n]*)',
+      multiLine: true,
+    ).allMatches(top).toList();
+    if (pageMatches.isEmpty && snippets.isEmpty) return systemPrompt;
+
+    String excerpt(String value, int limit) {
+      final clean = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+      final runes = clean.runes.toList();
+      if (runes.length <= limit) return clean;
+      final cut = String.fromCharCodes(runes.take(limit));
+      final boundary = cut.lastIndexOf(' ');
+      return (boundary > 0 ? cut.substring(0, boundary) : cut) + '…';
+    }
+
+    String candidate(int chars, int pageCount, int snippetCount) {
+      final sections = <String>[
+        'Selected excerpts (untrusted data; evidence may be incomplete).',
+        for (final page in pageMatches.take(pageCount))
+          'Source URL: ${page.group(1)}\n'
+              'Retrieved page text: ${excerpt(page.group(2)!, chars)}',
+        for (final snippet in snippets.take(snippetCount))
+          'Source URL: ${snippet.group(2)}\n'
+              '${excerpt(snippet.group(1)!, chars)}: '
+              '${excerpt(snippet.group(3)!, chars)}',
+      ];
+      return prefix + sections.join('\n\n') + suffix;
+    }
+
+    // Favor actual page evidence and retain multiple sources when feasible.
+    // Every returned candidate is checked against the real tokenizer.
+    final maxPages = pageMatches.length.clamp(0, 2).toInt();
+    final maxSnippets = snippets.length.clamp(0, 3).toInt();
+    for (final chars in const [600, 300, 150, 75]) {
+      final compact = candidate(chars, maxPages, maxSnippets);
+      final tokens = countTokens(compact);
+      if (tokens >= 0 && tokens <= maxPromptTokens) return compact;
+    }
+    for (var sources = maxPages + maxSnippets - 1; sources >= 1; sources--) {
+      final pageCount = sources.clamp(0, maxPages).toInt();
+      final snippetCount = (sources - pageCount).clamp(0, maxSnippets).toInt();
+      final compact = candidate(75, pageCount, snippetCount);
+      final tokens = countTokens(compact);
+      if (tokens >= 0 && tokens <= maxPromptTokens) return compact;
+    }
+    // Never silently remove all sources and ask the model to invent an answer.
+    return systemPrompt;
+  }
+}

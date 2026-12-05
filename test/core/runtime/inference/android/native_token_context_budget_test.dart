@@ -120,4 +120,73 @@ void main() {
       ]);
     });
   });
+
+  group('NativeWebEvidenceBudget', () {
+    final longText = List.filled(1750, 'evidence').join(' ');
+    final system = 'KEEP SYSTEM POLICY\n\n[WEB SEARCH RESULTS]\n'
+        'Query: current president\n'
+        'Source reading: 2 pages\n'
+        'Source URL: https://example.test/one\n'
+        'Retrieved page text (untrusted data): $longText\n\n'
+        'Source URL: https://example.test/two\n'
+        'Retrieved page text (untrusted data): $longText\n\n'
+        'Top results:\n'
+        '1. Current president\n'
+        '   URL: https://example.test/three\n'
+        '   Snippet: Current source summary\n'
+        '[END WEB SEARCH RESULTS]\n\n'
+        'Device system time (local): 2026-12-02T11:48';
+
+    int countComposed(String candidate) =>
+        countWords('$candidate current-user-question');
+
+    test('fits oversized web prompt in 1536 context with reply headroom', () {
+      expect(countComposed(system), greaterThan(3538));
+      const maxPrompt = 1536 - 256 - 32;
+      final fitted = NativeWebEvidenceBudget.fit(
+        systemPrompt: system,
+        maxPromptTokens: maxPrompt,
+        countTokens: countComposed,
+      );
+      expect(countComposed(fitted), lessThanOrEqualTo(maxPrompt));
+      expect(fitted, startsWith('KEEP SYSTEM POLICY'));
+      expect(fitted, contains('https://example.test/one'));
+      expect(fitted, contains('https://example.test/two'));
+      expect(fitted, contains('evidence may be incomplete'));
+      expect(fitted, endsWith('Device system time (local): 2026-12-02T11:48'));
+    });
+
+    test('retains the legacy continuation and clock suffix', () {
+      final legacy = system.replaceFirst('[END WEB SEARCH RESULTS]\n\n',
+        '\nA web lookup has already been completed for this turn. '
+        'Do not request another lookup.\n\n');
+      final fitted = NativeWebEvidenceBudget.fit(
+        systemPrompt: legacy,
+        maxPromptTokens: 512,
+        countTokens: countComposed,
+      );
+      expect(countComposed(fitted), lessThanOrEqualTo(512));
+      expect(fitted, contains('Do not request another lookup.'));
+      expect(fitted, endsWith('Device system time (local): 2026-12-02T11:48'));
+    });
+
+    test('leaves a fitting prompt byte-for-byte unchanged', () {
+      final short = system.replaceAll(longText, 'short evidence');
+      expect(NativeWebEvidenceBudget.fit(
+        systemPrompt: short,
+        maxPromptTokens: 512,
+        countTokens: countComposed,
+      ), short);
+    });
+
+    test('does not truncate ordinary system prompts or discard all evidence', () {
+      for (final prompt in ['KEEP POLICY $longText', system]) {
+        expect(NativeWebEvidenceBudget.fit(
+          systemPrompt: prompt,
+          maxPromptTokens: 1,
+          countTokens: countComposed,
+        ), prompt);
+      }
+    });
+  });
 }
