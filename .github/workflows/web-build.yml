@@ -70,6 +70,9 @@ jobs:
       - name: Test safe Web deployment provenance stamping
         run: node --test test/airlab/web_deployment_provenance.mjs
 
+      - name: Test private Image Studio editing contract
+        run: node --test test/airlab/web_image_edit.mjs
+
       - name: Test NVIDIA synthetic probes and safe failure classifications
         run: node --test test/airlab/web_nvidia_selftest_diagnostics.mjs
 
