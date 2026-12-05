@@ -64,6 +64,9 @@ class LlamaBridgeBindings {
           );
 
   final int Function(int, int) _sessionMetric;
+
+  /// Older bridge libraries return -1 for this optional metric.
+  int sessionCompletionReason(int session) => _sessionMetric(session, 8);
   Map<String, int> sessionMetrics(int session) => {
     'context': _sessionMetric(session, 0),
     'batch': _sessionMetric(session, 1),
