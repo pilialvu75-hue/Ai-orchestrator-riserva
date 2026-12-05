@@ -214,9 +214,9 @@ class _WorkshopModelSelectionPageState
     });
 
     try {
-      await WorkshopModelAssignments.save(
-        WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform),
-      );
+      final defaults =
+          WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform);
+      await WorkshopModelAssignments.save(defaults);
 
       if (!mounted) {
         return;
