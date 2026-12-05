@@ -75,9 +75,9 @@ void main() {
     expect(inference, contains('lastConfirmedUpstreamStatus,'));
     expect(inference, contains("failureKind: 'upstream_http_rejection'"));
 
-    // No concrete provider endpoint, key or model is a browser/source default.
+    // The server pins OpenRouter to the free Gemma variant.
     expect(inference, isNot(contains('api.openai.com')));
-    expect(inference, isNot(contains('openrouter.ai')));
+    expect(inference, contains('google/gemma-4-31b-it:free'));
     // The new builder has a *server-side* exact NVIDIA trial allowlist.
     // The endpoint must never be supplied by the browser as a selectable
     // upstream URL; explicit route ids are validated on this server.
@@ -87,6 +87,8 @@ void main() {
       'lib/app_factory/workshop/web/workshop_web_generator_page.dart',
     ).readAsStringSync();
     expect(browser, isNot(contains('integrate.api.nvidia.com')));
+    expect(browser, isNot(contains('openrouter.ai')));
+    expect(browser, isNot(contains('generativelanguage.googleapis.com')));
     expect(browser, isNot(contains('apiKeySecret')));
     expect(inference, isNot(contains('sk-')));
   });
@@ -96,7 +98,8 @@ void main() {
         File('functions/api/cantiere/capabilities.js').readAsStringSync();
 
     expect(capabilities, contains("mode: 'auto'"));
-    expect(capabilities, contains('capabilities: Object.keys(routes)'));
+    expect(capabilities, contains('Object.keys(routes)'));
+    expect(capabilities, contains('freeGemmaModels(context.env)'));
     expect(capabilities, isNot(contains('apiKey:')));
     expect(capabilities, isNot(contains('endpoint:')));
   });
