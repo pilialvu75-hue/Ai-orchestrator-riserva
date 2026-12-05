@@ -30,11 +30,13 @@ class WorkshopWebGeneratorPage extends StatefulWidget {
     this.modelPreference,
     this.initialPrompt,
     this.accountScope,
+    this.projectId,
   });
 
   final http.Client? client;
   final String? initialPrompt;
   final String? accountScope;
+  final String? projectId;
   /// Uses the already-configured Web Cloud/AUTO route; no new backend.
   final WorkshopWebModelPreference? modelPreference;
 
@@ -48,12 +50,23 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
   // Shared opaque aliases from the existing ☰ → Scelta modello catalogue.
   static const _largeBuilderRoutes = <String, String>{
     'nemotron-ultra-orchestrator': 'Nemotron 3 Ultra · 550B',
+    'nemotron-super-orchestrator': 'Nemotron 3 Super · 120B',
     'kimi-k26-orchestrator': 'Kimi K2.6 · 1T',
     'deepseek-v41-flash-orchestrator': 'DeepSeek V4.1 Flash · 552B',
   };
-  String get _storageKey => widget.accountScope == null
-      ? 'aivexus.web.lastGeneration.v1'
-      : 'aivexus.web.lastGeneration.v1.${widget.accountScope}';
+  static const _externalBuilderRoutes = <String, String>{
+    'gemma-4-gemini': 'Gemma 4 · Gemini',
+    'gemma-4-openrouter': 'Gemma 4 · OpenRouter',
+    'gemini-4-hydrogen': 'Gemini 4 Hydrogen · Gemini',
+    'nemotron-3-ultra-openrouter': 'Nemotron 3 Ultra · OpenRouter',
+  };
+  String get _storageKey {
+    final account = widget.accountScope;
+    final project = widget.projectId;
+    return 'aivexus.web.lastGeneration.v1'
+        '${account == null ? '' : '.$account'}'
+        '${project == null ? '' : '.project.$project'}';
+  }
   static const _platformStorageKey = 'aivexus.web.generationPreviewPlatform.v1';
   static final _idPattern = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
@@ -268,7 +281,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
       if (mounted) {
         setState(() => _selectedPlatform = WorkshopWebTarget.fromCode(code));
       }
-      final requested = Uri.base.queryParameters['generationId'];
+      final requested = widget.projectId == null
+          ? Uri.base.queryParameters['generationId']
+          : null;
       if (requested != null && _idPattern.hasMatch(requested)) {
         final receipt = await _call(requested);
         if (receipt != null && mounted) {
@@ -380,7 +395,8 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
       if (mounted) setState(() => _builderNotice = null);
       return null;
     }
-    if (!_largeBuilderRoutes.containsKey(id)) {
+    final externalModel = _externalBuilderRoutes[id];
+    if (externalModel == null && !_largeBuilderRoutes.containsKey(id)) {
       if (mounted) {
         setState(() => _builderNotice =
             'Il modello scelto riguarda la chat; il generatore usa Gemma 4.');
@@ -390,7 +406,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     if (_quota?['tier'] != 'administrator') {
       if (mounted) {
         setState(() => _builderNotice =
-            'Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.');
+            externalModel == null
+                ? 'Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.'
+                : 'Selezione manuale riservata all’amministratore: uso Gemma 4 in AUTO.');
       }
       return null;
     }
@@ -408,7 +426,7 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
           if (available) {
             if (mounted) {
               setState(() => _builderNotice =
-                  'Generazione con modello NVIDIA di prova autorizzato.');
+                  externalModel ?? 'Generazione con modello NVIDIA di prova autorizzato.');
             }
             return id;
           }
@@ -419,7 +437,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     }
     if (mounted) {
       setState(() => _builderNotice =
-          'Modello NVIDIA non autorizzato per generare app: uso Gemma 4.');
+          externalModel == null
+              ? 'Modello NVIDIA non autorizzato per generare app: uso Gemma 4.'
+              : 'Provider selezionato indisponibile: uso Gemma 4 in AUTO.');
     }
     return null;
   }
@@ -1059,9 +1079,25 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
                   turn.content,
                   fromUser: turn.role == ChatRole.user,
                 ),
-              if (_busy) ...[
+              if (_busy || status != null) ...[
                 const SizedBox(height: 8),
-                const LinearProgressIndicator(),
+                LinearProgressIndicator(
+                  semanticsLabel: tr('Avanzamento del progetto'),
+                  value: switch ((status, verificationStatus)) {
+                    (_, 'verified') => 1,
+                    ('generated', _) => 0.5,
+                    (null, _) => null,
+                    _ => 0,
+                  },
+                ),
+                Text(tr(switch ((status, verificationStatus)) {
+                  (_, 'verified') => 'Progetto verificato',
+                  ('generated', 'dispatching' || 'submitted' || 'importing') =>
+                    'Verifica del progetto in corso',
+                  ('generated', _) => 'Sorgenti disponibili · verifica da completare',
+                  ('failed' || 'interrupted', _) => 'Generazione terminata senza risultato',
+                  _ => 'Generazione del progetto in corso',
+                })),
               ],
               if (_error case final error?)
                 Padding(

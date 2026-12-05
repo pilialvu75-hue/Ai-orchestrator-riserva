@@ -11,6 +11,7 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_generator_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_joined_app_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_tools_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_models.dart';
@@ -358,6 +359,17 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 },
               ),
               ListTile(
+                leading: const Icon(Icons.image_outlined),
+                title: const Text('Image Studio'),
+                onTap: () {
+                  final navigator = Navigator.of(context);
+                  navigator.pop();
+                  navigator.push(MaterialPageRoute<void>(
+                    builder: (_) => const WorkshopWebImagePage(),
+                  ));
+                },
+              ),
+              ListTile(
                 leading: const Icon(Icons.exposure_outlined),
                 title: Text(widget.language.text('Contatore Web')),
                 onTap: () {
@@ -454,13 +466,14 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
           WorkshopWebProjectsPage(
             controller: widget.chatController,
             storage: widget.projectStorage,
-            onOpenWebStudio: (brief) => Navigator.of(context).push(
+            onOpenWebStudio: (projectId, brief) => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => WorkshopWebLanguageScope(
                   language: widget.language,
                   child: WorkshopWebGeneratorPage(
                     modelPreference: widget.modelPreference,
                     initialPrompt: brief,
+                    projectId: projectId,
                     accountScope: widget.projectStorage.accountScope,
                   ),
                 ),

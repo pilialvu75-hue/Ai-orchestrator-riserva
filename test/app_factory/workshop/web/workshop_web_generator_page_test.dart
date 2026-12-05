@@ -13,6 +13,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/link.dart';
 
 void main() {
+  testWidgets('a project does not resume the account-wide generation',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'aivexus.web.lastGeneration.v1.alice':
+          '00000000-0000-4000-8000-000000000001',
+    });
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      return http.Response('{}', 503);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebGeneratorPage(
+        client: client,
+        accountScope: 'alice',
+        projectId: 'original-game',
+        initialPrompt: 'Crea un gioco di auto originale',
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(paths, isNot(contains('/api/cantiere/proposals/generate')));
+    expect(find.text('Crea un gioco di auto originale'), findsOneWidget);
+  });
+
   testWidgets('a private release keeps its URL when updated and rolled back',
       (tester) async {
     const first = '00000000-0000-4000-8000-000000000001';
