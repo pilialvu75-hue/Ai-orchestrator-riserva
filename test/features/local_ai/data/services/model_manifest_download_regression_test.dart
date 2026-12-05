@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ai_orchestrator/core/runtime/inference/qwen3_vl_reference.dart';
 import 'package:ai_orchestrator/features/local_ai/data/services/download_integrity.dart';
 
 void main() {
@@ -11,6 +12,26 @@ void main() {
     setUpAll(() async {
       final raw = await File('assets/models/manifest.json').readAsString();
       manifest = jsonDecode(raw) as Map<String, dynamic>;
+    });
+
+    test('Qwen3-VL reference assets share a pinned revision and exact LFS sizes', () {
+      final entry = manifest[Qwen3VlReference.modelId] as Map<String, dynamic>;
+      final companion = entry['projector'] as Map<String, dynamic>;
+      for (final pair in [(entry, Qwen3VlReference.model),
+          (companion, Qwen3VlReference.projector)]) {
+        expect(pair.$1['fileName'], pair.$2.fileName);
+        expect(pair.$1['sizeBytes'], pair.$2.sizeBytes);
+        expect(pair.$1['sha256'], pair.$2.sha256);
+        expect(pair.$1['downloadUrl'], pair.$2.downloadUrl);
+        expect(pair.$2.downloadUrl, contains('/resolve/${Qwen3VlReference.revision}/'));
+        expect(Qwen3VlReference.assetForName('${pair.$2.fileName}.part'), same(pair.$2));
+      }
+      expect(Qwen3VlReference.model.sizeBytes + Qwen3VlReference.projector.sizeBytes,
+          Qwen3VlReference.totalBytes);
+      expect(Qwen3VlReference.isProjectorName(Qwen3VlReference.projector.fileName), isTrue);
+      expect(Qwen3VlReference.isProjectorName(Qwen3VlReference.model.fileName), isFalse);
+      expect(manifest.values.whereType<Map<String, dynamic>>().any((entry) =>
+          entry['fileName'] == Qwen3VlReference.projector.fileName), isFalse);
     });
 
     test('Qwen3 8B points to the current Bartowski Q4_K_M object', () {

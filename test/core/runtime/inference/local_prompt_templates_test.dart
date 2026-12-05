@@ -6,6 +6,23 @@ import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Qwen3-VL Instruct text is distinct from Qwen3 thinking', () {
+    const ids = ['qwen3_vl_4b_instruct_abliterated', 'Qwen3-VL-4B-Instruct-abliterated.Q4_K_M.gguf', 'Qwen3-VL-4B-Instruct'];
+    for (final id in ids) {
+      expect(LocalInferenceModelIds.isQwen3Thinking(id), isFalse);
+      expect(LocalPromptTemplates.compose(
+        modelId: id, systemPrompt: 'Italiano.', prompt: 'Ciao',
+        context: const [ChatTurn(role: ChatRole.user, content: 'Uno'),
+          ChatTurn(role: ChatRole.assistant, content: 'Due')],
+        emitDiagnostics: false,
+      ), '<|im_start|>system\nItaliano.<|im_end|>\n'
+          '<|im_start|>user\nUno<|im_end|>\n'
+          '<|im_start|>assistant\nDue<|im_end|>\n'
+          '<|im_start|>user\nCiao<|im_end|>\n<|im_start|>assistant\n');
+    }
+    expect(LocalInferenceModelIds.isQwen3Thinking('qwen3_4b'), isTrue);
+  });
+
   test('quoted user evidence marker keeps the search protocol available', () {
     final rendered = LocalPromptTemplates.compose(
       modelId: 'phi3_5_mini',
