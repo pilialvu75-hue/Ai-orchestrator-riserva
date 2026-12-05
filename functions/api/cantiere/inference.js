@@ -16,6 +16,34 @@ const MAX_RETRY_DELAY_MS = 2000;
 const MAX_PENDING_POLLS = 20;
 const PENDING_POLL_DELAY_MS = 1000;
 
+const FREE_GEMMA_ROUTES = Object.freeze([
+  {
+    id: 'gemma-4-gemini',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemma-4-26b-a4b-it',
+    apiKeySecret: 'AIVEXUS_WEB_GEMINI_API_KEY',
+    provider: 'Gemini',
+  },
+  {
+    id: 'gemma-4-openrouter',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'google/gemma-4-31b-it:free',
+    apiKeySecret: 'AIVEXUS_WEB_OPENROUTER_API_KEY',
+    provider: 'OpenRouter',
+  },
+]);
+
+export function freeGemmaModels(env) {
+  return FREE_GEMMA_ROUTES.map(route => {
+    const bindingPresent = Boolean(env[route.apiKeySecret]);
+    return {
+      routeId: route.id, model: route.model, provider: route.provider,
+      bindingPresent, testApproved: true, manualOnly: false,
+      selectable: bindingPresent, builderAvailable: bindingPresent,
+    };
+  });
+}
+
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -300,10 +328,10 @@ async function callRoute(route, request) {
 
   const params = request.selfTest ? selfTestGenerationFor(route) : request;
   // Prototype builder requests are deliberately one-shot, preserving trial credits.
-  const attemptsAllowed = request.builderManual ? 1 : MAX_ROUTE_ATTEMPTS;
+  const attemptsAllowed = request.builderManual || route.provider ? 1 : MAX_ROUTE_ATTEMPTS;
   for (let attempt = 0; attempt < attemptsAllowed; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 80000);
+    const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? 80000);
     try {
       let response = await fetch(route.endpoint, {
         method: 'POST',
@@ -319,8 +347,12 @@ async function callRoute(route, request) {
           temperature: params.temperature,
           top_p: params.topP,
           stream: false,
+          ...(route.provider === 'OpenRouter' ? {
+            provider: { max_price: { prompt: 0, completion: 0 } },
+          } : {}),
         }),
         signal: controller.signal,
+        ...(route.provider ? { redirect: 'error' } : {}),
       });
 
       const resolvedResponse = await resolvePendingResponse({
@@ -363,6 +395,13 @@ async function callRoute(route, request) {
       }
 
       const choice = decoded?.choices?.[0];
+      if (route.provider && decoded?.model !== route.model &&
+          decoded?.model !== `models/${route.model}`) {
+        return { ok: false, status: 502, failureKind: 'unexpected_model' };
+      }
+      if (route.provider && choice?.finish_reason !== 'stop') {
+        return { ok: false, status: 502, failureKind: 'no_final_text' };
+      }
       const text = choice?.message?.content;
       if (
         typeof text !== 'string' ||
@@ -392,7 +431,7 @@ async function callRoute(route, request) {
           decoded.model.length <= 200
             ? decoded.model.trim()
             : null,
-        provider: providerForEndpoint(route.endpoint),
+        provider: route.provider ?? providerForEndpoint(route.endpoint),
         routeId: route.id,
         tokensGenerated:
           Number.isInteger(completionTokens) && completionTokens >= 0
@@ -449,8 +488,7 @@ export function listWebBuilderLargeModels(env) {
   }));
 }
 
-// The Pages binding is assigned by the deploy operator on Workers Free. This
-// model is available only on the authenticated generator, with no fallback.
+// The Pages binding is assigned by the deploy operator on Workers Free.
 export function createWebBuilderInference(env) {
   const ai = env.AIVEXUS_WEB_BUILDER_AI;
   const cloudflareFree = env.AIVEXUS_WEB_BUILDER_FREE_ENABLED === 'true' &&
@@ -458,33 +496,11 @@ export function createWebBuilderInference(env) {
   const largeModelsAvailable = Object.keys(LARGE_NIM_BUILDER_ROUTES).some(
     id => approvedLargeNimBuilderRoute(env, id) !== null,
   );
-  if (!cloudflareFree && !largeModelsAvailable) return null;
+  const externalRoutes = FREE_GEMMA_ROUTES.filter(route => env[route.apiKeySecret]);
+  if (!cloudflareFree && !largeModelsAvailable && !externalRoutes.length) return null;
   const model = '@cf/google/gemma-4-26b-a4b-it';
 
-  const infer = async function builderInfer(input, builderRouteId = null, { revision = false } = {}) {
-    const messages = validateMessages(input, 70000, 72000);
-    if (!messages) return { ok: false };
-    if (builderRouteId !== null) {
-      const route = approvedLargeNimBuilderRoute(env, builderRouteId);
-      if (!route) return { ok: false, failureKind: 'not_free_authorized' };
-      // An explicit manual choice NEVER falls back to a route that may
-      // consume billable credits. Only this exact no-cost-trial NIM is called.
-      // Kimi/DeepSeek hosted previews prescribe different sampling. Keep
-      // full 4096-token builder output while honoring their known defaults.
-      const sampling = selfTestGenerationFor(route);
-      const result = await callRoute(route, {
-        env, messages, maxTokens: 4096,
-        temperature: sampling.temperature, topP: sampling.topP,
-        selfTest: false, builderManual: true,
-      });
-      if (!result.ok) return result;
-      // A provider that omits the served model must not be falsely attested.
-      return {
-        ...result,
-        reportedModel: result.reportedModel ?? 'not_reported_by_provider',
-      };
-    }
-    if (!cloudflareFree) return { ok: false, failureKind: 'free_builder_unavailable' };
+  async function cloudflareInference(messages, revision) {
     const result = await ai.run(model, {
       messages, max_tokens: 4096, temperature: 0.2, top_p: 0.9, stream: false, store: false,
       ...(revision ? { chat_template_kwargs: { enable_thinking: false } } : {}),
@@ -500,10 +516,46 @@ export function createWebBuilderInference(env) {
     const tokens = result.usage?.completion_tokens;
     return { ok: true, text: text.trim(), model, reportedModel, provider: 'Cloudflare Workers AI',
       routeId: 'builder-free', tokensGenerated: Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : null };
+  }
+
+  const manualRoute = id => externalRoutes.find(route => route.id === id) ??
+    approvedLargeNimBuilderRoute(env, id);
+  async function builderRoute(route, messages, timeoutMs) {
+    const sampling = selfTestGenerationFor(route);
+    const result = await callRoute(route, {
+      env, messages, maxTokens: 4096, temperature: sampling.temperature,
+      topP: sampling.topP, builderManual: true, timeoutMs,
+    });
+    if (!result.ok) return result;
+    return { ...result, reportedModel: result.reportedModel ?? 'not_reported_by_provider' };
+  }
+
+  const infer = async function builderInfer(input, builderRouteId = null, { revision = false } = {}) {
+    const messages = validateMessages(input, 70000, 72000);
+    if (!messages) return { ok: false };
+    if (builderRouteId !== null) {
+      const route = manualRoute(builderRouteId);
+      return route ? builderRoute(route, messages) :
+        { ok: false, failureKind: 'not_free_authorized' };
+    }
+
+    const deadline = Date.now() + 85000;
+    let result = { ok: false, failureKind: 'free_builder_unavailable' };
+    if (cloudflareFree) {
+      result = await cloudflareInference(messages, revision).catch(() => result);
+      if (result.ok || result.failureKind === 'output_limit') return result;
+    }
+    for (const route of externalRoutes) {
+      const remaining = deadline - Date.now();
+      if (remaining < 1000) break;
+      result = await builderRoute(route, messages, Math.min(35000, remaining));
+      if (result.ok) return result;
+    }
+    return result;
   };
   // Called BEFORE reserving a D1 attempt: a disabled trial cannot burn quota.
   infer.supportsBuilderRoute = id =>
-    id === null ? cloudflareFree : approvedLargeNimBuilderRoute(env, id) !== null;
+    id === null ? cloudflareFree || externalRoutes.length > 0 : manualRoute(id) != null;
   return infer;
 }
 
@@ -628,7 +680,15 @@ export async function onRequestBroker(context) {
     : validateMessages(body.messages);
   if (!messages) return error('invalid_messages', 400);
 
-  const configuredRoutes = parseRoutes(context.env)[capability] || [];
+  const externalRoutes = FREE_GEMMA_ROUTES
+    .filter(route => context.env[route.apiKeySecret])
+    .map(route => ({ ...route, selfTestFree: true }));
+  const configuredRoutes = [
+    ...externalRoutes,
+    ...(parseRoutes(context.env)[capability] || []).filter(
+      route => !FREE_GEMMA_ROUTES.some(fixed => fixed.id === route.id),
+    ),
+  ];
   const routes = configuredRoutes.filter(
     (route) =>
       (!selfTest && !hasSelectedRoute || route.selfTestFree) &&

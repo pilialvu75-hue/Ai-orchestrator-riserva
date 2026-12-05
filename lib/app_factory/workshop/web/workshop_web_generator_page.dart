@@ -51,6 +51,10 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     'kimi-k26-orchestrator': 'Kimi K2.6 · 1T',
     'deepseek-v41-flash-orchestrator': 'DeepSeek V4.1 Flash · 552B',
   };
+  static const _gemmaBuilderRoutes = <String, String>{
+    'gemma-4-gemini': 'Gemma 4 · Gemini',
+    'gemma-4-openrouter': 'Gemma 4 · OpenRouter',
+  };
   String get _storageKey => widget.accountScope == null
       ? 'aivexus.web.lastGeneration.v1'
       : 'aivexus.web.lastGeneration.v1.${widget.accountScope}';
@@ -380,7 +384,8 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
       if (mounted) setState(() => _builderNotice = null);
       return null;
     }
-    if (!_largeBuilderRoutes.containsKey(id)) {
+    final gemma = _gemmaBuilderRoutes[id];
+    if (gemma == null && !_largeBuilderRoutes.containsKey(id)) {
       if (mounted) {
         setState(() => _builderNotice =
             'Il modello scelto riguarda la chat; il generatore usa Gemma 4.');
@@ -390,7 +395,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     if (_quota?['tier'] != 'administrator') {
       if (mounted) {
         setState(() => _builderNotice =
-            'Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.');
+            gemma == null
+                ? 'Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.'
+                : 'Selezione manuale riservata all’amministratore: uso Gemma 4 in AUTO.');
       }
       return null;
     }
@@ -408,7 +415,7 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
           if (available) {
             if (mounted) {
               setState(() => _builderNotice =
-                  'Generazione con modello NVIDIA di prova autorizzato.');
+                  gemma ?? 'Generazione con modello NVIDIA di prova autorizzato.');
             }
             return id;
           }
@@ -419,7 +426,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     }
     if (mounted) {
       setState(() => _builderNotice =
-          'Modello NVIDIA non autorizzato per generare app: uso Gemma 4.');
+          gemma == null
+              ? 'Modello NVIDIA non autorizzato per generare app: uso Gemma 4.'
+              : 'Provider selezionato indisponibile: uso Gemma 4 in AUTO.');
     }
     return null;
   }
@@ -1059,9 +1068,26 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
                   turn.content,
                   fromUser: turn.role == ChatRole.user,
                 ),
-              if (_busy) ...[
+              if (_busy || status != null) ...[
                 const SizedBox(height: 8),
-                const LinearProgressIndicator(),
+                LinearProgressIndicator(
+                  semanticsLabel: tr('Avanzamento del progetto'),
+                  value: switch ((status, verificationStatus)) {
+                    (_, 'verified') => 1,
+                    ('generated', 'dispatching' || 'submitted' || 'importing') => null,
+                    ('generated', _) => 0.5,
+                    ('failed' || 'interrupted', _) => 0,
+                    _ => null,
+                  },
+                ),
+                Text(tr(switch ((status, verificationStatus)) {
+                  (_, 'verified') => 'Progetto verificato',
+                  ('generated', 'dispatching' || 'submitted' || 'importing') =>
+                    'Verifica del progetto in corso',
+                  ('generated', _) => 'Sorgenti disponibili · verifica da completare',
+                  ('failed' || 'interrupted', _) => 'Generazione terminata senza risultato',
+                  _ => 'Generazione del progetto in corso',
+                })),
               ],
               if (_error case final error?)
                 Padding(
