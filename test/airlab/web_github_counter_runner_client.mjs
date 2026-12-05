@@ -4,10 +4,11 @@ import test from 'node:test';
 import { createGitHubCounterRunnerClient } from '../../scripts/web/github_counter_runner_client.mjs';
 
 const head = 'ab'.repeat(20);
+const releaseTag = 'aivexus-web-' + head;
 const repo = { id: 1235011890 };
 const run = {
   id: 17, event: 'workflow_dispatch', run_attempt: 1,
-  head_branch: 'main', head_sha: head, path: '.github/workflows/web-counter-runner.yml',
+  head_branch: releaseTag, head_sha: head, path: '.github/workflows/web-counter-runner.yml',
   status: 'completed', conclusion: 'success', repository: repo, head_repository: repo,
 };
 const digest = 'ef'.repeat(32);
@@ -16,7 +17,7 @@ const artifact = {
   digest: 'sha256:' + digest,
   workflow_run: {
     id: run.id, repository_id: repo.id, head_repository_id: repo.id,
-    head_branch: 'main', head_sha: head,
+    head_branch: releaseTag, head_sha: head,
   },
 };
 
@@ -45,7 +46,7 @@ test('dispatch records the returned run id and verifies artifact provenance', as
   assert.equal(calls[0].options.method, 'POST');
   assert.match(calls[0].url, /\/web-counter-runner\.yml\/dispatches$/);
   assert.deepEqual(JSON.parse(calls[0].options.body), {
-    ref: 'main', inputs: { ticket, public_key: 'YWJj' },
+    ref: releaseTag, inputs: { ticket, public_key: 'YWJj' },
   });
   assert.deepEqual(await client.readResult(run.id), {
     status: 'ready', artifactId: artifact.id, sha256: digest, size: 4096,
@@ -55,6 +56,7 @@ test('dispatch records the returned run id and verifies artifact provenance', as
 test('does not look up artifacts for untrusted or unfinished runs', async () => {
   for (const tampered of [
     { head_sha: '0'.repeat(40) }, { run_attempt: 2 }, { event: 'push' },
+    { head_branch: 'another-release' },
     { head_repository: { id: 33 } }, { path: '.github/workflows/another.yml' },
   ]) {
     const { client, calls } = setup([{ ...run, ...tampered }]);
