@@ -54,13 +54,22 @@ void main() {
     expect(source, [80, 60, 40, 128, 0, 0, 0, 0]);
   });
 
-  test('native raster mirror reverses actual pixel positions', () async {
+  test('raster mirror reverses actual pixel positions', () async {
     final source = await fixture();
     final result = await ImageStudioRaster.apply(source, ImageStudioRasterOperation.mirror);
     final decoded = await decode(result);
     expect((decoded.$1, decoded.$2), (2, 1));
     expect(decoded.$3, [0, 0, 255, 255, 255, 0, 0, 255]);
     expect((await decode(source)).$3, [255, 0, 0, 255, 0, 0, 255, 255]);
+  });
+
+  test('resize produces a PNG reference within the Workers AI size limit',
+      () async {
+    final result = await ImageStudioRaster.apply(
+      await fixture(), ImageStudioRasterOperation.resize, maxSide: 511);
+    final decoded = await decode(result);
+    expect((decoded.$1, decoded.$2), (2, 1));
+    expect(decoded.$3, [255, 0, 0, 255, 0, 0, 255, 255]);
   });
 
   test('rotation swaps dimensions and retains pixels', () async {

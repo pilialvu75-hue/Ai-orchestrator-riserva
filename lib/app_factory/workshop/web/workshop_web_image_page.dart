@@ -5,7 +5,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
-import '../../../features/image_studio/image_studio_cloudflare.dart';
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
@@ -133,9 +132,12 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       _error = null;
     });
     final client = http.Client();
+    var errorMessage = 'Impossibile preparare la foto per la modifica.';
     try {
-      final reference = await ImageStudioCloudflare.prepareReference(source);
+      final reference = await ImageStudioRaster.apply(
+          source, ImageStudioRasterOperation.resize, maxSide: 511);
       if (!mounted) return;
+      errorMessage = 'Connessione a Image Studio interrotta. Verifica la sessione e riprova.';
       final request =
           http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
             ..followRedirects = false
@@ -158,6 +160,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
           });
         return;
       }
+      errorMessage = 'L’immagine restituita da Cloudflare non è leggibile.';
       final result = jsonDecode(response.body);
       if (result is! Map<String, dynamic> || result['image'] is! String) {
         throw const FormatException('Missing edited image');
@@ -173,7 +176,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
           _prompt.clear();
         });
     } catch (_) {
-      if (mounted) setState(() => _error = 'Modifica generativa non riuscita.');
+      if (mounted) setState(() => _error = errorMessage);
     } finally {
       client.close();
       if (mounted) setState(() => _busy = false);
