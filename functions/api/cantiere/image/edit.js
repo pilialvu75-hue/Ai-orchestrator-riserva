@@ -52,11 +52,24 @@ export async function editReferenceImage(ai, input) {
   if (width < 1 || height < 1 || width > 511 || height > 511) {
     return json({ error: 'invalid_reference_dimensions' }, 400);
   }
-  const outputSide = side => Math.max(256, Math.ceil(side / 8) * 8);
+  const scale = Math.max(1, 256 / Math.min(width, height));
+  const outputSide = side => Math.ceil(side * scale / 8) * 8;
+  const outputWidth = outputSide(width);
+  const outputHeight = outputSide(height);
+  if (Math.max(outputWidth, outputHeight) > 1920) {
+    return json({ error: 'unsupported_image_frame' }, 400);
+  }
   const form = new FormData();
-  form.set('prompt', prompt);
-  form.set('width', String(outputSide(width)));
-  form.set('height', String(outputSide(height)));
+  form.set('prompt', [
+    'Edit reference image 0 in place. Apply only the changes requested below.',
+    'Keep the original framing, camera angle, perspective, and subject positions.',
+    'For a portrait retouch, keep the same person, head pose, gaze, expression, facial proportions and unedited features.',
+    'For changes to hair or facial hair, retain the original eyes, nose, ears and facial structure.',
+    'Match the original lighting and preserve the background and other details unless an edit explicitly changes them.',
+    `Requested edit: ${prompt}`,
+  ].join('\n'));
+  form.set('width', String(outputWidth));
+  form.set('height', String(outputHeight));
   form.set('input_image_0', new Blob([png], { type: 'image/png' }), 'reference.png');
   const serialized = new Response(form);
   let image;

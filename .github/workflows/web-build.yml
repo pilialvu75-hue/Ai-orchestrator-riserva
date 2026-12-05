@@ -60,6 +60,7 @@ jobs:
           flutter test --platform chrome test/app_factory/workshop/web/aivexus_browser_storage_test.dart
           flutter test --platform chrome test/app_factory/workshop/web/workshop_web_generator_page_test.dart
           flutter test --platform chrome test/features/image_studio/image_studio_raster_test.dart
+          flutter test --platform chrome test/app_factory/workshop/web/workshop_web_image_frame_test.dart
 
       - name: Validate Cloudflare Function module syntax
         shell: bash
