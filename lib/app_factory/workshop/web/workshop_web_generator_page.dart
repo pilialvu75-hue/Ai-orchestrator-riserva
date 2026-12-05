@@ -48,12 +48,15 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
   // Shared opaque aliases from the existing ☰ → Scelta modello catalogue.
   static const _largeBuilderRoutes = <String, String>{
     'nemotron-ultra-orchestrator': 'Nemotron 3 Ultra · 550B',
+    'nemotron-super-orchestrator': 'Nemotron 3 Super · 120B',
     'kimi-k26-orchestrator': 'Kimi K2.6 · 1T',
     'deepseek-v41-flash-orchestrator': 'DeepSeek V4.1 Flash · 552B',
   };
-  static const _gemmaBuilderRoutes = <String, String>{
+  static const _externalBuilderRoutes = <String, String>{
     'gemma-4-gemini': 'Gemma 4 · Gemini',
     'gemma-4-openrouter': 'Gemma 4 · OpenRouter',
+    'gemini-4-hydrogen': 'Gemini 4 Hydrogen · Gemini',
+    'nemotron-3-ultra-openrouter': 'Nemotron 3 Ultra · OpenRouter',
   };
   String get _storageKey => widget.accountScope == null
       ? 'aivexus.web.lastGeneration.v1'
@@ -384,8 +387,8 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
       if (mounted) setState(() => _builderNotice = null);
       return null;
     }
-    final gemma = _gemmaBuilderRoutes[id];
-    if (gemma == null && !_largeBuilderRoutes.containsKey(id)) {
+    final externalModel = _externalBuilderRoutes[id];
+    if (externalModel == null && !_largeBuilderRoutes.containsKey(id)) {
       if (mounted) {
         setState(() => _builderNotice =
             'Il modello scelto riguarda la chat; il generatore usa Gemma 4.');
@@ -395,7 +398,7 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     if (_quota?['tier'] != 'administrator') {
       if (mounted) {
         setState(() => _builderNotice =
-            gemma == null
+            externalModel == null
                 ? 'Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.'
                 : 'Selezione manuale riservata all’amministratore: uso Gemma 4 in AUTO.');
       }
@@ -415,7 +418,7 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
           if (available) {
             if (mounted) {
               setState(() => _builderNotice =
-                  gemma ?? 'Generazione con modello NVIDIA di prova autorizzato.');
+                  externalModel ?? 'Generazione con modello NVIDIA di prova autorizzato.');
             }
             return id;
           }
@@ -426,7 +429,7 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     }
     if (mounted) {
       setState(() => _builderNotice =
-          gemma == null
+          externalModel == null
               ? 'Modello NVIDIA non autorizzato per generare app: uso Gemma 4.'
               : 'Provider selezionato indisponibile: uso Gemma 4 in AUTO.');
     }

@@ -1,4 +1,4 @@
-import { freeGemmaModels } from './inference.js';
+import { freeProviderModels } from './inference.js';
 
 const CAPABILITIES = new Set([
   'orchestration',
@@ -71,7 +71,7 @@ export async function onRequest(context) {
   }
 
   const routes = parseRoutes(context.env);
-  const capabilities = freeGemmaModels(context.env).some(row => row.bindingPresent)
+  const capabilities = freeProviderModels(context.env).some(row => row.selectable && !row.manualOnly)
     ? [...CAPABILITIES] : Object.keys(routes);
   return new Response(
     JSON.stringify({

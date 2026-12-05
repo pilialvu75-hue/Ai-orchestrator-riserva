@@ -1,4 +1,4 @@
-import { freeGemmaModels, listWebBuilderLargeModels } from './inference.js';
+import { freeProviderModels, listWebBuilderLargeModels } from './inference.js';
 
 // Private, read-only diagnostic catalogue of the Web orchestration routes.
 // Cloudflare Access must remain the authentication boundary. Never return
@@ -85,16 +85,16 @@ export function onRequest(context) {
     });
   }
   const info = catalogue(context.env);
-  const gemma = freeGemmaModels(context.env);
-  const fixedIds = new Set(gemma.map(row => row.routeId));
+  const providerModels = freeProviderModels(context.env);
+  const fixedIds = new Set(providerModels.map(row => row.routeId));
   const models = [
     ...info.models.filter(row => !fixedIds.has(row.routeId)),
-    ...gemma,
+    ...providerModels,
   ];
   return new Response(JSON.stringify({
     version: 1,
     capability: 'orchestration',
-    configStatus: gemma.some(row => row.bindingPresent) ? 'configured' : info.configStatus,
+    configStatus: providerModels.some(row => row.selectable) ? 'configured' : info.configStatus,
     models,
   }), {
     status: 200,

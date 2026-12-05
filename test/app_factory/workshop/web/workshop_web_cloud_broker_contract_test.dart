@@ -99,7 +99,7 @@ void main() {
 
     expect(capabilities, contains("mode: 'auto'"));
     expect(capabilities, contains('Object.keys(routes)'));
-    expect(capabilities, contains('freeGemmaModels(context.env)'));
+    expect(capabilities, contains('freeProviderModels(context.env)'));
     expect(capabilities, isNot(contains('apiKey:')));
     expect(capabilities, isNot(contains('endpoint:')));
   });

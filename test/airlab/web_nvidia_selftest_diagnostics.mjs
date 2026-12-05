@@ -9,6 +9,29 @@ const { onRequestBroker: onRequest, createWebBuilderInference } = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
 
+test('Gemini Hydrogen requires a verified free project and stays manual', async t => {
+  const env = { AIVEXUS_WEB_GEMINI_FREE_PROJECT_KEY: 'synthetic-hydrogen' };
+  assert.equal(createWebBuilderInference(env), null);
+  const infer = createWebBuilderInference({
+    ...env, AIVEXUS_WEB_GEMINI_FREE_PROJECT_VERIFIED: 'true',
+  });
+  assert.equal(infer.supportsBuilderRoute(null), false);
+  assert.equal(infer.supportsBuilderRoute('gemini-4-hydrogen'), true);
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(JSON.parse(options.body).model, 'gemini-4-hydrogen');
+    assert.equal(options.headers.Authorization, 'Bearer synthetic-hydrogen');
+    return Response.json({
+      model: 'gemini-4-hydrogen',
+      choices: [{ finish_reason: 'stop', message: { content: 'Verified output' } }],
+    });
+  });
+  const input = [{ role: 'user', content: 'Synthetic project' }];
+  assert.equal((await infer(input)).ok, false);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await infer(input, 'gemini-4-hydrogen')).provider, 'Gemini');
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test('Builder AUTO uses fixed free Gemma routes when Cloudflare is unavailable', async t => {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {

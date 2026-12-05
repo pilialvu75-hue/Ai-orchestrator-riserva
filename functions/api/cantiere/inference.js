@@ -16,7 +16,7 @@ const MAX_RETRY_DELAY_MS = 2000;
 const MAX_PENDING_POLLS = 20;
 const PENDING_POLL_DELAY_MS = 1000;
 
-const FREE_GEMMA_ROUTES = Object.freeze([
+const FREE_PROVIDER_ROUTES = Object.freeze([
   {
     id: 'gemma-4-gemini',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
@@ -31,15 +31,38 @@ const FREE_GEMMA_ROUTES = Object.freeze([
     apiKeySecret: 'AIVEXUS_WEB_OPENROUTER_API_KEY',
     provider: 'OpenRouter',
   },
+  {
+    id: 'gemini-4-hydrogen',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemini-4-hydrogen',
+    apiKeySecret: 'AIVEXUS_WEB_GEMINI_FREE_PROJECT_KEY',
+    freeProjectFlag: 'AIVEXUS_WEB_GEMINI_FREE_PROJECT_VERIFIED',
+    provider: 'Gemini',
+    manualOnly: true,
+  },
+  {
+    id: 'nemotron-3-ultra-openrouter',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    apiKeySecret: 'AIVEXUS_WEB_OPENROUTER_API_KEY',
+    provider: 'OpenRouter',
+    manualOnly: true,
+  },
 ]);
 
-export function freeGemmaModels(env) {
-  return FREE_GEMMA_ROUTES.map(route => {
+function providerRouteAuthorized(route, env) {
+  return !route.freeProjectFlag || env[route.freeProjectFlag] === 'true';
+}
+
+export function freeProviderModels(env) {
+  return FREE_PROVIDER_ROUTES.map(route => {
     const bindingPresent = Boolean(env[route.apiKeySecret]);
+    const testApproved = providerRouteAuthorized(route, env);
     return {
       routeId: route.id, model: route.model, provider: route.provider,
-      bindingPresent, testApproved: true, manualOnly: false,
-      selectable: bindingPresent, builderAvailable: bindingPresent,
+      bindingPresent, testApproved, manualOnly: route.manualOnly === true,
+      selectable: bindingPresent && testApproved,
+      builderAvailable: bindingPresent && testApproved,
     };
   });
 }
@@ -459,6 +482,7 @@ async function callRoute(route, request) {
 // nor implied by having a valid API key or a passing synthetic self-test.
 const LARGE_NIM_BUILDER_ROUTES = Object.freeze({
   'nemotron-ultra-orchestrator': 'nvidia/nemotron-3-ultra-550b-a55b',
+  'nemotron-super-orchestrator': 'nvidia/nemotron-3-super-120b-a12b',
   'kimi-k26-orchestrator': 'moonshotai/kimi-k2.6',
   'deepseek-v41-flash-orchestrator': 'deepseek-ai/deepseek-v4.1-flash',
 });
@@ -496,7 +520,9 @@ export function createWebBuilderInference(env) {
   const largeModelsAvailable = Object.keys(LARGE_NIM_BUILDER_ROUTES).some(
     id => approvedLargeNimBuilderRoute(env, id) !== null,
   );
-  const externalRoutes = FREE_GEMMA_ROUTES.filter(route => env[route.apiKeySecret]);
+  const externalRoutes = FREE_PROVIDER_ROUTES.filter(route =>
+    env[route.apiKeySecret] && providerRouteAuthorized(route, env));
+  const autoRoutes = externalRoutes.filter(route => !route.manualOnly);
   if (!cloudflareFree && !largeModelsAvailable && !externalRoutes.length) return null;
   const model = '@cf/google/gemma-4-26b-a4b-it';
 
@@ -545,7 +571,7 @@ export function createWebBuilderInference(env) {
       result = await cloudflareInference(messages, revision).catch(() => result);
       if (result.ok || result.failureKind === 'output_limit') return result;
     }
-    for (const route of externalRoutes) {
+    for (const route of autoRoutes) {
       const remaining = deadline - Date.now();
       if (remaining < 1000) break;
       result = await builderRoute(route, messages, Math.min(35000, remaining));
@@ -555,7 +581,7 @@ export function createWebBuilderInference(env) {
   };
   // Called BEFORE reserving a D1 attempt: a disabled trial cannot burn quota.
   infer.supportsBuilderRoute = id =>
-    id === null ? cloudflareFree || externalRoutes.length > 0 : manualRoute(id) != null;
+    id === null ? cloudflareFree || autoRoutes.length > 0 : manualRoute(id) != null;
   return infer;
 }
 
@@ -680,13 +706,13 @@ export async function onRequestBroker(context) {
     : validateMessages(body.messages);
   if (!messages) return error('invalid_messages', 400);
 
-  const externalRoutes = FREE_GEMMA_ROUTES
-    .filter(route => context.env[route.apiKeySecret])
+  const externalRoutes = FREE_PROVIDER_ROUTES
+    .filter(route => context.env[route.apiKeySecret] && providerRouteAuthorized(route, context.env))
     .map(route => ({ ...route, selfTestFree: true }));
   const configuredRoutes = [
     ...externalRoutes,
     ...(parseRoutes(context.env)[capability] || []).filter(
-      route => !FREE_GEMMA_ROUTES.some(fixed => fixed.id === route.id),
+      route => !FREE_PROVIDER_ROUTES.some(fixed => fixed.id === route.id),
     ),
   ];
   const routes = configuredRoutes.filter(
