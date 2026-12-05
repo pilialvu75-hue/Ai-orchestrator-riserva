@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'workshop_web_cad_preview_page.dart';
+import 'workshop_web_image_page.dart';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
@@ -17,7 +18,7 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
 
   final WorkshopChatController controller;
   final WorkshopWebProjectStorage storage;
-  final ValueChanged<String>? onOpenWebStudio;
+  final void Function(String projectId, String brief)? onOpenWebStudio;
 
   @override
   State<WorkshopWebProjectsPage> createState() =>
@@ -466,6 +467,18 @@ proposta breve, concreta e approvabile.
                 'globale non viene mescolata con i nuovi progetti.'),
                 style: const TextStyle(color: Colors.white60, height: 1.4),
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const WorkshopWebImagePage(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.image_outlined),
+                  label: const Text('Image Studio'),
+                ),
+              ),
               const SizedBox(height: 24),
               _sectionTitle('In corso', active.length),
               if (active.isEmpty)
@@ -819,6 +832,7 @@ proposta breve, concreta e approvabile.
                   widget.onOpenWebStudio != null)
                 FilledButton.icon(
                   onPressed: () => widget.onOpenWebStudio!(
+                    project.id,
                     'Crea un gioco 2D autonomo per il browser. '
                     'Usa risorse originali e locali, controlli per computer '
                     'e touch e un layout adattabile.\n\n${project.goal}',
@@ -856,6 +870,7 @@ proposta breve, concreta e approvabile.
                     widget.onOpenWebStudio != null)
                   FilledButton.icon(
                     onPressed: () => widget.onOpenWebStudio!(
+                      project.id,
                       [project.goal, project.proposal?.trim()]
                           .whereType<String>()
                           .where((value) => value.isNotEmpty)

@@ -116,7 +116,7 @@ void main() {
         body: WorkshopWebProjectsPage(
           controller: controller,
           storage: store,
-          onOpenWebStudio: (value) => studioBrief = value,
+          onOpenWebStudio: (projectId, value) => studioBrief = value,
         ),
       ),
     );

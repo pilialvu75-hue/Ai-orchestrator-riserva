@@ -2,8 +2,11 @@
 import 'dart:html' as html;
 import 'dart:typed_data';
 
-void downloadWorkshopJson(List<int> bytes, String filename) {
-  final blob = html.Blob([Uint8List.fromList(bytes)], 'application/json');
+void downloadWorkshopJson(List<int> bytes, String filename) =>
+    downloadWorkshopFile(bytes, filename, 'application/json');
+
+void downloadWorkshopFile(List<int> bytes, String filename, String mimeType) {
+  final blob = html.Blob([Uint8List.fromList(bytes)], mimeType);
   final url = html.Url.createObjectUrlFromBlob(blob);
   final link = html.AnchorElement(href: url)..download = filename;
   html.document.body!.append(link);

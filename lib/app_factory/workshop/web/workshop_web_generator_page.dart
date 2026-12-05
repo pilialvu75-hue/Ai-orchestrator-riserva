@@ -30,11 +30,13 @@ class WorkshopWebGeneratorPage extends StatefulWidget {
     this.modelPreference,
     this.initialPrompt,
     this.accountScope,
+    this.projectId,
   });
 
   final http.Client? client;
   final String? initialPrompt;
   final String? accountScope;
+  final String? projectId;
   /// Uses the already-configured Web Cloud/AUTO route; no new backend.
   final WorkshopWebModelPreference? modelPreference;
 
@@ -58,9 +60,13 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     'gemini-4-hydrogen': 'Gemini 4 Hydrogen · Gemini',
     'nemotron-3-ultra-openrouter': 'Nemotron 3 Ultra · OpenRouter',
   };
-  String get _storageKey => widget.accountScope == null
-      ? 'aivexus.web.lastGeneration.v1'
-      : 'aivexus.web.lastGeneration.v1.${widget.accountScope}';
+  String get _storageKey {
+    final account = widget.accountScope;
+    final project = widget.projectId;
+    return 'aivexus.web.lastGeneration.v1'
+        '${account == null ? '' : '.$account'}'
+        '${project == null ? '' : '.project.$project'}';
+  }
   static const _platformStorageKey = 'aivexus.web.generationPreviewPlatform.v1';
   static final _idPattern = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
@@ -275,7 +281,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
       if (mounted) {
         setState(() => _selectedPlatform = WorkshopWebTarget.fromCode(code));
       }
-      final requested = Uri.base.queryParameters['generationId'];
+      final requested = widget.projectId == null
+          ? Uri.base.queryParameters['generationId']
+          : null;
       if (requested != null && _idPattern.hasMatch(requested)) {
         final receipt = await _call(requested);
         if (receipt != null && mounted) {

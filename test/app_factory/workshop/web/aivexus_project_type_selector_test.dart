@@ -59,7 +59,7 @@ void main() {
               body: WorkshopWebProjectsPage(
                 controller: controller,
                 storage: storage,
-                onOpenWebStudio: (brief) => studioBrief = brief,
+                onOpenWebStudio: (projectId, brief) => studioBrief = brief,
               ),
             ),
           ),
