@@ -444,8 +444,12 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                       _flushPendingRuntimeVerificationClear();
                     }
                   } finally {
-                    resources.phase = 'idle';
-                    resources.release();
+                    try {
+                      await _releaseBackgroundNativeSessions();
+                    } finally {
+                      resources.phase = 'idle';
+                      resources.release();
+                    }
                   }
                 }
               }
