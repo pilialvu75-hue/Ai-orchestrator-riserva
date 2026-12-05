@@ -255,6 +255,10 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
           width: width,
           height: height,
           child: GestureDetector(
+            // A semantic tap targets the center of the image. Selecting a
+            // region requires the actual pointer position.
+            excludeFromSemantics: true,
+            behavior: HitTestBehavior.opaque,
             onTapUp: _busy
                 ? null
                 : (event) => setState(() {
