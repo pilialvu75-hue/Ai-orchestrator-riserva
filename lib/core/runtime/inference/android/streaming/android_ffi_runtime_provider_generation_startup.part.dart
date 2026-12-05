@@ -422,7 +422,15 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     AndroidFfiRuntimeProvider._log('[KV_CACHE] layer=native status=managed_by_llama_bridge');
     AndroidFfiRuntimeProvider._log( '[PROMPT_EVAL] stage=start prompt_chars=${prompt.length} prompt_word_estimate=$promptWordEstimate', );
     final requestedMaxTokens = budgetRequestedMaxTokens;
-    final maxTokens = effectiveGenerationReserve;
+    // The half-context target protects history during fitting; it is not a
+    // hard output cap. Reuse remaining capacity without enlarging the KV cache
+    // or discarding additional history. The native context guard stays active.
+    final maxTokens = NativeGenerationBudget.generationReserve(
+      context: actualContext,
+      promptTokens: tokenBudget.promptTokens,
+      requested: budgetRequestedMaxTokens.clamp(1, AndroidFfiRuntimeProvider._safeMaxTokens).toInt(),
+      safetyMargin: LlamaNativeDefaults.promptTokenSafetyMargin,
+    );
     final effectiveTemperature = isForensicSelfTest
         ? 0.1
         : (samplingMetadata.temperature ?? request.temperature);
