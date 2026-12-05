@@ -27,6 +27,10 @@ class CancellationToken {
     }
   }
 
+  void removeOnCancel(void Function() listener) {
+    _listeners.remove(listener);
+  }
+
   void onCancel(void Function() listener) {
     if (_isCancelled) {
       listener();
