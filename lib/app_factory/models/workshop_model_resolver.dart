@@ -151,7 +151,8 @@ class WorkshopModelResolver {
     List<WorkshopModelAssignment>? assignments,
   }) {
     return WorkshopModelAssignments.validate(
-      assignments,
+      assignments ??
+          WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform),
     );
   }
 }
