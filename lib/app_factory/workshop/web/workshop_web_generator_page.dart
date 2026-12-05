@@ -1074,10 +1074,9 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
                   semanticsLabel: tr('Avanzamento del progetto'),
                   value: switch ((status, verificationStatus)) {
                     (_, 'verified') => 1,
-                    ('generated', 'dispatching' || 'submitted' || 'importing') => null,
                     ('generated', _) => 0.5,
-                    ('failed' || 'interrupted', _) => 0,
-                    _ => null,
+                    (null, _) => null,
+                    _ => 0,
                   },
                 ),
                 Text(tr(switch ((status, verificationStatus)) {
