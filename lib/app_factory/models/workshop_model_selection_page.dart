@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:ai_orchestrator/app_factory/models/workshop_model_assignments.dart';
@@ -33,7 +34,7 @@ class _WorkshopModelSelectionPageState
       const WorkshopModelStorage();
 
   List<WorkshopModelAssignment> _assignments =
-      WorkshopModelAssignments.defaults;
+      WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform);
 
   final Map<String, bool> _availability =
       <String, bool>{};
@@ -214,7 +215,7 @@ class _WorkshopModelSelectionPageState
 
     try {
       await WorkshopModelAssignments.save(
-        WorkshopModelAssignments.defaults,
+        WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform),
       );
 
       if (!mounted) {
