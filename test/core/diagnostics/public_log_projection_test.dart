@@ -6,6 +6,31 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const time = '[2026-09-06T02:57:18.238076]';
 
+  test('native stop reason exports only closed enum and counters', () {
+    for (final reason in ['eos', 'token_limit', 'template_stop', 'unknown']) {
+      final result = jsonDecode(publicLogProjection(
+        '$time [NATIVE_GENERATION_STOP] reason=$reason '
+        'generated_tokens=76 requested_max_tokens=1024',
+      )!) as Map<String, dynamic>;
+      expect(result, {
+        'time': '2026-09-06T02:57:18.238076',
+        'event': 'NATIVE_GENERATION_STOP',
+        'reason': reason,
+        'generated_tokens': 76,
+        'requested_max_tokens': 1024,
+      });
+    }
+    for (final invalid in [
+      'reason=private generated_tokens=76 requested_max_tokens=1024',
+      'reason=eos generated_tokens=-1 requested_max_tokens=1024',
+      'reason=eos generated_tokens=76 requested_max_tokens=1024 prompt=private',
+    ]) {
+      expect(publicLogProjection(
+        '$time [NATIVE_GENERATION_STOP] $invalid',
+      ), isNull);
+    }
+  });
+
   group('Android prompt budget public diagnostics', () {
     test('exports the closed generation stage without error text', () {
       final result = jsonDecode(publicLogProjection(

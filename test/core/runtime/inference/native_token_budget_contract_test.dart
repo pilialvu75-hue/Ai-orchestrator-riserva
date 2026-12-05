@@ -74,6 +74,34 @@ void main() {
       expect(bindings, contains("'prefill_ms': _sessionMetric(session, 7)"));
     });
 
+    test('completion reason is reset per generation and published before completion', () {
+      final bridge = _readNormalizedText('native/android/llama_bridge.cpp');
+      final header = _readNormalizedText('native/android/llama_bridge.h');
+      final bindings = _readNormalizedText(
+        'lib/core/runtime/inference/ffi/llama_bindings.dart',
+      );
+      final polling = _readNormalizedText(
+        'lib/core/runtime/inference/android/streaming/'
+        'android_ffi_runtime_provider_polling.part.dart',
+      );
+      final reset = bridge.indexOf('telemetry_completion_reason.store(kCompletionUnknown');
+      final generating = bridge.indexOf('gen_state.store(kStateGenerating', reset);
+      final publish = bridge.indexOf('telemetry_completion_reason.store(completion_reason');
+      final completed = bridge.indexOf('set_state_if_epoch(session, kStateCompleted', publish);
+      expect(reset, greaterThanOrEqualTo(0));
+      expect(generating, greaterThan(reset));
+      expect(publish, greaterThanOrEqualTo(0));
+      expect(completed, greaterThan(publish));
+      expect(bridge, contains('completion_reason = kCompletionEos;'));
+      expect(bridge, contains('completion_reason = kCompletionTemplateStop;'));
+      expect(bridge, contains('completion_reason = kCompletionTokenLimit;'));
+      expect(bridge, contains('case 8: return session->telemetry_completion_reason'));
+      expect(header, contains('8=completion reason'));
+      expect(bindings, contains('sessionCompletionReason(int session) => _sessionMetric(session, 8)'));
+      expect(polling, contains('bindings.sessionCompletionReason(nativeSessionId)'));
+      expect(polling, contains('2 => \'token_limit\''));
+    });
+
     test('Dart FFI contract requires the exact token count symbol', () {
       final nativeTypes = _readNormalizedText(
         'lib/core/runtime/inference/ffi/llama_native_types.dart',
