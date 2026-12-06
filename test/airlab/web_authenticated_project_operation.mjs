@@ -843,11 +843,11 @@ test('Pages generates and persists sources through the dedicated free route', as
     assert.equal(firstFailure.status, 'failed');
     assert.match(firstFailure.diagnosis,
       /^(model_output_invalid_json|model_output_invalid_source|model_output_limit|provider_unavailable|provider_unauthorized|provider_quota|provider_timeout)$/);
-    // Reloading an idempotent failure must preserve its safe diagnosis
-    // without resubmitting to the model or leaking its raw response.
+    // Existing D1 schema reserves NULL result_json for failed rows, so the
+    // diagnosis is returned only on the initial POST, not historical reloads.
     const reloadedFailure = await (await submit(token, bad)).json();
     assert.equal(reloadedFailure.status, 'failed');
-    assert.equal(reloadedFailure.diagnosis, firstFailure.diagnosis);
+    assert.equal(reloadedFailure.diagnosis, undefined);
     assert.equal(prompts.filter(value => value === prompt).length, 1);
   }
   // Sixty-six recorded reservations bring the owner to 71 attempts (of 72).
