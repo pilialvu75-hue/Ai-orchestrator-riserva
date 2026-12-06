@@ -1009,17 +1009,6 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
               ),
               const SizedBox(height: 12),
               if (_busy) const LinearProgressIndicator(),
-              if (status == 'failed' || status == 'interrupted')
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    status == 'failed'
-                        ? _diagnosisLabel(receipt?['diagnosis'] as String?)
-                        : 'Richiesta interrotta prima della generazione completa.',
-                    key: const Key('web_generator_failure_diagnosis'),
-                    style: const TextStyle(color: Colors.orangeAccent),
-                  ),
-                ),
               if (_error case final error?) ...[
                 const SizedBox(height: 8),
                 Text(tr(error), style: const TextStyle(color: Colors.orangeAccent)),
@@ -1131,6 +1120,17 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
                   _ => 'Generazione del progetto in corso',
                 })),
               ],
+              if (status == 'failed' || status == 'interrupted')
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    status == 'failed'
+                        ? _diagnosisLabel(receipt?['diagnosis'] as String?)
+                        : 'Richiesta interrotta prima della generazione completa.',
+                    key: const Key('web_generator_failure_diagnosis'),
+                    style: const TextStyle(color: Colors.orangeAccent),
+                  ),
+                ),
               if (_error case final error?)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
