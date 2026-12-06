@@ -606,6 +606,9 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter {
                           );
                         }
                       } else {
+                        if (notice.startsWith('hybrid_fallback:')) {
+                          responseProvider = 'local';
+                        }
                         onRuntimeNotice?.call(notice);
                       }
                       return;

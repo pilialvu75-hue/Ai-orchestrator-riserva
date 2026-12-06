@@ -76,6 +76,14 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                   // caller isolate. Do not route this through the production
                   // cache: this session is released in the verification
                   // finally block below.
+                  // Serial execution does not release an idle cached model.
+                  // Keep verification isolated without allocating a second
+                  // native session alongside this provider's resident model.
+                  if (!cancellationToken.isCancelled) {
+                    await _nativeSessionSubsystem.prepareIsolatedVerification(
+                      bindings,
+                    );
+                  }
                   final sample = await resources.sample();
                   if (sample?.critical == true || cancellationToken.isCancelled) {
                     AndroidFfiRuntimeProvider._log('[RESOURCE_GUARD] action=defer reason=critical_memory');
@@ -85,8 +93,10 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                   }
                   final profile = ResourceProfile.select(
                     sample,
-                    phi: modelId == 'phi3_5_mini',
+                    phi: modelId == 'phi3_5_mini' ||
+                        modelPath.toLowerCase().contains('phi-3.5'),
                     requestedGpuLayers: effectiveGpuLayers,
+                    memoryConstrained: resources.isMemoryConstrained(modelId),
                   );
                   final verificationSessionId = await createNativeSessionOffUi(
                     modelPath,

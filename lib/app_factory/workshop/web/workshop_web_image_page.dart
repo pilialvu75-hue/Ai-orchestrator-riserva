@@ -1,0 +1,275 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+
+import '../../../features/image_studio/image_studio_engine.dart';
+import '../../../features/image_studio/image_studio_raster.dart';
+import 'workshop_web_download.dart';
+
+class WorkshopWebImagePage extends StatefulWidget {
+  const WorkshopWebImagePage({super.key});
+
+  @override
+  State<WorkshopWebImagePage> createState() => _WorkshopWebImagePageState();
+}
+
+class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
+  static const _commands = <String, ImageStudioRasterOperation>{
+    'schiarisci la foto': ImageStudioRasterOperation.brighten,
+    'scurisci la foto': ImageStudioRasterOperation.darken,
+    'ruota a destra': ImageStudioRasterOperation.rotateRight,
+    'ruota a sinistra': ImageStudioRasterOperation.rotateLeft,
+    'specchia orizzontalmente': ImageStudioRasterOperation.mirror,
+    'ridimensiona a 1024 px': ImageStudioRasterOperation.resize,
+  };
+  final _prompt = TextEditingController();
+  Uint8List? _original;
+  Uint8List? _revision;
+  bool _busy = false;
+  bool _showOriginal = false;
+  bool _cloudEdit = false;
+  String? _error;
+
+  Future<void> _pick() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final selection = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+        withReadStream: true,
+        withData: false,
+      );
+      if (selection == null || !mounted) return;
+      final file = selection.files.single;
+      final stream = file.readStream;
+      if (file.size > ImageStudioEngine.maxImageBytes || stream == null) {
+        throw const FormatException('Image input exceeds budget');
+      }
+      final contents = BytesBuilder(copy: false);
+      await for (final chunk in stream) {
+        if (contents.length + chunk.length > ImageStudioEngine.maxImageBytes) {
+          throw const FormatException('Image input exceeds budget');
+        }
+        contents.add(chunk);
+      }
+      final bytes = contents.takeBytes();
+      ImageStudioEngine.extension(bytes);
+      if (mounted)
+        setState(() {
+          _original = bytes;
+          _revision = null;
+          _showOriginal = false;
+        });
+    } catch (_) {
+      if (mounted)
+        setState(() => _error = 'Carica un file JPG, PNG o WebP fino a 20 MB.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _apply() async {
+    final source = _revision ?? _original;
+    if (_busy || source == null) return;
+    final command =
+        _prompt.text.toLowerCase().trim().replaceFirst(RegExp(r'[.!]$'), '');
+    final operation = _commands[command];
+    if (operation == null) {
+      setState(() => _error = 'Scegli uno dei ritocchi disponibili.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final bytes = await ImageStudioRaster.apply(source, operation);
+      if (mounted)
+        setState(() {
+          _revision = bytes;
+          _showOriginal = false;
+          _prompt.clear();
+        });
+    } catch (_) {
+      if (mounted)
+        setState(() => _error =
+            'Modifica non riuscita. Controlla il formato e le dimensioni della foto.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _applyCloudEdit() async {
+    final source = _revision ?? _original;
+    final prompt = _prompt.text.trim();
+    if (_busy || source == null || prompt.isEmpty || prompt.length > 500)
+      return;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Elaborare la foto con Cloudflare?'),
+        content: const Text(
+            'Il testo e una copia ridotta della foto saranno inviati a Workers AI.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Annulla')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Invia e modifica')),
+        ],
+      ),
+    );
+    if (approved != true || !mounted || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final client = http.Client();
+    var errorMessage = 'Impossibile preparare la foto per la modifica.';
+    try {
+      final reference = await ImageStudioRaster.apply(
+          source, ImageStudioRasterOperation.resize, maxSide: 511);
+      if (!mounted) return;
+      errorMessage = 'Connessione a Image Studio interrotta. Verifica la sessione e riprova.';
+      final request =
+          http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
+            ..followRedirects = false
+            ..headers['Content-Type'] = 'application/json'
+            ..body = jsonEncode(
+                {'prompt': prompt, 'reference': base64Encode(reference)});
+      final response = await http.Response.fromStream(
+        await client.send(request).timeout(const Duration(seconds: 90)),
+      ).timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        if (mounted)
+          setState(() {
+            _error = switch (response.statusCode) {
+              401 ||
+              403 =>
+                'La modifica generativa richiede un account amministratore attivo.',
+              503 => 'La rotta gratuita per le immagini non è disponibile.',
+              _ => 'Cloudflare non ha completato la modifica.',
+            };
+          });
+        return;
+      }
+      errorMessage = 'L’immagine restituita da Cloudflare non è leggibile.';
+      final result = jsonDecode(response.body);
+      if (result is! Map<String, dynamic> || result['image'] is! String) {
+        throw const FormatException('Missing edited image');
+      }
+      final image = base64Decode(result['image'] as String);
+      final png = await ImageStudioRaster.apply(
+          image, ImageStudioRasterOperation.resize,
+          maxSide: 4096);
+      if (mounted)
+        setState(() {
+          _revision = png;
+          _showOriginal = false;
+          _prompt.clear();
+        });
+    } catch (_) {
+      if (mounted) setState(() => _error = errorMessage);
+    } finally {
+      client.close();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _prompt.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = _showOriginal ? _original : _revision ?? _original;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Image Studio')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          TextButton.icon(
+            onPressed: _busy ? null : _pick,
+            icon: const Icon(Icons.upload_file),
+            label: const Text('Carica fotografia'),
+          ),
+          if (_original != null) ...[
+            SwitchListTile(
+              title: const Text('Modifica generativa'),
+              value: _cloudEdit,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() {
+                        _cloudEdit = value;
+                        _error = null;
+                        _prompt.clear();
+                      }),
+            ),
+            TextField(
+              controller: _prompt,
+              enabled: !_busy,
+              maxLength: _cloudEdit ? 500 : 100,
+              onSubmitted: (_) => _cloudEdit ? _applyCloudEdit() : _apply(),
+              decoration: InputDecoration(
+                labelText: _cloudEdit
+                    ? 'Descrivi cosa cambiare nella foto'
+                    : 'Ritocco fotografico',
+              ),
+            ),
+            if (!_cloudEdit)
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final command in _commands.keys)
+                    ActionChip(
+                      label: Text(command),
+                      onPressed: _busy ? null : () => _prompt.text = command,
+                    ),
+                ],
+              ),
+            FilledButton(
+                onPressed:
+                    _busy ? null : (_cloudEdit ? _applyCloudEdit : _apply),
+                child: const Text('Applica')),
+          ],
+          if (_busy)
+            const LinearProgressIndicator(
+                semanticsLabel: 'Elaborazione immagine'),
+          if (_error case final error?) Text(error),
+          if (preview != null)
+            Image.memory(preview,
+                height: 360,
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) =>
+                    const Text('Anteprima non disponibile.')),
+          if (_revision case final revision?) ...[
+            const Text('Revisione esportabile'),
+            SwitchListTile(
+              title: const Text('Mostra originale'),
+              value: _showOriginal,
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() => _showOriginal = value),
+            ),
+            OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => downloadWorkshopFile(
+                      revision, 'foto-aivexus.png', 'image/png'),
+              child: const Text('Scarica PNG'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

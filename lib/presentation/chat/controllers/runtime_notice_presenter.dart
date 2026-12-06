@@ -2,6 +2,38 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+bool _isLocalTransition(String? notice) => const {
+  'hybrid_fallback:network_lost',
+  'hybrid_fallback:provider_unavailable',
+  'hybrid_fallback:consent_denied',
+}.contains(notice);
+
+String _runtimeNoticeText(BuildContext context, String notice) {
+  final lang = Localizations.localeOf(context).languageCode;
+  return switch (notice) {
+    'hybrid_fallback:network_lost' => switch (lang) {
+      'fr' => 'Connexion Cloud interrompue · LOCAL actif',
+      'en' => 'Cloud connection lost · LOCAL active',
+      'es' => 'Conexión Cloud perdida · LOCAL activo',
+      _ => 'Connessione Cloud interrotta · LOCAL attivo',
+    },
+    'hybrid_fallback:provider_unavailable' => switch (lang) {
+      'fr' => 'Fournisseur indisponible · LOCAL actif',
+      'en' => 'Provider unavailable · LOCAL active',
+      'es' => 'Proveedor no disponible · LOCAL activo',
+      _ => 'Provider non disponibile · LOCAL attivo',
+    },
+    'hybrid_fallback:consent_denied' => switch (lang) {
+      'fr' => 'Consentement Cloud refusé · LOCAL actif',
+      'en' => 'Cloud consent not granted · LOCAL active',
+      'es' => 'Consentimiento Cloud denegado · LOCAL activo',
+      _ => 'Consenso Cloud non concesso · LOCAL attivo',
+    },
+    _ => notice,
+  };
+}
+
+
 /// A runtime notice is a state transition, not a notification per token.
 /// Keep its lifetime bounded even when an action/accessibility keeps a snackbar
 /// open. New runtime notices replace transient notifications instead of queuing.
@@ -19,6 +51,8 @@ class RuntimeNoticePresenter {
     _active?.close();
     _active = null;
     if (next == null) return;
+    final transition = _isLocalTransition(next);
+    final lifetime = Duration(seconds: transition ? 3 : 6);
 
     final messenger = ScaffoldMessenger.of(context);
     // A queued snackbar cannot be closed through its controller until visible.
@@ -27,15 +61,18 @@ class RuntimeNoticePresenter {
     messenger.removeCurrentSnackBar();
     final controller = messenger.showSnackBar(
       SnackBar(
-        content: Text(next, maxLines: 3, overflow: TextOverflow.ellipsis),
+        content: Text(_runtimeNoticeText(context, next),
+            maxLines: transition ? 2 : 3, overflow: TextOverflow.ellipsis),
         // Floating snackbars anchor above Scaffold.bottomNavigationBar rather
         // than covering the chat composer on Windows and mobile.
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        backgroundColor: Theme.of(context).colorScheme.error,
-        showCloseIcon: true,
-        duration: const Duration(seconds: 6),
-        action: action,
+        backgroundColor: transition
+            ? Theme.of(context).colorScheme.surfaceContainerHighest
+            : Theme.of(context).colorScheme.error,
+        showCloseIcon: !transition,
+        duration: lifetime,
+        action: transition ? null : action,
       ),
     );
     _active = controller;
@@ -46,7 +83,7 @@ class RuntimeNoticePresenter {
       }
     });
     // Bound the lifetime even if SnackBarAction keeps the notice persistent.
-    _expiry = Timer(const Duration(seconds: 6), controller.close);
+    _expiry = Timer(lifetime, controller.close);
   }
 
   void dispose() {
@@ -99,7 +136,7 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
     _message = next;
     _visible = next != null;
     if (_visible) {
-      _timer = Timer(const Duration(seconds: 6), _dismiss);
+      _timer = Timer(Duration(seconds: _isLocalTransition(next) ? 3 : 6), _dismiss);
     }
   }
 
@@ -118,9 +155,11 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
   Widget build(BuildContext context) {
     if (!_visible) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
+    final transition = _isLocalTransition(_message);
+    final foreground = transition ? colors.onSurface : colors.onErrorContainer;
     return Material(
       key: const Key('inline-runtime-notice'),
-      color: colors.errorContainer,
+      color: transition ? colors.surfaceContainerHighest : colors.errorContainer,
       child: Row(
         children: [
           const SizedBox(width: 8),
@@ -128,17 +167,17 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
             child: Semantics(
               liveRegion: true,
               child: Text(
-                _message!,
+                _runtimeNoticeText(context, _message!),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: colors.onErrorContainer),
+                style: TextStyle(color: foreground),
               ),
             ),
           ),
-          if (widget.onSettings != null)
+          if (!transition && widget.onSettings != null)
             IconButton(
               tooltip: widget.settingsLabel,
-              color: colors.onErrorContainer,
+              color: foreground,
               onPressed: () {
                 _dismiss();
                 widget.onSettings?.call();
@@ -147,7 +186,7 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
             ),
           IconButton(
             tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-            color: colors.onErrorContainer,
+            color: foreground,
             onPressed: _dismiss,
             icon: const Icon(Icons.close),
           ),

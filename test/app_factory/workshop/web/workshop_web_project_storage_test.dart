@@ -39,5 +39,13 @@ void main() {
     expect(projects.single.status, WorkshopWebProjectStatus.proposalReady);
     expect(projects.single.progress, 0.10);
     expect(projects.single.proposal, 'MVP pronto per approvazione.');
+
+    final alice = await WorkshopWebProjectStorage.open(accountScope: 'alice');
+    final bob = await WorkshopWebProjectStorage.open(accountScope: 'bob');
+    expect(await alice.loadAll(), isEmpty);
+    await alice.saveProject(projects.single.copyWith(title: 'Bozza Alice', storageRevision: 0));
+    expect((await alice.loadAll()).single.title, 'Bozza Alice');
+    expect(await bob.loadAll(), isEmpty);
+    expect((await reopened.loadAll()).single.title, 'Cammina');
   });
 }

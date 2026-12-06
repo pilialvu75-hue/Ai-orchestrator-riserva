@@ -143,6 +143,8 @@ final class WorkshopInferenceProviderAdapter
       final workshopRequest = request.copyWith(
         maxTokens: hostedEngineerBudget,
         modelId: workshopModelId,
+        discardModelPath: true,
+        callerCancellationToken: cancellationToken,
         routeDirective: InferenceRouteDirective.cloudOnly,
         cloudProviderId: providerId,
         // A role assignment is an explicit Cantiere decision. Do not silently
@@ -156,6 +158,9 @@ final class WorkshopInferenceProviderAdapter
 
     final workshopRequest = request.copyWith(
       modelId: workshopModelId,
+      // A path for another model must not override the role assignment.
+      discardModelPath: request.modelId?.trim() != workshopModelId,
+      callerCancellationToken: cancellationToken,
     );
 
     return _inferenceService.stream(

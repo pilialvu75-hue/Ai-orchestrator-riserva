@@ -21,6 +21,7 @@ export function existingWebOwnerSubject({
   // If the owner configured an email identity, it is authoritative:
   // an obsolete legacy subject must not grant a *second* owner account.
   const allowedEmail = canonicalEmail(configuredEmail);
+  if (typeof configuredEmail === 'string' && configuredEmail.trim() && !allowedEmail) return null;
   if (allowedEmail) {
     return canonicalEmail(principal.email) === allowedEmail
       ? principal.subject : null;

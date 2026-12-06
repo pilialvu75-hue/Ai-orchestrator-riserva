@@ -1,0 +1,168 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+
+class WorkshopWebAccessAdminPage extends StatefulWidget {
+  const WorkshopWebAccessAdminPage({super.key, this.client});
+
+  final http.Client? client;
+
+  @override
+  State<WorkshopWebAccessAdminPage> createState() =>
+      _WorkshopWebAccessAdminPageState();
+}
+
+class _WorkshopWebAccessAdminPageState
+    extends State<WorkshopWebAccessAdminPage> {
+  final _email = TextEditingController();
+  late final _client = widget.client ?? http.Client();
+  List<Map<String, dynamic>> _invites = [];
+  int _days = 7;
+  bool _busy = false;
+  String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    _run(_load);
+  }
+
+  @override
+  void dispose() {
+    _email.dispose();
+    if (widget.client == null) _client.close();
+    super.dispose();
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String endpoint, [Map<String, Object>? payload]
+  ) async {
+    final url = Uri.base.resolve('/api/cantiere/access/$endpoint');
+    final response = await (payload == null ? _client.get(url) : _client.post(
+      url, headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload),
+    )).timeout(const Duration(seconds: 15));
+    final result = jsonDecode(utf8.decode(response.bodyBytes));
+    if (result is! Map<String, dynamic> || response.statusCode != 200 || result['ok'] != true) {
+      final code = result is Map ? result['error'] : null;
+      throw StateError(switch (code) {
+        'client_service_paused' => 'Gli accessi degli utenti sono sospesi.',
+        'invitation_conflict_or_limit' => 'Esiste già un invito valido oppure è stato raggiunto il limite.',
+        'invalid_request' => 'Verifica l’indirizzo email e la durata.',
+        'owner_required' => 'Questa funzione è riservata all’amministratore.',
+        _ => 'Gestione accessi non disponibile.',
+      });
+    }
+    return result;
+  }
+
+  Future<void> _load() async {
+    final result = await _request('invitations');
+    final rows = (result['invitations'] as List).cast<Map<String, dynamic>>();
+    if (mounted) setState(() => _invites = rows);
+  }
+
+  Future<void> _run(Future<void> Function() task) async {
+    if (_busy) return;
+    setState(() { _busy = true; _message = null; });
+    try {
+      await task();
+    } on StateError catch (error) {
+      if (mounted) setState(() => _message = error.message.toString());
+    } catch (_) {
+      if (mounted) setState(() => _message = 'Gestione accessi non disponibile.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _create() => _run(() async {
+    await _request('invitations', {'email': _email.text.trim(), 'expiresDays': _days});
+    if (!mounted) return;
+    _email.clear();
+    setState(() => _message = 'Invito creato. Copia il codice per condividerlo.');
+    await _load();
+  });
+
+  Future<void> _revoke(Map<String, dynamic> invite) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Revoca accesso al Cantiere'),
+        content: Text('Revocare l’invito per ${invite['recipientEmail']}?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Annulla')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Revoca')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    await _run(() async {
+      await _request('revoke', {'invitationId': invite['invitationId'] as String});
+      if (mounted) setState(() => _message = 'Accesso al Cantiere revocato.');
+      await _load();
+    });
+  }
+
+  String _date(Object? value) {
+    final timestamp = value is String ? DateTime.tryParse(value)?.toLocal() : null;
+    if (timestamp == null) return '—';
+    final local = MaterialLocalizations.of(context);
+    return '${local.formatShortDate(timestamp)} ${local.formatTimeOfDay(TimeOfDay.fromDateTime(timestamp))}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _invites.where((invite) => invite['status'] == 'accepted').length;
+    final online = _invites.where((invite) => invite['online'] == true).length;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Gestione accessi'), actions: [
+        IconButton(tooltip: 'Aggiorna', onPressed: _busy ? null : () => _run(_load),
+          icon: const Icon(Icons.refresh)),
+      ]),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        Text('$active utenti abilitati · $online attivi negli ultimi 150 secondi'),
+        const SizedBox(height: 16),
+        TextField(controller: _email, enabled: !_busy,
+          keyboardType: TextInputType.emailAddress,
+          decoration: const InputDecoration(labelText: 'Email Cloudflare del destinatario')),
+        DropdownButton<int>(
+          value: _days,
+          onChanged: _busy ? null : (days) { if (days != null) setState(() => _days = days); },
+          items: [1, 7, 14, 30].map((days) => DropdownMenuItem(
+            value: days, child: Text('Durata: $days giorni'),
+          )).toList(),
+        ),
+        Align(alignment: Alignment.centerLeft, child: FilledButton(
+          onPressed: _busy ? null : _create, child: const Text('Crea invito'),
+        )),
+        if (_busy) const LinearProgressIndicator(),
+        if (_message != null) Text(_message!),
+        const Divider(),
+        for (final invite in _invites) ListTile(
+          title: Text(invite['recipientEmail'] as String),
+          subtitle: Text('${switch (invite['status']) {
+            'accepted' => invite['online'] == true ? 'Attivo ora' : 'Abilitato',
+            'pending' => 'In attesa',
+            'revoked' => 'Revocato',
+            _ => 'Scaduto',
+          }} · Scadenza ${_date(invite['expiresAt'])}\nUltima presenza ${_date(invite['lastSeenAt'])}'),
+          trailing: Wrap(children: [
+            if (invite['status'] == 'pending') IconButton(
+              tooltip: 'Copia codice', icon: const Icon(Icons.copy),
+              onPressed: _busy ? null : () => _run(() async {
+                await Clipboard.setData(ClipboardData(text: invite['invitationId'] as String));
+                if (mounted) setState(() => _message = 'Codice copiato.');
+              }),
+            ),
+            if (invite['status'] == 'pending' || invite['status'] == 'accepted') IconButton(
+              tooltip: 'Revoca accesso', icon: const Icon(Icons.block),
+              onPressed: _busy ? null : () => _revoke(invite),
+            ),
+          ]),
+        ),
+      ]),
+    );
+  }
+}

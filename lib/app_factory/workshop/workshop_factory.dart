@@ -128,8 +128,7 @@ final class WorkshopFactory {
   static WorkshopLibraryEvolutionCanaryCoordinator
       createLibraryEvolutionCanaryCoordinator({
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     WorkshopLibraryGitHubCredentialStore? credentialStore,
   }) {
     return WorkshopLibraryEvolutionCanaryCoordinator(
@@ -211,8 +210,7 @@ final class WorkshopFactory {
   /// dell'Assistente.
   static String resolveWorkshopModelId({
     AppAiRole role = AppAiRole.workshopOrchestrator,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) {
     if (role == AppAiRole.assistantOrchestrator) {
       throw StateError(
@@ -280,8 +278,7 @@ final class WorkshopFactory {
       createInferenceProviderAdapter({
     InferenceService? inferenceService,
     AppAiRole role = AppAiRole.workshopOrchestrator,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     String? modelId,
   }) {
     final resolvedModelId =
@@ -339,8 +336,7 @@ final class WorkshopFactory {
     InferenceService? inferenceService,
     WorkshopInferenceGateway? inferenceGateway,
     AppAiRole role = AppAiRole.workshopOrchestrator,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     String? modelId,
   }) {
     if (inferenceGateway != null) {
@@ -368,8 +364,7 @@ final class WorkshopFactory {
     InferenceService? inferenceService,
     WorkshopInferenceGateway? inferenceGateway,
     AppAiRole role = AppAiRole.workshopOrchestrator,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     String? modelId,
     bool includeHiddenFiles = false,
     int maxFileSizeBytes = 10 * 1024 * 1024,
@@ -406,8 +401,7 @@ final class WorkshopFactory {
     InferenceService? inferenceService,
     WorkshopInferenceGateway? inferenceGateway,
     AppAiRole role = AppAiRole.workshopOrchestrator,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     String? modelId,
     bool includeHiddenFiles = false,
     int maxFileSizeBytes = 10 * 1024 * 1024,
@@ -442,8 +436,7 @@ final class WorkshopFactory {
     WorkshopInferenceGateway? inferenceGateway,
     WorkshopEngine? engine,
     AppAiRole role = AppAiRole.workshopOrchestrator,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     String? modelId,
     bool includeHiddenFiles = false,
     int maxFileSizeBytes = 10 * 1024 * 1024,

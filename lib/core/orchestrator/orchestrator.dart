@@ -219,9 +219,9 @@ class Orchestrator {
       );
     }
 
-    // Only a typed consent refusal or approved HTTP transport failure with
-    // trusted Chat provenance may continue locally. Never interpret generic
-    // provider errors, exception text, quota or auth status as network loss.
+    // Only typed refusal, reviewed transport loss or a typed provider failure
+    // with trusted Chat provenance may continue locally. No new Cloud
+    // destination is authorized, and no generic error is treated as network loss.
     if (_runtimeSettingsService?.runtimeMode == AiRuntimeMode.hybrid &&
         request.routeDirective == InferenceRouteDirective.cloudOnly &&
         trustedCloudSourceEvidence != null &&
@@ -241,9 +241,12 @@ class Orchestrator {
     var receivedAnswerText = false;
     await for (final chunk in _inferenceService.stream(request)) {
       if (!receivedAnswerText &&
-          chunk.isError &&
+          chunk.isError && chunk.isFinal &&
+          chunk.terminalState != InferenceTerminalState.cancelled &&
+          _runtimeSettingsService?.runtimeMode == AiRuntimeMode.hybrid &&
           (chunk.errorCode == InferenceErrorCode.cloudConsentDenied ||
-           chunk.errorCode == InferenceErrorCode.cloudTransportUnavailable)) {
+           chunk.errorCode == InferenceErrorCode.cloudTransportUnavailable ||
+           chunk.errorCode == InferenceErrorCode.cloudProviderUnavailable)) {
         final local = request.copyWith(
           routeDirective: InferenceRouteDirective.localOnly,
           allowCloudProviderFailover: false,
@@ -254,15 +257,14 @@ class Orchestrator {
           discardTrustedCloudSourceEvidence: true,
         );
         final enricher = _hybridLocalMemoryPromptEnricher;
-        if (enricher == null) {
-          yield* _inferenceService.stream(local);
-        } else {
-          yield* _streamHybridLocalWithConfirmedMemory(
-            request: local,
-            enricher: enricher,
-            originalUserQuestion: originalUserQuestion,
-          );
-        }
+        final continuation = enricher == null
+            ? _inferenceService.stream(local)
+            : _streamHybridLocalWithConfirmedMemory(
+                request: local,
+                enricher: enricher,
+                originalUserQuestion: originalUserQuestion,
+              );
+        yield* withConfirmedLocalFallbackNotice(continuation, chunk.errorCode);
         return;
       }
       if (chunk.text.isNotEmpty) receivedAnswerText = true;

@@ -68,6 +68,12 @@ class InferenceService {
   }
 
   TokenStream stream(InferenceRequest request) async* {
+    final callerToken = request.callerCancellationToken;
+    if (callerToken?.isCancelled ?? false) {
+      yield InferenceResponse.error('Inference cancelled.',
+          state: InferenceTerminalState.cancelled);
+      return;
+    }
     final now = DateTime.now();
     // Minute precision avoids defeating cloud response caching on every call.
     // A new minute produces a fresh cache identity for relative-time queries.
@@ -106,6 +112,7 @@ class InferenceService {
       }
     }
     final isolatedRequest = request.copyWith(
+      discardCallerCancellationToken: true,
       systemPrompt: expandedSystemPrompt,
       trustedCloudSourceEvidence: trustedEvidence,
       discardTrustedCloudSourceEvidence:
@@ -166,7 +173,15 @@ class InferenceService {
       'session=${isolatedRequest.sessionId}',
     );
 
+    final cancelSession = session.cancellationToken.cancel;
     try {
+      // Bind the exact session, not a reusable session ID.
+      callerToken?.onCancel(cancelSession);
+      if (session.cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled);
+        return;
+      }
       final runtimeMode = await _loadRuntimeMode();
       // CLOUD can also fall back to a local GGUF. Reserve before routing
       // whenever a local model may be used, including recovery paths.
@@ -409,6 +424,7 @@ class InferenceService {
         'Inference service failed before runtime stream start: $error',
       );
     } finally {
+      callerToken?.removeOnCancel(cancelSession);
       if (lookupPending) _runtimeLookupsInProgress--;
       _sessionManager.complete(session);
 
@@ -1953,6 +1969,7 @@ class InferenceService {
       'local_request_available=${localRequest != null}',
     );
 
+    var cloudContentEmitted = false;
     await for (final chunk
         in _cloudRuntimeProvider
             .streamInference(
@@ -1968,12 +1985,18 @@ class InferenceService {
         continue;
       }
 
+      if (!chunk.isError && chunk.text.isNotEmpty) {
+        cloudContentEmitted = true;
+      }
       if (chunk.isError) {
-        if (localRequest != null &&
-            _cloudRuntimeProvider
-                .shouldFallBackToLocal(
-          chunk.errorMessage,
-        )) {
+        if (localRequest != null && chunk.isFinal &&
+            !cloudContentEmitted && !cancellationToken.isCancelled &&
+            chunk.terminalState != InferenceTerminalState.cancelled &&
+            chunk.errorCode != InferenceErrorCode.cloudConsentDenied &&
+            (chunk.errorCode == InferenceErrorCode.cloudTransportUnavailable ||
+             chunk.errorCode == InferenceErrorCode.cloudProviderUnavailable ||
+             (!_cloudRuntimeProvider.consentGated &&
+              _cloudRuntimeProvider.shouldFallBackToLocal(chunk.errorMessage)))) {
           _log(
             'fallback routing '
             'session=${cloudRequest.sessionId} '
@@ -1999,14 +2022,13 @@ class InferenceService {
             );
           }
 
-          yield* _streamLocalInference(
+          final continuation = _streamLocalInference(
             localRequest: localRequest,
             cloudRequest: cloudRequest,
-            cancellationToken:
-                cancellationToken,
+            cancellationToken: cancellationToken,
             allowCloudFallback: false,
           );
-
+          yield* withConfirmedLocalFallbackNotice(continuation, chunk.errorCode);
           return;
         }
       }

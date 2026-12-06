@@ -198,6 +198,38 @@ void main() {
     } finally { await runtime.close(); }
   }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('real resident consumer cancellation drains before next generation', () async {
+    final runtime = ResidentCompletionRuntime();
+    final token = CancellationToken();
+    final stream = runtime.generate(
+      executable: server!, modelPath: model!, sessionId: 'consumer-cancel',
+      prompt: 'Once upon a time', maxTokens: 1000, temperature: 0,
+      topP: 0.9, repeatPenalty: 1.1, threads: 2, cancellation: token,
+    );
+    final iterator = StreamIterator<String>(stream);
+    try {
+      expect(await iterator.moveNext(), isTrue);
+      expect(runtime.processId, isNotNull);
+      await iterator.cancel();
+      // No explicit token cancellation: stopping the consumer alone must
+      // close the incomplete native generation before admitting another.
+      expect(token.isCancelled, isFalse);
+      expect(runtime.processId, isNull);
+      expect(runtime.lastGenerationMetrics, isNull);
+      final following = await runtime.generate(
+        executable: server!, modelPath: model!, sessionId: 'consumer-cancel',
+        prompt: 'Once upon a time', maxTokens: 8, temperature: 0,
+        topP: 0.9, repeatPenalty: 1.1, threads: 2,
+        cancellation: CancellationToken(),
+      ).join();
+      expect(following.trim(), isNotEmpty);
+      expect(runtime.lastGenerationMetrics, isNotNull);
+    } finally {
+      await iterator.cancel();
+      await runtime.close();
+    }
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
   test('real resident request cancellation closes the active generation', () async {
     final runtime = ResidentCompletionRuntime();
     final token = CancellationToken();

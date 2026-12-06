@@ -93,6 +93,138 @@ void main() {
   }
 
 
+  test('HYBRID recovers provider network failure using ready LOCAL model',
+      () async {
+    var localCalls = 0;
+    var cloudCalls = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.hybrid,
+      selectedModel: validModel,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          localCalls++;
+          yield InferenceResponse.finalChunk(
+            text: 'Risposta locale',
+            tokensGenerated: 2,
+            model: request.modelId,
+          );
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(
+        sendQuery: (_, __) async {
+          cloudCalls++;
+          throw const ServerFailure('network timeout');
+        },
+      ),
+    );
+
+    final chunks = await service.stream(const InferenceRequest(
+      sessionId: 'hybrid-network-failover',
+      prompt: 'Progetta un programma Flutter con database e API',
+    )).toList();
+
+    expect(cloudCalls, greaterThan(0));
+    expect(localCalls, 1);
+    expect(chunks.where((chunk) => chunk.isError), isEmpty);
+    expect(chunks.where((chunk) => chunk.isFinal), hasLength(1));
+    expect(chunks.last.text, 'Risposta locale');
+    expect(
+      chunks.where((chunk) =>
+          chunk.runtimeNotice == 'hybrid_fallback:provider_unavailable' ||
+          chunk.runtimeNotice == 'hybrid_fallback:network_lost'),
+      hasLength(1),
+    );
+  });
+
+  test('Workshop caller cancellation reaches the exact active runtime session',
+      () async {
+    final manager = RuntimeSessionManager();
+    final enteredMode = Completer<void>();
+    final allowMode = Completer<AiRuntimeMode>();
+    final service = InferenceService(
+      loadSelectedModel: () async => null,
+      loadRuntimeMode: () {
+        enteredMode.complete();
+        return allowMode.future;
+      },
+      runtimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          fail('Cancelled request must not open the local runtime');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+      sessionManager: manager,
+    );
+    final caller = CancellationToken();
+    final adapter = WorkshopInferenceProviderAdapter(
+      inferenceService: service,
+      modelId: 'qwen2_5_3b_instruct',
+    );
+    final result = adapter.streamInference(
+      request: const InferenceRequest(
+        sessionId: 'workshop-cancel-active',
+        prompt: 'Create a star',
+      ),
+      cancellationToken: caller,
+    ).toList();
+    await enteredMode.future;
+    expect(manager.activeSession!.cancellationToken.isCancelled, isFalse);
+    caller.cancel();
+    expect(manager.activeSession!.cancellationToken.isCancelled, isTrue);
+    allowMode.complete(AiRuntimeMode.local);
+    expect((await result).last.terminalState, InferenceTerminalState.cancelled);
+    expect(manager.activeSession, isNull);
+  });
+
+  test('completed Workshop caller cannot cancel a later session with same ID',
+      () async {
+    final manager = RuntimeSessionManager();
+    final secondEntered = Completer<void>();
+    final secondMode = Completer<AiRuntimeMode>();
+    var loads = 0;
+    final service = InferenceService(
+      loadSelectedModel: () async => null,
+      loadRuntimeMode: () {
+        if (loads++ == 0) return Future.value(AiRuntimeMode.local);
+        secondEntered.complete();
+        return secondMode.future;
+      },
+      runtimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          fail('No installed model should open the local runtime');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+      sessionManager: manager,
+    );
+    final adapter = WorkshopInferenceProviderAdapter(
+      inferenceService: service,
+      modelId: 'qwen2_5_3b_instruct',
+    );
+    const request = InferenceRequest(
+      sessionId: 'workshop-reused-id',
+      prompt: 'Create a star',
+    );
+    final firstCaller = CancellationToken();
+    await adapter.streamInference(
+      request: request,
+      cancellationToken: firstCaller,
+    ).toList();
+    expect(manager.activeSession, isNull);
+    final secondCaller = CancellationToken();
+    final second = adapter.streamInference(
+      request: request,
+      cancellationToken: secondCaller,
+    ).toList();
+    await secondEntered.future;
+    firstCaller.cancel();
+    expect(manager.activeSession!.cancellationToken.isCancelled, isFalse);
+    secondCaller.cancel();
+    secondMode.complete(AiRuntimeMode.local);
+    expect((await second).last.terminalState, InferenceTerminalState.cancelled);
+    expect(manager.activeSession, isNull);
+  });
+
   test('missing local model returns typed terminal without opening any provider', () async {
     for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
       var localCalls = 0;

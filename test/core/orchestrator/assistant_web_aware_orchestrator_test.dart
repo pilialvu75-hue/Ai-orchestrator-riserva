@@ -597,6 +597,85 @@ void main() {
     verifyNever(() => webSearch.execute(any()));
   });
 
+  test('HYBRID typed Cloud provider failure resumes LOCAL before output',
+      () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
+    when(() => cloud.recommendProviderFor(
+      any(), enforceAutomaticPolicy: true,
+    )).thenReturn('gemini');
+    final requests = <InferenceRequest>[];
+    when(() => inference.stream(any())).thenAnswer((call) {
+      final request = call.positionalArguments.single as InferenceRequest;
+      requests.add(request);
+      if (request.routeDirective == InferenceRouteDirective.cloudOnly) {
+        return Stream<InferenceResponse>.value(
+          InferenceResponse.error('Provider temporary failure',
+              providerId: 'gemini',
+              errorCode: InferenceErrorCode.cloudProviderUnavailable),
+        );
+      }
+      return Stream<InferenceResponse>.value(
+        InferenceResponse.finalChunk(text: 'Qwen local answer',
+            model: 'qwen2.5-3b', tokensGenerated: 4),
+      );
+    });
+    const prompt = 'Explain Flutter architecture';
+    final evidence = HybridCloudRuntimeSourceEvidence(
+      sessionId: 'generic-cloud-failure', originalQuestion: prompt,
+      baseSystemPrompt: 'Base rules.',
+      originalHistory: const <AiMessage>[],
+    );
+    final output = await build().handleStream(
+      prompt,
+      sessionId: 'generic-cloud-failure',
+      systemPrompt: 'Base rules.',
+      trustedCloudSourceEvidence: evidence,
+    ).toList();
+    expect(output.where((chunk) => chunk.isError), isEmpty);
+    expect(output.last.text, 'Qwen local answer');
+    expect(requests, hasLength(2));
+    expect(requests.last.routeDirective, InferenceRouteDirective.localOnly);
+    expect(requests.last.cloudProviderId, isNull);
+    expect(requests.last.allowWebSearchTool, isFalse);
+    expect(requests.last.trustedCloudSourceEvidence, isNull);
+    expect(output.any((chunk) =>
+        chunk.runtimeNotice == 'hybrid_fallback:provider_unavailable'),
+        isTrue);
+  });
+
+  test('LOCAL fallback notice is not emitted for a failed replacement', () async {
+    final chunks = await withConfirmedLocalFallbackNotice(
+      Stream<InferenceResponse>.fromIterable([
+        InferenceResponse.notice('loading'),
+        InferenceResponse.error('No local model',
+          state: InferenceTerminalState.modelUnavailable),
+      ]),
+      InferenceErrorCode.cloudProviderUnavailable,
+    ).toList();
+    expect(chunks.last.isError, isTrue);
+    expect(chunks.where((c) =>
+        c.runtimeNotice?.startsWith('hybrid_fallback:') ?? false), isEmpty);
+  });
+
+  test('LOCAL fallback notice is emitted once at first actual text', () async {
+    final chunks = await withConfirmedLocalFallbackNotice(
+      Stream<InferenceResponse>.fromIterable([
+        InferenceResponse.notice('loading'),
+        InferenceResponse.token(text: 'First'),
+        InferenceResponse.finalChunk(text: 'First answer', tokensGenerated: 2),
+      ]),
+      InferenceErrorCode.cloudTransportUnavailable,
+    ).toList();
+    expect(chunks[0].runtimeNotice, 'loading');
+    expect(chunks[1].runtimeNotice, 'hybrid_fallback:network_lost');
+    expect(chunks[1].providerId, 'local');
+    expect(chunks[2].text, 'First');
+    expect(chunks.where((c) =>
+        c.runtimeNotice == 'hybrid_fallback:network_lost'), hasLength(1));
+  });
+
   test('HYBRID connectivity failure cannot resume without trusted Chat evidence',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
