@@ -302,20 +302,25 @@ export async function generateWebApplication({ request, ownerSubject, adminSubje
 
 export async function saveWebApplicationCandidate({ db, ownerSubject, generationId, inference, source, checks, diagnosis }) {
   let resultJson = null;
-  if (!source) {
-    // Keep an allowlisted diagnosis across reloads while retaining D1's
-    // existing terminal status and idempotent reservation semantics.
-    resultJson = JSON.stringify({ diagnosis:
-      GENERATION_DIAGNOSES.has(diagnosis) ? diagnosis : 'provider_unavailable' });
-  }
+  let sourceStored = false;
   if (source) {
     const { model, reportedModel, provider, routeId, tokensGenerated } = inference;
     const provenance = { model, reportedModel, provider, routeId, tokensGenerated };
     const sourceSha256 = await sha256Text(JSON.stringify(source));
     const serialized = JSON.stringify({ source, sourceSha256, provenance, checks });
-    if (encoder.encode(serialized).byteLength <= 65536) resultJson = serialized;
+    if (encoder.encode(serialized).byteLength <= 65536) {
+      resultJson = serialized;
+      sourceStored = true;
+    }
   }
-  const status = source && resultJson ? 'generated' : 'failed';
+  if (!sourceStored) {
+    // Closed-vocabulary diagnostics persist on the same D1 reservation;
+    // never expose the upstream response or generated source on failure.
+    resultJson = JSON.stringify({ diagnosis: source
+      ? 'model_output_invalid_source'
+      : GENERATION_DIAGNOSES.has(diagnosis) ? diagnosis : 'provider_unavailable' });
+  }
+  const status = sourceStored ? 'generated' : 'failed';
   const written = await db.prepare(FINISH).bind(ownerSubject, generationId, status, resultJson).first();
   if (!written) {
     const row = await db.prepare(READ).bind(ownerSubject, generationId).first();
