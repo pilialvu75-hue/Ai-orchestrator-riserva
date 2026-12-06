@@ -27,6 +27,38 @@ test('private image edit pins FLUX and sends the source as multipart', async () 
   assert.equal(calls, 1);
 });
 
+
+test('FLUX receives up to four indexed, separately validated private character images', async () => {
+  let calls = 0;
+  const ai = { run: async (_model, { multipart }) => {
+    calls++;
+    const form = await new Response(multipart.body, {
+      headers: { 'content-type': multipart.contentType },
+    }).formData();
+    for (let i = 0; i < 4; i++) {
+      const file = form.get('input_image_' + i);
+      assert.ok(file, 'image index ' + i);
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()),
+        Buffer.from(reference, 'base64'));
+    }
+    assert.equal(form.get('input_image_4'), null);
+    return { image: reference };
+  } };
+  const generated = await editReferenceImage(ai, {
+    prompt: 'Put images 0, 1, 2 and 3 into the same original comic panel.',
+    references: [reference, reference, reference, reference],
+  });
+  assert.equal(generated.status, 200);
+  assert.equal(calls, 1);
+
+  const rejected = await editReferenceImage(ai, {
+    prompt: 'Too many people.',
+    references: [reference, reference, reference, reference, reference],
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(calls, 1);
+});
+
 test('invalid images and foreign origins fail before running inference', async () => {
   const env = {
     AIVEXUS_WEB_ORIGIN: 'https://aivexus.pages.dev',
