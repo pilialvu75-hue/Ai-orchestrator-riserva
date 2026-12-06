@@ -210,16 +210,7 @@ const GENERATION_DIAGNOSES = new Set([
 ]);
 
 export function receipt(generationId, status, saved) {
-  if (status !== 'generated') {
-    let diagnosis;
-    if (status === 'failed' && typeof saved === 'string') {
-      try {
-        const detail = JSON.parse(saved);
-        if (GENERATION_DIAGNOSES.has(detail?.diagnosis)) diagnosis = detail.diagnosis;
-      } catch { /* Older failed rows may have no receipt. */ }
-    }
-    return { ok: true, generationId, status, ...(diagnosis ? { diagnosis } : {}) };
-  }
+  if (status !== 'generated') return { ok: true, generationId, status };
   const { source, sourceSha256, provenance } = JSON.parse(saved);
   return {
     ok: true, generationId, status, sourceSha256, provenance,
@@ -301,31 +292,28 @@ export async function generateWebApplication({ request, ownerSubject, adminSubje
 }
 
 export async function saveWebApplicationCandidate({ db, ownerSubject, generationId, inference, source, checks, diagnosis }) {
+  // D1 migration 006 explicitly requires result_json IS NULL for failed rows.
+  // Never weaken or bypass that constraint in an unreviewed deployment.
   let resultJson = null;
-  let sourceStored = false;
   if (source) {
     const { model, reportedModel, provider, routeId, tokensGenerated } = inference;
     const provenance = { model, reportedModel, provider, routeId, tokensGenerated };
     const sourceSha256 = await sha256Text(JSON.stringify(source));
     const serialized = JSON.stringify({ source, sourceSha256, provenance, checks });
-    if (encoder.encode(serialized).byteLength <= 65536) {
-      resultJson = serialized;
-      sourceStored = true;
-    }
+    if (encoder.encode(serialized).byteLength <= 65536) resultJson = serialized;
   }
-  if (!sourceStored) {
-    // Closed-vocabulary diagnostics persist on the same D1 reservation;
-    // never expose the upstream response or generated source on failure.
-    resultJson = JSON.stringify({ diagnosis: source
-      ? 'model_output_invalid_source'
-      : GENERATION_DIAGNOSES.has(diagnosis) ? diagnosis : 'provider_unavailable' });
-  }
-  const status = sourceStored ? 'generated' : 'failed';
+  const status = resultJson ? 'generated' : 'failed';
   const written = await db.prepare(FINISH).bind(ownerSubject, generationId, status, resultJson).first();
   if (!written) {
     const row = await db.prepare(READ).bind(ownerSubject, generationId).first();
     if (!row) return { ok: false, reason: 'storage_unavailable' };
     return receipt(generationId, row.status, row.resultJson);
   }
-  return receipt(generationId, status, resultJson);
+  const result = receipt(generationId, status, resultJson);
+  // Failure reason is only available to this POST response. Historical
+  // failures remain generic until an explicit, reviewed D1 schema migration.
+  return status === 'failed'
+    ? { ...result, diagnosis: GENERATION_DIAGNOSES.has(diagnosis)
+      ? diagnosis : (source ? 'model_output_invalid_source' : 'provider_unavailable') }
+    : result;
 }
