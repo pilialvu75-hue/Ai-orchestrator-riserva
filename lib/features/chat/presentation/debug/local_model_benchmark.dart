@@ -95,15 +95,46 @@ class LocalBenchmarkMemoryObservation {
   int sampleCount = 0;
   int? minAvailableBytes;
   int? maxAppRssBytes;
+  bool sawCritical = false;
+
+  void requireSafeMemory() {
+    if (sawCritical) {
+      throw const LocalModelBenchmarkCriticalResourceException(
+        'Benchmark stopped: critical memory observed during inference.',
+      );
+    }
+  }
 
   /// Own a lease on the shared sampler even when the Debug Lab is the
   /// only consumer. Always release it after success, cancellation or error.
-  Future<T> track<T>(ResourceMonitor monitor, Future<T> Function() work) async {
-    void listener() => observe(monitor.latest);
+  Future<T> track<T>(
+    ResourceMonitor monitor,
+    Future<T> Function() work, {
+    CancellationToken? cancellationToken,
+  }) async {
+    void listener() {
+      observe(monitor.latest);
+      if (sawCritical && cancellationToken != null &&
+          !cancellationToken.isCancelled) {
+        try {
+          cancellationToken.cancel();
+        } catch (_) {
+          // CancellationToken has notified all its listeners. Preserve the
+          // critical-memory outcome rather than scoring a partial response.
+        }
+      }
+    }
+
     monitor.addListener(listener);
     try {
       monitor.retain();
-      return await work();
+      requireSafeMemory();
+      final result = await work();
+      requireSafeMemory();
+      return result;
+    } catch (_) {
+      requireSafeMemory();
+      rethrow;
     } finally {
       monitor.removeListener(listener);
       monitor.release();
@@ -113,6 +144,7 @@ class LocalBenchmarkMemoryObservation {
   void observe(ResourceSample? sample) {
     if (sample == null || identical(sample, _last)) return;
     _last = sample;
+    sawCritical = sawCritical || sample.critical;
     final available = sample.availableBytes;
     final rss = sample.rssBytes;
     if (available == null && rss == null) return;
@@ -3084,7 +3116,7 @@ class LocalModelBenchmarkRunner {
           reportedTokens = chunk.tokensGenerated;
         }
       }
-    });
+    }, cancellationToken: cancellationToken);
 
     stopwatch.stop();
     requireSuccessfulBenchmarkTerminal(terminal);
@@ -3137,6 +3169,7 @@ class LocalModelBenchmarkRunner {
 
     final endSample = await _resourceMonitor.sample();
     memory.observe(endSample);
+    memory.requireSafeMemory();
     final hasSessionAfter = androidRuntime != null &&
         modelPath != null &&
         androidRuntime.hasActiveNativeSessionForModelPath(modelPath);

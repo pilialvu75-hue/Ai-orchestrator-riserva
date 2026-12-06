@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
@@ -6,6 +7,39 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/local_model_ben
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('transient critical RAM stops the benchmark even after recovery', () async {
+    Map<Object?, Object?> data = {'availableBytes': 3000};
+    final monitor = ResourceMonitor(
+      sampler: () async => data,
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final observation = LocalBenchmarkMemoryObservation();
+    final token = CancellationToken();
+    await expectLater(observation.track<void>(monitor, () async {
+      await monitor.sample();
+      data = {'lowMemory': true};
+      await monitor.sample();
+      expect(token.isCancelled, isTrue);
+      data = {'availableBytes': 3000};
+      await monitor.sample();
+      throw StateError('cancelled stream');
+    }, cancellationToken: token),
+        throwsA(isA<LocalModelBenchmarkCriticalResourceException>()));
+    expect(observation.sawCritical, isTrue);
+  });
+
+  test('critical trim without byte readings remains a safety signal', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({'trimLevel': 15}));
+    observation.observe(ResourceSample({'availableBytes': 3000}));
+    expect(observation.sampleCount, 1);
+    expect(observation.sawCritical, isTrue);
+    expect(observation.requireSafeMemory,
+        throwsA(isA<LocalModelBenchmarkCriticalResourceException>()));
+  });
+
+
   test('benchmark accepts only a successful terminal response', () {
     final success = InferenceResponse.finalChunk(text: '408', tokensGenerated: 1);
     expect(() => LocalModelBenchmarkRunner.requireSuccessfulBenchmarkTerminal(success),
