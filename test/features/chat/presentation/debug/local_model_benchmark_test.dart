@@ -5,6 +5,33 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/local_model_ben
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('memory observation preserves transient extrema and ignores missing samples', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(null);
+    observation.observe(ResourceSample({}));
+    expect(observation.sampleCount, 0);
+    expect(observation.minAvailableBytes, isNull);
+    expect(observation.maxAppRssBytes, isNull);
+    final first = ResourceSample({'availableBytes': 3000, 'rssBytes': 100});
+    observation.observe(first);
+    observation.observe(first);
+    observation.observe(ResourceSample({'availableBytes': 1000, 'rssBytes': 700}));
+    observation.observe(ResourceSample({'availableBytes': 2800, 'rssBytes': 120}));
+    expect(observation.sampleCount, 3);
+    expect(observation.minAvailableBytes, 1000);
+    expect(observation.maxAppRssBytes, 700);
+  });
+
+  test('memory observations never substitute system RAM for process RSS', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({'availableBytes': 0}));
+    expect(observation.minAvailableBytes, 0);
+    expect(observation.maxAppRssBytes, isNull);
+    observation.observe(ResourceSample({'rssBytes': 200}));
+    expect(observation.maxAppRssBytes, 200);
+    expect(observation.sampleCount, 2);
+  });
+
   test('partner guard failure is attributed without running return probe', () async {
     var returned = false;
     final probe = await LocalModelSwitchProbeResult.run(

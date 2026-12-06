@@ -89,6 +89,30 @@ class LocalModelBenchmarkCase {
   }
 }
 
+/// Observed extrema from existing resource samples, not OS high-water marks.
+class LocalBenchmarkMemoryObservation {
+  ResourceSample? _last;
+  int sampleCount = 0;
+  int? minAvailableBytes;
+  int? maxAppRssBytes;
+
+  void observe(ResourceSample? sample) {
+    if (sample == null || identical(sample, _last)) return;
+    _last = sample;
+    final available = sample.availableBytes;
+    final rss = sample.rssBytes;
+    if (available == null && rss == null) return;
+    sampleCount++;
+    if (available != null &&
+        (minAvailableBytes == null || available < minAvailableBytes!)) {
+      minAvailableBytes = available;
+    }
+    if (rss != null && (maxAppRssBytes == null || rss > maxAppRssBytes!)) {
+      maxAppRssBytes = rss;
+    }
+  }
+}
+
 class LocalModelBenchmarkCaseResult {
   const LocalModelBenchmarkCaseResult({
     required this.caseId,
@@ -108,6 +132,9 @@ class LocalModelBenchmarkCaseResult {
     required this.endPressure,
     required this.startAvailableBytes,
     required this.endAvailableBytes,
+    this.minObservedAvailableBytes,
+    this.maxObservedAppRssBytes,
+    this.memorySampleCount = 0,
     required this.startBatteryTemperatureDeciC,
     required this.endBatteryTemperatureDeciC,
     required this.sessionStart,
@@ -131,6 +158,8 @@ class LocalModelBenchmarkCaseResult {
   final String endPressure;
   final int? startAvailableBytes;
   final int? endAvailableBytes;
+  final int? minObservedAvailableBytes, maxObservedAppRssBytes;
+  final int memorySampleCount;
   final int? startBatteryTemperatureDeciC;
   final int? endBatteryTemperatureDeciC;
   final String sessionStart;
@@ -342,6 +371,13 @@ class LocalModelBenchmarkReport {
           '${item.endBatteryTemperatureDeciC == null ? 'n/a' : (item.endBatteryTemperatureDeciC! / 10).toStringAsFixed(1)} '
           'session=${item.sessionStart}->${item.sessionEnd}',
         );
+        if (item.memorySampleCount > 0) {
+          buffer.writeln(
+            '  memory_samples=${item.memorySampleCount} '
+            'min_observed_available_bytes=${item.minObservedAvailableBytes ?? 'n/a'} '
+            'max_observed_app_rss_bytes=${item.maxObservedAppRssBytes ?? 'n/a'}',
+          );
+        }
         if (includeResponses) {
           buffer.writeln('  response=${item.response.replaceAll('\n', ' ')}');
         }
@@ -2954,68 +2990,75 @@ class LocalModelBenchmarkRunner {
       reasoningAware: reasoningAware,
     );
 
-    await for (final chunk in _runtimeProvider.streamInference(
-      request: InferenceRequest(
-        sessionId: sessionId,
-        prompt: benchmarkCase.prompt,
-        context: benchmarkCase.context,
-        modelId: model.effectiveRuntimeModelId,
-        modelPath: model.localPath,
-        maxTokens: maxTokens,
-        temperature: temperature ?? _temperature,
-        topP: 0.9,
-        repeatPenalty: 1.1,
-        isOffline: true,
-      ),
-      cancellationToken: cancellationToken,
-    )) {
-      final native = androidRuntime != null && modelPath != null
-          ? androidRuntime.nativeSessionMetricsForModelPath(modelPath) ??
-              _resourceMonitor.native
-          : _resourceMonitor.native;
-      final prefillMs = native['prefill_ms'] ?? -1;
-      final gpuLayers = native['gpu_layers'] ?? 0;
-      final batch = native['batch'] ?? 0;
-      final microBatch = native['micro_batch'] ?? 0;
-      final context = native['context'] ?? 0;
-      if (prefillMs >= 0) {
-        observedPrefillMs = prefillMs;
-      }
-      if (gpuLayers > observedGpuLayers) {
-        observedGpuLayers = gpuLayers;
-      }
-      if (batch > observedBatch) {
-        observedBatch = batch;
-      }
-      if (microBatch > observedMicroBatch) {
-        observedMicroBatch = microBatch;
-      }
-      if (context > observedContext) {
-        observedContext = context;
-      }
-
-      if (chunk.runtimeNotice != null) {
-        continue;
-      }
-      if (chunk.isError) {
-        throw StateError(
-          chunk.errorMessage ?? 'Benchmark inference failed.',
-        );
-      }
-
-      if (!chunk.isFinal && chunk.text.isNotEmpty) {
-        if (firstContentMs < 0) {
-          firstContentMs = stopwatch.elapsedMilliseconds;
+    final memory = LocalBenchmarkMemoryObservation()..observe(startSample);
+    void observeMemory() => memory.observe(_resourceMonitor.latest);
+    _resourceMonitor.addListener(observeMemory);
+    try {
+      await for (final chunk in _runtimeProvider.streamInference(
+        request: InferenceRequest(
+          sessionId: sessionId,
+          prompt: benchmarkCase.prompt,
+          context: benchmarkCase.context,
+          modelId: model.effectiveRuntimeModelId,
+          modelPath: model.localPath,
+          maxTokens: maxTokens,
+          temperature: temperature ?? _temperature,
+          topP: 0.9,
+          repeatPenalty: 1.1,
+          isOffline: true,
+        ),
+        cancellationToken: cancellationToken,
+      )) {
+        final native = androidRuntime != null && modelPath != null
+            ? androidRuntime.nativeSessionMetricsForModelPath(modelPath) ??
+                _resourceMonitor.native
+            : _resourceMonitor.native;
+        final prefillMs = native['prefill_ms'] ?? -1;
+        final gpuLayers = native['gpu_layers'] ?? 0;
+        final batch = native['batch'] ?? 0;
+        final microBatch = native['micro_batch'] ?? 0;
+        final context = native['context'] ?? 0;
+        if (prefillMs >= 0) {
+          observedPrefillMs = prefillMs;
         }
-        streamedText.write(chunk.text);
-      }
-
-      if (chunk.isFinal) {
-        if (chunk.text.trim().isNotEmpty) {
-          finalText = chunk.text.trim();
+        if (gpuLayers > observedGpuLayers) {
+          observedGpuLayers = gpuLayers;
         }
-        reportedTokens = chunk.tokensGenerated;
+        if (batch > observedBatch) {
+          observedBatch = batch;
+        }
+        if (microBatch > observedMicroBatch) {
+          observedMicroBatch = microBatch;
+        }
+        if (context > observedContext) {
+          observedContext = context;
+        }
+  
+        if (chunk.runtimeNotice != null) {
+          continue;
+        }
+        if (chunk.isError) {
+          throw StateError(
+            chunk.errorMessage ?? 'Benchmark inference failed.',
+          );
+        }
+  
+        if (!chunk.isFinal && chunk.text.isNotEmpty) {
+          if (firstContentMs < 0) {
+            firstContentMs = stopwatch.elapsedMilliseconds;
+          }
+          streamedText.write(chunk.text);
+        }
+  
+        if (chunk.isFinal) {
+          if (chunk.text.trim().isNotEmpty) {
+            finalText = chunk.text.trim();
+          }
+          reportedTokens = chunk.tokensGenerated;
+        }
       }
+    } finally {
+      _resourceMonitor.removeListener(observeMemory);
     }
 
     stopwatch.stop();
@@ -3067,6 +3110,7 @@ class LocalModelBenchmarkRunner {
     }
 
     final endSample = await _resourceMonitor.sample();
+    memory.observe(endSample);
     final hasSessionAfter = androidRuntime != null &&
         modelPath != null &&
         androidRuntime.hasActiveNativeSessionForModelPath(modelPath);
@@ -3103,6 +3147,9 @@ class LocalModelBenchmarkRunner {
       endPressure: endSample?.pressure ?? 'unknown',
       startAvailableBytes: startSample?.availableBytes,
       endAvailableBytes: endSample?.availableBytes,
+      minObservedAvailableBytes: memory.minAvailableBytes,
+      maxObservedAppRssBytes: memory.maxAppRssBytes,
+      memorySampleCount: memory.sampleCount,
       startBatteryTemperatureDeciC: startSample?.batteryTemperatureDeciC,
       endBatteryTemperatureDeciC: endSample?.batteryTemperatureDeciC,
       sessionStart: sessionStart,

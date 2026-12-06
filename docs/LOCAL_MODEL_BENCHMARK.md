@@ -52,3 +52,7 @@ must stop.
 When post-generation RAM remains under pressure, the Android runtime is allowed
 to release the resident native model session. This makes the benchmark reflect
 a sustainable phone configuration rather than an unsafe warm-session peak.
+
+## Research: sampled memory extrema
+
+Inspired by the public LiteRT-LM benchmarking interface (https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/getting-started/build-and-run.md), the existing debug runner observes the already available resource samples during inference and reports the lowest observed system available RAM, highest observed app RSS, and sample count. No additional polling, model, or dependency is introduced. These are sampled extrema, not OS high-water marks; short-lived peaks can be missed. App RSS does not include a separate desktop engine process and is not GPU VRAM. Unknown values stay unknown. The existing public log schema and benchmark scoring are unchanged.
