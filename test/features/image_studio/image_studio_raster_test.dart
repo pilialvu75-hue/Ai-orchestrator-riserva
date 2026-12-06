@@ -3,15 +3,16 @@ import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_orchestrator/features/image_studio/image_studio_raster.dart';
 
-Future<Uint8List> fixture() async {
+Future<Uint8List> fixture({int scale = 1}) async {
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
-  canvas.drawRect(const ui.Rect.fromLTWH(0, 0, 1, 1),
+  final side = scale.toDouble();
+  canvas.drawRect(ui.Rect.fromLTWH(0, 0, side, side),
       ui.Paint()..color = const ui.Color(0xffff0000));
-  canvas.drawRect(const ui.Rect.fromLTWH(1, 0, 1, 1),
+  canvas.drawRect(ui.Rect.fromLTWH(side, 0, side, side),
       ui.Paint()..color = const ui.Color(0xff0000ff));
   final picture = recorder.endRecording();
-  final image = await picture.toImage(2, 1);
+  final image = await picture.toImage(scale * 2, scale);
   try {
     final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
     return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
@@ -54,13 +55,23 @@ void main() {
     expect(source, [80, 60, 40, 128, 0, 0, 0, 0]);
   });
 
-  test('native raster mirror reverses actual pixel positions', () async {
+  test('raster mirror reverses actual pixel positions', () async {
     final source = await fixture();
     final result = await ImageStudioRaster.apply(source, ImageStudioRasterOperation.mirror);
     final decoded = await decode(result);
     expect((decoded.$1, decoded.$2), (2, 1));
     expect(decoded.$3, [0, 0, 255, 255, 255, 0, 0, 255]);
     expect((await decode(source)).$3, [255, 0, 0, 255, 0, 0, 255, 255]);
+  });
+
+  test('resize produces a PNG reference within the Workers AI size limit',
+      () async {
+    final result = await ImageStudioRaster.apply(
+      await fixture(scale: 512), ImageStudioRasterOperation.resize, maxSide: 511);
+    final decoded = await decode(result);
+    expect((decoded.$1, decoded.$2), (511, 256));
+    expect(decoded.$3.sublist(0, 4), [255, 0, 0, 255]);
+    expect(decoded.$3.sublist((511 - 1) * 4, 511 * 4), [0, 0, 255, 255]);
   });
 
   test('rotation swaps dimensions and retains pixels', () async {

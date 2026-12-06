@@ -42,6 +42,7 @@ String? publicLogProjection(String line) {
     'INFERENCE_FINISHED',
     'GENERATION_END',
     'GENERATION_ERROR',
+    'RUNTIME_FAILURE_DIAGNOSTIC',
     'FIRST_TOKEN_TIMEOUT',
     'FIRST_TOKEN_DEADLINE_EXTENDED',
     'FIRST_TOKEN_FAILURE',
@@ -251,6 +252,55 @@ String? publicLogProjection(String line) {
       'platform': m[1]!,
       'transport': 'github_releases',
       'enabled': m[2] == 'true',
+    });
+  }
+
+  // Keep the existing event-only fallback for arbitrary errors. Export only
+  // the closed Android stage prefix; never retain the message or details.
+  if (event == 'GENERATION_ERROR') {
+    final stage = RegExp(
+      r'^stage=(request_validation|model_guard|model_validation|library_load|'
+      r'session_create|prompt_budget|tokenizer_readiness|start_generation|'
+      r'critical_memory|recursive_inference_guard|cancelled|stalled|poll_loop|'
+      r'poll_token|token_decode|generation_loop|poll_token_native_error|generation)'
+      r'(?: |$)',
+    ).firstMatch(rest);
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      if (stage != null) 'stage': stage[1]!,
+    });
+  }
+
+  // This is the exact numeric grammar emitted by Android generation startup.
+  // It carries no prompt text, paths, session IDs or free-form exception data.
+  if (event == 'RUNTIME_FAILURE_DIAGNOSTIC') {
+    final match = RegExp(
+      r'^stage=prompt_budget '
+      r'reason=(base_prompt_exceeds_context|context_trim_exhausted) '
+      r'runtime=android_ffi context_capacity=(\d{1,9}) '
+      r'prompt_tokens=(-1|\d{1,9}) '
+      r'(?:max_prompt_tokens=(\d{1,9}) )?'
+      r'requested_max_tokens=(\d{1,9}) generation_reserve=(\d{1,9}) '
+      r'safety_margin=(\d{1,9}) trimmed_turns=(\d{1,9})$',
+    ).firstMatch(rest);
+    if (match == null || match.end != rest.length) return null;
+    if ((match[1] == 'context_trim_exhausted') != (match[4] != null)) {
+      return null;
+    }
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'stage': 'prompt_budget',
+      'reason': match[1]!,
+      'runtime': 'android_ffi',
+      'context_capacity': int.parse(match[2]!),
+      'prompt_tokens': int.parse(match[3]!),
+      if (match[4] != null) 'max_prompt_tokens': int.parse(match[4]!),
+      'requested_max_tokens': int.parse(match[5]!),
+      'generation_reserve': int.parse(match[6]!),
+      'safety_margin': int.parse(match[7]!),
+      'trimmed_turns': int.parse(match[8]!),
     });
   }
 

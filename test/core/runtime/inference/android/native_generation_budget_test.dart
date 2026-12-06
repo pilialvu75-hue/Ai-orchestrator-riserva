@@ -13,6 +13,26 @@ void main() {
       expect(reserve == 0 || promptTokens + reserve + 32 <= 2048, isTrue);
     }
   });
+  test('spare space can exceed the old half-context ceiling safely', () {
+    final cases = <(int, int, int, int)>[
+      (1536, 300, 1024, 1024),
+      (1536, 900, 1024, 604),
+      (2048, 400, 1600, 1600),
+      (2048, 1800, 1600, 216),
+      (1536, 300, 128, 128),
+    ];
+    for (final (context, prompt, requested, expected) in cases) {
+      final reserve = NativeGenerationBudget.generationReserve(
+        context: context,
+        promptTokens: prompt,
+        requested: requested,
+        safetyMargin: 32,
+      );
+      expect(reserve, expected);
+      expect(prompt + reserve + 32, lessThanOrEqualTo(context));
+    }
+  });
+
   test('device web prompt reserves only the native capacity', () {
     expect(
       NativeGenerationBudget.generationReserve(

@@ -13,6 +13,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/link.dart';
 
 void main() {
+  testWidgets('a project does not resume the account-wide generation',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'aivexus.web.lastGeneration.v1.alice':
+          '00000000-0000-4000-8000-000000000001',
+    });
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      return http.Response('{}', 503);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebGeneratorPage(
+        client: client,
+        accountScope: 'alice',
+        projectId: 'original-game',
+        initialPrompt: 'Crea un gioco di auto originale',
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(paths, isNot(contains('/api/cantiere/proposals/generate')));
+    expect(find.text('Crea un gioco di auto originale'), findsOneWidget);
+  });
+
   testWidgets('a private release keeps its URL when updated and rolled back',
       (tester) async {
     const first = '00000000-0000-4000-8000-000000000001';
@@ -271,7 +295,10 @@ void main() {
         find.byKey(const Key('web_generator_first_prompt')), prompt);
     await tester.pump();
     await tester.tap(find.text('Genera'));
-    await tester.pumpAndSettle();
+    // The generation bar is intentionally indeterminate/animated until the
+    // provider replies. pumpAndSettle would advance through background polls.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
     expect(find.text('Generazione in corso'), findsOneWidget);
     expect(requests, 1);
     expect(find.byKey(const Key('web_generator_first_prompt')), findsNothing);
@@ -334,12 +361,18 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, 'Descrivi la modifica'), 'Aggiungi il tema scuro');
     await tester.pump();
     await tester.tap(find.text('Crea versione'));
-    await tester.pumpAndSettle();
+    // A revision is also in the indeterminate generation phase; pump just
+    // enough to process the POST without advancing the six-second poll.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
     expect(find.text('Generazione in corso'), findsOneWidget);
     expect(preferences.getString('aivexus.web.lastGeneration.v1'), revisionId);
     await tester.ensureVisible(find.text('Versioni'));
     await tester.tap(find.text('Versioni'));
-    await tester.pumpAndSettle();
+    // The underlying revision generation remains animated until it reaches
+    // a terminal state. Complete only the history popup transition.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Versione 2'), findsOneWidget);
     await tester.tap(find.text('Versione 1'));
     await tester.pumpAndSettle();
@@ -596,7 +629,7 @@ void main() {
       return http.Response(jsonEncode({
         'version': 1, 'ok': true,
         'generationId': sent['generationId'],
-        'status': 'failed',
+        'status': 'failed', 'diagnosis': 'model_output_invalid_json',
       }), 200);
     });
     await tester.pumpWidget(MaterialApp(
@@ -616,11 +649,13 @@ void main() {
 
     expect(generationPosts, 1);
     expect(reuseReads, 0);
+    expect(find.text('Il modello non ha restituito un JSON completo e valido.'),
+        findsOneWidget);
     expect(find.text('Generazione con modello NVIDIA di prova autorizzato.'),
         findsOneWidget);
   });
 
-  testWidgets('unapproved selected NVIDIA trial falls back visibly to free Gemma',
+  testWidgets('unapproved selected NVIDIA trial never charges a Gemma generation',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1100, 920);
@@ -633,7 +668,8 @@ void main() {
       if (request.url.path == '/api/cantiere/proposals/quota') {
         return http.Response(jsonEncode({
           'version': 1, 'ok': true, 'scope': 'aivexus_reservations',
-          'remaining': 10, 'userRemaining': 10, 'userLimit': 10,
+          'remaining': 10, 'userRemaining': 10, 'userLimit': 72,
+          'tier': 'administrator',
           'globalRemaining': 72, 'globalLimit': 72,
           'nextAvailableAt': null,
         }), 200);
@@ -674,8 +710,10 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(const Key('web_generator_submit_first_prompt')));
     await tester.pumpAndSettle();
-    expect(generationPosts, 1);
-    expect(find.text('Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.'),
-        findsOneWidget);
+    expect(generationPosts, 0);
+    expect(find.textContaining('Modello selezionato non disponibile per generare app.'),
+        findsWidgets);
+    expect(find.textContaining('Nessuna generazione avviata e nessuna quota consumata.'),
+        findsWidgets);
   });
 }

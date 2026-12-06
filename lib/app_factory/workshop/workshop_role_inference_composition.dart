@@ -21,8 +21,7 @@ final class WorkshopRoleInferenceComposition {
 
   static WorkshopRoleInferenceExecutor create({
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     WorkshopGatewayBuilder? gatewayBuilder,
   }) {
     final gateways = <AppAiRole, WorkshopInferenceGateway>{};

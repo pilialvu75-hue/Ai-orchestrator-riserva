@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   encrypted-counter:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == format('refs/tags/aivexus-web-{0}', github.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

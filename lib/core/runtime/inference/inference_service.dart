@@ -68,6 +68,12 @@ class InferenceService {
   }
 
   TokenStream stream(InferenceRequest request) async* {
+    final callerToken = request.callerCancellationToken;
+    if (callerToken?.isCancelled ?? false) {
+      yield InferenceResponse.error('Inference cancelled.',
+          state: InferenceTerminalState.cancelled);
+      return;
+    }
     final now = DateTime.now();
     // Minute precision avoids defeating cloud response caching on every call.
     // A new minute produces a fresh cache identity for relative-time queries.
@@ -106,6 +112,7 @@ class InferenceService {
       }
     }
     final isolatedRequest = request.copyWith(
+      discardCallerCancellationToken: true,
       systemPrompt: expandedSystemPrompt,
       trustedCloudSourceEvidence: trustedEvidence,
       discardTrustedCloudSourceEvidence:
@@ -166,7 +173,15 @@ class InferenceService {
       'session=${isolatedRequest.sessionId}',
     );
 
+    final cancelSession = session.cancellationToken.cancel;
     try {
+      // Bind the exact session, not a reusable session ID.
+      callerToken?.onCancel(cancelSession);
+      if (session.cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled);
+        return;
+      }
       final runtimeMode = await _loadRuntimeMode();
       // CLOUD can also fall back to a local GGUF. Reserve before routing
       // whenever a local model may be used, including recovery paths.
@@ -409,6 +424,7 @@ class InferenceService {
         'Inference service failed before runtime stream start: $error',
       );
     } finally {
+      callerToken?.removeOnCancel(cancelSession);
       if (lookupPending) _runtimeLookupsInProgress--;
       _sessionManager.complete(session);
 

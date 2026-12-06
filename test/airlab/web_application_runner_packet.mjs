@@ -247,7 +247,7 @@ test('Pages verifies Web versions, restores history and serves ZIP only to the o
         posts++;
         const runId = 19 + posts;
         const { ref, inputs } = JSON.parse(opts.body);
-        assert.equal(ref, 'main');
+        assert.equal(ref, 'aivexus-web-' + head);
         assert.deepEqual(Object.keys(inputs).sort(), ['job', 'ticket']);
         if (failDispatch) return new Response(null, { status: 503 });
         const output = await runEncryptedWebApplicationJob({ ...f.job,
@@ -258,14 +258,14 @@ test('Pages verifies Web versions, restores history and serves ZIP only to the o
       }
       const runId = Number(path.match(/\/runs\/(\d+)/)?.[1]);
       if (path.endsWith(`/runs/${runId}`)) return Response.json({
-        id: runId, event: 'workflow_dispatch', run_attempt: 1, head_branch: 'main', head_sha: head,
+        id: runId, event: 'workflow_dispatch', run_attempt: 1, head_branch: 'aivexus-web-' + head, head_sha: head,
         path: '.github/workflows/web-application-runner.yml', repository: repo, head_repository: repo,
         status: complete ? 'completed' : 'in_progress', conclusion: complete ? 'success' : null,
       });
       if (path.endsWith(`/runs/${runId}/artifacts`)) return Response.json({ total_count: 1, artifacts: [{
         id: runId, name: 'aivexus-application-envelope', expired: false, size_in_bytes: archives.get(runId).length,
         digest: 'sha256:' + await runnerPayloadSha256(archives.get(runId)), workflow_run: {
-          id: runId, repository_id: repo.id, head_repository_id: repo.id, head_branch: 'main', head_sha: head,
+          id: runId, repository_id: repo.id, head_repository_id: repo.id, head_branch: 'aivexus-web-' + head, head_sha: head,
         },
       }] });
       const artifactId = Number(path.match(/\/artifacts\/(\d+)\/zip$/)?.[1]);
