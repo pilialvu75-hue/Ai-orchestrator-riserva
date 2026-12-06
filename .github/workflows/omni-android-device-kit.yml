@@ -1,0 +1,52 @@
+name: Omni Android device qualification kit
+on:
+  push:
+    branches: [qualification/lfm3-omni-2b]
+    paths:
+      - '.github/workflows/omni-android-device-kit.yml'
+      - 'tool/qualification/omni_android_device_smoke.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification-kit:
+    if: github.ref == 'refs/heads/qualification/lfm3-omni-2b'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate script and upstream Android runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tool/qualification/omni_android_device_smoke.py
+          python3 tool/qualification/omni_android_device_smoke.py --help
+          mkdir -p "$RUNNER_TEMP/kit"
+          cd "$RUNNER_TEMP/kit"
+          curl -fL --retry 3 https://github.com/ggml-org/llama.cpp/releases/download/b11960/llama-b11960-bin-android-arm64.tar.gz -o runtime.tar.gz
+          echo '77d9f19fad41d6d8efbc29bcc1c1ab60a605018564cfc32203892eb1973ba4b9  runtime.tar.gz' | sha256sum -c
+          tar -tzf runtime.tar.gz > runtime-files.txt
+          grep -E '(^|/)llama-server$' runtime-files.txt
+          cp "$GITHUB_WORKSPACE/tool/qualification/omni_android_device_smoke.py" .
+          cat > README.txt <<'EOF'
+          Physical ARM64 Android qualification, not an APK or app integration.
+          Runtime: official llama.cpp b11960 Android ARM64, SHA256 verified.
+          Upstream: https://github.com/ggml-org/llama.cpp/releases/tag/b11960
+          Model and projector: https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/tree/d508b88
+          Download LFM3-Omni-2B-Q4_K_M.gguf and mmproj-LFM3-Omni-2B-Q4_K_M.gguf separately.
+          Review the model license before downloading or using the weights.
+          Requires Python 3.11+ and adb on the host, a connected authorized device,
+          and sufficient free storage for temporary runtime and models.
+          Extract runtime.tar.gz, then pass the directory containing llama-server
+          and its shared libraries as --runtime, plus --model and --projector.
+          Run python omni_android_device_smoke.py --help for arguments.
+          No root, no APK installation, no change to voice preferences.
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omni-android-arm64-qualification-kit
+          path: ${{ runner.temp }}/kit/
+          retention-days: 7
+          if-no-files-found: error
