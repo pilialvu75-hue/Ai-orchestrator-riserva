@@ -361,7 +361,10 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, 'Descrivi la modifica'), 'Aggiungi il tema scuro');
     await tester.pump();
     await tester.tap(find.text('Crea versione'));
-    await tester.pumpAndSettle();
+    // A revision is also in the indeterminate generation phase; pump just
+    // enough to process the POST without advancing the six-second poll.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
     expect(find.text('Generazione in corso'), findsOneWidget);
     expect(preferences.getString('aivexus.web.lastGeneration.v1'), revisionId);
     await tester.ensureVisible(find.text('Versioni'));
