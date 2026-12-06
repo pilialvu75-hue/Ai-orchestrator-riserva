@@ -11,8 +11,6 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_generator_page.dart';
-import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
-import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_joined_app_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_tools_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_models.dart';
