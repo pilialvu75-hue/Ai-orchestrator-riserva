@@ -3,7 +3,7 @@ import { createCloudflareAccessPrincipalResolver } from
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
-const MAX_INPUT_BYTES = 2_500_000;
+const MAX_INPUT_BYTES = 5_500_000;
 const MAX_OUTPUT_BASE64 = 4_000_000;
 
 function json(data, status = 200) {
