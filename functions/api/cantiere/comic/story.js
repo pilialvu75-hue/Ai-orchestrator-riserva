@@ -23,7 +23,9 @@ function safeInput(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const where = clean(raw.where, 180);
   const event = clean(raw.event, 600);
-  if (!where || !event || !Array.isArray(raw.characters) ||
+  const panelCount = raw.panelCount ?? 3;
+  if (!Number.isInteger(panelCount) || panelCount < 3 || panelCount > 6 ||
+      !where || !event || !Array.isArray(raw.characters) ||
       raw.characters.length < 1 || raw.characters.length > 4) return null;
   const characters = [];
   for (const rawCharacter of raw.characters) {
@@ -33,27 +35,51 @@ function safeInput(raw) {
     if (!name) return null;
     characters.push({ name, style: rawCharacter.style, mode: rawCharacter.mode });
   }
-  return { where, event, characters };
+  return { where, event, characters, panelCount };
 }
 
-function extractStory(raw) {
-  if (typeof raw !== 'string' || raw.length > 12000) return null;
-  const cleaned = raw.trim()
+function extractStory(raw, expectedCount) {
+  if (typeof raw !== 'string' || raw.length > 18000) return null;
+  let cleaned = raw.trim()
     .replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '');
+  // Some non-streaming model responses enclose JSON in explanatory text.
+  // Extract only the JSON object, then enforce the full schema below.
+  const first = cleaned.indexOf('{');
+  const last = cleaned.lastIndexOf('}');
+  if (first < 0 || last <= first) return null;
+  cleaned = cleaned.slice(first, last + 1);
   let parsed;
   try { parsed = JSON.parse(cleaned); } catch { return null; }
-  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.panels) ||
-      parsed.panels.length !== 3) return null;
+  if (!parsed || typeof parsed !== 'object' ||
+      !Array.isArray(parsed.panels) ||
+      parsed.panels.length !== expectedCount) return null;
   const panels = [];
   for (const rawPanel of parsed.panels) {
     const scene = clean(rawPanel?.scene, 320);
-    const caption = clean(rawPanel?.caption, 180);
-    const dialogue = typeof rawPanel?.dialogue === 'string' &&
-      rawPanel.dialogue.length <= 160 ? rawPanel.dialogue.trim() : null;
-    if (!scene || !caption || dialogue === null) return null;
+    const caption = rawPanel?.caption == null ? '' :
+      (typeof rawPanel.caption === 'string' && rawPanel.caption.length <= 180 ?
+        rawPanel.caption.trim() : null);
+    const dialogue = rawPanel?.dialogue == null ? '' :
+      (typeof rawPanel.dialogue === 'string' && rawPanel.dialogue.length <= 160 ?
+        rawPanel.dialogue.trim() : null);
+    if (!scene || caption === null || dialogue === null) return null;
     panels.push({ scene, caption, dialogue });
   }
   return panels;
+}
+
+// Only sanitized public error codes; never return a provider response or
+// private user prompt in the API failure body.
+function readCompletion(result) {
+  const choice = result?.choices?.[0];
+  const text = choice?.message?.content;
+  if (choice?.finish_reason !== 'stop') {
+    return { error: 'comic_model_incomplete' };
+  }
+  if (typeof text !== 'string' || !text.trim()) {
+    return { error: 'comic_model_empty' };
+  }
+  return { text };
 }
 
 // This function never stores people, private prompt details, photos or output.
@@ -63,10 +89,12 @@ export async function planComicStory(ai, input) {
   if (!valid) return json({ error: 'invalid_comic_request' }, 400);
   const cast = valid.characters.map(c => c.name).join(', ');
   const system = [
-    'Write an original, family-friendly comic with exactly 3 consecutive panels.',
-    'Use ONLY the named cast. Make a complete beginning, middle and ending.',
+    'Write an original, family-friendly comic with exactly ' + valid.panelCount + ' consecutive panels.',
+    'Use ONLY the named cast; keep the same character names and appearances.',
+    'Make a complete beginning, middle and ending.',
     'Invent expressive actions, framing and concise Italian speech balloons.',
-    'Return ONLY a JSON object with panels array each including scene, caption and dialogue strings.',
+    'Return ONLY a JSON object with exactly ' + valid.panelCount +
+      ' panels and each panel containing scene, caption and dialogue strings.',
     'scene is a visual prompt describing environment, character actions and framing.',
     'caption is a brief caption. dialogue can be an empty string.',
     'Do not copy copyrighted existing characters or stories.',
@@ -78,19 +106,22 @@ export async function planComicStory(ai, input) {
         { role: 'system', content: system },
         { role: 'user', content: JSON.stringify({
           cast, location: valid.where, event: valid.event,
+          panelCount: valid.panelCount,
           styles: valid.characters.map(c => c.style),
         }) },
       ],
-      max_tokens: 1100, temperature: 0.6, top_p: 0.9,
+      max_completion_tokens: Math.min(2900, 1000 + valid.panelCount * 300),
+      temperature: 0.5, top_p: 0.9,
+      chat_template_kwargs: { enable_thinking: false },
+      response_format: { type: 'json_object' },
       stream: false, store: false,
     });
   } catch {
     return json({ error: 'comic_model_unavailable' }, 503);
   }
-  if (reply?.choices?.[0]?.finish_reason !== 'stop') {
-    return json({ error: 'comic_model_incomplete' }, 502);
-  }
-  const panels = extractStory(reply?.choices?.[0]?.message?.content);
+  const completion = readCompletion(reply);
+  if (completion.error) return json({ error: completion.error }, 502);
+  const panels = extractStory(completion.text, valid.panelCount);
   return panels ? json({ version: 1, panels, model: MODEL }) :
     json({ error: 'comic_story_invalid' }, 502);
 }

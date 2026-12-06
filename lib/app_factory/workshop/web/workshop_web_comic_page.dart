@@ -67,6 +67,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
   bool _busy = false;
   String? _error, _notice;
   int _number = 0;
+  int _panelCount = 3;
 
   Future<void> _pickPhoto() async {
     if (_busy) return;
@@ -116,21 +117,41 @@ class _ComicState extends State<WorkshopWebComicPage> {
     } finally { image.dispose(); }
   }
 
-  Future<Uint8List> _edit(Uint8List reference, String prompt) async {
-    final png = await ImageStudioRaster.apply(
-      reference, ImageStudioRasterOperation.resize, maxSide: 480);
+  Future<Uint8List> _edit(Uint8List reference, String prompt) =>
+      _editWithReferences([reference], prompt);
+
+  Future<Uint8List> _editWithReferences(
+      List<Uint8List> references, String prompt) async {
+    if (references.isEmpty || references.length > 4) {
+      throw StateError('Sono supportati da 1 a 4 riferimenti per vignetta.');
+    }
+    if (prompt.length > 500) {
+      throw StateError('Descrizione della vignetta troppo lunga.');
+    }
+    final pngs = <Uint8List>[];
+    for (final reference in references) {
+      pngs.add(await ImageStudioRaster.apply(
+        reference, ImageStudioRasterOperation.resize, maxSide: 480));
+    }
     final request = http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
       ..followRedirects = false
       ..headers['Content-Type'] = 'application/json'
-      ..body = jsonEncode({'prompt': prompt, 'reference': base64Encode(png)});
+      ..body = jsonEncode(pngs.length == 1
+        ? {'prompt': prompt, 'reference': base64Encode(pngs.single)}
+        : {'prompt': prompt, 'references': pngs.map(base64Encode).toList()});
     final client = widget.client ?? http.Client();
     try {
       final streamed = await client.send(request).timeout(const Duration(seconds: 90));
       final response = await http.Response.fromStream(streamed)
           .timeout(const Duration(seconds: 20));
       if (response.statusCode != 200) {
-        throw StateError('Servizio immagini non disponibile (HTTP '
-          + response.statusCode.toString() + ').');
+        String reason = '';
+        try {
+          final data = jsonDecode(response.body);
+          if (data is Map && data['error'] is String) reason = ' (${data['error']})';
+        } catch (_) { /* Keep network diagnostics private. */ }
+        throw StateError('Servizio immagini non disponibile '
+          '(HTTP ${response.statusCode})$reason.');
       }
       final data = jsonDecode(response.body);
       if (data is! Map || data['image'] is! String) {
@@ -209,6 +230,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         ..body = jsonEncode({
           'where': _where.text.trim(),
           'event': _event.text.trim(),
+          'panelCount': _panelCount,
           'characters': _characters.map((c) =>
             {'name': c.name, 'style': c.style, 'mode': c.mode == ComicInputMode.description
               ? 'described' : c.mode.name}).toList(),
@@ -217,12 +239,31 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final response = await http.Response.fromStream(streamed)
         .timeout(const Duration(seconds: 20));
       if (response.statusCode != 200) {
-        throw StateError('Storyboard non generato (HTTP ' +
-          response.statusCode.toString() + '). Verifica la rotta gratuita.');
+        String reason = '';
+        try {
+          final data = jsonDecode(response.body);
+          if (data is Map && data['error'] is String) {
+            reason = switch (data['error']) {
+              'comic_model_incomplete' =>
+                'Gemma ha terminato la risposta prima di completare la storia.',
+              'comic_model_empty' =>
+                'Gemma non ha restituito una storia.',
+              'comic_story_invalid' =>
+                'La storia restituita non rispetta il formato delle vignette.',
+              'comic_model_unavailable' || 'comic_free_model_unavailable' =>
+                'Modello gratuito non disponibile.',
+              'invalid_comic_request' =>
+                'Descrizione o parametri non validi.',
+              _ => 'Codice: ${data['error']}',
+            };
+          }
+        } catch (_) { /* No private input or provider output is logged. */ }
+        throw StateError('Storyboard non generato (HTTP '
+          '${response.statusCode}). ${reason.isEmpty ? 'Verifica il servizio.' : reason}');
       }
       final json = jsonDecode(response.body);
       if (json is! Map || json['panels'] is! List ||
-          (json['panels'] as List).length != 3) {
+          (json['panels'] as List).length != _panelCount) {
         throw StateError('Storyboard IA non valido.');
       }
       for (final data in json['panels'] as List) {
@@ -235,12 +276,20 @@ class _ComicState extends State<WorkshopWebComicPage> {
       }
       if (mounted) setState(() {});
       for (var i = 0; i < _scenes.length; i++) {
-        final cast = _characters.map((c) => c.name).join(', ');
-        final image = await _edit(_characters.first.image,
-          'Create one original ' + styleGuides[_characters.first.style]! +
-          ' comic panel. Scene: ' + _scenes[i].scene +
-          '. Cast: ' + cast +
-          '. Keep reference character consistent. No lettering or speech bubbles.');
+        // Image 0 is character 0, image 1 character 1, etc.
+        // FLUX supports four private image references with explicit indices.
+        final cast = [
+          for (var n = 0; n < _characters.length; n++)
+            'image $n: ${_characters[n].name.substring(0, math.min(24, _characters[n].name.length))}',
+        ].join('; ');
+        final prompt = 'Original ${_characters.first.style} comic panel '
+          '${i + 1} of ${_scenes.length}. Scene: '
+          '${_scenes[i].scene.substring(0, math.min(150, _scenes[i].scene.length))}. '
+          'Characters: $cast. Show only the characters needed for this scene. '
+          'Keep their appearances from their reference images. '
+          'No lettering or speech bubbles.';
+        final image = await _editWithReferences(
+          [for (final c in _characters) c.image], prompt);
         _scenes[i].image = image;
         if (mounted) setState(() {});
       }
@@ -255,7 +304,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
   }
 
   Future<void> _exportPng() async {
-    if (_busy || _scenes.length != 3 || _scenes.any((s) => s.image == null)) return;
+    if (_busy || _scenes.length != _panelCount ||
+        _scenes.any((s) => s.image == null)) return;
     setState(() => _busy = true);
     final images = <ui.Image>[];
     try {
@@ -267,7 +317,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
       canvas.drawColor(const Color(0xFFFFFFFF), BlendMode.src);
-      for (var i = 0; i < 3; i++) {
+      for (var i = 0; i < _scenes.length; i++) {
         final top = i * 580.0;
         final img = images[i];
         final box = Rect.fromLTWH(20, top + 16, 860, 430);
@@ -286,7 +336,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         painter.paint(canvas, Offset(28, top + 458));
         painter.dispose();
       }
-      final png = await recorder.endRecording().toImage(900, 1740);
+      final png = await recorder.endRecording().toImage(900, _scenes.length * 580);
       try {
         final bytes = await png.toByteData(format: ui.ImageByteFormat.png);
         if (bytes == null) throw StateError('PNG unavailable');
@@ -414,14 +464,34 @@ class _ComicState extends State<WorkshopWebComicPage> {
                   maxLines: 4, maxLength: 600, decoration: const InputDecoration(
                     border: OutlineInputBorder(), labelText: 'Cosa succede?',
                     hintText: 'Trovano un misterioso pacco…')),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int>(
+                  key: const Key('comic_panel_count'),
+                  initialValue: _panelCount,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    labelText: 'Numero di vignette',
+                  ),
+                  items: [3, 4, 5, 6].map((n) => DropdownMenuItem(
+                    value: n, child: Text('$n vignette'),
+                  )).toList(),
+                  onChanged: _busy ? null : (value) {
+                    if (value != null) setState(() {
+                      _panelCount = value;
+                      _scenes.clear();
+                    });
+                  },
+                ),
+                const SizedBox(height: 10),
                 FilledButton.icon(key: const Key('comic_generate_story'),
                   onPressed: _busy ? null : _createStory,
                   icon: const Icon(Icons.auto_stories),
-                  label: Text(_busy ? 'L’IA lavora…' : 'Crea fumetto (3 vignette)'),
+                  label: Text(_busy ? 'L’IA lavora…' : 'Crea fumetto ($_panelCount vignette)'),
                 ),
                 const SizedBox(height: 6),
-                const Text('Un solo clic: 1 richiesta per la storia e '
-                  'fino a 3 per le illustrazioni. Nessuna generazione in automatico.'),
+                Text('Un solo clic: 1 richiesta per la storia e '
+                  'fino a $_panelCount per le illustrazioni. '
+                  'Nessuna generazione in automatico.'),
               ],
             ),
           ))),

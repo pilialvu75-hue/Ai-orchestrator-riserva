@@ -28,6 +28,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Nessuna descrizione'), findsOneWidget);
     expect(find.byKey(const Key('comic_generate_story')), findsOneWidget);
+    expect(find.byKey(const Key('comic_panel_count')), findsOneWidget);
+    expect(find.text('Crea fumetto (3 vignette)'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('comic_panel_count')));
+    await tester.tap(find.byKey(const Key('comic_panel_count')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('6 vignette').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Crea fumetto (6 vignette)'), findsOneWidget);
     expect(find.byKey(const Key('comic_export_png')), findsNothing);
     expect(requests, 0);
     expect(tester.takeException(), isNull);
