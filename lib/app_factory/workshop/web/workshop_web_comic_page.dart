@@ -343,7 +343,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
-                  key: const Key('comic_style_picker'), value: _style,
+                  key: const Key('comic_style_picker'), initialValue: _style,
                   decoration: const InputDecoration(labelText: 'Stile'),
                   items: styles.entries.map((entry) => DropdownMenuItem(
                     value: entry.key, child: Text(entry.value))).toList(),
@@ -451,7 +451,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                       Text(_scenes[i].dialogue),
                     ],
                   ),
-                ))),
+                )),
               ),
           ]),
           FilledButton.icon(key: const Key('comic_export_png'),
