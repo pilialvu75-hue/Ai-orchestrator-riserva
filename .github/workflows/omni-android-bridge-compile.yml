@@ -2,7 +2,7 @@ name: Omni Android native compatibility
 on:
   push:
     branches: [qualification/lfm3-omni-2b]
-    paths: ['.github/workflows/omni-android-bridge-compile.yml']
+    paths: ['.github/workflows/omni-android-bridge-compile.yml', 'tool/qualification/omni_native_bridge_smoke.cpp']
   workflow_dispatch:
 permissions:
   contents: read
@@ -73,5 +73,34 @@ jobs:
           cmake --build "$RUNNER_TEMP/omni-bridge" --target llama_bridge mlc_native_bridge --parallel 2
           file "$RUNNER_TEMP/omni-bridge/libllama_bridge.so"
           file "$RUNNER_TEMP/omni-bridge/libmlc_native_bridge.so"
+      - name: Checkout native qualification harness
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: qualification-source
+          persist-credentials: false
+          sparse-checkout: tool/qualification/omni_native_bridge_smoke.cpp
+          sparse-checkout-cone-mode: false
+      - name: Compile physical device smoke executable and package native bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          compiler="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++"
+          build="$RUNNER_TEMP/omni-bridge"
+          kit="$RUNNER_TEMP/omni-native-kit"
+          mkdir -p "$kit"
+          "$compiler" -std=c++17 -O2 -static-libstdc++ -I native/android \
+            qualification-source/tool/qualification/omni_native_bridge_smoke.cpp \
+            -L "$build" -lllama_bridge -o "$kit/omni_bridge_smoke"
+          cp "$build/libllama_bridge.so" "$kit/"
+          file "$kit/"*
+          sha256sum "$kit/"*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omni-native-bridge-arm64-smoke
+          path: ${{ runner.temp }}/omni-native-kit/
+          retention-days: 7
+          if-no-files-found: error
       - name: Explicit qualification scope
         run: echo "Compile-only Android CPU bridge compatibility; no inference, Omni FFI, APK, Vulkan, or device qualification implied."
