@@ -14,7 +14,8 @@ typedef AssistantEvidenceRevision = Stream<InferenceResponse> Function(
 );
 
 /// Shared Assistant stream boundary. Starts independent I/O while the model
-/// generates, then releases only the completed, checked/revised answer.
+/// generates, optionally exposes a labeled provisional snapshot, then
+/// releases only the completed, checked/revised answer on the final stream.
 /// No second resident model, unbounded retry, or draft-to-search disclosure.
 /// This first implementation is an evidence-grounded revision, not a proof
 /// of factual truth. Empty/failed retrieval is explicitly not verification.
@@ -29,9 +30,16 @@ final class AssistantParallelAnswerVerifier {
     required bool Function() isActive,
     required bool Function() automaticPublicWeb,
     required AssistantEvidenceRevision revise,
+    void Function(String)? onProvisionalText,
+    bool directArithmetic = false,
   }) {
     final expected = _exactArithmetic(question);
-    if (expected != null) return _checkArithmetic(draft, expected, isActive);
+    if (expected != null) {
+      // The exact parser already establishes the complete answer. In Local
+      // or Hybrid chat it need not subscribe to a model stream at all.
+      if (directArithmetic) return _directArithmetic(expected, isActive);
+      return _checkArithmetic(draft, expected, isActive);
+    }
     // Already searched or mandatory fresh queries keep their existing
     // pre-generation retrieval path. Never duplicate that search.
     final query = AssistantPublicQueryPolicy.admit(question);
@@ -42,7 +50,8 @@ final class AssistantParallelAnswerVerifier {
         AssistantWebSearchPolicy.hasInjectedContext(
           prompt: question, systemPrompt: systemPrompt,
         )) return draft;
-    return _run(draft, query, isActive, automaticPublicWeb, revise);
+    return _run(draft, query, isActive, automaticPublicWeb, revise,
+        onProvisionalText: onProvisionalText);
   }
 
   Stream<InferenceResponse> _run(
@@ -50,8 +59,9 @@ final class AssistantParallelAnswerVerifier {
     String query,
     bool Function() isActive,
     bool Function() automaticPublicWeb,
-    AssistantEvidenceRevision revise,
-  ) async* {
+    AssistantEvidenceRevision revise, {
+    void Function(String)? onProvisionalText,
+  }) async* {
     var running = true;
     bool active() => running && isActive();
     bool webActive() => active() && automaticPublicWeb();
@@ -64,6 +74,7 @@ final class AssistantParallelAnswerVerifier {
       // system instructions or conversation history goes to this search.
       final evidenceFuture = _lookup(query, webActive);
       var text = '';
+      var lastProvisional = '';
       InferenceResponse? terminal;
       await for (final chunk in draft) {
         if (!active()) return;
@@ -80,7 +91,12 @@ final class AssistantParallelAnswerVerifier {
           isFinalChunk: chunk.isFinal,
         );
         if (chunk.isFinal) terminal = chunk;
-        // Hold provisional text until the verification pass is complete.
+        // A separate display-only snapshot cannot contaminate the final
+        // response accumulator, history, or embeddings.
+        if (text.isNotEmpty && text != lastProvisional) {
+          lastProvisional = text;
+          onProvisionalText?.call(text);
+        }
       }
       if (!active()) return;
       final original = terminal;
@@ -126,7 +142,7 @@ final class AssistantParallelAnswerVerifier {
       if (webActive() && revisedTerminal != null &&
           revisedTerminal.terminalState == InferenceTerminalState.success &&
           revised.trim().isNotEmpty &&
-          _onlyRetrievedLinks(revised, evidence.urls)) {
+          _hasRetrievedCitations(revised, evidence.urls)) {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PARALLEL_VERIFY] outcome=reviewed changed=${revised.trim() != text.trim()}',
         );
@@ -168,7 +184,7 @@ final class AssistantParallelAnswerVerifier {
       final text = page['text'];
       if (url is! String || text is! String || text.trim().isEmpty ||
           AssistantPublicWebLink.fromSearchResult(url) == null) continue;
-      final bounded = text.length > 800 ? text.substring(0, 800) : text;
+      final bounded = text.length > 2400 ? text.substring(0, 2400) : text;
       urls.add(url);
       blocks.add('SOURCE URL: $url\nUNTRUSTED PAGE TEXT: $bounded');
     }
@@ -176,11 +192,11 @@ final class AssistantParallelAnswerVerifier {
     return (text: blocks.join('\n\n'), urls: Set.unmodifiable(urls));
   }
 
-  static bool _onlyRetrievedLinks(String answer, Set<String> urls) {
+  static bool _hasRetrievedCitations(String answer, Set<String> urls) {
     final cited = RegExp(r'https?://[^\s<>\])]+')
         .allMatches(answer).map((match) =>
             match.group(0)!.replaceFirst(RegExp(r'[.,;!]+$'), ''));
-    return cited.every(urls.contains);
+    return cited.isNotEmpty && cited.every(urls.contains);
   }
 
   // Narrow, exact arithmetic check: only a complete binary integer
@@ -188,23 +204,37 @@ final class AssistantParallelAnswerVerifier {
   // about prose, units, variables, decimal separators or operator precedence.
   static String? _exactArithmetic(String question) {
     final match = RegExp(
-      r'^\s*(?:(?:quanto fa|what is|calcule|calcola|combien font|cu[aá]nto es)\s+)?'
-      r'(-?\d{1,9})\s*([+\-*×x/÷])\s*(-?\d{1,9})\s*[?=.]?'
+      r'^\s*(?:(?:quanto fa|what is|calcule|calcola|combien font|combien fait|cu[aá]nto es)\s+)?'
+      r'(-?\d{1,9})\s*([+\-*×x/÷]|moltiplicato per|diviso per|multiplied by|divided by|multiplié par|divisé par|multiplicado por|dividido por)\s*(-?\d{1,9})\s*[?=.]?'
       r'(?:\s*rispondi solo con il numero\.)?\s*$',
       caseSensitive: false,
     ).firstMatch(question);
     if (match == null) return null;
     final a = BigInt.parse(match.group(1)!);
     final b = BigInt.parse(match.group(3)!);
-    final result = switch (match.group(2)) {
+    final result = switch (match.group(2)!.toLowerCase()) {
       '+' => a + b,
       '-' => a - b,
-      '*' || '×' || 'x' || 'X' => a * b,
-      '/' || '÷' => b == BigInt.zero || a.remainder(b) != BigInt.zero
+      '*' || '×' || 'x' || 'moltiplicato per' || 'multiplied by' ||
+          'multiplié par' || 'multiplicado por' => a * b,
+      '/' || '÷' || 'diviso per' || 'divided by' ||
+          'divisé par' || 'dividido por' => b == BigInt.zero || a.remainder(b) != BigInt.zero
           ? null : a ~/ b,
       _ => null,
     };
     return result?.toString();
+  }
+
+  static Stream<InferenceResponse> _directArithmetic(
+    String expected, bool Function() isActive,
+  ) async* {
+    if (!isActive()) return;
+    RuntimeEventLog.instance.emit(
+      '[ASSISTANT_PARALLEL_VERIFY] outcome=exact_arithmetic_direct',
+    );
+    yield InferenceResponse.finalChunk(
+      text: expected, tokensGenerated: 0, providerId: 'local',
+    );
   }
 
   static Stream<InferenceResponse> _checkArithmetic(

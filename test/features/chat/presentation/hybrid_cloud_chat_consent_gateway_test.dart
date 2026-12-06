@@ -232,6 +232,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Autorizzare la ricerca Web?'), findsOneWidget);
+    expect(find.textContaining('fino a quattro pagine pubbliche'), findsOneWidget);
     final preview = tester.widget<SelectableText>(
       find.byType(SelectableText),
     );
@@ -242,6 +243,36 @@ void main() {
     expect(lease, isNotNull);
     expect(lease!(), isTrue);
     activeId = 'another-chat';
+    gateway.invalidate();
+    expect(lease(), isFalse);
+    gateway.unbind(binding);
+  });
+
+  testWidgets('direct public link review displays exact destination and no search',
+      (tester) async {
+    BuildContext? context;
+    await tester.pumpWidget(app((value) => context = value));
+    await tester.pumpAndSettle();
+    final binding = gateway.bind(
+      context: context!,
+      activeSessionId: () => 'chat-link',
+      isSending: () => true,
+    );
+    final pending = gateway.askWeb(
+      chatSessionId: 'chat-link',
+      query: 'https://example.org/release',
+      directLink: true,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Aprire il collegamento pubblico?'), findsOneWidget);
+    expect(find.textContaining('DuckDuckGo'), findsNothing);
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data,
+      'https://example.org/release');
+    await tester.tap(find.text('Apri collegamento'));
+    await tester.pumpAndSettle();
+    final lease = await pending;
+    expect(lease, isNotNull);
+    expect(lease!(), isTrue);
     gateway.invalidate();
     expect(lease(), isFalse);
     gateway.unbind(binding);

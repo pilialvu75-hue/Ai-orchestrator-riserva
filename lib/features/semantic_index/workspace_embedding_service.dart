@@ -8,9 +8,20 @@ class WorkspaceEmbeddingService {
 
   final int embeddingSize;
 
+  // Serialize worker jobs across service instances to avoid spawning an
+  // unbounded number of native isolates during concurrent indexing/recall.
+  static Future<void> _embeddingTail = Future<void>.value();
+
   Future<List<double>> embedTextAsync(String text) async {
     final stopwatch = Stopwatch()..start();
-    final vector = embedText(text);
+    final request = (text: text, size: embeddingSize);
+    final job = _embeddingTail.then(
+      (_) => compute(_computeWorkspaceEmbedding, request,
+          debugLabel: 'workspace_embedding'),
+    );
+    // A failed job must not poison the queue. Its own caller still sees it.
+    _embeddingTail = job.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    final vector = await job;
     stopwatch.stop();
     debugPrint(
       '[EMBEDDING_GENERATE] mode=local_semantic chars=${text.length} dims=$embeddingSize elapsed_ms=${stopwatch.elapsedMilliseconds}',
@@ -134,3 +145,8 @@ class WorkspaceEmbeddingService {
     return hash.abs();
   }
 }
+
+// A top-level callback sends only text and dimensions to the worker. On
+// Flutter Web compute uses the event loop rather than a separate isolate.
+List<double> _computeWorkspaceEmbedding(({String text, int size}) request) =>
+    WorkspaceEmbeddingService(embeddingSize: request.size).embedText(request.text);

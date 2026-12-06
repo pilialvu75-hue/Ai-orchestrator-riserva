@@ -154,6 +154,17 @@ jobs:
 
           echo "Auditable GitOps private-deploy request accepted."
 
+      - name: Require a runner tag matching the deployment commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner_ref="refs/tags/aivexus-web-${GITHUB_SHA}"
+          resolved="$(git ls-remote origin "${runner_ref}" | cut -f1)"
+          if [[ "${resolved}" != "${GITHUB_SHA}" ]]; then
+            echo "Create the lightweight runner tag ${runner_ref} at ${GITHUB_SHA} before deploying."
+            exit 1
+          fi
+
       - name: Validate deployment configuration
         shell: bash
         run: |

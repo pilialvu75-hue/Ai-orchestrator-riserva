@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
+import 'package:ai_orchestrator/core/search/semantic_top_k.dart';
 
 class DatabaseHelper {
   DatabaseHelper._internal();
@@ -591,6 +592,96 @@ class DatabaseHelper {
       AppConstants.tableDocumentChunks,
       where: '${AppConstants.colDocumentId} = ?',
       whereArgs: <Object?>[normalized],
+      orderBy: '${AppConstants.colTimestamp} DESC',
+      limit: limit,
+    );
+  }
+
+
+  /// Exact vector ranking on a consistent SQLite snapshot. Load only IDs and
+  /// encoded vectors for candidates; fetch text/path metadata for winners.
+  /// The 4000-candidate cap and caller's existing scoring algorithm remain.
+  Future<List<({Map<String, dynamic> row, double score})>> rankDocumentChunks({
+    required double Function(String vectorJson) score,
+    String? documentId,
+    int topK = 6,
+  }) async {
+    if (topK <= 0) return const [];
+    final db = await database;
+    final scope = documentId?.trim();
+    final scoped = scope != null && scope.isNotEmpty;
+    final limit = topK > 4000 ? 4000 : topK;
+    return db.transaction((txn) async {
+      final vectors = await txn.query(
+        AppConstants.tableDocumentChunks,
+        columns: [AppConstants.colId, AppConstants.colVectorJson],
+        where: scoped ? '${AppConstants.colDocumentId} = ?' : null,
+        whereArgs: scoped ? [scope] : null,
+        orderBy: '${AppConstants.colTimestamp} DESC, ${AppConstants.colId} ASC',
+        limit: 4000,
+      );
+      final best = SemanticTopK<({String id, double score})>(limit);
+      for (final row in vectors) {
+        final id = row[AppConstants.colId] as String?;
+        if (id == null) continue;
+        final value = score(row[AppConstants.colVectorJson] as String? ?? '[]');
+        best.offer(value, () => (id: id, score: value));
+      }
+      final ranked = best.results();
+      final byId = <String, Map<String, dynamic>>{};
+      // Keep parameter counts safe on legacy SQLite implementations.
+      for (var start = 0; start < ranked.length; start += 128) {
+        final end = start + 128 > ranked.length ? ranked.length : start + 128;
+        final ids = ranked.sublist(start, end).map((item) => item.id).toList();
+        final marks = List.filled(ids.length, '?').join(',');
+        final rows = await txn.query(
+          AppConstants.tableDocumentChunks,
+          columns: [
+            AppConstants.colId, AppConstants.colDocumentId,
+            AppConstants.colDocumentPath, AppConstants.colDocumentTitle,
+            AppConstants.colChunkIndex, AppConstants.colChunkText,
+          ],
+          where: '${AppConstants.colId} IN ($marks)',
+          whereArgs: ids,
+        );
+        for (final row in rows) {
+          byId[row[AppConstants.colId] as String] = row;
+        }
+      }
+      return [
+        for (final match in ranked)
+          if (byId.containsKey(match.id))
+            (row: byId[match.id]!, score: match.score),
+      ];
+    }, exclusive: false);
+  }
+
+  /// Retrieve only this chat's file excerpts. Apply scope before the row
+  /// limit, and never materialize vectors or paths for lexical retrieval.
+  Future<List<Map<String, dynamic>>> getChatFileContextChunks({
+    required String sessionId,
+    String? attachmentId,
+    int limit = 4000,
+  }) async {
+    if (sessionId.isEmpty || limit <= 0) return const [];
+    final prefix = 'chat_file:$sessionId:';
+    final db = await database;
+    // The existing document ID index uses BINARY collation. A range ending
+    // at the next ASCII delimiter is a literal prefix match (no LIKE wildcards).
+    return db.query(
+      AppConstants.tableDocumentChunks,
+      columns: [
+        AppConstants.colDocumentId,
+        AppConstants.colDocumentTitle,
+        AppConstants.colChunkText,
+        AppConstants.colTimestamp,
+      ],
+      where: attachmentId == null
+          ? '${AppConstants.colDocumentId} >= ? AND ${AppConstants.colDocumentId} < ?'
+          : '${AppConstants.colDocumentId} = ?',
+      whereArgs: attachmentId == null
+          ? [prefix, 'chat_file:$sessionId;']
+          : ['$prefix$attachmentId'],
       orderBy: '${AppConstants.colTimestamp} DESC',
       limit: limit,
     );

@@ -14,8 +14,7 @@ final class WorkshopRoleInferenceExecutorComposer {
 
   static WorkshopRoleInferenceExecutor compose({
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     WorkshopRoleGatewayFactory? gatewayFactory,
   }) {
     final router = WorkshopRoleInferenceComposer.compose(

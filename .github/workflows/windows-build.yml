@@ -3,6 +3,11 @@ name: Build Windows Desktop
 on:
   workflow_dispatch:
     inputs:
+      include_image_native_smoke:
+        description: "Verify real local image generation and editing"
+        required: false
+        default: false
+        type: boolean
       include_cuda_candidate:
         description: "Bundle the pinned CUDA runtime in the Windows QA artifact"
         required: false
@@ -26,6 +31,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  image-native-smoke:
+    # The candidate must prove real local inference, not just fixture tests.
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'feat/image-studio-beta1') || (github.event_name == 'workflow_dispatch' && inputs.include_image_native_smoke)
+    uses: ./.github/workflows/image-studio-native-smoke.yml
+
   test-windows:
     # Keep the Windows desktop toolchain deterministic. windows-latest moved to
     # VS2026, which turns permission_handler_windows' deprecated experimental

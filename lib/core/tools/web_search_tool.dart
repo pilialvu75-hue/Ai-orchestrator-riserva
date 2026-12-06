@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
+import 'package:ai_orchestrator/core/tools/search/fallback_search_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/search_cache.dart';
 import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
@@ -30,7 +31,8 @@ class WebSearchTool implements Tool {
   final SearchCache? _searchCache;
   final AssistantPublicWebReader? _publicSourceReader;
   static const int _maxReadPages = 2;
-  static const int _maxPageChars = 800;
+  static const int _maxAttemptedPages = 4;
+  static const int _maxPageChars = 2400;
   final int maxResults;
 
   /// Existing callers keep detailed diagnostics by default. Assistant can turn
@@ -93,13 +95,16 @@ class WebSearchTool implements Tool {
             ? '[WEBSEARCH_CACHE_HIT] query_chars=${query.length}'
             : '[WEBSEARCH_CACHE_MISS] query_chars=${query.length}',
       );
+      final provider = _searchProvider;
+      var withinBudget = true;
       final results = cached ??
-          await _searchProvider.search(
-            query,
-            limit: searchResultsLimit,
-          ).timeout(
+          await (provider is FallbackSearchProvider
+              ? provider.searchWhileActive(query, limit: searchResultsLimit,
+                  isActive: () => withinBudget && isRequestActive?.call() != false)
+              : provider.search(query, limit: searchResultsLimit)).timeout(
             _searchProvider.timeout,
             onTimeout: () {
+              withinBudget = false;
               throw TimeoutException(
                 'Web search timed out after ${_searchProvider.timeout.inSeconds}s.',
               );
@@ -235,29 +240,45 @@ class WebSearchTool implements Tool {
       final host = link.url.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
       if (!hosts.add(host)) continue;
       selected.add(link);
-      if (selected.length >= _maxReadPages) break;
+      if (selected.length >= _maxAttemptedPages) break;
     }
-    final excerpts = await Future.wait(selected.map((link) async {
-      try {
-        if (isRequestActive?.call() == false) return null;
-        final page = await reader.read(link).timeout(const Duration(seconds: 7));
-        if (page == null) return null;
-        final text = page.text.trim();
-        if (text.isEmpty) return null;
-        return <String, String>{
-          'url': link.url.toString(),
-          'host': page.host,
-          'text': text.length <= _maxPageChars
-              ? text
-              : '${text.substring(0, _maxPageChars)} [truncated]',
-        };
-      } catch (_) {
-        return null;
-      }
-    }));
-    final pages = excerpts.whereType<Map<String, String>>().toList(growable: false);
+    var attempted = 0;
+    Future<List<Map<String, String>>> readWave(
+      Iterable<AssistantPublicWebLink> links,
+    ) async {
+      final excerpts = await Future.wait(links.map((link) async {
+        try {
+          if (isRequestActive?.call() == false) return null;
+          attempted++;
+          final page = await reader.read(link).timeout(const Duration(seconds: 7));
+          if (isRequestActive?.call() == false || page == null) return null;
+          final text = page.text.trim();
+          if (text.isEmpty) return null;
+          return <String, String>{
+            'url': link.url.toString(),
+            'host': page.host,
+            'text': text.length <= _maxPageChars
+                ? text
+                : '${text.substring(0, _maxPageChars)} [truncated]',
+          };
+        } catch (_) {
+          return null;
+        }
+      }));
+      return excerpts.whereType<Map<String, String>>().toList(growable: false);
+    }
+
+    var pages = await readWave(selected.take(_maxReadPages));
+    // Retry discovery destinations only when neither initial read succeeded.
+    // Keep at most two concurrent reads and two retained excerpts. A second
+    // wave is bounded to seven seconds, and never starts after revocation.
+    if (pages.isEmpty &&
+        selected.length > _maxReadPages &&
+        isRequestActive?.call() != false) {
+      pages = await readWave(selected.skip(_maxReadPages));
+    }
     RuntimeEventLog.instance.emit(
-      '[ASSISTANT_WEB_SOURCE_READ] attempted=${selected.length} '
+      '[ASSISTANT_WEB_SOURCE_READ] attempted=$attempted '
       'retrieved=${pages.length} elapsed_ms=${clock.elapsedMilliseconds}',
     );
     return pages;

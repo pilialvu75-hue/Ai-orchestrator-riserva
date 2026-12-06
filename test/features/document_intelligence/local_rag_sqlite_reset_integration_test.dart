@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
@@ -41,6 +43,65 @@ void main() {
   tearDown(() async {
     await database.close();
     await documents.delete(recursive: true);
+  });
+
+  test('ranked snapshot only hydrates exact winners after scoped vector scan', () async {
+    final batch = database.batch();
+    for (var i = 0; i < 4000; i++) {
+      batch.insert(AppConstants.tableDocumentChunks, {
+        AppConstants.colId: 'rank-$i',
+        AppConstants.colDocumentId: i % 2 == 0 ? 'scope-a' : 'scope-b',
+        AppConstants.colDocumentPath: '/fixture.txt',
+        AppConstants.colDocumentTitle: 'fixture.txt',
+        AppConstants.colChunkIndex: i,
+        AppConstants.colChunkText: List.filled(200, 'text ').join(),
+        AppConstants.colVectorJson: jsonEncode([i + 1]),
+        AppConstants.colTimestamp: 100,
+      });
+    }
+    await batch.commit(noResult: true);
+    var scored = 0;
+    final watch = Stopwatch()..start();
+    final winners = await helper.rankDocumentChunks(
+      documentId: 'scope-a', topK: 6,
+      score: (encoded) {
+        scored++;
+        return ((jsonDecode(encoded) as List).single as num).toDouble();
+      },
+    );
+    watch.stop();
+    print('RAG_SCOPE_STRESS candidates=$scored hydrated=${winners.length} elapsed_us=${watch.elapsedMicroseconds}');
+    expect(scored, 2000);
+    expect(winners.map((item) => item.score).toList(),
+      [3999.0, 3997.0, 3995.0, 3993.0, 3991.0, 3989.0]);
+    expect(winners.every((item) =>
+      item.row[AppConstants.colDocumentId] == 'scope-a' &&
+      !item.row.containsKey(AppConstants.colVectorJson)), isTrue);
+    expect(await helper.rankDocumentChunks(
+      documentId: 'scope-a', topK: 0,
+      score: (_) => throw StateError('must not score'),
+    ), isEmpty);
+  });
+
+  test('worker preserves every historical 96-dimensional vector across batches',
+      () async {
+    final text = List.generate(48,
+        (i) => List.filled(25, 'Rayleigh ciel bleu azzurro article $i ').join()).join(' ');
+    final count = await index.indexExtractedText(
+      documentId: 'batch-doc', documentPath: '/batch.txt',
+      documentTitle: 'batch.txt', text: text,
+    );
+    expect(count, greaterThan(16));
+    final rows = await helper.getDocumentChunksByDocumentId('batch-doc');
+    expect(rows, hasLength(count));
+    for (final row in rows) {
+      final chunk = row[AppConstants.colChunkText] as String;
+      final expected = _historicalEmbedding(chunk);
+      final saved = (jsonDecode(row[AppConstants.colVectorJson] as String)
+          as List).cast<num>();
+      expect(saved, orderedEquals(expected));
+    }
+    expect(await index.search('Rayleigh'), isNotEmpty);
   });
 
   test('local document search works and deleting index preserves source',
@@ -132,4 +193,22 @@ void main() {
     expect(rows.single[AppConstants.colChunkText], contains('680'));
     expect(rows.single[AppConstants.colChunkText], isNot(contains('910')));
   });
+}
+
+List<double> _historicalEmbedding(String text) {
+  final vector = List<double>.filled(96, 0);
+  final tokens = RegExp(r"[a-zA-Z0-9_']+")
+      .allMatches(text.toLowerCase())
+      .map((m) => m.group(0)!)
+      .where((token) => token.length >= 2);
+  for (final token in tokens) {
+    final hash = token.hashCode & 0x7fffffff;
+    vector[hash % 96] += (hash & 1) == 0 ? 1.0 : -1.0;
+  }
+  final norm = math.sqrt(vector.fold<double>(0, (sum, v) => sum + v * v));
+  if (norm == 0) return vector;
+  for (var i = 0; i < vector.length; i++) {
+    vector[i] /= norm;
+  }
+  return vector;
 }

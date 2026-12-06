@@ -291,7 +291,16 @@ class ResourceMonitor extends ChangeNotifier {
       }
 
       final reading = await sample();
-      if (reading != null && !reading.critical) {
+      // Cancellation/disposal can happen while the platform sample is in flight.
+      if (_disposed || isCancelled?.call() == true) return false;
+      // A partial reading (e.g. trim level only) cannot establish recovery.
+      // Require actual available RAM and a valid positive OS threshold.
+      final threshold = reading?.effectiveThresholdBytes;
+      if (reading != null &&
+          !reading.critical &&
+          reading.availableBytes != null &&
+          threshold != null &&
+          threshold > 0) {
         return true;
       }
 

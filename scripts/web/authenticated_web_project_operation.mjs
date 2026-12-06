@@ -257,8 +257,8 @@ export function createAuthenticatedWebProjectOperation({
     // Opt-in customer rollout: Cloudflare Access authentication alone is
     // insufficient. Only owner or unexpired D1 customer grants can access
     // builder operations. Revocation takes effect on the next HTTP request.
+    let granted = false;
     if (clientAccessEnabled === true && !authorizedOwnerSubject) {
-      let granted;
       try {
         granted = await activeWebCustomerGrant({
           db, principal: verified.principal,
@@ -266,7 +266,9 @@ export function createAuthenticatedWebProjectOperation({
       } catch (_) {
         return reject(503, 'storage_unavailable');
       }
-      if (!granted) return reject(403, 'client_access_required');
+      if (!granted && !((previewsApp || readsHost || exportsRecords || operation === 'app_records') && appMemberInvitesEnabled)) {
+        return reject(403, 'client_access_required');
+      }
     }
 
     if (downloads) {
@@ -352,7 +354,8 @@ export function createAuthenticatedWebProjectOperation({
       if (!generationId || searchParams.size !== parameterCount) return reject(400, 'invalid_request');
       try {
         const records = await exportWebApplicationRecords({ db, ownerSubject: verified.principal.subject,
-          generationId, afterCollection, afterRecordId });
+          generationId, afterCollection, afterRecordId,
+          allowOwn: Boolean(authorizedOwnerSubject || granted), allowMembership: appMemberInvitesEnabled });
         if (!records.ok) return operationFailure(records);
         const response = respond(200, records);
         response.headers.set('Content-Disposition', 'attachment; filename="aivexus-app-data.json"');
@@ -409,17 +412,18 @@ export function createAuthenticatedWebProjectOperation({
       if (url.searchParams.size !== 1) return reject(400, 'invalid_request');
       try {
         const read = readsReleases ? readWebApplicationReleaseHistory :
-          previewsApp || readsHost ? readMemberWebApplicationSource : readsHistory ? readWebApplicationRevisions :
+          (previewsApp || readsHost) && appMemberInvitesEnabled ? readMemberWebApplicationSource : readsHistory ? readWebApplicationRevisions :
           downloadsApp ? readWebApplicationZip : readsSource ? readVerifiedWebApplicationSource :
           readsVerification ? readWebApplicationVerification : readWebApplicationGeneration;
         const result = await read({
           db, ownerSubject: verified.principal.subject,
           generationId: url.searchParams.get('generationId'),
+          allowOwn: Boolean(authorizedOwnerSubject || granted),
         });
         if (!result.ok) return operationFailure(result);
         if (previewsApp) return previewWebApplication(result.source);
         if (readsHost) return renderWebApplicationPreviewHost(result.generationId);
-        if (readsVerification && appMemberInvitesEnabled) {
+        if (readsVerification && appMemberInvitesEnabled && authorizedOwnerSubject) {
           return respond(200, { ...result, appMemberInvitesEnabled: true });
         }
         return downloadsApp ? zipResponse(result.bytes, 'aivexus-application.zip') : respond(200, result);
@@ -445,7 +449,8 @@ export function createAuthenticatedWebProjectOperation({
       } else if (operation === 'select_app_revision') {
         result = await selectWebApplicationRevision({ request: parsed.value, ownerSubject: principal.subject, db });
       } else if (operation === 'app_records') {
-        result = await operateWebApplicationRecords({ request: parsed.value, ownerSubject: principal.subject, db });
+        result = await operateWebApplicationRecords({ request: parsed.value, ownerSubject: principal.subject, db,
+          allowOwn: Boolean(authorizedOwnerSubject || granted), allowMembership: appMemberInvitesEnabled });
       } else if (operation === 'app_invite') {
         result = await createWebApplicationInvite({ request: parsed.value, ownerSubject: principal.subject, db });
       } else if (operation === 'app_join') {

@@ -6,6 +6,75 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const time = '[2026-09-06T02:57:18.238076]';
 
+  group('Android prompt budget public diagnostics', () {
+    test('exports the closed generation stage without error text', () {
+      final result = jsonDecode(publicLogProjection(
+        '$time [GENERATION_ERROR] stage=prompt_budget '
+        'message=Private user text details=/data/user/private',
+      )!) as Map<String, dynamic>;
+      expect(result, {
+        'time': '2026-09-06T02:57:18.238076',
+        'event': 'GENERATION_ERROR',
+        'stage': 'prompt_budget',
+      });
+      final unknown = jsonDecode(publicLogProjection(
+        '$time [GENERATION_ERROR] stage=private_token message=secret',
+      )!) as Map<String, dynamic>;
+      expect(unknown, {
+        'time': '2026-09-06T02:57:18.238076',
+        'event': 'GENERATION_ERROR',
+      });
+    });
+
+    test('exports only the typed base prompt failure counters', () {
+      final result = jsonDecode(publicLogProjection(
+        '$time [RUNTIME_FAILURE_DIAGNOSTIC] stage=prompt_budget '
+        'reason=base_prompt_exceeds_context runtime=android_ffi '
+        'context_capacity=1536 prompt_tokens=3538 requested_max_tokens=1024 '
+        'generation_reserve=0 safety_margin=32 trimmed_turns=0',
+      )!) as Map<String, dynamic>;
+      expect(result, {
+        'time': '2026-09-06T02:57:18.238076',
+        'event': 'RUNTIME_FAILURE_DIAGNOSTIC',
+        'stage': 'prompt_budget',
+        'reason': 'base_prompt_exceeds_context',
+        'runtime': 'android_ffi',
+        'context_capacity': 1536,
+        'prompt_tokens': 3538,
+        'requested_max_tokens': 1024,
+        'generation_reserve': 0,
+        'safety_margin': 32,
+        'trimmed_turns': 0,
+      });
+    });
+
+    test('exports the trim limit and rejects sensitive extra fields', () {
+      const payload = 'stage=prompt_budget reason=context_trim_exhausted '
+          'runtime=android_ffi context_capacity=1536 prompt_tokens=-1 '
+          'max_prompt_tokens=736 requested_max_tokens=1024 '
+          'generation_reserve=768 safety_margin=32 trimmed_turns=4';
+      final result = jsonDecode(publicLogProjection(
+        '$time [RUNTIME_FAILURE_DIAGNOSTIC] $payload',
+      )!) as Map<String, dynamic>;
+      expect(result['max_prompt_tokens'], 736);
+      expect(result['prompt_tokens'], -1);
+      expect(result['trimmed_turns'], 4);
+      for (final invalid in [
+        '$payload prompt=private',
+        '$payload session=private',
+        payload.replaceFirst('android_ffi', 'private'),
+        payload.replaceFirst('max_prompt_tokens=736 ', ''),
+        payload.replaceFirst('prompt_tokens=-1', 'prompt_tokens=-2'),
+        payload.replaceFirst('context_capacity=1536', 'context_capacity=9999999999'),
+        payload.replaceFirst('context_trim_exhausted', 'base_prompt_exceeds_context'),
+      ]) {
+        expect(publicLogProjection(
+          '$time [RUNTIME_FAILURE_DIAGNOSTIC] $invalid',
+        ), isNull, reason: invalid);
+      }
+    });
+  });
+
   group('LOCAL model execution public evidence', () {
     test('exports only completed model names and a true switch', () {
       final first = jsonDecode(publicLogProjection(
