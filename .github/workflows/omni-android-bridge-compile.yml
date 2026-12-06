@@ -30,11 +30,13 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;29.0.14206865'
+          log-accepted-android-sdk-licenses: false
       - name: Configure pinned Android NDK
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install "ndk;29.0.14206865"
           command -v ninja
           ndk="$ANDROID_HOME/ndk/29.0.14206865"
           cmake -S native/android -B "$RUNNER_TEMP/omni-bridge" -G Ninja \
