@@ -27,6 +27,20 @@ abstract final class Qwen3VlReference {
   );
   static const totalBytes = 2951257248;
 
+  /// Execute the exact pair sequentially. The caller owns a single cancellation
+  /// lease spanning both transfers; the result is published only after both pass.
+  static Future<T> downloadPair<T>({
+    required void Function() checkActive,
+    required Future<T> Function(Qwen3VlReferenceAsset asset) download,
+  }) async {
+    checkActive();
+    final result = await download(model);
+    checkActive();
+    await download(projector);
+    checkActive();
+    return result;
+  }
+
   static bool isInstruct(String identity) {
     final normalized = identity.trim().toLowerCase().replaceAll('_', '-');
     return normalized.contains('qwen3-vl-') &&

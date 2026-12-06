@@ -88,6 +88,7 @@ class ModelDownloadService {
       const RuntimeModelPathResolver();
 
   final Map<String, CancelToken> _cancelTokens = {};
+  Future<AiModel>? _referenceDownloadOperation;
   // Avoid re-hashing multi-GB objects on each catalog refresh. Only unchanged
   // file stats in this service instance may reuse a completed digest check.
   final Map<String, ({int size, DateTime modified, DateTime changed, String digest})>
@@ -143,9 +144,15 @@ class ModelDownloadService {
               fileName: Qwen3VlReference.projector.fileName,
               privateAbsolutePathHint: p.join(modelsDir.path, Qwen3VlReference.projector.fileName),
             );
-            status = !companion.exists
-                ? ModelValidationStatus.notDownloaded
-                : await _validateModelFile(companion.file);
+            if (!await _matchesReferenceAsset(effectiveFile, Qwen3VlReference.model)) {
+              status = ModelValidationStatus.invalidModel;
+            } else if (!companion.exists) {
+              status = ModelValidationStatus.notDownloaded;
+            } else {
+              status = await _matchesReferenceAsset(companion.file, Qwen3VlReference.projector)
+                  ? await _validateModelFile(companion.file)
+                  : ModelValidationStatus.invalidModel;
+            }
           }
 
           return AiModel(
@@ -209,47 +216,94 @@ class ModelDownloadService {
       );
     }
 
+    if (model.id == Qwen3VlReference.modelId) {
+      if (model.fileName != Qwen3VlReference.model.fileName ||
+          model.downloadUrl != Qwen3VlReference.model.downloadUrl ||
+          model.sizeBytes != Qwen3VlReference.model.sizeBytes) {
+        throw const DownloadException('Unexpected Qwen3-VL reference artifact.');
+      }
+      return _downloadReferencePair(model, onProgress);
+    }
+    _rejectStandaloneReferenceAsset(model.fileName, uri);
     final modelsDir = await _modelsDirectory();
     final filePath = '${modelsDir.path}/${model.fileName}';
-
-    final isReference = model.id == Qwen3VlReference.modelId;
-    if (isReference &&
-        (model.fileName != Qwen3VlReference.model.fileName ||
-         model.downloadUrl != Qwen3VlReference.model.downloadUrl)) {
-      throw const DownloadException('Unexpected Qwen3-VL reference artifact.');
-    }
-    const modelFraction =
-        2497282560 / Qwen3VlReference.totalBytes;
     final result = await _downloadResumable(
-      modelId: model.id,
-      url: model.downloadUrl,
-      filePath: filePath,
-      expectedBytes: model.sizeBytes,
-      onProgress: isReference
-          ? (value) => onProgress?.call(value * modelFraction)
-          : onProgress,
+      modelId: model.id, url: model.downloadUrl, filePath: filePath,
+      expectedBytes: model.sizeBytes, onProgress: onProgress,
     );
-    if (isReference) {
-      final companion = Qwen3VlReference.projector;
-      await _downloadResumable(
-        modelId: model.id,
-        url: companion.downloadUrl,
-        filePath: p.join(modelsDir.path, companion.fileName),
-        expectedBytes: companion.sizeBytes,
-        onProgress: (value) =>
-            onProgress?.call(modelFraction + value * (1 - modelFraction)),
+    return _downloadedModel(model, result);
+  }
+
+  AiModel _downloadedModel(AiModel model, _DownloadResult result) =>
+      model.copyWith(
+        isDownloaded: true,
+        localPath: result.path,
+        validationStatus: result.status,
+        sizeCategory: _inferSizeCategory(
+          fileName: model.fileName,
+          sizeBytes: result.sizeBytes,
+          runtimeModelId: model.runtimeModelId ?? model.id,
+        ),
+      );
+
+  static void _rejectStandaloneReferenceAsset(String name, Uri uri) {
+    final remoteName = uri.pathSegments.isEmpty ? '' : uri.pathSegments.last;
+    if (Qwen3VlReference.isProjectorName(name) ||
+        Qwen3VlReference.isProjectorName(remoteName) ||
+        Qwen3VlReference.assetForName(name) != null ||
+        Qwen3VlReference.assetForName(remoteName) != null) {
+      throw const DownloadException(
+        'Use the paired Qwen3-VL catalogue entry; a projector is not a standalone language model.',
       );
     }
-    return model.copyWith(
-      isDownloaded: true,
-      localPath: result.path,
-      validationStatus: result.status,
-      sizeCategory: _inferSizeCategory(
-        fileName: model.fileName,
-        sizeBytes: result.sizeBytes,
-        runtimeModelId: model.runtimeModelId ?? model.id,
+  }
+
+  // One cancellation lease and one operation cover both assets, including
+  // directory lookup, digest verification and the boundary between transfers.
+  Future<AiModel> _downloadReferencePair(
+    AiModel model, void Function(double)? onProgress,
+  ) {
+    final existing = _referenceDownloadOperation;
+    if (existing != null) return existing;
+    final token = CancelToken();
+    _cancelTokens[model.id] = token;
+    final operation = _runReferencePair(model, token, onProgress).whenComplete(() {
+      if (identical(_cancelTokens[model.id], token)) _cancelTokens.remove(model.id);
+      _referenceDownloadOperation = null;
+    });
+    _referenceDownloadOperation = operation;
+    return operation;
+  }
+
+  Future<AiModel> _runReferencePair(
+    AiModel model, CancelToken token, void Function(double)? onProgress,
+  ) async {
+    void checkActive() {
+      if (token.isCancelled) {
+        throw const DownloadException('Qwen3-VL paired download cancelled.');
+      }
+    }
+    final modelsDir = await _modelsDirectory();
+    const fraction = 2497282560 / Qwen3VlReference.totalBytes;
+    final result = await Qwen3VlReference.downloadPair<_DownloadResult>(
+      checkActive: checkActive,
+      download: (asset) => _downloadResumable(
+        modelId: model.id, url: asset.downloadUrl,
+        filePath: p.join(modelsDir.path, asset.fileName),
+        expectedBytes: asset.sizeBytes, sharedCancellation: token,
+        onProgress: (value) {
+          if (token.isCancelled) return;
+          final progress = identical(asset, Qwen3VlReference.model)
+              ? value * fraction : fraction + value * (1 - fraction);
+          // 100% is reserved for successful verification of both assets.
+          onProgress?.call(progress.clamp(0.0, 0.999).toDouble());
+        },
       ),
     );
+    checkActive();
+    onProgress?.call(1.0);
+    checkActive();
+    return _downloadedModel(model, result);
   }
 
   /// Cancels an in-progress download.
@@ -280,6 +334,10 @@ class ModelDownloadService {
       );
     }
 
+    _rejectStandaloneReferenceAsset(fileName, uri);
+    if (modelId == Qwen3VlReference.modelId) {
+      throw const DownloadException('Use the paired Qwen3-VL catalogue entry.');
+    }
     final modelsDir = await _modelsDirectory();
     final filePath = '${modelsDir.path}/$fileName';
 
@@ -326,11 +384,13 @@ class ModelDownloadService {
     required String filePath,
     required int expectedBytes,
     void Function(double progress)? onProgress,
+    CancelToken? sharedCancellation,
   }) {
     final existing = _backgroundOperations[filePath];
     if (existing != null) return existing;
     final operation = _runDownloadResumable(modelId: modelId, url: url,
-        filePath: filePath, expectedBytes: expectedBytes, onProgress: onProgress)
+        filePath: filePath, expectedBytes: expectedBytes, onProgress: onProgress,
+        sharedCancellation: sharedCancellation)
         .whenComplete(() { _backgroundOperations.remove(filePath); });
     _backgroundOperations[filePath] = operation;
     return operation;
@@ -342,17 +402,19 @@ class ModelDownloadService {
     required String filePath,
     required int expectedBytes,
     void Function(double progress)? onProgress,
+    CancelToken? sharedCancellation,
   }) async {
     final finalFile = File(filePath);
     final partFile = File('$filePath.part');
     final referenceAsset = Qwen3VlReference.assetForName(p.basename(filePath));
 
-    final cancelToken = CancelToken();
-    _cancelTokens[modelId] = cancelToken;
+    final cancelToken = sharedCancellation ?? CancelToken();
+    if (sharedCancellation == null) _cancelTokens[modelId] = cancelToken;
 
     try {
       for (var attempt = 1; attempt <= _maxDownloadAttempts; attempt++) {
         try {
+          if (cancelToken.isCancelled) throw cancelToken.cancelError!;
           if (await finalFile.exists()) {
             final existingLength = await finalFile.length();
 
@@ -365,6 +427,7 @@ class ModelDownloadService {
               if (validation.status ==
                       ModelValidationStatus.validatedOk &&
                   !isClearlyTruncatedModel(existingLength, expectedBytes)) {
+                if (cancelToken.isCancelled) throw cancelToken.cancelError!;
                 return _DownloadResult(
                   path: finalFile.path,
                   sizeBytes: existingLength,
@@ -385,6 +448,7 @@ class ModelDownloadService {
             await partFile.delete();
           }
 
+          if (cancelToken.isCancelled) throw cancelToken.cancelError!;
           if (Platform.isAndroid) {
             try {
             await BackgroundDownload.transfer(
@@ -623,6 +687,7 @@ class ModelDownloadService {
             );
           }
 
+          if (cancelToken.isCancelled) throw cancelToken.cancelError!;
           if (await finalFile.exists()) {
             await finalFile.delete();
           }
@@ -701,7 +766,10 @@ class ModelDownloadService {
         '$_maxDownloadAttempts attempts.',
       );
     } finally {
-      _cancelTokens.remove(modelId);
+      if (sharedCancellation == null &&
+          identical(_cancelTokens[modelId], cancelToken)) {
+        _cancelTokens.remove(modelId);
+      }
     }
   }
 

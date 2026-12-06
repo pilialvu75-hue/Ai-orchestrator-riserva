@@ -34,6 +34,43 @@ void main() {
           entry['fileName'] == Qwen3VlReference.projector.fileName), isFalse);
     });
 
+    test('paired acquisition never starts projector after cancellation', () async {
+      final calls = <Qwen3VlReferenceAsset>[];
+      var cancelled = false;
+      await expectLater(Qwen3VlReference.downloadPair<int>(
+        checkActive: () { if (cancelled) throw StateError('cancelled'); },
+        download: (asset) async {
+          calls.add(asset);
+          cancelled = true;
+          return 1;
+        },
+      ), throwsStateError);
+      expect(calls, [Qwen3VlReference.model]);
+    });
+
+    test('paired acquisition never publishes a failed projector', () async {
+      final calls = <Qwen3VlReferenceAsset>[];
+      await expectLater(Qwen3VlReference.downloadPair<int>(
+        checkActive: () {},
+        download: (asset) async {
+          calls.add(asset);
+          if (asset == Qwen3VlReference.projector) throw StateError('digest mismatch');
+          return 1;
+        },
+      ), throwsStateError);
+      expect(calls, [Qwen3VlReference.model, Qwen3VlReference.projector]);
+    });
+
+    test('paired acquisition returns language model only after both assets', () async {
+      final calls = <Qwen3VlReferenceAsset>[];
+      final result = await Qwen3VlReference.downloadPair<int>(
+        checkActive: () {},
+        download: (asset) async { calls.add(asset); return calls.length; },
+      );
+      expect(result, 1);
+      expect(calls, [Qwen3VlReference.model, Qwen3VlReference.projector]);
+    });
+
     test('Qwen3 8B points to the current Bartowski Q4_K_M object', () {
       final entry = manifest['qwen3_8b'] as Map<String, dynamic>;
 
