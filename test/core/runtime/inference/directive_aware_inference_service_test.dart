@@ -110,6 +110,208 @@ void main() {
     }
   }
 
+  // Complete P0-A coverage through the actual HYBRID wrapper. Offline
+  // requests deterministically exercise the local branch without Cloud I/O.
+  for (final directive in [
+    InferenceRouteDirective.runtimeDefault,
+    InferenceRouteDirective.localOnly,
+  ]) {
+    for (final withConsentGate in [false, true]) {
+      for (final scenario in ['auto', 'explicit', 'mismatch']) {
+        test(
+          'P0-A HYBRID AUTO selects catalogue model or preserves explicit '
+          'Workshop boundary: ${directive.name}, '
+          'gate=$withConsentGate, scenario=$scenario',
+          () async {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+            const model = AiModel(
+              id: 'gemma_2b',
+              displayName: 'Gemma 2B',
+              fileName: 'gemma.gguf',
+              downloadUrl: 'https://example.com/model.gguf',
+              version: '1.0.0',
+              sizeBytes: 123,
+              description: 'Test model',
+              isDownloaded: true,
+              localPath: '/tmp/gemma.gguf',
+              validationStatus: ModelValidationStatus.validatedOk,
+            );
+            var selectionReads = 0;
+            var catalogueReads = 0;
+            var localCalls = 0;
+            var cloudCalls = 0;
+            final local = _CountingLocalRuntimeProvider(
+              onStream: () => localCalls++,
+            );
+            final cloud = CloudRuntimeProvider(
+              sendQuery: (_, __) async {
+                cloudCalls++;
+                throw StateError('Offline HYBRID must not use Cloud');
+              },
+              supportedProviders: () => const <String>['openAi'],
+              isProviderAvailable: (_) => true,
+              providerDisplayName: ([name]) => name ?? 'OpenAI',
+              automaticUseAllowed: (_) => true,
+            );
+            final auto = scenario == 'auto';
+            final mismatch = scenario == 'mismatch';
+            final service = DirectiveAwareInferenceService(
+              // AUTO must actually obtain a model from the catalogue.
+              loadSelectedModel: () async => auto ? null : model,
+              loadRuntimeMode: () async => AiRuntimeMode.hybrid,
+              loadLocalModelSelectionMode: () async {
+                selectionReads++;
+                return LocalModelSelectionMode.automatic;
+              },
+              loadAvailableLocalModels: () async {
+                catalogueReads++;
+                return <AiModel>[model];
+              },
+              runtimeProvider: local,
+              cloudRuntimeProvider: cloud,
+              hybridConsentCloudRuntimeProvider:
+                  withConsentGate ? cloud : null,
+              sessionManager: RuntimeSessionManager(),
+            );
+            final chunks = await service.stream(InferenceRequest(
+              sessionId: 'p0-a-hybrid-${directive.name}-'
+                  '$withConsentGate-$scenario',
+              prompt: 'Hello',
+              isOffline: true,
+              routeDirective: directive,
+              modelId: auto
+                  ? null
+                  : mismatch
+                      ? 'unavailable_workshop_model'
+                      : model.effectiveRuntimeModelId,
+            )).toList();
+
+            expect(selectionReads, auto ? 1 : 0);
+            expect(catalogueReads, auto ? 1 : 0);
+            expect(cloudCalls, 0);
+            expect(localCalls, mismatch ? 0 : 1);
+            expect(chunks, isNotEmpty);
+            expect(chunks.last.isError, mismatch);
+            if (mismatch) {
+              expect(chunks.last.terminalState,
+                directive == InferenceRouteDirective.localOnly
+                    ? InferenceTerminalState.modelUnavailable
+                    : InferenceTerminalState.failed);
+            } else {
+              expect(chunks.last.terminalState, InferenceTerminalState.success);
+              expect(chunks.last.model, model.effectiveRuntimeModelId);
+            }
+          },
+        );
+      }
+    }
+  }
+
+  // Online HYBRID must preserve the configured disclosure boundary. The
+  // providers below are distinct in-memory fakes; no network I/O occurs.
+  for (final directive in [
+    InferenceRouteDirective.runtimeDefault,
+    InferenceRouteDirective.localOnly,
+  ]) {
+    for (final withConsentGate in [false, true]) {
+      test('P0-A online HYBRID respects provider boundary: '
+          '${directive.name}, gate=$withConsentGate', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        const model = AiModel(
+          id: 'gemma_2b',
+          displayName: 'Gemma 2B',
+          fileName: 'gemma.gguf',
+          downloadUrl: 'https://example.com/model.gguf',
+          version: '1.0.0',
+          sizeBytes: 123,
+          description: 'Test model',
+          isDownloaded: true,
+          localPath: '/tmp/gemma.gguf',
+          validationStatus: ModelValidationStatus.validatedOk,
+        );
+        var selectionReads = 0;
+        var catalogueReads = 0;
+        var localCalls = 0;
+        var ordinaryCalls = 0;
+        var reviewedCalls = 0;
+        final ordinary = CloudRuntimeProvider(
+          sendQuery: (_, __) async {
+            ordinaryCalls++;
+            return AiResponse(
+              text: 'ordinary provider answer',
+              model: 'ordinary-test',
+              tokensUsed: 2,
+              timestamp: DateTime.now().millisecondsSinceEpoch,
+            );
+          },
+          supportedProviders: () => const ['openAi'],
+          isProviderAvailable: (_) => true,
+          providerDisplayName: ([name]) => name ?? 'OpenAI',
+          modelForProvider: (_) => 'ordinary-test',
+          preferredProvider: () => 'openAi',
+          automaticUseAllowed: (_) => true,
+        );
+        final reviewed = CloudRuntimeProvider(
+          consentGated: true,
+          sendQuery: (_, __) async =>
+              throw StateError('Reviewed route must not use legacy transport'),
+          consentGatedSend: (_, outbound, __) async {
+            reviewedCalls++;
+            expect(outbound.providerId, 'openAi');
+            return AiResponse(
+              text: 'reviewed provider answer',
+              model: 'reviewed-test',
+              tokensUsed: 2,
+              timestamp: DateTime.now().millisecondsSinceEpoch,
+            );
+          },
+          supportedProviders: () => const ['openAi'],
+          isProviderAvailable: (_) => true,
+          providerDisplayName: ([name]) => name ?? 'OpenAI',
+          modelForProvider: (_) => 'reviewed-test',
+          preferredProvider: () => 'openAi',
+          automaticUseAllowed: (_) => true,
+        );
+        final service = DirectiveAwareInferenceService(
+          loadSelectedModel: () async => null,
+          loadRuntimeMode: () async => AiRuntimeMode.hybrid,
+          loadLocalModelSelectionMode: () async {
+            selectionReads++;
+            return LocalModelSelectionMode.automatic;
+          },
+          loadAvailableLocalModels: () async {
+            catalogueReads++;
+            return [model];
+          },
+          runtimeProvider: _CountingLocalRuntimeProvider(
+            onStream: () => localCalls++,
+          ),
+          cloudRuntimeProvider: ordinary,
+          hybridConsentCloudRuntimeProvider:
+              withConsentGate ? reviewed : null,
+          sessionManager: RuntimeSessionManager(),
+        );
+        final chunks = await service.stream(InferenceRequest(
+          sessionId: 'p0-a-online-${directive.name}-$withConsentGate',
+          prompt: 'Write a Python function that reverses a string.',
+          routeDirective: directive,
+        )).toList();
+        final localOnly = directive == InferenceRouteDirective.localOnly;
+        expect(selectionReads, 1);
+        expect(catalogueReads, 1);
+        expect(localCalls, localOnly ? 1 : 0);
+        expect(ordinaryCalls, !localOnly && !withConsentGate ? 1 : 0);
+        expect(reviewedCalls, !localOnly && withConsentGate ? 1 : 0);
+        expect(chunks.last.terminalState, InferenceTerminalState.success);
+        expect(chunks.last.model, localOnly
+            ? model.effectiveRuntimeModelId
+            : withConsentGate ? 'reviewed-test' : 'ordinary-test');
+      });
+    }
+  }
+
   test('failed evidence stops generative providers for unrelated factual domains', () async {
     final local = _CountingLocalRuntimeProvider(onStream: () {
       fail('Must not generate unverified current facts locally');
