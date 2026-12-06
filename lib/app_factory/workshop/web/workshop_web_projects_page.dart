@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'workshop_web_cad_preview_page.dart';
 import 'workshop_web_image_page.dart';
+import 'workshop_web_comic_page.dart';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
@@ -477,6 +478,18 @@ proposta breve, concreta e approvabile.
                   ),
                   icon: const Icon(Icons.image_outlined),
                   label: const Text('Image Studio'),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const WorkshopWebComicPage(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.auto_stories_outlined),
+                  label: const Text('Fumetti • Beta privata'),
                 ),
               ),
               const SizedBox(height: 24),

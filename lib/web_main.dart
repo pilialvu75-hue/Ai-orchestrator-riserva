@@ -12,6 +12,7 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_brok
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_generator_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_joined_app_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_tools_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_models.dart';
@@ -366,6 +367,18 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                   navigator.pop();
                   navigator.push(MaterialPageRoute<void>(
                     builder: (_) => const WorkshopWebImagePage(),
+                  ));
+                },
+              ),
+              ListTile(
+                key: const Key('web_drawer_comic_studio'),
+                leading: const Icon(Icons.auto_stories_outlined),
+                title: const Text('Fumetti • Beta'),
+                onTap: () {
+                  final navigator = Navigator.of(context);
+                  navigator.pop();
+                  navigator.push(MaterialPageRoute<void>(
+                    builder: (_) => const WorkshopWebComicPage(),
                   ));
                 },
               ),
