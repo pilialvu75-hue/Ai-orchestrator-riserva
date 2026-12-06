@@ -74,7 +74,7 @@ class _AndroidFfiRuntimeLoggingService {
   static final RuntimeLogSamplingPolicy _samplingPolicy =
       RuntimeLogSamplingPolicy();
 
-  static void log(String message) {
+  static void log(String message, {bool routineTokenTelemetry = false}) {
     final isImmediateRuntimeTelemetry =
         _AndroidFfiRuntimePollingController.isImmediateRuntimeTelemetry(
       message,
@@ -87,7 +87,8 @@ class _AndroidFfiRuntimeLoggingService {
       return;
     }
 
-    RuntimeEventLog.instance.emit(message);
+    RuntimeEventLog.instance.emit(message,
+      routineTokenTelemetry: routineTokenTelemetry);
 
     if (message.contains('FORENSIC_')) {
       return;

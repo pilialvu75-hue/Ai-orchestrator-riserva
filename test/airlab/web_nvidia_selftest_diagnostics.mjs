@@ -5,9 +5,63 @@ import test from 'node:test';
 // Load the actual Pages Function as ESM without executing any network call.
 // This suite uses only fake credentials and mocked HTTP responses.
 const source = await readFile('functions/api/cantiere/inference.js', 'utf8');
-const { onRequestBroker: onRequest } = await import(
+const { onRequestBroker: onRequest, createWebBuilderInference } = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
+
+test('Gemini Hydrogen requires a verified free project and stays manual', async t => {
+  const env = { AIVEXUS_WEB_GEMINI_FREE_PROJECT_KEY: 'synthetic-hydrogen' };
+  assert.equal(createWebBuilderInference(env), null);
+  const infer = createWebBuilderInference({
+    ...env, AIVEXUS_WEB_GEMINI_FREE_PROJECT_VERIFIED: 'true',
+  });
+  assert.equal(infer.supportsBuilderRoute(null), false);
+  assert.equal(infer.supportsBuilderRoute('gemini-4-hydrogen'), true);
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(JSON.parse(options.body).model, 'gemini-4-hydrogen');
+    assert.equal(options.headers.Authorization, 'Bearer synthetic-hydrogen');
+    return Response.json({
+      model: 'gemini-4-hydrogen',
+      choices: [{ finish_reason: 'stop', message: { content: 'Verified output' } }],
+    });
+  });
+  const input = [{ role: 'user', content: 'Synthetic project' }];
+  assert.equal((await infer(input)).ok, false);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal((await infer(input, 'gemini-4-hydrogen')).provider, 'Gemini');
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('Builder AUTO uses fixed free Gemma routes when Cloudflare is unavailable', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ host: new URL(url).hostname, body, redirect: options.redirect });
+    if (calls.length === 1) return new Response(null, { status: 429 });
+    return Response.json({
+      model: body.model,
+      choices: [{ finish_reason: 'stop', message: { content: 'Verified output' } }],
+    });
+  });
+  const infer = createWebBuilderInference({
+    AIVEXUS_WEB_BUILDER_FREE_ENABLED: 'true',
+    AIVEXUS_WEB_BUILDER_AI: { run: async () => { throw new Error('Quota exhausted'); } },
+    AIVEXUS_WEB_GEMINI_API_KEY: 'synthetic-google',
+    AIVEXUS_WEB_OPENROUTER_API_KEY: 'synthetic-router',
+  });
+  const input = [{ role: 'user', content: 'Synthetic project' }];
+  const result = await infer(input);
+  assert.equal(result.provider, 'OpenRouter');
+  assert.deepEqual(calls.map(call => call.host), [
+    'generativelanguage.googleapis.com', 'openrouter.ai',
+  ]);
+  assert.equal(calls[0].body.model, 'gemma-4-26b-a4b-it');
+  assert.equal(calls[1].body.model, 'google/gemma-4-31b-it:free');
+  assert.deepEqual(calls[1].body.provider.max_price, { prompt: 0, completion: 0 });
+  assert.ok(calls.every(call => call.redirect === 'error'));
+  assert.equal((await infer(input, 'paid-model')).ok, false);
+  assert.equal(calls.length, 2);
+});
 
 const marker = 'AIVEXUS_WEB_SELF_TEST_OK';
 const endpoint = 'https://integrate.api.nvidia.com/v1/chat/completions';

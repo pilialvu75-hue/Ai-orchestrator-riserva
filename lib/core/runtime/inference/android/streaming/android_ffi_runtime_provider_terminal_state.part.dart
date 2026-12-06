@@ -62,37 +62,40 @@ extension AndroidFfiRuntimeTerminalStateExtension on AndroidFfiRuntimeProvider {
   Future<void> _finalizeStreamingTerminalState(
     _TerminalStateContext context,
   ) async {
-    final now = DateTime.now();
-    if (context.runtimeNeedsReset) {
-      await _safeResetRuntime(
-        context.bindings,
-        reason: context.runtimeResetReason ?? 'runtime_recovery',
+    try {
+      final now = DateTime.now();
+      if (context.runtimeNeedsReset) {
+        await _safeResetRuntime(
+          context.bindings,
+          reason: context.runtimeResetReason ?? 'runtime_recovery',
+        );
+      }
+      final terminalState = monitor.state.status;
+      AndroidFfiRuntimeProvider._log(
+        '[TERMINAL_STATE] state=${terminalState.name}'
+        ' generated_tokens=${context.estimatedTokens}'
+        ' elapsed_ms=${now.difference(context.startedAt).inMilliseconds}'
+        ' first_token=${context.firstTokenAt != null} ffi_phase=$_currentFfiPhase',
       );
+      if (context.memoryCancellationSent) {
+        _updateRuntimeStatus(LocalRuntimeStatus.failed,
+            message: _StreamFlowControlState.memoryPressureMessage);
+      } else if (terminalState == LocalRuntimeStatus.loading ||
+          terminalState == LocalRuntimeStatus.tokenizing ||
+          terminalState == LocalRuntimeStatus.inferencing ||
+          terminalState == LocalRuntimeStatus.streaming) {
+        _updateRuntimeStatus(
+          LocalRuntimeStatus.ready,
+          message: 'Runtime verified and ready for the next prompt.',
+          tokensGenerated: 0,
+          elapsed: Duration.zero,
+          startedAt: null,
+          resetProgress: true,
+        );
+      }
+    } finally {
+      calloc.free(context.tokenBufRaw);
     }
-    final terminalState = monitor.state.status;
-    AndroidFfiRuntimeProvider._log(
-      '[TERMINAL_STATE] state=${terminalState.name}'
-      ' generated_tokens=${context.estimatedTokens}'
-      ' elapsed_ms=${now.difference(context.startedAt).inMilliseconds}'
-      ' first_token=${context.firstTokenAt != null} ffi_phase=$_currentFfiPhase',
-    );
-    if (context.memoryCancellationSent) {
-      _updateRuntimeStatus(LocalRuntimeStatus.failed,
-          message: _StreamFlowControlState.memoryPressureMessage);
-    } else if (terminalState == LocalRuntimeStatus.loading ||
-        terminalState == LocalRuntimeStatus.tokenizing ||
-        terminalState == LocalRuntimeStatus.inferencing ||
-        terminalState == LocalRuntimeStatus.streaming) {
-      _updateRuntimeStatus(
-        LocalRuntimeStatus.ready,
-        message: 'Runtime verified and ready for the next prompt.',
-        tokensGenerated: 0,
-        elapsed: Duration.zero,
-        startedAt: null,
-        resetProgress: true,
-      );
-    }
-    calloc.free(context.tokenBufRaw);
     try {
       _releaseInferenceSlot(context.sessionId);
     } catch (e, st) {

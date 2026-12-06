@@ -15,8 +15,7 @@ final class WorkshopStageRoleInferenceComposer {
 
   static WorkshopStageRoleInference compose({
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     WorkshopRoleGatewayFactory? gatewayFactory,
     WorkshopExecutionLeaseService? foregroundLeaseService,
   }) {

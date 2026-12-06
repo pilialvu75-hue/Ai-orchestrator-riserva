@@ -37,6 +37,7 @@ class _AiModePageState extends State<AiModePage> {
   bool _loading = true;
   bool _saving = false;
   bool _obscureSecret = true;
+  bool _automaticPublicWeb = false;
 
   @override
   void initState() {
@@ -61,6 +62,7 @@ class _AiModePageState extends State<AiModePage> {
     if (!mounted) return;
     setState(() {
       _runtimeMode = _settingsService.runtimeMode;
+      _automaticPublicWeb = _settingsService.automaticPublicWeb;
       _provider = provider;
       _consentAccountController.text =
           _credentialStore.snapshotFor(provider).accountId ?? '';
@@ -120,6 +122,7 @@ class _AiModePageState extends State<AiModePage> {
 
     try {
       await _settingsService.setRuntimeMode(_runtimeMode);
+      await _settingsService.setAutomaticPublicWeb(_automaticPublicWeb);
       await _settingsService.setActiveProvider(_provider);
       await _settingsService.setCloudModel(
         _provider,
@@ -268,6 +271,12 @@ class _AiModePageState extends State<AiModePage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final webLabels = switch (Localizations.localeOf(context).languageCode) {
+      'it' => ('Ricerca pubblica automatica', 'Consenti l’invio automatico a DuckDuckGo di domande pubbliche brevi. Non invia cronologia, memoria o documenti. Le domande dubbie restano escluse. Nessun popup per le ricerche ammesse.'),
+      'fr' => ('Recherche publique automatique', 'Autorise l’envoi automatique de courtes questions publiques à DuckDuckGo. Historique, mémoire et documents exclus. Les questions douteuses restent exclues.'),
+      'es' => ('Búsqueda pública automática', 'Permite enviar automáticamente preguntas públicas breves a DuckDuckGo. Excluye historial, memoria y documentos. Las consultas dudosas se excluyen.'),
+      _ => ('Automatic public search', 'Allow short public questions to be sent automatically to DuckDuckGo. History, memory and documents are excluded. Ambiguous queries remain excluded.'),
+    };
     return Scaffold(
       backgroundColor: const Color(0xFF0D0D0D),
       appBar: AppBar(
@@ -327,6 +336,15 @@ class _AiModePageState extends State<AiModePage> {
                   subtitle: Text(l10n.t('cloud_permission_local_note')),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: _openCloudConsentSettings,
+                ),
+                SwitchListTile.adaptive(
+                  key: const Key('automatic-public-web'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(webLabels.$1, style: const TextStyle(color: Colors.white)),
+                  subtitle: Text(webLabels.$2, style: const TextStyle(color: Colors.white70)),
+                  value: _automaticPublicWeb,
+                  onChanged: _saving ? null : (value) =>
+                      setState(() => _automaticPublicWeb = value),
                 ),
                 const SizedBox(height: 28),
                 const _SectionTitle('Cloud providers'),

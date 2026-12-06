@@ -9,8 +9,23 @@ on:
     branches: [main]
     paths:
       - 'lib/core/**'
+      - 'lib/app_factory/workshop/workshop_pinned_public_http_client.dart'
+      - 'lib/app_factory/workshop/workshop_pinned_dns_resolver.dart'
+      - 'lib/app_factory/workshop/workshop_public_web_page_fetcher.dart'
+      - 'test/app_factory/workshop/workshop_pinned_public_http_client_test.dart'
+      - 'test/app_factory/workshop/workshop_pinned_dns_resolver_test.dart'
+      - 'test/app_factory/workshop/workshop_public_web_page_fetcher_test.dart'
       - 'lib/presentation/chat/**'
       - 'lib/features/chat/presentation/pages/chat_page.dart'
+      - 'lib/features/semantic_index/**'
+      - 'lib/features/chat_memory/**'
+      - 'lib/features/code_context/**'
+      - 'lib/features/document_intelligence/**'
+      - 'lib/features/chat/data/services/chat_file_context_service.dart'
+      - 'test/features/document_intelligence/**'
+      - 'test/features/chat/data/services/chat_file_context_service_test.dart'
+      - 'test/features/semantic_index/**'
+      - 'test/features/chat_memory/**'
       - 'test/presentation/chat/**'
       - 'lib/native/runtime/windows/**'
       - 'test/core/**'
@@ -63,6 +78,9 @@ jobs:
           test/core/tools/assistant_web_search_policy_test.dart
           test/core/tools/search/assistant_youtube_link_metadata_test.dart
           test/core/tools/search/assistant_public_web_link_test.dart
+          test/app_factory/workshop/workshop_pinned_public_http_client_test.dart
+          test/app_factory/workshop/workshop_pinned_dns_resolver_test.dart
+          test/app_factory/workshop/workshop_public_web_page_fetcher_test.dart
           test/core/orchestrator/assistant_web_aware_orchestrator_test.dart
           test/features/chat/presentation/hybrid_cloud_chat_consent_gateway_test.dart
           test/presentation/chat/components/chat_audio_playback_bar_test.dart
@@ -93,18 +111,32 @@ jobs:
           test/core/runtime/inference/hybrid_cloud_runtime_dispatch_test.dart
           test/core/runtime/inference/directive_aware_inference_service_test.dart
           test/core/runtime/inference/assistant_web_continuation_local_runtime_provider_test.dart
+          test/core/runtime/inference/assistant_parallel_answer_verifier_test.dart
           test/core/runtime/inference/completion_output_test.dart
           test/native/runtime/windows/windows_vulkan_device_test.dart
           test/native/runtime/windows/windows_gpu_probe_cache_test.dart
           test/core/runtime/inference/nemotron_prompt_template_test.dart
           test/core/runtime/inference/local_prompt_templates_test.dart
           test/core/runtime/inference/inference_service_test.dart
+          test/core/runtime/inference/runtime_session_manager_stress_test.dart
           test/core/runtime/inference/local_model_orchestrator_test.dart
           test/core/runtime/ai_runtime_settings_test.dart
           test/features/local_ai/data/services/model_download_service_remove_test.dart
           test/core/memory/assistant_durable_memory_store_test.dart
           test/core/memory/assistant_natural_memory_candidate_extractor_test.dart
           test/core/memory/assistant_memory_sqlite_restart_integration_test.dart
+          test/features/semantic_index/workspace_embedding_unicode_test.dart
+          test/features/semantic_index/workspace_embedding_async_test.dart
+          test/features/chat_memory/conversation_memory_hotpath_test.dart
+          test/core/search/semantic_top_k_test.dart
+          test/core/sync/sync_node_identity_test.dart
+          test/core/tools/global_search_cache_contract_test.dart
+          test/core/tools/fallback_search_lease_test.dart
+          test/core/tools/web_search_tool_test.dart
+          test/core/runtime/inference/runtime_crash_log_batching_test.dart
+          test/presentation/chat/controllers/execution_hardware_controller_test.dart
+          test/features/chat/data/services/chat_file_context_service_test.dart
+          test/features/document_intelligence/local_rag_sqlite_reset_integration_test.dart
           test/core/memory/assistant_memory_preference_candidate_test.dart
           test/core/memory/assistant_memory_selective_forget_test.dart
           test/core/memory/assistant_memory_review_page_test.dart

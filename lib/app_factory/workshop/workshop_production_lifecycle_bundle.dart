@@ -71,8 +71,7 @@ abstract final class WorkshopProductionLifecycleBundleFactory {
   static WorkshopProductionLifecycleBundle create({
     required WorkshopProjectExecutor projectExecutor,
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     Map<AppAiRole, WorkshopInferenceGateway>? roleGateways,
     WorkshopSourcePromptPolicy sourcePromptPolicy = const WorkshopSourcePromptPolicy(),
     WorkshopBuildLab? buildLab,
@@ -156,8 +155,7 @@ abstract final class WorkshopProductionLifecycleBundleFactory {
     required String workspaceRootPath,
     WorkshopSourcePromptPolicy sourcePromptPolicy = const WorkshopSourcePromptPolicy(),
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     WorkshopBuildLab? buildLab,
     Iterable<WorkshopBuildProvider> buildProviders =
         const <WorkshopBuildProvider>[],
@@ -223,8 +221,7 @@ abstract final class WorkshopProductionLifecycleBundleFactory {
     WorkshopSourcePromptPolicy sourcePromptPolicy = const WorkshopSourcePromptPolicy(),
     required PreferencesService preferences,
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     WorkshopBuildLab? buildLab,
     Iterable<WorkshopBuildProvider> buildProviders =
         const <WorkshopBuildProvider>[],

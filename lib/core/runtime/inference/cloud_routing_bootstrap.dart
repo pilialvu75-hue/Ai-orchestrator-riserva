@@ -1,4 +1,7 @@
+import 'package:ai_orchestrator/core/runtime/inference/assistant_parallel_answer_verifier.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
 import 'dart:async';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
@@ -113,6 +116,7 @@ abstract final class CloudRoutingBootstrap {
         includeErrorDetailsInDiagnostics: false,
       ),
       searchCache: ExpiringSearchCache(),
+      publicSourceReader: publicWebReader,
       includeErrorDetailsInDiagnostics: false,
     );
 
@@ -227,6 +231,36 @@ abstract final class CloudRoutingBootstrap {
     sl.registerLazySingleton<Orchestrator>(
       () => AssistantWebAwareOrchestrator(
         publicWebReader: publicWebReader,
+        hybridPublicLinkReview: assistantConsentBundle == null ? null :
+            ({required String chatSessionId, required String query}) =>
+                HybridCloudChatConsentGateway.instance.askWeb(
+                  chatSessionId: chatSessionId, query: query, directLink: true,
+                ),
+        hybridWebQueryReview: assistantConsentBundle == null ? null :
+            ({required String chatSessionId, required String query}) async {
+          final settings = sl<AiRuntimeSettingsService>();
+          final gateway = HybridCloudChatConsentGateway.instance;
+          final active = gateway.activeWebLease(chatSessionId);
+          if (active == null) {
+            RuntimeEventLog.instance.emit(
+              '[ASSISTANT_WEB_CONSENT] denied reason=no_active_chat_lease',
+            );
+            return null;
+          }
+          if (settings.automaticPublicWeb &&
+              AssistantPublicQueryPolicy.admit(query) == query) {
+            RuntimeEventLog.instance.emit(
+              '[ASSISTANT_WEB_CONSENT] approved reason=persistent_public_opt_in',
+            );
+            return () => settings.automaticPublicWeb && active();
+          }
+          RuntimeEventLog.instance.emit(
+            '[ASSISTANT_WEB_CONSENT] review reason=${settings.automaticPublicWeb ? 'query_not_admitted' : 'persistent_opt_in_disabled'}',
+          );
+          // Restore the existing explicit one-query review rather than
+          // silently denying all search when automatic consent is unavailable.
+          return gateway.askWeb(chatSessionId: chatSessionId, query: query);
+        },
         intentAnalyzer: sl<IntentAnalyzer>(),
         executor: sl<ExecutionEngine>(),
         inferenceService: sl<InferenceService>(),
@@ -263,10 +297,12 @@ abstract final class CloudRoutingBootstrap {
           consentGatedAssistantCloud: false,
           runtimeMode: () => sl<AiRuntimeSettingsService>().runtimeMode,
           webSearchTool: assistantWebSearchTool,
+          publicWebReader: publicWebReader,
           delegate: ChatRepositoryImpl(
             localDataSource: sl<ChatLocalDataSource>(),
             conversationMemoryService: sl<ConversationMemoryService>(),
             inferenceService: sl<InferenceService>(),
+            answerVerifier: AssistantParallelAnswerVerifier(assistantWebSearchTool),
             runtimeSettingsService: sl<AiRuntimeSettingsService>(),
             imageVisionService: CloudChatImageVisionService(),
             localImageVisionService: AndroidChatLocalImageVisionService(),

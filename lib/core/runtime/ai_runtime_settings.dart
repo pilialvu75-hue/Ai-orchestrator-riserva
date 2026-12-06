@@ -296,6 +296,16 @@ class AiRuntimeSettingsService extends ChangeNotifier {
     }
   }
 
+  // A persistent, independent Web permission. Existing protected installs
+  // are not silently migrated from per-query review to automatic disclosure.
+  static const _automaticPublicWebKey = 'assistant.web.auto_public';
+  bool get automaticPublicWeb => _configRepository.getBool(_automaticPublicWebKey) ?? false;
+
+  Future<void> setAutomaticPublicWeb(bool enabled) async {
+    await _configRepository.setBool(_automaticPublicWebKey, enabled);
+    notifyListeners();
+  }
+
   InternetPolicy get internetPolicy => InternetPolicy.always;
 
   int _readInt(String key, {required int fallback}) {

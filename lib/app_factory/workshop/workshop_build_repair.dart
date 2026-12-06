@@ -118,6 +118,7 @@ final class WorkshopBuildRepairPlanner {
     if (result.succeeded &&
         result.hasArtifact &&
         errors.isEmpty &&
+        (result.exitCode == null || result.exitCode == 0) &&
         !verificationFailed) {
       return const WorkshopBuildAssessment(
         disposition: WorkshopBuildDisposition.verifiedSuccess,
@@ -128,7 +129,13 @@ final class WorkshopBuildRepairPlanner {
     final repairableCodes =
         errors.where(repairableErrorCodes.contains).toList(growable: false);
 
-    if (!result.succeeded && repairableCodes.isNotEmpty) {
+    // Like Craft Anything's typed error contract, distinguish an actionable
+    // project failure from an engine, integrity or unknown failure.
+    // A mixed failure must not spend inference resources repairing source
+    // before its non-project cause is resolved.
+    if (result.status == WorkshopBuildStatus.failed &&
+        repairableCodes.isNotEmpty &&
+        repairableCodes.length == errors.length) {
       return WorkshopBuildAssessment(
         disposition: WorkshopBuildDisposition.repairableProjectFailure,
         errorCodes: repairableCodes,
@@ -264,6 +271,9 @@ final class WorkshopBuildRepairPlanner {
     }
     if (result.succeeded && result.errors.isNotEmpty) {
       return 'Build reported success while also exposing errors.';
+    }
+    if (result.succeeded && result.exitCode != null && result.exitCode != 0) {
+      return 'Build reported success with a non-zero process exit code.';
     }
     if (result.succeeded && verificationFailed) {
       return 'Build reported success while a verification gate failed.';

@@ -31,6 +31,20 @@ void main() {
       expect(hybridService.runtimeMode, AiRuntimeMode.hybrid);
     });
 
+    test('automatic public Web permission is opt-in, persistent and revocable',
+        () async {
+      final service = await createService();
+      expect(service.automaticPublicWeb, isFalse);
+      await service.setAutomaticPublicWeb(true);
+      final preferences = await SharedPreferences.getInstance();
+      final reopened = AiRuntimeSettingsService(
+        configRepository: ConfigRepository(PreferencesService(preferences)),
+      );
+      expect(reopened.automaticPublicWeb, isTrue);
+      await reopened.setAutomaticPublicWeb(false);
+      expect(service.automaticPublicWeb, isFalse);
+    });
+
     test('persists runtime mode and provider using normalized values', () async {
       final service = await createService();
 
