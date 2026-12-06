@@ -15,11 +15,14 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
     required this.controller,
     required this.storage,
     this.onOpenWebStudio,
+    this.newProjectRequest = 0,
   });
 
   final WorkshopChatController controller;
   final WorkshopWebProjectStorage storage;
   final void Function(String projectId, String brief)? onOpenWebStudio;
+  /// Change this token to open the existing new-project chooser from navigation.
+  final int newProjectRequest;
 
   @override
   State<WorkshopWebProjectsPage> createState() =>
@@ -57,6 +60,14 @@ final class _WorkshopWebProjectsPageState
     super.initState();
     widget.controller.addListener(_onControllerChanged);
     _reload();
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkshopWebProjectsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.newProjectRequest != oldWidget.newProjectRequest) {
+      _startNewProject();
+    }
   }
 
   @override
@@ -134,6 +145,15 @@ final class _WorkshopWebProjectsPageState
       _selectedProject = null;
       _showNewProject = true;
     });
+  }
+
+  void _openCreativeStudio({required bool comic}) {
+    if (_busy || _editingProject != null) return;
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => comic
+          ? const WorkshopWebComicPage()
+          : const WorkshopWebImagePage(),
+    ));
   }
 
   Future<void> _submitNewProject() async {
@@ -427,7 +447,7 @@ proposta breve, concreta e approvabile.
     return SafeArea(
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+          constraints: const BoxConstraints(maxWidth: 1050),
           child: ListView(
             padding: const EdgeInsets.all(24),
             children: <Widget>[
@@ -467,30 +487,6 @@ proposta breve, concreta e approvabile.
                 _tr('Ogni progetto ha il proprio stato. La vecchia cronologia chat '
                 'globale non viene mescolata con i nuovi progetti.'),
                 style: const TextStyle(color: Colors.white60, height: 1.4),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const WorkshopWebImagePage(),
-                    ),
-                  ),
-                  icon: const Icon(Icons.image_outlined),
-                  label: const Text('Image Studio'),
-                ),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const WorkshopWebComicPage(),
-                    ),
-                  ),
-                  icon: const Icon(Icons.auto_stories_outlined),
-                  label: const Text('Fumetti • Beta privata'),
-                ),
               ),
               const SizedBox(height: 24),
               _sectionTitle('In corso', active.length),
@@ -594,34 +590,78 @@ proposta breve, concreta e approvabile.
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
-              SegmentedButton<AivexusProjectKind>(
-                segments: const <ButtonSegment<AivexusProjectKind>>[
-                  ButtonSegment<AivexusProjectKind>(
-                    value: AivexusProjectKind.software,
-                    icon: Icon(Icons.apps_outlined),
-                    label: Text('App'),
+              if (_editingProject != null)
+                // Project kinds on existing drafts are immutable.
+                SegmentedButton<AivexusProjectKind>(
+                  segments: const <ButtonSegment<AivexusProjectKind>>[
+                    ButtonSegment<AivexusProjectKind>(
+                      value: AivexusProjectKind.software,
+                      icon: Icon(Icons.apps_outlined),
+                      label: Text('App'),
+                    ),
+                    ButtonSegment<AivexusProjectKind>(
+                      value: AivexusProjectKind.cad,
+                      icon: Icon(Icons.view_in_ar_outlined),
+                      label: Text('3D'),
+                    ),
+                    ButtonSegment<AivexusProjectKind>(
+                      value: AivexusProjectKind.game,
+                      icon: Icon(Icons.sports_esports_outlined),
+                      label: Text('Game'),
+                    ),
+                  ],
+                  selected: <AivexusProjectKind>{_newProjectKind},
+                  onSelectionChanged: null,
+                )
+              else
+                // One responsive entry point for every currently accessible
+                // workflow. Image and Comics still open their existing Studios;
+                // neither creates a fake persisted project.
+                Wrap(
+                  key: const Key('web_all_project_types'),
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    for (final option in <({AivexusProjectKind kind, String title, IconData icon})>[
+                      (kind: AivexusProjectKind.software, title: 'App', icon: Icons.apps_outlined),
+                      (kind: AivexusProjectKind.cad, title: '3D', icon: Icons.view_in_ar_outlined),
+                      (kind: AivexusProjectKind.game, title: 'Game', icon: Icons.sports_esports_outlined),
+                    ])
+                      ChoiceChip(
+                        key: Key('web_project_type_${option.kind.name}'),
+                        avatar: Icon(option.icon, size: 19),
+                        label: Text(option.title),
+                        selected: _newProjectKind == option.kind,
+                        onSelected: _busy
+                            ? null
+                            : (_) => setState(() {
+                                _newProjectKind = option.kind;
+                                _selectedPlatforms.clear();
+                              }),
+                      ),
+                    ActionChip(
+                      key: const Key('web_project_type_images'),
+                      avatar: const Icon(Icons.image_outlined, size: 19),
+                      label: Text(_tr('Immagini')),
+                      onPressed: _busy ? null : () => _openCreativeStudio(comic: false),
+                    ),
+                    ActionChip(
+                      key: const Key('web_project_type_comics'),
+                      avatar: const Icon(Icons.auto_stories_outlined, size: 19),
+                      label: Text(_tr('Fumetti')),
+                      onPressed: _busy ? null : () => _openCreativeStudio(comic: true),
+                    ),
+                  ],
+                ),
+              if (_editingProject == null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _tr('Immagini e Fumetti aprono i rispettivi Studio. '
+                        'Non vengono ancora salvati nella lista dei progetti.'),
+                    style: const TextStyle(color: Colors.white60, height: 1.35),
                   ),
-                  ButtonSegment<AivexusProjectKind>(
-                    value: AivexusProjectKind.cad,
-                    icon: Icon(Icons.view_in_ar_outlined),
-                    label: Text('3D'),
-                  ),
-                  ButtonSegment<AivexusProjectKind>(
-                    value: AivexusProjectKind.game,
-                    icon: Icon(Icons.sports_esports_outlined),
-                    label: Text('Game'),
-                  ),
-                ],
-                selected: <AivexusProjectKind>{_newProjectKind},
-                onSelectionChanged: _busy || _editingProject != null
-                    ? null
-                    : (selection) {
-                        setState(() {
-                          _newProjectKind = selection.single;
-                          _selectedPlatforms.clear();
-                        });
-                      },
-              ),
+                ),
               const SizedBox(height: 8),
               Text(
                 _tr(_projectKindDescription(_newProjectKind)),

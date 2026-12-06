@@ -11,8 +11,6 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_generator_page.dart';
-import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
-import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_joined_app_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_tools_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_models.dart';
@@ -265,7 +263,9 @@ class WorkshopWebHome extends StatefulWidget {
 }
 
 class _WorkshopWebHomeState extends State<WorkshopWebHome> {
-  int _selectedIndex = 0;
+  // Open on projects, not the technical diagnostics screen.
+  int _selectedIndex = 1;
+  int _newProjectRequest = 0;
   Timer? _presenceTimer;
 
   @override
@@ -327,19 +327,34 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 ),
               ),
               ListTile(
-                leading: const Icon(Icons.monitor_heart_outlined),
-                title: Text(widget.language.text('Stato')),
-                onTap: () {
-                  Navigator.of(context).pop();
-                  setState(() => _selectedIndex = 0);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.handyman_outlined),
-                title: Text(widget.language.text('Cantiere')),
+                key: const Key('web_drawer_projects'),
+                leading: const Icon(Icons.folder_open_outlined),
+                title: Text(widget.language.text('I miei progetti')),
                 onTap: () {
                   Navigator.of(context).pop();
                   setState(() => _selectedIndex = 1);
+                },
+              ),
+              ListTile(
+                key: const Key('web_drawer_new_project'),
+                leading: const Icon(Icons.add_circle_outline),
+                title: Text(widget.language.text('Nuovo progetto')),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  setState(() {
+                    _selectedIndex = 1;
+                    _newProjectRequest++;
+                  });
+                },
+              ),
+              const Divider(),
+              ListTile(
+                key: const Key('web_drawer_service_status'),
+                leading: const Icon(Icons.monitor_heart_outlined),
+                title: Text(widget.language.text('Stato servizi')),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  setState(() => _selectedIndex = 0);
                 },
               ),
               ListTile(
@@ -360,29 +375,6 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 },
               ),
               ListTile(
-                leading: const Icon(Icons.image_outlined),
-                title: const Text('Image Studio'),
-                onTap: () {
-                  final navigator = Navigator.of(context);
-                  navigator.pop();
-                  navigator.push(MaterialPageRoute<void>(
-                    builder: (_) => const WorkshopWebImagePage(),
-                  ));
-                },
-              ),
-              ListTile(
-                key: const Key('web_drawer_comic_studio'),
-                leading: const Icon(Icons.auto_stories_outlined),
-                title: const Text('Fumetti • Beta'),
-                onTap: () {
-                  final navigator = Navigator.of(context);
-                  navigator.pop();
-                  navigator.push(MaterialPageRoute<void>(
-                    builder: (_) => const WorkshopWebComicPage(),
-                  ));
-                },
-              ),
-              ListTile(
                 leading: const Icon(Icons.exposure_outlined),
                 title: Text(widget.language.text('Contatore Web')),
                 onTap: () {
@@ -393,29 +385,6 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                   ));
                 },
               ),
-              ListTile(
-                leading: const Icon(Icons.account_circle_outlined),
-                title: const Text('Account'),
-                onTap: () {
-                  final navigator = Navigator.of(context);
-                  navigator.pop();
-                  navigator.push(MaterialPageRoute<void>(
-                    builder: (_) => const WorkshopWebAccountPage(),
-                  ));
-                },
-              ),
-              if (widget.projectStorage.accountScope == null)
-                ListTile(
-                  leading: const Icon(Icons.admin_panel_settings_outlined),
-                  title: const Text('Gestione accessi'),
-                  onTap: () {
-                    final navigator = Navigator.of(context);
-                    navigator.pop();
-                    navigator.push(MaterialPageRoute<void>(
-                      builder: (_) => const WorkshopWebAccessAdminPage(),
-                    ));
-                  },
-                ),
               const Divider(),
               ListTile(
                 key: const Key('web_drawer_self_test'),
@@ -443,6 +412,33 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
       appBar: AppBar(
         title: const Text('Aivexus Web'),
         actions: <Widget>[
+          PopupMenuButton<String>(
+            key: const Key('web_profile_menu'),
+            tooltip: widget.language.text('Account'),
+            icon: const Icon(Icons.account_circle_outlined),
+            onSelected: (choice) {
+              if (choice == 'account') {
+                Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => const WorkshopWebAccountPage(),
+                ));
+              } else if (choice == 'access') {
+                Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => const WorkshopWebAccessAdminPage(),
+                ));
+              }
+            },
+            itemBuilder: (_) => <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'account',
+                child: Text(widget.language.text('Account')),
+              ),
+              if (widget.projectStorage.accountScope == null)
+                PopupMenuItem<String>(
+                  value: 'access',
+                  child: Text(widget.language.text('Gestione accessi')),
+                ),
+            ],
+          ),
           PopupMenuButton<String>(
             key: const Key('aivexus_web_language_selector'),
             tooltip: widget.language.text('Lingua'),
@@ -479,6 +475,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
           WorkshopWebProjectsPage(
             controller: widget.chatController,
             storage: widget.projectStorage,
+            newProjectRequest: _newProjectRequest,
             onOpenWebStudio: (projectId, brief) => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => WorkshopWebLanguageScope(
@@ -492,24 +489,6 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 ),
               ),
             ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: (index) {
-          setState(() => _selectedIndex = index);
-        },
-        destinations: <NavigationDestination>[
-          NavigationDestination(
-            icon: Icon(Icons.monitor_heart_outlined),
-            selectedIcon: Icon(Icons.monitor_heart),
-            label: widget.language.text('Stato'),
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.forum_outlined),
-            selectedIcon: Icon(Icons.forum),
-            label: widget.language.text('Cantiere'),
           ),
         ],
       ),
