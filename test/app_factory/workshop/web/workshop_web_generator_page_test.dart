@@ -620,7 +620,7 @@ void main() {
       return http.Response(jsonEncode({
         'version': 1, 'ok': true,
         'generationId': sent['generationId'],
-        'status': 'failed',
+        'status': 'failed', 'diagnosis': 'model_output_invalid_json',
       }), 200);
     });
     await tester.pumpWidget(MaterialApp(
@@ -640,11 +640,13 @@ void main() {
 
     expect(generationPosts, 1);
     expect(reuseReads, 0);
+    expect(find.text('Il modello non ha restituito un JSON completo e valido.'),
+        findsOneWidget);
     expect(find.text('Generazione con modello NVIDIA di prova autorizzato.'),
         findsOneWidget);
   });
 
-  testWidgets('unapproved selected NVIDIA trial falls back visibly to free Gemma',
+  testWidgets('unapproved selected NVIDIA trial never charges a Gemma generation',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1100, 920);
@@ -657,7 +659,8 @@ void main() {
       if (request.url.path == '/api/cantiere/proposals/quota') {
         return http.Response(jsonEncode({
           'version': 1, 'ok': true, 'scope': 'aivexus_reservations',
-          'remaining': 10, 'userRemaining': 10, 'userLimit': 10,
+          'remaining': 10, 'userRemaining': 10, 'userLimit': 72,
+          'tier': 'administrator',
           'globalRemaining': 72, 'globalLimit': 72,
           'nextAvailableAt': null,
         }), 200);
@@ -698,8 +701,10 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(const Key('web_generator_submit_first_prompt')));
     await tester.pumpAndSettle();
-    expect(generationPosts, 1);
-    expect(find.text('Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.'),
-        findsOneWidget);
+    expect(generationPosts, 0);
+    expect(find.textContaining('Modello selezionato non disponibile per generare app.'),
+        findsWidgets);
+    expect(find.textContaining('Nessuna generazione avviata e nessuna quota consumata.'),
+        findsWidgets);
   });
 }
