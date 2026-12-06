@@ -201,6 +201,14 @@ export function normalizeSource(parsed) {
   return runtime && !paths.has('aivexus-runtime.json') ? { title, requirements, files, runtime } : null;
 }
 
+// Failure diagnostics are a closed vocabulary: never expose upstream messages,
+// credentials, prompts, model output or stack traces to the browser.
+const GENERATION_DIAGNOSES = new Set([
+  'model_output_limit', 'model_output_invalid_json',
+  'model_output_invalid_source', 'provider_unavailable',
+  'provider_unauthorized', 'provider_quota', 'provider_timeout',
+]);
+
 export function receipt(generationId, status, saved) {
   if (status !== 'generated') return { ok: true, generationId, status };
   const { source, sourceSha256, provenance } = JSON.parse(saved);
@@ -266,11 +274,26 @@ export async function generateWebApplication({ request, ownerSubject, adminSubje
     { role: 'user', content: brief },
   ], isManual ? builderRouteId : null).catch(() => ({ ok: false }));
   const reply = inference.ok ? parseResponse(inference.text) : null;
+  const source = normalizeSource(reply);
+  const diagnosis = !inference.ok
+    ? inference.failureKind === 'output_limit' ? 'model_output_limit'
+    : ['not_free_authorized', 'upstream_auth', 'upstream_unauthorized',
+      'upstream_http_401', 'upstream_http_403'].includes(inference.failureKind)
+        ? 'provider_unauthorized'
+    : ['upstream_quota', 'upstream_http_402', 'upstream_http_429'].includes(inference.failureKind)
+        ? 'provider_quota'
+    : ['upstream_timeout'].includes(inference.failureKind)
+        ? 'provider_timeout'
+    : 'provider_unavailable'
+    : reply === null ? 'model_output_invalid_json'
+    : source === null ? 'model_output_invalid_source' : null;
   return saveWebApplicationCandidate({ db, ownerSubject, generationId, inference,
-    source: normalizeSource(reply), checks: validateWebApplicationChecks(reply?.checks) });
+    source, checks: validateWebApplicationChecks(reply?.checks), diagnosis });
 }
 
-export async function saveWebApplicationCandidate({ db, ownerSubject, generationId, inference, source, checks }) {
+export async function saveWebApplicationCandidate({ db, ownerSubject, generationId, inference, source, checks, diagnosis }) {
+  // D1 migration 006 explicitly requires result_json IS NULL for failed rows.
+  // Never weaken or bypass that constraint in an unreviewed deployment.
   let resultJson = null;
   if (source) {
     const { model, reportedModel, provider, routeId, tokensGenerated } = inference;
@@ -286,5 +309,11 @@ export async function saveWebApplicationCandidate({ db, ownerSubject, generation
     if (!row) return { ok: false, reason: 'storage_unavailable' };
     return receipt(generationId, row.status, row.resultJson);
   }
-  return receipt(generationId, status, resultJson);
+  const result = receipt(generationId, status, resultJson);
+  // Failure reason is only available to this POST response. Historical
+  // failures remain generic until an explicit, reviewed D1 schema migration.
+  return status === 'failed'
+    ? { ...result, diagnosis: GENERATION_DIAGNOSES.has(diagnosis)
+      ? diagnosis : (source ? 'model_output_invalid_source' : 'provider_unavailable') }
+    : result;
 }

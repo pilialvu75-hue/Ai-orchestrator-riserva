@@ -443,6 +443,61 @@ void main() {
     monitor.dispose();
   });
 
+  test('RAM recovery rejects incomplete and invalid threshold samples', () async {
+    final readings = <Map<Object?, Object?>>[
+      {},
+      {'trimLevel': 0},
+      {'availableBytes': 3 << 30},
+      {'thresholdBytes': 400 << 20},
+      {'availableBytes': 3 << 30, 'thresholdBytes': 0},
+      {'availableBytes': 3 << 30, 'thresholdBytes': 400 << 20},
+    ];
+    var calls = 0;
+    final monitor = ResourceMonitor(
+      sampler: () async => readings[calls++],
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    expect(await monitor.waitForNonCritical(
+      timeout: const Duration(seconds: 2),
+      pollInterval: Duration.zero,
+    ), isTrue);
+    expect(calls, readings.length);
+  });
+
+  test('RAM recovery never accepts an indefinitely unknown sample', () async {
+    final monitor = ResourceMonitor(
+      sampler: () async => {'trimLevel': 0},
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    expect(await monitor.waitForNonCritical(
+      timeout: const Duration(milliseconds: 10),
+      pollInterval: const Duration(milliseconds: 1),
+    ), isFalse);
+  });
+
+  test('RAM recovery honors cancellation during an in-flight sample', () async {
+    final entered = Completer<void>();
+    final reply = Completer<Map<Object?, Object?>?>();
+    var cancelled = false;
+    final monitor = ResourceMonitor(
+      sampler: () {
+        entered.complete();
+        return reply.future;
+      },
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final waiting = monitor.waitForNonCritical(
+      isCancelled: () => cancelled,
+    );
+    await entered.future;
+    cancelled = true;
+    reply.complete({'availableBytes': 3 << 30, 'thresholdBytes': 400 << 20});
+    expect(await waiting, isFalse);
+  });
+
   testWidgets('panel release preserves inference sampling lease', (
     tester,
   ) async {

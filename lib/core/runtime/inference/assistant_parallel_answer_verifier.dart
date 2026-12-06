@@ -204,19 +204,21 @@ final class AssistantParallelAnswerVerifier {
   // about prose, units, variables, decimal separators or operator precedence.
   static String? _exactArithmetic(String question) {
     final match = RegExp(
-      r'^\s*(?:(?:quanto fa|what is|calcule|calcola|combien font|cu[aá]nto es)\s+)?'
-      r'(-?\d{1,9})\s*([+\-*×x/÷])\s*(-?\d{1,9})\s*[?=.]?'
+      r'^\s*(?:(?:quanto fa|what is|calcule|calcola|combien font|combien fait|cu[aá]nto es)\s+)?'
+      r'(-?\d{1,9})\s*([+\-*×x/÷]|moltiplicato per|diviso per|multiplied by|divided by|multiplié par|divisé par|multiplicado por|dividido por)\s*(-?\d{1,9})\s*[?=.]?'
       r'(?:\s*rispondi solo con il numero\.)?\s*$',
       caseSensitive: false,
     ).firstMatch(question);
     if (match == null) return null;
     final a = BigInt.parse(match.group(1)!);
     final b = BigInt.parse(match.group(3)!);
-    final result = switch (match.group(2)) {
+    final result = switch (match.group(2)!.toLowerCase()) {
       '+' => a + b,
       '-' => a - b,
-      '*' || '×' || 'x' || 'X' => a * b,
-      '/' || '÷' => b == BigInt.zero || a.remainder(b) != BigInt.zero
+      '*' || '×' || 'x' || 'moltiplicato per' || 'multiplied by' ||
+          'multiplié par' || 'multiplicado por' => a * b,
+      '/' || '÷' || 'diviso per' || 'divided by' ||
+          'divisé par' || 'dividido por' => b == BigInt.zero || a.remainder(b) != BigInt.zero
           ? null : a ~/ b,
       _ => null,
     };

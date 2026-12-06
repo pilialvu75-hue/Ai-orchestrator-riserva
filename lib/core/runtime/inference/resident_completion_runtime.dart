@@ -133,6 +133,8 @@ class ResidentCompletionRuntime {
       if (identical(_activeCancellation, cancellation)) _closeInBackground();
     });
     final memory = _memoryGuard();
+    var transportCompleted = false;
+    var shutdownAttempted = false;
     try {
       await memory?.start();
       if (batchSize != null && (batchSize < 1 || batchSize > 2048)) {
@@ -198,17 +200,33 @@ class ResidentCompletionRuntime {
       if (cancellation.isCancelled) throw StateError('Inference cancelled.');
       memory?.check();
       if (!stopped) throw StateError('Local inference ended without completion.');
+      transportCompleted = true;
       if (rejectTokenLimit && tokenLimitReached) throw ResidentGenerationLimitReached();
       _lastGenerationMetrics = terminalMetrics;
     } catch (error) {
-      if (error is! ResidentGenerationLimitReached || memory?.tripped == true) await close();
+      if (error is! ResidentGenerationLimitReached || memory?.tripped == true) {
+        shutdownAttempted = true;
+        await close();
+      }
       memory?.check();
       rethrow;
     } finally {
-      memory?.release();
-      _activeCancellation = null;
-      _busy = false;
-      if (_process != null) _idle = Timer(idleTimeout, _closeInBackground);
+      try {
+        // Cancelling an async* subscription at a yield can enter finally
+        // without throwing. Do not retain a server that may still generate
+        // into its single slot. Wait for the shared, confirmed shutdown
+        // before clearing the busy flag. Normal completed responses and
+        // completed token-limit responses keep their warm cache.
+        if (!shutdownAttempted &&
+            (!transportCompleted || cancellation.isCancelled)) {
+          await close();
+        }
+      } finally {
+        memory?.release();
+        _activeCancellation = null;
+        _busy = false;
+        if (_process != null) _idle = Timer(idleTimeout, _closeInBackground);
+      }
     }
   }
 
