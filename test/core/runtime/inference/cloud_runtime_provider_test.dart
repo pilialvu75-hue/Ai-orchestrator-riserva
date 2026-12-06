@@ -457,6 +457,48 @@ void main() {
       expect(attempts, ['openRouter']);
     });
 
+    test('output cooldown blocks AUTO but permits an explicitly pinned retry', () async {
+      for (final failure in const [
+        CloudFailure('private secret response was incomplete (length).',
+          kind: CloudFailureKind.incompleteOutput),
+        CloudFailure('private empty result', kind: CloudFailureKind.emptyOutput),
+        CloudFailure('private timeout', kind: CloudFailureKind.timeout),
+      ]) {
+        var calls = 0;
+        final provider = CloudRuntimeProvider(
+          sendQuery: (_, __) async {
+            if (++calls == 1) throw failure;
+            return AiResponse(text: 'recovered', model: 'test',
+              tokensUsed: 1, timestamp: 0);
+          },
+          supportedProviders: () => const ['nvidiaNim'],
+          isProviderAvailable: (_) => true,
+          providerDisplayName: ([name]) => 'NVIDIA NIM',
+          automaticUseAllowed: (_) => true,
+        );
+        const automatic = InferenceRequest(sessionId: 'auto-output',
+          prompt: 'Return a result', routeDirective: InferenceRouteDirective.cloudOnly);
+        Future<List<InferenceResponse>> run(InferenceRequest request) =>
+            provider.streamInference(request: request,
+              cancellationToken: CancellationToken()).toList();
+        final first = (await run(automatic)).last;
+        expect(first.isError, isTrue);
+        expect(first.errorMessage, isNot(contains('private')));
+        if (failure.kind == CloudFailureKind.incompleteOutput) {
+          expect(first.errorMessage, 'NVIDIA NIM response was incomplete (length).');
+        } else if (failure.kind == CloudFailureKind.emptyOutput) {
+          expect(first.errorMessage, 'NVIDIA NIM returned an empty response.');
+        }
+        expect((await run(automatic)).last.isError, isTrue);
+        expect(calls, 1);
+        final retry = await run(automatic.copyWith(
+          cloudProviderId: 'nvidiaNim', allowCloudProviderFailover: false,
+        ));
+        expect(retry.last.text, 'recovered');
+        expect(calls, 2);
+      }
+    });
+
     test('Mistral HTTP 429 classified as quota uses quota cooldown', () async {
       final provider = CloudRuntimeProvider(
         sendQuery: (_, __) async => throw const CloudFailure(

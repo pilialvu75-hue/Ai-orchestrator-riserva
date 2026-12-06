@@ -696,7 +696,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     final now = _now();
     for (final provider in configured) {
       final health = _providerHealth[provider];
-      if (health?.authBlockedUntil?.isAfter(now) ?? false) {
+      if (!manualCloud && (health?.authBlockedUntil?.isAfter(now) ?? false)) {
         return '${_providerDisplayName(provider)} authentication failed. '
             'Verify your API key in Settings > AI mode.';
       }
@@ -708,7 +708,8 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         return '${_providerDisplayName(provider)} quota unavailable. '
             'Check the provider account or choose another provider in Settings > AI mode.';
       }
-      if (health?.unavailableUntil?.isAfter(now) ?? false) {
+      if ((health?.unavailableUntil?.isAfter(now) ?? false) ||
+          (!manualCloud && (health?.outputBlockedUntil?.isAfter(now) ?? false))) {
         return '${_providerDisplayName(provider)} temporarily unavailable. '
             'Check provider status or retry later in Settings > AI mode.';
       }
@@ -742,7 +743,9 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
 
     // A manually pinned provider may be retried after the user fixes the
     // API key. AUTO avoids repeatedly dispatching known bad credentials.
-    if (enforceAutomaticPolicy && (state.authBlockedUntil?.isAfter(now) ?? false)) {
+    if (enforceAutomaticPolicy &&
+        ((state.authBlockedUntil?.isAfter(now) ?? false) ||
+         (state.outputBlockedUntil?.isAfter(now) ?? false))) {
       return false;
     }
     if (state.rateLimitedUntil != null && state.rateLimitedUntil!.isAfter(now)) {
@@ -772,6 +775,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     state.consecutiveFailures = 0;
     state.lastError = null;
     state.authBlockedUntil = null;
+    state.outputBlockedUntil = null;
     state.rateLimitedUntil = null;
     state.quotaBlockedUntil = null;
     state.unavailableUntil = null;
@@ -808,6 +812,10 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         case CloudFailureKind.incompleteOutput:
         case CloudFailureKind.emptyOutput:
         case CloudFailureKind.timeout:
+          // An explicitly bound Workshop role has its own single compact retry.
+          // Suppress repeated AUTO dispatch without blocking that existing path.
+          state.outputBlockedUntil = now.add(delay ?? _temporaryFailureBackoff);
+          return;
         case CloudFailureKind.network:
         case CloudFailureKind.providerUnavailable:
           state.unavailableUntil = now.add(delay ?? _temporaryFailureBackoff);
@@ -895,6 +903,11 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         retryAt: health.unavailableUntil,
       );
     }
+    if (health.outputBlockedUntil?.isAfter(now) ?? false) {
+      return _snapshot(provider, health,
+        CloudProviderOperationalState.temporarilyUnavailable,
+        retryAt: health.outputBlockedUntil);
+    }
     if (health.lastError != null && health.consecutiveFailures > 0) {
       return _snapshot(
         provider,
@@ -969,9 +982,16 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         case CloudFailureKind.authentication:
           return '${_providerDisplayName(provider)} authentication failed$httpStatus.';
         case CloudFailureKind.incompleteOutput:
-          return '${_providerDisplayName(provider)} returned incomplete output.';
+          // Preserve the existing Workshop retry contract for known length
+          // finish reasons only; never return arbitrary provider error text.
+          final reason = RegExp(
+            r'\((length|max_tokens|max_output_tokens|max_tokens_reached)\)\.$',
+            caseSensitive: false,
+          ).firstMatch(error.message)?.group(1)?.toLowerCase();
+          return '${_providerDisplayName(provider)} response was incomplete'
+              '${reason == null ? "." : " ($reason)."}';
         case CloudFailureKind.emptyOutput:
-          return '${_providerDisplayName(provider)} returned empty output.';
+          return '${_providerDisplayName(provider)} returned an empty response.';
         case CloudFailureKind.timeout:
           return '${_providerDisplayName(provider)} timed out.';
         case CloudFailureKind.quota:
@@ -1118,6 +1138,7 @@ class _ProviderHealth {
   int consecutiveFailures = 0;
   String? lastError;
   DateTime? authBlockedUntil;
+  DateTime? outputBlockedUntil;
   DateTime? rateLimitedUntil;
   DateTime? quotaBlockedUntil;
   DateTime? unavailableUntil;
