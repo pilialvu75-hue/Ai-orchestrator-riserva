@@ -68,7 +68,27 @@ def main():
             data = post(args.root,"/tts",{"input":phrase,"lang":lang,"response_format":"wav","seed":42,"n_predict":200})
             return wav_metrics(data)
         check("tts_"+lang,output_check)
-    print(json.dumps({"suite":"audio","failed":failures,"total":4}))
+    # Separate transcription from semantic extraction; preserve the original
+    # strict checks above, including the French and Italian failures.
+    for lang, phrase, prompt in [
+        ("it", "Buongiorno.", "Trascrivi esattamente la parola pronunciata, senza aggiungere altro."),
+        ("fr", "Bonjour.", "Transcris exactement le mot prononcé, sans rien ajouter."),
+    ]:
+        def transcription_check():
+            with tempfile.TemporaryDirectory() as directory:
+                path = pathlib.Path(directory) / "word.wav"
+                subprocess.run(["espeak-ng","-v",lang,"-s","140","-w",str(path),phrase],check=True,timeout=30)
+                encoded = base64.b64encode(path.read_bytes()).decode()
+            payload = {"messages":[{"role":"user","content":[
+                {"type":"input_audio","input_audio":{"data":encoded,"format":"wav"}},
+                {"type":"text","text":prompt}]}],"temperature":0,"max_tokens":24}
+            result = json.loads(post(args.root,"/v1/chat/completions",payload))
+            answer = result["choices"][0]["message"]["content"]
+            if not isinstance(answer,str) or answer.strip().strip(".!").casefold() != phrase.strip(".").casefold():
+                raise ValueError("Expected %r, got %r" % (phrase, answer))
+            return {"answer":answer}
+        check("transcription_"+lang,transcription_check)
+    print(json.dumps({"suite":"audio","failed":failures,"total":6}))
     return bool(failures)
 if __name__ == "__main__":
     raise SystemExit(main())
