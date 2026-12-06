@@ -1,4 +1,7 @@
+import 'package:ai_orchestrator/core/runtime/inference/assistant_parallel_answer_verifier.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
 import 'dart:async';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
@@ -29,6 +32,7 @@ import 'package:ai_orchestrator/core/runtime/inference/directive_aware_inference
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_self_test_service.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_lite_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
@@ -37,6 +41,7 @@ import 'package:ai_orchestrator/core/tools/search/fallback_search_provider.dart'
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:ai_orchestrator/features/chat/data/datasources/chat_local_datasource.dart';
 import 'package:ai_orchestrator/features/chat/presentation/services/hybrid_cloud_chat_consent_gateway.dart';
+import 'package:ai_orchestrator/features/chat/presentation/services/windows_memory_review_gateway.dart';
 import 'package:ai_orchestrator/features/cloud_ai/domain/repositories/ai_repository.dart';
 import 'package:ai_orchestrator/features/chat/data/repositories/chat_repository_impl.dart';
 import 'package:ai_orchestrator/features/chat/data/services/chat_image_vision_service.dart';
@@ -111,13 +116,17 @@ abstract final class CloudRoutingBootstrap {
         includeErrorDetailsInDiagnostics: false,
       ),
       searchCache: ExpiringSearchCache(),
+      publicSourceReader: publicWebReader,
       includeErrorDetailsInDiagnostics: false,
     );
 
     // Assistant-only runtime decorator. The globally registered Local runtime
     // remains the canonical FFI/desktop provider used by diagnostics, Workshop
     // and the rest of the application.
-    final residentAssistantRuntime = AssistantResidentLocalRuntimeProvider(delegate: sl<LocalRuntimeProvider>());
+    final residentAssistantRuntime = AssistantResidentLocalRuntimeProvider(
+      delegate: sl<LocalRuntimeProvider>(),
+      memoryReview: WindowsMemoryReviewGateway.instance.ask,
+    );
     final assistantLocalRuntimeProvider =
         AssistantWebContinuationLocalRuntimeProvider(
       delegate: residentAssistantRuntime,
@@ -189,6 +198,17 @@ abstract final class CloudRoutingBootstrap {
         },
         loadRuntimeMode: () =>
             sl<AiRuntimeSettingsService>().loadRuntimeMode(),
+        loadLocalModelSelectionMode: () =>
+            sl<AiRuntimeSettingsService>().loadLocalModelSelectionMode(),
+        loadAvailableLocalModels: () async {
+          final result = await sl<LocalAiRepository>().getAvailableModels();
+          return result.fold(
+            (failure) => throw StateError(
+              'LOCAL model catalogue unavailable: ${failure.message}',
+            ),
+            (models) => models,
+          );
+        },
         runtimeProvider: assistantLocalRuntimeProvider,
         // Preserve ordinary CLOUD providers (NVIDIA, Mistral, custom, etc.)
         // while routing HYBRID through the exact approved OpenAI/Gemini gate.
@@ -211,6 +231,36 @@ abstract final class CloudRoutingBootstrap {
     sl.registerLazySingleton<Orchestrator>(
       () => AssistantWebAwareOrchestrator(
         publicWebReader: publicWebReader,
+        hybridPublicLinkReview: assistantConsentBundle == null ? null :
+            ({required String chatSessionId, required String query}) =>
+                HybridCloudChatConsentGateway.instance.askWeb(
+                  chatSessionId: chatSessionId, query: query, directLink: true,
+                ),
+        hybridWebQueryReview: assistantConsentBundle == null ? null :
+            ({required String chatSessionId, required String query}) async {
+          final settings = sl<AiRuntimeSettingsService>();
+          final gateway = HybridCloudChatConsentGateway.instance;
+          final active = gateway.activeWebLease(chatSessionId);
+          if (active == null) {
+            RuntimeEventLog.instance.emit(
+              '[ASSISTANT_WEB_CONSENT] denied reason=no_active_chat_lease',
+            );
+            return null;
+          }
+          if (settings.automaticPublicWeb &&
+              AssistantPublicQueryPolicy.admit(query) == query) {
+            RuntimeEventLog.instance.emit(
+              '[ASSISTANT_WEB_CONSENT] approved reason=persistent_public_opt_in',
+            );
+            return () => settings.automaticPublicWeb && active();
+          }
+          RuntimeEventLog.instance.emit(
+            '[ASSISTANT_WEB_CONSENT] review reason=${settings.automaticPublicWeb ? 'query_not_admitted' : 'persistent_opt_in_disabled'}',
+          );
+          // Restore the existing explicit one-query review rather than
+          // silently denying all search when automatic consent is unavailable.
+          return gateway.askWeb(chatSessionId: chatSessionId, query: query);
+        },
         intentAnalyzer: sl<IntentAnalyzer>(),
         executor: sl<ExecutionEngine>(),
         inferenceService: sl<InferenceService>(),
@@ -247,10 +297,12 @@ abstract final class CloudRoutingBootstrap {
           consentGatedAssistantCloud: false,
           runtimeMode: () => sl<AiRuntimeSettingsService>().runtimeMode,
           webSearchTool: assistantWebSearchTool,
+          publicWebReader: publicWebReader,
           delegate: ChatRepositoryImpl(
             localDataSource: sl<ChatLocalDataSource>(),
             conversationMemoryService: sl<ConversationMemoryService>(),
             inferenceService: sl<InferenceService>(),
+            answerVerifier: AssistantParallelAnswerVerifier(assistantWebSearchTool),
             runtimeSettingsService: sl<AiRuntimeSettingsService>(),
             imageVisionService: CloudChatImageVisionService(),
             localImageVisionService: AndroidChatLocalImageVisionService(),
@@ -270,6 +322,18 @@ abstract final class CloudRoutingBootstrap {
         ),
       ),
     );
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      // Share the already-registered Assistant resident instance; do not
+      // start a second resident model just to verify its communication.
+      await _unregisterIfPresent<RuntimeSelfTestService>(sl);
+      sl.registerLazySingleton<RuntimeSelfTestService>(() => RuntimeSelfTestService(
+        runtimeProvider: sl<LocalRuntimeProvider>(),
+        desktopVerificationProvider: residentAssistantRuntime,
+        localAiRepository: sl<LocalAiRepository>(),
+        chatRepository: sl<ChatRepository>(),
+      ));
+    }
 
     debugPrint(
       '[CLOUD_ROUTING] direct Cloud safety path, Assistant general web search, '

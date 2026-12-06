@@ -11,6 +11,8 @@ import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.da
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 
 /// Compatibility wrapper that adds explicit route directives without changing
 /// the battle-tested Local inference implementation.
@@ -32,6 +34,8 @@ final class DirectiveAwareInferenceService extends InferenceService {
   DirectiveAwareInferenceService({
     required Future<AiModel?> Function() loadSelectedModel,
     required Future<AiRuntimeMode> Function() loadRuntimeMode,
+    Future<List<AiModel>> Function()? loadAvailableLocalModels,
+    Future<LocalModelSelectionMode> Function()? loadLocalModelSelectionMode,
     required LocalRuntimeProvider runtimeProvider,
     required CloudRuntimeProvider cloudRuntimeProvider,
     CloudRuntimeProvider? hybridConsentCloudRuntimeProvider,
@@ -47,6 +51,8 @@ final class DirectiveAwareInferenceService extends InferenceService {
             : InferenceService(
                 loadSelectedModel: loadSelectedModel,
                 loadRuntimeMode: loadRuntimeMode,
+                loadAvailableLocalModels: loadAvailableLocalModels,
+                loadLocalModelSelectionMode: loadLocalModelSelectionMode,
                 runtimeProvider: runtimeProvider,
                 cloudRuntimeProvider: cloudRuntimeProvider,
                 sessionManager: sessionManager,
@@ -70,6 +76,8 @@ final class DirectiveAwareInferenceService extends InferenceService {
         _localOnlyService = InferenceService(
           loadSelectedModel: loadSelectedModel,
           loadRuntimeMode: () async => AiRuntimeMode.local,
+          loadAvailableLocalModels: loadAvailableLocalModels,
+          loadLocalModelSelectionMode: loadLocalModelSelectionMode,
           runtimeProvider: runtimeProvider,
           cloudRuntimeProvider: cloudRuntimeProvider,
           sessionManager: sessionManager,
@@ -90,6 +98,8 @@ final class DirectiveAwareInferenceService extends InferenceService {
         super(
           loadSelectedModel: loadSelectedModel,
           loadRuntimeMode: loadRuntimeMode,
+          loadAvailableLocalModels: loadAvailableLocalModels,
+          loadLocalModelSelectionMode: loadLocalModelSelectionMode,
           runtimeProvider: runtimeProvider,
           // HYBRID default inference must fail closed; explicit CLOUD is
           // restored through _ordinaryDefaultService when it is selected.
@@ -110,6 +120,19 @@ final class DirectiveAwareInferenceService extends InferenceService {
 
   @override
   TokenStream stream(InferenceRequest request) {
+    // The Assistant Cloud repository records a failed lookup in system context.
+    // Do not invoke a generative provider or replay its cache for this case.
+    if (AssistantWebSearchPolicy.requiresFreshEvidence(request.prompt) &&
+        (request.systemPrompt?.contains('[WEB SEARCH UNAVAILABLE]') ?? false)) {
+      RuntimeEventLog.instance.emit(
+        '[ASSISTANT_VERIFICATION] outcome=unavailable reason=required_public_evidence',
+      );
+      return Stream<InferenceResponse>.value(InferenceResponse.finalChunk(
+        text: AssistantWebSearchPolicy.unavailableEvidenceMessage(request.prompt),
+        tokensGenerated: 0,
+        providerId: 'web_verification_unavailable',
+      ));
+    }
     switch (request.routeDirective) {
       case InferenceRouteDirective.runtimeDefault:
         if (_ordinaryDefaultService == null) return super.stream(request);

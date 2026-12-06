@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/directive_aware_inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
 import 'dart:async';
 
@@ -133,6 +134,129 @@ void main() {
           chunk.runtimeNotice == 'hybrid_fallback:network_lost'),
       hasLength(1),
     );
+  });
+
+  test('Workshop caller cancellation reaches the exact active runtime session',
+      () async {
+    final manager = RuntimeSessionManager();
+    final enteredMode = Completer<void>();
+    final allowMode = Completer<AiRuntimeMode>();
+    final service = InferenceService(
+      loadSelectedModel: () async => null,
+      loadRuntimeMode: () {
+        enteredMode.complete();
+        return allowMode.future;
+      },
+      runtimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          fail('Cancelled request must not open the local runtime');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+      sessionManager: manager,
+    );
+    final caller = CancellationToken();
+    final adapter = WorkshopInferenceProviderAdapter(
+      inferenceService: service,
+      modelId: 'qwen2_5_3b_instruct',
+    );
+    final result = adapter.streamInference(
+      request: const InferenceRequest(
+        sessionId: 'workshop-cancel-active',
+        prompt: 'Create a star',
+      ),
+      cancellationToken: caller,
+    ).toList();
+    await enteredMode.future;
+    expect(manager.activeSession!.cancellationToken.isCancelled, isFalse);
+    caller.cancel();
+    expect(manager.activeSession!.cancellationToken.isCancelled, isTrue);
+    allowMode.complete(AiRuntimeMode.local);
+    expect((await result).last.terminalState, InferenceTerminalState.cancelled);
+    expect(manager.activeSession, isNull);
+  });
+
+  test('completed Workshop caller cannot cancel a later session with same ID',
+      () async {
+    final manager = RuntimeSessionManager();
+    final secondEntered = Completer<void>();
+    final secondMode = Completer<AiRuntimeMode>();
+    var loads = 0;
+    final service = InferenceService(
+      loadSelectedModel: () async => null,
+      loadRuntimeMode: () {
+        if (loads++ == 0) return Future.value(AiRuntimeMode.local);
+        secondEntered.complete();
+        return secondMode.future;
+      },
+      runtimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          fail('No installed model should open the local runtime');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+      sessionManager: manager,
+    );
+    final adapter = WorkshopInferenceProviderAdapter(
+      inferenceService: service,
+      modelId: 'qwen2_5_3b_instruct',
+    );
+    const request = InferenceRequest(
+      sessionId: 'workshop-reused-id',
+      prompt: 'Create a star',
+    );
+    final firstCaller = CancellationToken();
+    await adapter.streamInference(
+      request: request,
+      cancellationToken: firstCaller,
+    ).toList();
+    expect(manager.activeSession, isNull);
+    final secondCaller = CancellationToken();
+    final second = adapter.streamInference(
+      request: request,
+      cancellationToken: secondCaller,
+    ).toList();
+    await secondEntered.future;
+    firstCaller.cancel();
+    expect(manager.activeSession!.cancellationToken.isCancelled, isFalse);
+    secondCaller.cancel();
+    secondMode.complete(AiRuntimeMode.local);
+    expect((await second).last.terminalState, InferenceTerminalState.cancelled);
+    expect(manager.activeSession, isNull);
+  });
+
+  test('missing local model returns typed terminal without opening any provider', () async {
+    for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
+      var localCalls = 0;
+      var cloudCalls = 0;
+      final service = DirectiveAwareInferenceService(
+        loadRuntimeMode: () async => mode,
+        loadSelectedModel: () async => null,
+        sessionManager: RuntimeSessionManager(),
+        runtimeProvider: FakeLocalRuntimeProvider(
+          streamBuilder: (_, __) async* {
+            localCalls++;
+            yield InferenceResponse.error('unexpected local call');
+          },
+        ),
+        cloudRuntimeProvider: buildCloudProvider(
+          sendQuery: (_, __) async {
+            cloudCalls++;
+            throw StateError('unexpected cloud call');
+          },
+        ),
+      );
+      final chunks = await service.stream(const InferenceRequest(
+        sessionId: 'missing-model', prompt: 'Public question',
+        routeDirective: InferenceRouteDirective.localOnly,
+        allowWebSearchTool: false,
+      )).toList();
+      final terminal = chunks.where((chunk) => chunk.isFinal).single;
+      expect(terminal.terminalState, InferenceTerminalState.modelUnavailable);
+      expect(terminal.isError, isTrue);
+      expect(localCalls, 0);
+      expect(cloudCalls, 0);
+    }
   });
 
   test('LOCAL AUTO pre-token load failure tries one compatible GGUF, '
@@ -1219,47 +1343,67 @@ void main() {
       expect(chunks.any((chunk) => chunk.isError), true);
     });
 
-    test('starting a new inference cancels the previous session', () async {
-      final startedSessions = <String>[];
-      final cancelledSessions = <String>[];
-      final service = buildService(
-        mode: AiRuntimeMode.local,
-        selectedModel: validModel,
-        localRuntimeProvider: FakeLocalRuntimeProvider(
-          streamBuilder: (request, cancellationToken) async* {
-            startedSessions.add(request.sessionId);
-            cancellationToken.onCancel(() {
-              cancelledSessions.add(request.sessionId);
-            });
-            yield InferenceResponse.token(
-              text: request.sessionId,
-              model: 'gemma_2b',
-            );
-            while (!cancellationToken.isCancelled) {
-              await Future<void>.delayed(const Duration(milliseconds: 2));
-            }
-            yield InferenceResponse.error('Inference cancelled.');
-          },
-        ),
-        cloudRuntimeProvider: buildCloudProvider(),
+    test('independent local sessions queue without cancelling each other', () async {
+      final manager = RuntimeSessionManager();
+      final firstStarted = Completer<void>();
+      final releaseFirst = Completer<void>();
+      final started = <String>[];
+      final cancelled = <String>[];
+      final local = FakeLocalRuntimeProvider(
+        streamBuilder: (request, token) async* {
+          started.add(request.sessionId);
+          token.onCancel(() => cancelled.add(request.sessionId));
+          if (request.sessionId == 'first') {
+            firstStarted.complete();
+            await releaseFirst.future;
+          }
+          yield InferenceResponse.finalChunk(
+            text: request.sessionId, tokensGenerated: 1, model: request.modelId,
+          );
+        },
       );
+      InferenceService service() => InferenceService(
+        loadSelectedModel: () async => validModel,
+        loadRuntimeMode: () async => AiRuntimeMode.local,
+        runtimeProvider: local,
+        cloudRuntimeProvider: buildCloudProvider(),
+        sessionManager: manager,
+      );
+      final first = service().stream(
+        const InferenceRequest(sessionId: 'first', prompt: 'hello'),
+      ).toList();
+      await firstStarted.future;
+      final second = service().stream(
+        const InferenceRequest(sessionId: 'second', prompt: 'world'),
+      ).toList();
+      await Future<void>.delayed(Duration.zero);
+      expect(started, ['first']);
+      expect(cancelled, isEmpty);
+      releaseFirst.complete();
+      expect((await first).last.terminalState, InferenceTerminalState.success);
+      expect((await second).last.terminalState, InferenceTerminalState.success);
+      expect(started, ['first', 'second']);
+      expect(cancelled, isEmpty);
+    });
 
-      final firstStream = service
-          .stream(
-              const InferenceRequest(sessionId: 'session-1', prompt: 'hello'))
-          .toList();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      final secondChunks = await service
-          .stream(
-              const InferenceRequest(sessionId: 'session-2', prompt: 'world'))
-          .take(1)
-          .toList();
-      final firstChunks = await firstStream;
-
-      expect(startedSessions, <String>['session-1', 'session-2']);
-      expect(cancelledSessions, <String>['session-1']);
-      expect(firstChunks.any((chunk) => chunk.isError), true);
-      expect(secondChunks.single.text, 'session-2');
+    test('session manager replaces only matching IDs and cancels queued work', () async {
+      final manager = RuntimeSessionManager();
+      final first = manager.startSession('first');
+      expect(await manager.acquireLocal(first), isTrue);
+      final other = manager.startSession('other');
+      final waiting = manager.acquireLocal(other);
+      expect(first.cancellationToken.isCancelled, isFalse);
+      final replacement = manager.startSession('other');
+      expect(await waiting, isFalse);
+      expect(other.cancellationToken.isCancelled, isTrue);
+      expect(replacement.cancellationToken.isCancelled, isFalse);
+      manager.complete(other);
+      manager.cancel('other');
+      expect(replacement.cancellationToken.isCancelled, isTrue);
+      expect(first.cancellationToken.isCancelled, isFalse);
+      manager.complete(first);
+      manager.complete(replacement);
+      expect(manager.activeSession, isNull);
     });
 
     test('returns error when cloud mode has no API key and no local model',

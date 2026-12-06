@@ -69,9 +69,8 @@ jobs:
           command -v gh
           command -v jq
 
-          # Only an exact owner issue comment can opt a beta into HYBRID.
-          # A merged PR checkpoint always keeps the HYBRID gate OFF.
-          hybrid_consent_beta='false'
+          # All owner-authorized beta checkpoints keep protected HYBRID and CU ON.
+          hybrid_consent_beta='true'
           if [[ "$GITHUB_EVENT_NAME" == "issue_comment" ]]; then
             request="$(jq -r '.comment.body // ""' "$GITHUB_EVENT_PATH")"
             if [[ ! "$request" =~ ^/aivexus[[:space:]](beta-checkpoint|hybrid-beta-checkpoint)[[:space:]]([0-9a-f]{40})$ ]]; then
@@ -99,15 +98,44 @@ jobs:
             exit 1
           fi
 
-          # Idempotence: a checkpoint already dispatched for this exact
-          # source SHA cannot be silently republished with a new build code.
+          # Block active/successful releases; an explicit owner checkpoint may
+          # recover a failed or cancelled run that never published a release.
           prior="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs" \
             -f head_sha="$sha" -f event=workflow_dispatch -f per_page=100)"
+          jq -e '.total_count <= 100 and (.workflow_runs | type == "array")' <<<"$prior" >/dev/null
           if jq -e '[.workflow_runs[] |
-            select(.name == "Build & Release APK")] | length > 0' \
+            select(.name == "Build & Release APK" and
+              (.status != "completed" or
+               (.conclusion != "failure" and .conclusion != "cancelled")))] | length > 0' \
             <<<"$prior" >/dev/null; then
-            echo "::notice::Android release already requested for this source SHA"
+            echo "::notice::Android release already active or successful for this source SHA"
             exit 0
+          fi
+          prior_run_id="$(jq -r '[.workflow_runs[] | select(.name == "Build & Release APK") | .id] | max // 0' <<<"$prior")"
+          # A failed run could have published an asset before a later step failed.
+          # Fail closed if any release (including a draft) already targets this SHA.
+          if [[ "$prior_run_id" != 0 ]]; then
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name,.target_commitish] | @tsv')"
+          while IFS=$'\t' read -r tag target; do
+            [[ -n "$tag" ]] || continue
+            if [[ "$target" == "$sha" ]]; then
+              echo "::error::Existing release targets this SHA; recover its assets without republishing"
+              exit 1
+            fi
+            # Resolve tags too, because target_commitish can be a branch name.
+            tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null)" || {
+              # Drafts without a tag are not resolvable; block ambiguous beta drafts.
+              if [[ "$tag" == *beta* ]]; then
+                echo "::error::Cannot resolve existing beta tag: $tag"
+                exit 1
+              fi
+              continue
+            }
+            if [[ "$tag_sha" == "$sha" ]]; then
+              echo "::error::Existing release tag resolves to this SHA"
+              exit 1
+            fi
+          done <<<"$releases"
           fi
 
           # Do not release merely because a PR was merged. The mandatory
@@ -158,7 +186,7 @@ jobs:
               # GITHUB_TOKEN workflow_dispatch does not trigger a workflow_run.
               # Explicitly bridge Android SUCCESS to all desktop publishers
               # only after verifying SHA, release channel and run conclusion.
-              gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main -f release_channel=beta -f hybrid_consent_beta="$hybrid_consent_beta"
+              gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main -f release_channel=beta -f hybrid_consent_beta="$hybrid_consent_beta" -f android_computer_use_qa=true -f owner_checkpoint_run_id="$GITHUB_RUN_ID"
               echo "Authorized beta dispatch requested for main SHA $sha, HYBRID opt-in=$hybrid_consent_beta"
               release_run_id=""
               for release_attempt in $(seq 1 80); do
@@ -169,11 +197,11 @@ jobs:
                 fi
                 release_runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs" \
                   -f head_sha="$sha" -f event=workflow_dispatch -f per_page=30)"
-                release_run_id="$(jq -r --arg sha "$sha" '
+                release_run_id="$(jq -r --arg sha "$sha" --argjson prior "$prior_run_id" '
                   [.workflow_runs[] |
                     select(.name == "Build & Release APK" and
                            .head_sha == $sha and
-                           .event == "workflow_dispatch")] |
+                           .event == "workflow_dispatch" and .id > $prior)] |
                   sort_by(.id) | last | (.id // empty)
                 ' <<<"$release_runs")"
                 if [[ -n "$release_run_id" ]]; then

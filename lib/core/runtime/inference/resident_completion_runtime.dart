@@ -6,8 +6,41 @@ import 'dart:math';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_process_lease.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_memory_guard.dart';
+
+/// Native terminal statistics. Missing or malformed fields remain unknown.
+class ResidentGenerationMetrics {
+  const ResidentGenerationMetrics({
+    this.generatedTokens,
+    this.decodeMilliseconds,
+    this.tokensPerSecond,
+  });
+
+  factory ResidentGenerationMetrics.fromTimings(Object? timings) {
+    final map = timings is Map ? timings : const {};
+    double? nonnegative(Object? value) =>
+        value is num && value.isFinite && value >= 0
+            ? value.toDouble()
+            : null;
+    final count = map['predicted_n'];
+    return ResidentGenerationMetrics(
+      generatedTokens: count is int && count >= 0 ? count : null,
+      decodeMilliseconds: nonnegative(map['predicted_ms']),
+      tokensPerSecond: nonnegative(map['predicted_per_second']),
+    );
+  }
+
+  final int? generatedTokens;
+  final double? decodeMilliseconds;
+  final double? tokensPerSecond;
+}
 
 class ResidentRuntimeBusy implements Exception {}
+
+/// The owned child did not confirm exit; no second engine may be started.
+class ResidentRuntimeShutdownPending implements Exception {}
 
 /// The engine completed transport but exhausted the requested output budget.
 class ResidentGenerationLimitReached implements Exception {}
@@ -18,11 +51,22 @@ class ResidentCompletionRuntime {
   ResidentCompletionRuntime({
     this.idleTimeout = const Duration(minutes: 5),
     this.contextSize = 4096,
+    this.windowsResources,
   }) : assert(contextSize > 0);
 
   final Duration idleTimeout;
   final int contextSize;
+  final ResourceMonitor? windowsResources;
+
+  WindowsMemoryGuard? _memoryGuard() {
+    final resources = windowsResources;
+    return resources == null ? null : WindowsMemoryGuard(resources, abort: () {
+      _process?.kill();
+    });
+  }
   Process? _process;
+  Process? _terminating;
+  Future<void>? _closing;
   ResidentProcessLease? _lease;
   HttpClient? _client;
   int? _port;
@@ -32,6 +76,8 @@ class ResidentCompletionRuntime {
   bool _busy = false;
   CancellationToken? _activeCancellation;
   int? get processId => _process?.pid;
+  ResidentGenerationMetrics? _lastGenerationMetrics;
+  ResidentGenerationMetrics? get lastGenerationMetrics => _lastGenerationMetrics;
 
   /// Load the engine without generating or adding any conversation tokens.
   Future<void> prepare({required String executable, required String modelPath,
@@ -40,15 +86,20 @@ class ResidentCompletionRuntime {
     if (_busy) throw ResidentRuntimeBusy();
     _busy = true;
     _idle?.cancel();
+    final memory = _memoryGuard();
     try {
+      await memory?.start();
       await _ensureStarted(executable, modelPath, sessionId, threads,
-          CancellationToken(), batchSize, ubatchSize, device, flashAttention);
+          CancellationToken(), batchSize, ubatchSize, device, flashAttention, memory, null);
+      memory?.check();
     } catch (_) {
       await close();
+      memory?.check();
       rethrow;
     } finally {
+      memory?.release();
       _busy = false;
-      if (_process != null) _idle = Timer(idleTimeout, () => unawaited(close()));
+      if (_process != null) _idle = Timer(idleTimeout, _closeInBackground);
     }
   }
 
@@ -66,19 +117,26 @@ class ResidentCompletionRuntime {
     int? ubatchSize,
     bool flashAttention = false,
     String? device,
+    int? gpuLayers,
     required CancellationToken cancellation,
     void Function(int cached, int evaluated)? onPromptUsage,
     bool rejectTokenLimit = false,
   }) async* {
     if (_busy) throw ResidentRuntimeBusy();
+    // A rejected concurrent call must not clear the active request's data.
+    _lastGenerationMetrics = null;
     if (cancellation.isCancelled) throw StateError('Inference cancelled.');
     _busy = true;
     _idle?.cancel();
     _activeCancellation = cancellation;
     cancellation.onCancel(() {
-      if (identical(_activeCancellation, cancellation)) unawaited(close());
+      if (identical(_activeCancellation, cancellation)) _closeInBackground();
     });
+    final memory = _memoryGuard();
+    var transportCompleted = false;
+    var shutdownAttempted = false;
     try {
+      await memory?.start();
       if (batchSize != null && (batchSize < 1 || batchSize > 2048)) {
         throw ArgumentError.value(batchSize, 'batchSize');
       }
@@ -89,10 +147,12 @@ class ResidentCompletionRuntime {
       if (device != null && !RegExp(r'^(?:Vulkan|CUDA)\d+$').hasMatch(device)) {
         throw ArgumentError.value(device, 'device');
       }
+      resolveGpuLayers(device, gpuLayers);
       final firstContentWatch = Stopwatch()..start();
       var sawContent = false;
       await _ensureStarted(executable, modelPath, sessionId, threads, cancellation,
-          batchSize, ubatchSize, device, flashAttention);
+          batchSize, ubatchSize, device, flashAttention, memory, gpuLayers);
+      memory?.check();
       if (cancellation.isCancelled) throw StateError('Inference cancelled.');
       final request = await _request('POST', '/completion');
       request.headers.contentType = ContentType.json;
@@ -108,8 +168,10 @@ class ResidentCompletionRuntime {
       }
       var stopped = false;
       var tokenLimitReached = false;
+      ResidentGenerationMetrics? terminalMetrics;
       await for (final line in response.transform(utf8.decoder)
           .transform(const LineSplitter()).timeout(const Duration(minutes: 4))) {
+        memory?.check();
         if (cancellation.isCancelled) throw StateError('Inference cancelled.');
         if (!line.startsWith('data:')) continue;
         final raw = line.substring(5).trim();
@@ -128,6 +190,7 @@ class ResidentCompletionRuntime {
           stopped = true;
           tokenLimitReached = value['stop_type'] == 'limit';
           final timings = value['timings'];
+          terminalMetrics = ResidentGenerationMetrics.fromTimings(timings);
           if (timings is Map) {
             onPromptUsage?.call((timings['cache_n'] as num?)?.toInt() ?? 0,
                 (timings['prompt_n'] as num?)?.toInt() ?? 0);
@@ -135,15 +198,35 @@ class ResidentCompletionRuntime {
         }
       }
       if (cancellation.isCancelled) throw StateError('Inference cancelled.');
+      memory?.check();
       if (!stopped) throw StateError('Local inference ended without completion.');
+      transportCompleted = true;
       if (rejectTokenLimit && tokenLimitReached) throw ResidentGenerationLimitReached();
+      _lastGenerationMetrics = terminalMetrics;
     } catch (error) {
-      if (error is! ResidentGenerationLimitReached) await close();
+      if (error is! ResidentGenerationLimitReached || memory?.tripped == true) {
+        shutdownAttempted = true;
+        await close();
+      }
+      memory?.check();
       rethrow;
     } finally {
-      _activeCancellation = null;
-      _busy = false;
-      if (_process != null) _idle = Timer(idleTimeout, () => unawaited(close()));
+      try {
+        // Cancelling an async* subscription at a yield can enter finally
+        // without throwing. Do not retain a server that may still generate
+        // into its single slot. Wait for the shared, confirmed shutdown
+        // before clearing the busy flag. Normal completed responses and
+        // completed token-limit responses keep their warm cache.
+        if (!shutdownAttempted &&
+            (!transportCompleted || cancellation.isCancelled)) {
+          await close();
+        }
+      } finally {
+        memory?.release();
+        _activeCancellation = null;
+        _busy = false;
+        if (_process != null) _idle = Timer(idleTimeout, _closeInBackground);
+      }
     }
   }
 
@@ -159,8 +242,9 @@ class ResidentCompletionRuntime {
 
   Future<void> _ensureStarted(String executable, String model, String session,
       int threads, CancellationToken cancellation, int? batchSize, int? ubatchSize,
-      String? device, bool flashAttention) async {
-    final identity = '$executable\u0000$model\u0000$session\u0000$batchSize\u0000$ubatchSize\u0000$device\u0000$flashAttention';
+      String? device, bool flashAttention, WindowsMemoryGuard? memory, int? gpuLayers) async {
+    final layers = resolveGpuLayers(device, gpuLayers);
+    final identity = '$executable\u0000$model\u0000$session\u0000$batchSize\u0000$ubatchSize\u0000$device\u0000$flashAttention\u0000$layers';
     if (_process != null && _identity == identity) return;
     final startupWatch = Stopwatch()..start();
     await close();
@@ -171,9 +255,11 @@ class ResidentCompletionRuntime {
     final random = Random.secure();
     _key = List.generate(32, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
     _client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    memory?.check();
+    if (cancellation.isCancelled) throw StateError('Inference cancelled.');
     final process = await Process.start(executable, [
       '-m', model, '--host', '127.0.0.1', '--port', '$_port', '--api-key', _key!,
-      '-c', '$contextSize', '-t', '${threads.clamp(1, 8)}', '-ngl', device == null ? '0' : '99', '--parallel', '1',
+      '-c', '$contextSize', '-t', '${threads.clamp(1, 8)}', '-ngl', '$layers', '--parallel', '1',
       // Avoid an extra synthetic generation before the first real request.
       // Measured with this pinned Vulkan package; CPU/legacy paths unchanged.
       if (device != null) ...['--device', device, '--no-warmup'],
@@ -186,6 +272,7 @@ class ResidentCompletionRuntime {
     ]);
     RuntimeEventLog.instance.emit('[ASSISTANT_RESIDENT_PHASE] phase=process_started elapsed_ms=${startupWatch.elapsedMilliseconds}');
     _process = process;
+    WindowsEngineProcessTracker.instance.track(process);
     _lease = ResidentProcessLease.attach(process.pid);
     _identity = identity;
     // Drain both pipes. Neither prompts, process arguments nor credentials go
@@ -200,8 +287,10 @@ class ResidentCompletionRuntime {
         _identity = null;
       }
     }));
+    memory?.check();
     final deadline = DateTime.now().add(const Duration(minutes: 2));
     while (DateTime.now().isBefore(deadline)) {
+      memory?.check();
       if (cancellation.isCancelled) throw StateError('Inference cancelled.');
       if (exitCode != null) throw StateError('Local runtime failed to start.');
       try {
@@ -223,10 +312,39 @@ class ResidentCompletionRuntime {
     throw TimeoutException('Local model startup timed out.');
   }
 
-  Future<void> close() async {
+  /// Only an idle resident can be released for a new memory admission.
+  Future<void> releaseForAdmission() async {
+    if (_busy) throw ResidentRuntimeBusy();
+    await close();
+  }
+
+  /// Legacy defaults remain identical. Explicit partial offload is bounded
+  /// and must name the selected device; CPU cannot accept GPU layers.
+  static int resolveGpuLayers(String? device, int? requested) {
+    if (requested == null) return device == null ? 0 : 99;
+    if (device == null || requested < 1 || requested > 513) {
+      throw ArgumentError.value(requested, 'gpuLayers');
+    }
+    return requested;
+  }
+
+  void _closeInBackground() {
+    unawaited(close().catchError((Object error) {
+      RuntimeEventLog.instance.emit('[ASSISTANT_RESIDENT_CLOSE] status=pending');
+    }));
+  }
+
+  /// All callers share the same shutdown; never release an engine identity
+  /// as proof that its actual OS process has exited.
+  Future<void> close() => _closing ??= _closeOwnedProcess().whenComplete(() {
+    _closing = null;
+  });
+
+  Future<void> _closeOwnedProcess() async {
     _idle?.cancel();
     _idle = null;
-    final process = _process;
+    final process = _terminating ?? _process;
+    _terminating = process;
     _process = null;
     _identity = null;
     _client?.close(force: true);
@@ -235,10 +353,39 @@ class ResidentCompletionRuntime {
     _port = null;
     _lease?.close();
     _lease = null;
-    if (process != null) {
-      process.kill();
-      try { await process.exitCode.timeout(const Duration(seconds: 3)); }
-      on TimeoutException { process.kill(ProcessSignal.sigkill); }
+    if (process == null) return;
+    final watch = Stopwatch()..start();
+    await confirmExit(
+      exitCode: process.exitCode,
+      terminate: (force) {
+        process.kill(force ? ProcessSignal.sigkill : ProcessSignal.sigterm);
+      },
+    );
+    // Retain the process if confirmation failed, so future close/admission
+    // attempts cannot silently forget it and start another memory allocation.
+    _terminating = null;
+    RuntimeEventLog.instance.emit(
+      '[ASSISTANT_RESIDENT_CLOSE] status=exited elapsed_ms=${watch.elapsedMilliseconds}');
+  }
+
+  /// Wait for both graceful and forced termination. Injectable callbacks keep
+  /// the timeout path testable without intentionally hanging a real engine.
+  static Future<void> confirmExit({
+    required Future<int> exitCode,
+    required void Function(bool force) terminate,
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    terminate(false);
+    try {
+      await exitCode.timeout(timeout);
+      return;
+    } on TimeoutException {
+      terminate(true);
+    }
+    try {
+      await exitCode.timeout(timeout);
+    } on TimeoutException {
+      throw ResidentRuntimeShutdownPending();
     }
   }
 }

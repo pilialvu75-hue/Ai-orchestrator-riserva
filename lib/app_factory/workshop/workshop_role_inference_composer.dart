@@ -21,8 +21,7 @@ final class WorkshopRoleInferenceComposer {
 
   static WorkshopRoleInferenceRouter compose({
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     WorkshopRoleGatewayFactory? gatewayFactory,
   }) {
     final buildGateway = gatewayFactory ??

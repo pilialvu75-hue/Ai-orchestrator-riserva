@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'workshop_web_cad_preview_page.dart';
+import 'workshop_web_image_page.dart';
+import 'workshop_web_comic_page.dart';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
@@ -11,10 +14,12 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
     super.key,
     required this.controller,
     required this.storage,
+    this.onOpenWebStudio,
   });
 
   final WorkshopChatController controller;
   final WorkshopWebProjectStorage storage;
+  final void Function(String projectId, String brief)? onOpenWebStudio;
 
   @override
   State<WorkshopWebProjectsPage> createState() =>
@@ -178,7 +183,9 @@ final class _WorkshopWebProjectsPageState
         status: WorkshopWebProjectStatus.draft,
         progress: 0,
         currentPhase: _projectKindLabel(kind),
-        currentItem: 'Bozza salvata · runner non ancora collegato',
+        currentItem: kind == AivexusProjectKind.cad
+            ? 'Apri Studio Stampa 3D per generare il modello'
+            : 'Apri AIVEXUS Studio',
         createdAt: now,
         updatedAt: now,
         extension: AivexusProjectExtension.draft(kind),
@@ -461,6 +468,30 @@ proposta breve, concreta e approvabile.
                 'globale non viene mescolata con i nuovi progetti.'),
                 style: const TextStyle(color: Colors.white60, height: 1.4),
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const WorkshopWebImagePage(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.image_outlined),
+                  label: const Text('Image Studio'),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const WorkshopWebComicPage(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.auto_stories_outlined),
+                  label: const Text('Fumetti • Beta privata'),
+                ),
+              ),
               const SizedBox(height: 24),
               _sectionTitle('In corso', active.length),
               if (active.isEmpty)
@@ -674,9 +705,9 @@ proposta breve, concreta e approvabile.
                 _tr(_newProjectKind == AivexusProjectKind.software
                     ? 'La creazione non parte da questo pulsante. Prima vedrai '
                         'la proposta e dovrai approvarla esplicitamente.'
-                    : 'La bozza viene salvata nello stesso elenco progetti. '
-                        'Il runner specializzato non è ancora collegato e '
-                        'nessuna generazione viene simulata.'),
+                    : _newProjectKind == AivexusProjectKind.cad
+                        ? 'Apri Studio Stampa 3D dopo aver salvato il progetto.'
+                        : 'Apri AIVEXUS Studio dopo aver salvato il progetto.'),
                 style: const TextStyle(color: Colors.white54, height: 1.4),
               ),
             ],
@@ -739,7 +770,10 @@ proposta breve, concreta e approvabile.
               const SizedBox(height: 12),
               _infoRow('Tipo', _tr(_projectKindLabel(project.projectKind))),
               _infoRow('Fase', _tr(project.currentPhase)),
-              _infoRow('Elemento', _tr(project.currentItem)),
+              _infoRow(
+                'Elemento',
+                _tr(_currentItem(project)),
+              ),
               _infoRow('Stato progetto', _tr(_statusLabel(project.status))),
               const SizedBox(height: 16),
               Text(
@@ -793,19 +827,31 @@ proposta breve, concreta e approvabile.
                     ),
                   ),
                 ),
-              if (!project.isReadOnly &&
-                  project.projectKind != AivexusProjectKind.software)
-                Card(
-                  child: ListTile(
-                    leading: Icon(_projectKindIcon(project.projectKind)),
-                    title: Text(
-                      '${_projectKindLabel(project.projectKind)} · bozza salvata',
-                    ),
-                    subtitle: const Text(
-                      'Il percorso condiviso è attivo, ma il runner specializzato '
-                      'non è ancora collegato. Nessuna generazione viene simulata.',
+              if (project.projectKind == AivexusProjectKind.cad)
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => WorkshopWebCadPreviewPage(
+                        projectId: project.id,
+                        description: project.goal,
+                      ),
                     ),
                   ),
+                  icon: const Icon(Icons.view_in_ar_outlined),
+                  label: const Text('Apri Studio Stampa 3D'),
+                ),
+              if (!project.isReadOnly &&
+                  project.projectKind == AivexusProjectKind.game &&
+                  widget.onOpenWebStudio != null)
+                FilledButton.icon(
+                  onPressed: () => widget.onOpenWebStudio!(
+                    project.id,
+                    'Crea un gioco 2D autonomo per il browser. '
+                    'Usa risorse originali e locali, controlli per computer '
+                    'e touch e un layout adattabile.\n\n${project.goal}',
+                  ),
+                  icon: Icon(_projectKindIcon(project.projectKind)),
+                  label: Text(_tr('Apri AIVEXUS Studio')),
                 ),
               if (!project.isReadOnly &&
                   project.projectKind == AivexusProjectKind.software &&
@@ -828,26 +874,50 @@ proposta breve, concreta e approvabile.
                   label: Text(_tr('Modifica progetto')),
                 ),
               ],
-              if (project.status ==
-                  WorkshopWebProjectStatus.approved) ...<Widget>[
+              if (!project.isReadOnly &&
+                  project.status == WorkshopWebProjectStatus.approved) ...[
                 const SizedBox(height: 8),
-                Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.construction_outlined),
-                    title: Text(_tr('Inizia creazione')),
-                    subtitle: Text(
-                      'Il gate è pronto, ma l’esecutore Web server-side non è '
-                      'ancora collegato. Il Cantiere non simulerà file o percentuali.',
+                if (project.projectKind == AivexusProjectKind.software &&
+                    project.platforms.length == 1 &&
+                    project.platforms.single.toLowerCase() == 'web' &&
+                    widget.onOpenWebStudio != null)
+                  FilledButton.icon(
+                    onPressed: () => widget.onOpenWebStudio!(
+                      project.id,
+                      [project.goal, project.proposal?.trim()]
+                          .whereType<String>()
+                          .where((value) => value.isNotEmpty)
+                          .join('\n\n'),
                     ),
-                    trailing: const Icon(Icons.lock_clock_outlined),
+                    icon: const Icon(Icons.construction_outlined),
+                    label: Text(_tr('Inizia creazione')),
+                  )
+                else
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.desktop_windows_outlined),
+                      title: Text(_tr('Inizia creazione')),
+                      subtitle: Text(_tr('Studio genera app Web. Per un eseguibile nativo serve un runner dedicato.')),
+                    ),
                   ),
-                ),
               ],
             ],
           ),
         ),
       ),
     );
+  }
+
+  String _currentItem(WorkshopWebProject project) {
+    if (project.currentItem != 'Bozza salvata · runner non ancora collegato') {
+      return project.currentItem;
+    }
+    return switch (project.projectKind) {
+      AivexusProjectKind.cad => 'Apri Studio Stampa 3D per generare il modello',
+      AivexusProjectKind.game when !project.isReadOnly &&
+          widget.onOpenWebStudio != null => 'Apri AIVEXUS Studio',
+      _ => project.currentItem,
+    };
   }
 
   static String _projectKindLabel(AivexusProjectKind? kind) => switch (kind) {
@@ -861,9 +931,9 @@ proposta breve, concreta e approvabile.
     AivexusProjectKind.software =>
       'App e software seguono il flusso proposta → approvazione del Cantiere.',
     AivexusProjectKind.cad =>
-      'Stampa 3D salva una bozza CAD nello stesso progetto; il runner 3D arriverà nello Studio dedicato.',
+      'Salva il progetto per aprire Studio Stampa 3D e generare il modello.',
     AivexusProjectKind.game =>
-      'Videogiochi salva una bozza GameSpec nello stesso progetto; il runner gioco arriverà nello Studio dedicato.',
+      'Crea un gioco 2D per il browser con AIVEXUS Studio.',
   };
 
   static IconData _projectKindIcon(AivexusProjectKind? kind) => switch (kind) {

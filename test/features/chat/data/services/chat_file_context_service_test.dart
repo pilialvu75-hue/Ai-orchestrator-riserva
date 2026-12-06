@@ -142,6 +142,48 @@ void main() {
         .every((part) => !part.text.contains(hostile)), isTrue);
   });
 
+  test('scope precedes 4000-row cap and projects only excerpt fields', () async {
+    const session = 'chat_%A';
+    await helper.insertDocumentChunk({
+      AppConstants.colId: 'target',
+      AppConstants.colDocumentId: 'chat_file:$session:old',
+      AppConstants.colDocumentPath: '/private/target.txt',
+      AppConstants.colDocumentTitle: 'target.txt',
+      AppConstants.colChunkIndex: 0,
+      AppConstants.colChunkText: 'Rayleigh target evidence',
+      AppConstants.colVectorJson: '[1,2,3]',
+      AppConstants.colTimestamp: 1,
+    });
+    final batch = database.batch();
+    for (var i = 0; i < 4001; i++) {
+      batch.insert(AppConstants.tableDocumentChunks, {
+        AppConstants.colId: 'other-$i',
+        AppConstants.colDocumentId: 'chat_file:chat_XA:other',
+        AppConstants.colDocumentPath: '/private/other.txt',
+        AppConstants.colDocumentTitle: 'other.txt',
+        AppConstants.colChunkIndex: i,
+        AppConstants.colChunkText: 'Rayleigh unrelated private text',
+        AppConstants.colVectorJson: '[1,2,3]',
+        AppConstants.colTimestamp: i + 2,
+      });
+    }
+    await batch.commit(noResult: true);
+    final rows = await helper.getChatFileContextChunks(sessionId: session);
+    expect(rows, hasLength(1));
+    expect(rows.single.keys, unorderedEquals([
+      AppConstants.colDocumentId, AppConstants.colDocumentTitle,
+      AppConstants.colChunkText, AppConstants.colTimestamp,
+    ]));
+    expect((await helper.getChatFileContextChunks(
+      sessionId: session, attachmentId: 'other',
+    )), isEmpty);
+    final result = await files.buildContext(
+      sessionId: session, userPrompt: 'Rayleigh',
+    );
+    expect(result!.prompt, contains('target evidence'));
+    expect(result.prompt, isNot(contains('unrelated private text')));
+  });
+
   test('document chunks from chat A never enter chat B', () async {
     final file = await attachment('segreto.txt', 'Codice zodiacale Stella98', 'docA');
     await files.buildContext(

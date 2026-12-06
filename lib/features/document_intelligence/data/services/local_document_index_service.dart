@@ -4,7 +4,9 @@ import 'dart:math' as math;
 
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
+import 'package:ai_orchestrator/core/search/semantic_top_k.dart';
 import 'package:path/path.dart' as p;
+import 'package:flutter/foundation.dart';
 
 class LocalDocumentMatch {
   const LocalDocumentMatch({
@@ -29,6 +31,8 @@ class LocalDocumentIndexService {
   static const int _vectorSize = 96;
   static const int _chunkSizeChars = 900;
   static const int _chunkOverlapChars = 180;
+  static const int _embeddingBatchSize = 16;
+  static Future<void> _embeddingTail = Future<void>.value();
 
   final DatabaseHelper _databaseHelper;
 
@@ -88,21 +92,25 @@ class LocalDocumentIndexService {
             : <Object?>[resolvedDocumentId],
       );
 
-      for (var i = 0; i < chunks.length; i++) {
-        final vector = _embedText(chunks[i]);
-        await txn.insert(
-          AppConstants.tableDocumentChunks,
-          {
-            AppConstants.colId: '$resolvedDocumentId:$i',
-            AppConstants.colDocumentId: resolvedDocumentId,
-            AppConstants.colDocumentPath: documentPath,
-            AppConstants.colDocumentTitle: documentTitle,
-            AppConstants.colChunkIndex: i,
-            AppConstants.colChunkText: chunks[i],
-            AppConstants.colVectorJson: jsonEncode(vector),
-            AppConstants.colTimestamp: timestamp,
-          },
-        );
+      for (var start = 0; start < chunks.length; start += _embeddingBatchSize) {
+        final end = math.min(start + _embeddingBatchSize, chunks.length);
+        final vectors = await _embedBatch(chunks.sublist(start, end));
+        for (var i = start; i < end; i++) {
+          final vector = vectors[i - start];
+          await txn.insert(
+            AppConstants.tableDocumentChunks,
+            {
+              AppConstants.colId: '$resolvedDocumentId:$i',
+              AppConstants.colDocumentId: resolvedDocumentId,
+              AppConstants.colDocumentPath: documentPath,
+              AppConstants.colDocumentTitle: documentTitle,
+              AppConstants.colChunkIndex: i,
+              AppConstants.colChunkText: chunks[i],
+              AppConstants.colVectorJson: jsonEncode(vector),
+              AppConstants.colTimestamp: timestamp,
+            },
+          );
+        }
       }
     });
 
@@ -116,30 +124,22 @@ class LocalDocumentIndexService {
     final normalized = query.trim();
     if (normalized.isEmpty || limit <= 0) return const [];
 
-    final queryVector = _embedText(normalized);
-    final rows = await _databaseHelper.getAllDocumentChunks(limit: 4000);
-
-    final scored = <LocalDocumentMatch>[];
-    for (final row in rows) {
-      final vectorRaw = row[AppConstants.colVectorJson] as String? ?? '[]';
-      final vector = _parseVector(vectorRaw);
-      if (vector.isEmpty) continue;
-      final score = _cosineSimilarity(queryVector, vector);
-      if (score <= 0) continue;
-
-      scored.add(
+    final queryVector = (await _embedBatch([normalized])).single;
+    final scorer = SemanticCosineScorer(queryVector);
+    final rows = await _databaseHelper.rankDocumentChunks(
+      topK: limit,
+      score: (encoded) => scorer.score(_parseVector(encoded), allowPrefix: true),
+    );
+    return [
+      for (final match in rows)
         LocalDocumentMatch(
-          documentId: row[AppConstants.colDocumentId] as String? ?? '',
-          documentPath: row[AppConstants.colDocumentPath] as String? ?? '',
-          documentTitle: row[AppConstants.colDocumentTitle] as String? ?? '',
-          chunkText: row[AppConstants.colChunkText] as String? ?? '',
-          score: score,
+          documentId: match.row[AppConstants.colDocumentId] as String? ?? '',
+          documentPath: match.row[AppConstants.colDocumentPath] as String? ?? '',
+          documentTitle: match.row[AppConstants.colDocumentTitle] as String? ?? '',
+          chunkText: match.row[AppConstants.colChunkText] as String? ?? '',
+          score: match.score,
         ),
-      );
-    }
-
-    scored.sort((a, b) => b.score.compareTo(a.score));
-    return scored.take(limit).toList(growable: false);
+    ];
   }
 
   Future<String> _readDocumentText(File file) async {
@@ -181,26 +181,13 @@ class LocalDocumentIndexService {
     return chunks;
   }
 
-  List<double> _embedText(String text) {
-    final vector = List<double>.filled(_vectorSize, 0);
-    final tokens = RegExp(r"[a-zA-Z0-9_']+")
-        .allMatches(text.toLowerCase())
-        .map((m) => m.group(0)!)
-        .where((token) => token.length >= 2);
-
-    for (final token in tokens) {
-      final hash = token.hashCode & 0x7fffffff;
-      final idx = hash % _vectorSize;
-      final sign = (hash & 1) == 0 ? 1.0 : -1.0;
-      vector[idx] += sign;
-    }
-
-    final norm = math.sqrt(vector.fold<double>(0, (sum, v) => sum + (v * v)));
-    if (norm == 0) return vector;
-    for (var i = 0; i < vector.length; i++) {
-      vector[i] = vector[i] / norm;
-    }
-    return vector;
+  static Future<List<List<double>>> _embedBatch(List<String> texts) {
+    final job = _embeddingTail.then(
+      (_) => compute(_computeDocumentEmbeddings, texts,
+          debugLabel: 'local_document_embedding'),
+    );
+    _embeddingTail = job.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return job;
   }
 
   List<double> _parseVector(String jsonVector) {
@@ -214,18 +201,31 @@ class LocalDocumentIndexService {
     }
   }
 
-  double _cosineSimilarity(List<double> a, List<double> b) {
-    final len = math.min(a.length, b.length);
-    if (len == 0) return 0;
-    var dot = 0.0;
-    var normA = 0.0;
-    var normB = 0.0;
-    for (var i = 0; i < len; i++) {
-      dot += a[i] * b[i];
-      normA += a[i] * a[i];
-      normB += b[i] * b[i];
-    }
-    if (normA == 0 || normB == 0) return 0;
-    return dot / (math.sqrt(normA) * math.sqrt(normB));
-  }
 }
+
+// Native worker receives only text; the historical 96-dimensional algorithm
+// and persisted vector encoding stay unchanged.
+List<double> _embedDocumentText(String text) {
+  final vector = List<double>.filled(LocalDocumentIndexService._vectorSize, 0);
+  final tokens = RegExp(r"[a-zA-Z0-9_']+")
+      .allMatches(text.toLowerCase())
+      .map((m) => m.group(0)!)
+      .where((token) => token.length >= 2);
+
+  for (final token in tokens) {
+    final hash = token.hashCode & 0x7fffffff;
+    final idx = hash % LocalDocumentIndexService._vectorSize;
+    final sign = (hash & 1) == 0 ? 1.0 : -1.0;
+    vector[idx] += sign;
+  }
+
+  final norm = math.sqrt(vector.fold<double>(0, (sum, v) => sum + (v * v)));
+  if (norm == 0) return vector;
+  for (var i = 0; i < vector.length; i++) {
+    vector[i] = vector[i] / norm;
+  }
+  return vector;
+}
+
+List<List<double>> _computeDocumentEmbeddings(List<String> texts) =>
+    texts.map(_embedDocumentText).toList(growable: false);

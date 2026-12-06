@@ -35,10 +35,12 @@ def validate(source: str) -> list[str]:
         "github.event.comment.user.login == github.repository_owner",
         "startsWith(github.event.comment.body, '/aivexus beta-checkpoint ')",
         "startsWith(github.event.comment.body, '/aivexus hybrid-beta-checkpoint ')",
-        "hybrid_consent_beta='false'",
+        "hybrid_consent_beta='true'",
         "requested_type=",
         "if [[ \"$requested_type\" == 'hybrid-beta-checkpoint' ]]",
         "-f hybrid_consent_beta=\"$hybrid_consent_beta\"",
+        "-f android_computer_use_qa=true",
+        '-f owner_checkpoint_run_id="$GITHUB_RUN_ID"',
         "github.event_name == 'issue_comment'",
         "github.event_name == 'pull_request'",
         "  actions: write",
@@ -94,6 +96,20 @@ def validate(source: str) -> list[str]:
     ):
         if marker not in source:
             problems.append(f"Missing verified desktop publisher handoff: {marker}")
+    # Retry must preserve the duplicate guard and never correlate the new
+    # dispatch to a previous failed run.
+    for marker in (
+        '.total_count <= 100',
+        '.status != "completed"',
+        '.conclusion != "failure" and .conclusion != "cancelled"',
+        'prior_run_id=',
+        '.id > $prior',
+        'Existing release targets this SHA',
+        'Existing release tag resolves to this SHA',
+        'Cannot resolve existing beta tag',
+    ):
+        if marker not in source:
+            problems.append(f"Missing retry safety gate: {marker}")
     return problems
 
 

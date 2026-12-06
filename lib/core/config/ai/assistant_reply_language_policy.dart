@@ -14,6 +14,8 @@ abstract final class AssistantReplyLanguagePolicy {
       'bonjour', 'comment', 'mon', 'pote', "s'appelle", 'suis', 'est',
       'résultat', 'championnat', 'votre', 'prénom', 'peux',
       'pouvez', 'vous', 'merci', 'français', 'quelle',
+      'vont', 'ensemble', 'dans', 'prochain', 'prochaine', 'épisode',
+      'episode', 'saison', 'personnages', 'épisodes',
     },
     'English': <String>{
       'hello', 'what', 'how', 'my', 'name', 'friend', 'please',
@@ -74,6 +76,13 @@ abstract final class AssistantReplyLanguagePolicy {
     final explicitLanguage = _shortTurns[wholeTurn];
     if (explicitLanguage != null) return explicitLanguage;
     if (_shortItalianNamedStatement.hasMatch(wholeTurn)) return 'Italian';
+    // Short Italian stadium searches can lack the words used by the
+    // general multilingual scoring heuristic.
+    if (wholeTurn.startsWith('stadio del ') ||
+        wholeTurn.startsWith('stadio della ') ||
+        wholeTurn.startsWith('stadio di ')) {
+      return 'Italian';
+    }
     final words = RegExp(
       r"[\p{L}]+(?:['’][\p{L}]+)?",
       unicode: true,
@@ -105,6 +114,12 @@ abstract final class AssistantReplyLanguagePolicy {
     final baseHint = '$systemPrompt\n\nFor this response, write in $language. '
         'The latest user message determines the reply language, even when '
         'earlier messages used another language. Preserve proper names.';
+    if (language == 'French') {
+      return '$baseHint\n'
+          'Réponds entièrement en français, dès le premier mot. '
+          'Garde les noms propres, les citations littérales et le code. '
+          'Ne prétends pas avoir vérifié une information sans preuve.';
+    }
     if (language != 'Italian') return baseHint;
     // Small LOCAL models sometimes prefix otherwise-correct Italian answers
     // with an English acknowledgment. Reinforce the *whole* turn without
@@ -113,6 +128,8 @@ abstract final class AssistantReplyLanguagePolicy {
         'Rispondi interamente in italiano, fin dalla prima parola. '
         'Anche le conferme brevi e le introduzioni devono essere in italiano, '
         'senza formule iniziali inglesi. '
+        'Rispondi direttamente senza simulare turni User:, AI Orchestrator: '
+        'o Assistant:. Non inventare date o eventi non verificati. '
         'Lascia invariati i nomi propri, le citazioni letterali e il codice.';
   }
 }

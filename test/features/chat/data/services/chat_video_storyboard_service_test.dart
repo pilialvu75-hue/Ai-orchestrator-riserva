@@ -83,6 +83,22 @@ void main() {
     }
   });
 
+  test('reports native busy without treating the video as invalid', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      throw PlatformException(
+        code: 'VIDEO_BUSY',
+        message: 'private path ${video.path}',
+      );
+    });
+    await expectLater(
+      service().extractStoryboard(video),
+      throwsA(isA<StateError>()
+          .having((error) => error.message, 'message', contains('già in corso'))
+          .having((error) => error.message, 'privacy', isNot(contains(video.path)))),
+    );
+  });
+
   test('unsupported platforms do not open the native video', () async {
     var calls = 0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

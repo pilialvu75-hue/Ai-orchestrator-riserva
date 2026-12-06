@@ -93,7 +93,10 @@ void main() {
       find.byKey(const Key('web_generator_first_prompt')), prompt);
     await tester.pump(); // apply the enabled submit-button state
     await tester.tap(find.text('Genera'));
-    await tester.pumpAndSettle();
+    // The generation bar is intentionally indeterminate/animated until the
+    // provider replies. pumpAndSettle would advance through background polls.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
 
     expect(generationPosts, 1);
     expect(statusReads, 0);

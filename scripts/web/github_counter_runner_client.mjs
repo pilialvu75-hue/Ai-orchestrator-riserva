@@ -56,6 +56,8 @@ function createGitHubRunnerClient({ token, expectedHeadSha, fetchImpl = fetch },
       !SHA.test(expectedHeadSha)) {
     throw new TypeError('Runner GitHub configuration is invalid');
   }
+  const releaseTag = 'aivexus-web-' + expectedHeadSha;
+  const expectedRefs = new Set([releaseTag, 'main']);
 
   function apiRequest(path, { body } = {}) {
     return fetchImpl(API + path, {
@@ -84,7 +86,7 @@ function createGitHubRunnerClient({ token, expectedHeadSha, fetchImpl = fetch },
       // A caller must persist the dispatch attempt before calling this method.
       // A timeout is ambiguous. Never retry this POST without reconciliation.
       const result = await request('/actions/workflows/' + workflow + '/dispatches', {
-        ref: 'main', inputs,
+        ref: releaseTag, inputs,
       });
       if (!validId(result?.workflow_run_id)) throw new Error('Runner dispatch not confirmed');
       return result.workflow_run_id;
@@ -95,7 +97,7 @@ function createGitHubRunnerClient({ token, expectedHeadSha, fetchImpl = fetch },
       const runPath = '/actions/runs/' + runId;
       const run = await request(runPath);
       if (run?.id !== runId || run.event !== 'workflow_dispatch' || run.run_attempt !== 1 ||
-          run.head_branch !== 'main' || run.head_sha !== expectedHeadSha ||
+          !expectedRefs.has(run.head_branch) || run.head_sha !== expectedHeadSha ||
           run.path !== '.github/workflows/' + workflow ||
           run.repository?.id !== REPOSITORY_ID || run.head_repository?.id !== REPOSITORY_ID) {
         throw new Error('Runner provenance verification failed');
@@ -112,7 +114,7 @@ function createGitHubRunnerClient({ token, expectedHeadSha, fetchImpl = fetch },
           artifact.size_in_bytes > maxArchiveBytes ||
           typeof artifact.digest !== 'string' || !DIGEST.test(artifact.digest) ||
           source?.id !== runId || source.repository_id !== run.repository.id ||
-          source.head_repository_id !== run.repository.id || source.head_branch !== 'main' ||
+          source.head_repository_id !== run.repository.id || source.head_branch !== run.head_branch ||
           source.head_sha !== expectedHeadSha) {
         throw new Error('Runner artifact provenance verification failed');
       }
@@ -160,12 +162,12 @@ export function createGitHubCounterRunnerClient(options) {
   };
 }
 
-export function createGitHubWebApplicationRunnerClient(options) {
+function createGitHubEncryptedRunner(options, workflow, artifactName, entry) {
   const maxArchiveBytes = 224 * 1024;
   const client = createGitHubRunnerClient(options, {
-    workflow: 'web-application-runner.yml', artifactName: 'aivexus-application-envelope',
+    workflow, artifactName,
     maxArchiveBytes,
-    openArchive: bytes => readRunnerArchiveEntry(bytes, 'application.aivexus', MAX_WEB_APP_RESULT_PACKET_BYTES, maxArchiveBytes),
+    openArchive: bytes => readRunnerArchiveEntry(bytes, entry, MAX_WEB_APP_RESULT_PACKET_BYTES, maxArchiveBytes),
   });
   return {
     ...client,
@@ -178,4 +180,14 @@ export function createGitHubWebApplicationRunnerClient(options) {
       return client.dispatch({ ticket, job: input });
     },
   };
+}
+
+export function createGitHubWebApplicationRunnerClient(options) {
+  return createGitHubEncryptedRunner(options,
+    'web-application-runner.yml', 'aivexus-application-envelope', 'application.aivexus');
+}
+
+export function createGitHubStudioCadRunnerClient(options) {
+  return createGitHubEncryptedRunner(options,
+    'web-studio-3d.yml', 'aivexus-cad-envelope', 'cad.aivexus');
 }

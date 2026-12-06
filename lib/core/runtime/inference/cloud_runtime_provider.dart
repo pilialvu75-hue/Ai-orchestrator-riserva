@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_response.dart';
 import 'package:ai_orchestrator/core/error/failures.dart';
+import 'package:ai_orchestrator/core/error/exceptions.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_provider_catalog.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_preferences.dart';
@@ -71,6 +72,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
   static const int _maxCacheEntries = 40;
   static const Duration _rateLimitBackoff = Duration(minutes: 2);
   static const Duration _quotaBackoff = Duration(minutes: 15);
+  static const Duration _authBackoff = Duration(minutes: 2);
   static const Duration _temporaryFailureBackoff = Duration(seconds: 20);
 
   CloudRuntimeProvider({
@@ -221,14 +223,9 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         normalized.contains('rate limit') ||
         normalized.contains('quota') ||
         normalized.contains('all providers unavailable') ||
-        normalized.contains('network') ||
-        normalized.contains('connection unavailable') ||
-        normalized.contains('connection failed') ||
-        normalized.contains('connection refused') ||
-        normalized.contains('timed out') ||
-        normalized.contains('timeout') ||
-        normalized.contains('cloud ai request failed') ||
-        normalized.contains('providers are unavailable');
+        normalized.contains('providers are unavailable') ||
+        normalized.contains('temporarily unavailable') ||
+        normalized.contains('network unavailable');
   }
 
   bool shouldPreferCloudFor(InferenceRequest request) {
@@ -309,6 +306,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
 
     String? lastError;
     String? lastProvider;
+    InferenceErrorCode? lastFailureCode;
 
     for (final provider in providerOrder) {
       if (!_isProviderReady(
@@ -338,6 +336,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       );
 
       final stopwatch = Stopwatch()..start();
+      var dispatched = false;
       try {
         final selectedModel = _selectedModel(provider);
         final nativeSource = AiRequest(
@@ -365,6 +364,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
                 'checkpointId': optimized.checkpointId,
             },
           );
+        dispatched = true;
         final response = consentGated
             ? await _consentGatedSend!(
                 // Send the original runtime request. A trusted source
@@ -400,6 +400,12 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         return;
       } on HybridCloudConsentDenied {
         stopwatch.stop();
+        // Cancellation must not look like a refusal eligible for LOCAL restart.
+        if (cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled, providerId: provider);
+          return;
+        }
         // Refusal ends this dispatch. NEVER try another provider.
         yield InferenceResponse.error(
           'Cloud disclosure was not approved.',
@@ -431,9 +437,36 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         return;
       } catch (error) {
         stopwatch.stop();
-        final mapped = _mapError(error, provider);
-        _markFailure(provider, error, mapped, stopwatch.elapsedMilliseconds);
+        if (cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled, providerId: provider);
+          return;
+        }
+        // Only a typed HTTP response from the approved destination proves
+        // a protected provider failure; unknown review/preflight errors do not.
+        final approvedHttp = consentGated && error is CloudHttpException &&
+            error.provider == provider &&
+            error.statusCode >= 400 && error.statusCode <= 599;
+        Object classified = error;
+        if (approvedHttp && error is CloudHttpException) {
+          final kind = switch (error.statusCode) {
+            401 || 403 => CloudFailureKind.authentication,
+            402 => CloudFailureKind.quota,
+            429 => CloudFailureKind.rateLimit,
+            408 => CloudFailureKind.timeout,
+            _ => CloudFailureKind.providerUnavailable,
+          };
+          classified = CloudFailure('Approved Cloud provider request failed.',
+            kind: kind, statusCode: error.statusCode,
+            retryAfter: error.retryAfter);
+        }
+        final mapped = consentGated && !approvedHttp
+            ? 'Approved Cloud request could not be completed.'
+            : _mapError(classified, provider);
+        _markFailure(provider, classified, mapped, stopwatch.elapsedMilliseconds);
         lastError = mapped;
+        lastFailureCode = approvedHttp || (!consentGated && dispatched)
+            ? InferenceErrorCode.cloudProviderUnavailable : null;
 
         // A consented destination cannot be silently switched after HTTP
         // failure, quota error or a late network exception.
@@ -462,9 +495,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         message,
         state: InferenceTerminalState.modelUnavailable,
         providerId: lastProvider,
-        errorCode: !consentGated && lastError != null
-            ? InferenceErrorCode.cloudProviderUnavailable
-            : null,
+        errorCode: lastFailureCode,
       );
       return;
     }
@@ -474,9 +505,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     yield InferenceResponse.error(
       message,
       providerId: lastProvider,
-      errorCode: !consentGated && lastError != null
-            ? InferenceErrorCode.cloudProviderUnavailable
-            : null,
+      errorCode: lastFailureCode,
     );
   }
 
@@ -709,6 +738,10 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     final now = _now();
     for (final provider in configured) {
       final health = _providerHealth[provider];
+      if (health?.authBlockedUntil?.isAfter(now) ?? false) {
+        return '${_providerDisplayName(provider)} authentication failed. '
+            'Verify your API key in Settings > AI mode.';
+      }
       if (health?.rateLimitedUntil?.isAfter(now) ?? false) {
         return '${_providerDisplayName(provider)} rate limit reached. '
             'Retry later or choose another provider in Settings > AI mode.';
@@ -718,8 +751,8 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
             'Check the provider account or choose another provider in Settings > AI mode.';
       }
       if (health?.unavailableUntil?.isAfter(now) ?? false) {
-        return '${_providerDisplayName(provider)} network unavailable. '
-            'Check the connection or choose another provider in Settings > AI mode.';
+        return '${_providerDisplayName(provider)} temporarily unavailable. '
+            'Check provider status or retry later in Settings > AI mode.';
       }
     }
 
@@ -749,6 +782,11 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     final state = _providerHealth.putIfAbsent(provider, _ProviderHealth.new);
     final now = _now();
 
+    // A manually pinned provider may be retried after the user fixes the
+    // API key. AUTO avoids repeatedly dispatching known bad credentials.
+    if (enforceAutomaticPolicy && (state.authBlockedUntil?.isAfter(now) ?? false)) {
+      return false;
+    }
     if (state.rateLimitedUntil != null && state.rateLimitedUntil!.isAfter(now)) {
       return false;
     }
@@ -775,6 +813,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     state.successfulRequests++;
     state.consecutiveFailures = 0;
     state.lastError = null;
+    state.authBlockedUntil = null;
     state.rateLimitedUntil = null;
     state.quotaBlockedUntil = null;
     state.unavailableUntil = null;
@@ -805,6 +844,16 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
           ? retryAfter
           : null;
       switch (failure.kind) {
+        case CloudFailureKind.authentication:
+          state.authBlockedUntil = now.add(_authBackoff);
+          return;
+        case CloudFailureKind.incompleteOutput:
+        case CloudFailureKind.emptyOutput:
+        case CloudFailureKind.timeout:
+        case CloudFailureKind.network:
+        case CloudFailureKind.providerUnavailable:
+          state.unavailableUntil = now.add(delay ?? _temporaryFailureBackoff);
+          return;
         case CloudFailureKind.rateLimit:
           state.rateLimitedUntil = now.add(delay ?? _rateLimitBackoff);
           return;
@@ -860,6 +909,10 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       );
     }
 
+    if (health.authBlockedUntil?.isAfter(now) ?? false) {
+      return _snapshot(provider, health, CloudProviderOperationalState.authRequired,
+        retryAt: health.authBlockedUntil);
+    }
     if (health.rateLimitedUntil?.isAfter(now) ?? false) {
       return _snapshot(
         provider,
@@ -955,6 +1008,14 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
           ? ''
           : ' (HTTP ${error.statusCode})';
       switch (error.kind) {
+        case CloudFailureKind.authentication:
+          return '${_providerDisplayName(provider)} authentication failed$httpStatus.';
+        case CloudFailureKind.incompleteOutput:
+          return '${_providerDisplayName(provider)} returned incomplete output.';
+        case CloudFailureKind.emptyOutput:
+          return '${_providerDisplayName(provider)} returned empty output.';
+        case CloudFailureKind.timeout:
+          return '${_providerDisplayName(provider)} timed out.';
         case CloudFailureKind.quota:
           return '${_providerDisplayName(provider)} quota unavailable$httpStatus.';
         case CloudFailureKind.rateLimit:
@@ -1098,6 +1159,7 @@ class _ProviderHealth {
   int failedRequests = 0;
   int consecutiveFailures = 0;
   String? lastError;
+  DateTime? authBlockedUntil;
   DateTime? rateLimitedUntil;
   DateTime? quotaBlockedUntil;
   DateTime? unavailableUntil;

@@ -392,9 +392,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
                         cloudProvider;
                   }
                 } else if (normalizedNotice.startsWith('hybrid_fallback:')) {
-                  // A displayed Cloud provider must not remain the active
-                  // executor label once the approved LOCAL continuation starts.
-                  pendingAssistantProvider = 'LOCAL';
+                  pendingAssistantProvider = 'local';
                 }
 
                 if (emit.isDone) {

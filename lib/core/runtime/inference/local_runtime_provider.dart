@@ -15,6 +15,10 @@ import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids
 import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_memory_guard.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_large_model_admission.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_inference_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/sampling_metadata.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
@@ -35,6 +39,10 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
 
   static const int _maxModelFileSizeBytes =
       12 * 1024 * 1024 * 1024; // Cap di sicurezza 12GB
+
+  @visibleForTesting
+  static bool isAllowedModelFileSize(int bytes, {required bool modernWindows}) =>
+      bytes > 0 && (modernWindows || bytes <= _maxModelFileSizeBytes);
 
   static final Set<String> _mobileValidatedModelIds = {
     ...AndroidFfiRuntimeModelIds.validatedModelIds,
@@ -112,6 +120,14 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
   //@override
   bool supportsModel(AiModel model) {
     final modelId = model.effectiveRuntimeModelId;
+    // Windows modern engines validate the GGUF and perform a fresh memory
+    // admission before launch. Catalogue names are not a compatibility test.
+    if (Platform.isWindows && WindowsLlamaRuntime.isModernWindows(
+        Platform.operatingSystemVersion)) {
+      return model.isDownloaded &&
+          (model.localPath?.trim().isNotEmpty ?? false) &&
+          (model.validationStatus == ModelValidationStatus.validatedOk || _isDeveloperMode);
+    }
 
     final allowed = _isModelAllowedOnPlatform(modelId);
 
@@ -188,8 +204,9 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
 
     final fileSize = await File(modelPath).length();
 
-    if (fileSize <= 0 ||
-        fileSize > _maxModelFileSizeBytes) {
+    final modernWindows = Platform.isWindows && WindowsLlamaRuntime.isModernWindows(
+        Platform.operatingSystemVersion);
+    if (!isAllowedModelFileSize(fileSize, modernWindows: modernWindows)) {
       RuntimeEventLog.instance.emit('[MODEL_FOUND] status=invalid_size modelId=${selectedModel.id} size_bytes=$fileSize');
       RuntimeEventLog.instance.emit('[VALIDATION_FAILURE] reason=invalid_model_size modelId=${selectedModel.id}');
       return const LocalRuntimeState(
@@ -278,6 +295,7 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
     final controller = StreamController<InferenceResponse>();
 
     () async {
+      WindowsMemoryGuard? memory;
       try {
         final modelPath = request.modelPath;
         final modelId = request.modelId;
@@ -368,6 +386,21 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
             Platform.isWindows ? (Stopwatch()..start()) : null;
         var firstVisibleOutputMs = -1;
 
+        if (Platform.isWindows) {
+          final modelBytes = await File(modelPath).length();
+          if (modelBytes > WindowsLargeModelAdmission.protectedFileBytes) {
+            final ram = await ResourceMonitor.instance.sample();
+            if (ram?.windowsSample != true || ram?.critical != false ||
+                ram?.availableBytes == null ||
+                !WindowsLargeModelAdmission.cpuFits(modelBytes, ram!.availableBytes!)) {
+              throw WindowsMemoryPressure();
+            }
+          }
+          memory = WindowsMemoryGuard(ResourceMonitor.instance, abort: () {
+            process?.kill();
+          });
+          await memory.start();
+        }
         try {
           process = await startRuntimeProcess(
             executable,
@@ -387,6 +420,13 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
           return;
         }
 
+        if (memory?.tripped == true) {
+          process.kill();
+        }
+        if (Platform.isWindows) {
+          WindowsEngineProcessTracker.instance.track(process);
+        }
+
         if (windowsCliTiming != null) {
           RuntimeEventLog.instance.emit(
             '[GENERATION_START] backend=process_cli '
@@ -402,7 +442,7 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
         final decodedOutput = process.stdout.transform(utf8.decoder);
         stdoutSub = CompletionOutput.visible(decodedOutput).listen(
           (chunk) {
-            if (chunk.isEmpty) return;
+            if (chunk.isEmpty || memory?.tripped == true) return;
 
             final visibleChunk = chunk;
             if (visibleChunk.isEmpty) return;
@@ -457,6 +497,7 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
         );
 
         final exitCode = await process.exitCode;
+        memory?.release();
 
         if (Platform.isWindows) {
           // Process exit can precede the final buffered stdout event.
@@ -481,6 +522,7 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
           '[$_localProviderTag] process exitCode=$exitCode',
         );
 
+        memory?.check();
         if (cancellationToken.isCancelled) {
           clearRuntimeVerification();
           RuntimeEventLog.instance.emit('[INFERENCE_ERROR] session=${request.sessionId} reason=cancelled');
@@ -534,6 +576,13 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
         );
 
         await controller.close();
+      } on WindowsMemoryPressure {
+        clearRuntimeVerification();
+        RuntimeEventLog.instance.emit('[WINDOWS_MEMORY_GUARD] stage=cli action=stop');
+        if (!controller.isClosed) {
+          controller.add(InferenceResponse.error(WindowsMemoryPressure.message));
+          await controller.close();
+        }
       } catch (error, stackTrace) {
         clearRuntimeVerification();
 
@@ -558,6 +607,8 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
 
           await controller.close();
         }
+      } finally {
+        memory?.release();
       }
     }();
 

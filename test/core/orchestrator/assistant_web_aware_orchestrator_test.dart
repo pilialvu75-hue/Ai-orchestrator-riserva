@@ -57,6 +57,7 @@ class _TestPublicWebReader implements AssistantPublicWebReader {
 
 void main() {
   setUpAll(() {
+    registerFallbackValue(() => true);
     registerFallbackValue(
       const InferenceRequest(
         sessionId: 'fallback',
@@ -96,6 +97,8 @@ void main() {
     HybridLocalMemoryPromptEnricher? hybridMemoryEnricher,
     AssistantYouTubeMetadataLookup? youtubeMetadataLookup,
     AssistantPublicWebReader? publicWebReader,
+    HybridWebQueryReview? hybridWebQueryReview,
+    HybridWebQueryReview? hybridPublicLinkReview,
   }) {
     return AssistantWebAwareOrchestrator(
       intentAnalyzer: const IntentAnalyzer(),
@@ -107,6 +110,8 @@ void main() {
       hybridLocalMemoryPromptEnricher: hybridMemoryEnricher,
       youtubeMetadataLookup: youtubeMetadataLookup,
       publicWebReader: publicWebReader,
+      hybridWebQueryReview: hybridWebQueryReview,
+      hybridPublicLinkReview: hybridPublicLinkReview,
     );
   }
 
@@ -224,6 +229,52 @@ void main() {
     expect(request.context, history);
     expect(request.systemPrompt, contains('https://example.test/official'));
     expect(request.systemPrompt, contains('not verified facts'));
+  });
+
+  test('owner episode and chained source requests use the original public topic', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => webSearch.execute(any())).thenAnswer(
+      (_) async => const ToolResult(toolId: 'web_search',
+        output: 'Public evidence URL: https://example.test/episode'),
+    );
+    const question = 'est ce que koyuki hikawa et minato amamya vont finir ensemble dans le prochain episode de la saison 2?';
+    const history = [
+      ChatTurn(role: ChatRole.user, content: question),
+      ChatTurn(role: ChatRole.assistant, content: 'Unsupported relationship claim'),
+      ChatTurn(role: ChatRole.user, content: 'cita le tue fonti'),
+      ChatTurn(role: ChatRole.assistant, content: 'Another unsupported claim'),
+    ];
+    final assistant = build();
+    await assistant.handleStream(question, sessionId: 'episode-first').drain<void>();
+    await assistant.handleStream('cita le tue fonti', sessionId: 'episode-cite',
+      context: history.take(2).toList()).drain<void>();
+    await assistant.handleStream('dove hai preso queste informazioni, chi sono i personaggi in questione?',
+      sessionId: 'episode-cite-chain', context: history).drain<void>();
+    final searches = verify(() => webSearch.execute(captureAny())).captured;
+    expect(searches, hasLength(3));
+    for (final args in searches) {
+      expect((args as Map<String, dynamic>)['query'], question);
+    }
+    final requests = verify(() => inference.stream(captureAny())).captured;
+    expect(requests, hasLength(3));
+    for (final request in requests.cast<InferenceRequest>()) {
+      expect(request.systemPrompt, contains('https://example.test/episode'));
+      expect(request.systemPrompt, contains('Never invent a source'));
+    }
+    verifyNever(() => cloud.shouldPreferCloudFor(any()));
+  });
+
+  test('failed upcoming episode lookup cannot become an invented plot result', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => webSearch.execute(any())).thenAnswer(
+      (_) async => const ToolResult(toolId: 'web_search', output: '', success: false),
+    );
+    final chunks = await build().handleStream(
+      'Que va-t-il se passer dans le prochain épisode ?', sessionId: 'episode-failure',
+    ).toList();
+    expect(chunks.single.providerId, 'web_verification_unavailable');
+    expect(chunks.single.text, contains("aucune source exploitable"));
+    verifyNever(() => inference.stream(any()));
   });
 
   test('verification without a user topic never searches assistant assertions', () async {
@@ -470,7 +521,9 @@ void main() {
       expect(output.last.text, 'LOCAL answer');
       expect(requests, hasLength(2));
       expect(requests.first.routeDirective, InferenceRouteDirective.cloudOnly);
-      expect(requests.first.allowWebSearchTool, isTrue);
+      // Protected HYBRID requires a separate, exact Web-query review.
+      // Cloud approval alone never enables model-directed Web calls.
+      expect(requests.first.allowWebSearchTool, isFalse);
       expect(requests.last.routeDirective, InferenceRouteDirective.localOnly);
       expect(requests.last.allowWebSearchTool, isFalse);
       expect(requests.last.allowCloudProviderFailover, isFalse);
@@ -544,7 +597,7 @@ void main() {
     verifyNever(() => webSearch.execute(any()));
   });
 
-  test('HYBRID generic Cloud provider failure resumes LOCAL before output',
+  test('HYBRID typed Cloud provider failure resumes LOCAL before output',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.consentGated).thenReturn(true);
@@ -758,7 +811,7 @@ void main() {
     verifyNever(() => webSearch.execute(any()));
   });
 
-  test('consent-gated HYBRID explicit Web intent uses local no-Web route',
+  test('protected HYBRID without Web approval does not fake offline or generate',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.consentGated).thenReturn(true);
@@ -767,12 +820,148 @@ void main() {
       sessionId: 'gated-explicit-web',
       systemPrompt: 'Base instructions.',
     ).toList();
-    expect(result.last.text, 'ok');
+    expect(result.single.providerId, 'web_consent_required');
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    ));
+  });
+
+  test('protected HYBRID reviews current topic then searches and answers locally',
+      () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    const topic = 'chi gioca stasera con il PSG?';
+    var reviewed = false;
+    when(() => webSearch.executeApprovedQuery(
+      query: topic, isRequestActive: any(named: 'isRequestActive'),
+    )).thenAnswer((invocation) async {
+      expect(reviewed, isTrue);
+      final active = invocation.namedArguments[#isRequestActive] as bool Function();
+      expect(active(), isTrue);
+      return const ToolResult(toolId: 'web_search',
+        output: 'Synthetic dated evidence. URL: https://example.test/fixture',
+        metadata: {'source_pages_read': 1});
+    });
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      expect(chatSessionId, 'protected-public');
+      expect(query, topic);
+      reviewed = true;
+      return () => true;
+    }).handleStream('cerca in internet', sessionId: 'protected-public',
+      context: const [
+        ChatTurn(role: ChatRole.user, content: topic),
+        ChatTurn(role: ChatRole.assistant, content: 'Unverified assistant claim'),
+      ],
+      systemPrompt: 'Private context stays local.',
+    ).toList();
+    expect(result.single.text, 'ok');
+    verify(() => webSearch.executeApprovedQuery(
+      query: topic, isRequestActive: any(named: 'isRequestActive'),
+    )).called(1);
+    verifyNever(() => webSearch.execute(any()));
     final request = verify(() => inference.stream(captureAny()))
         .captured.single as InferenceRequest;
+    expect(request.prompt, topic);
     expect(request.routeDirective, InferenceRouteDirective.localOnly);
-    expect(request.isOffline, isTrue);
+    expect(request.isOffline, isFalse);
+    expect(request.allowWebSearchTool, isFalse);
+    expect(request.allowCloudProviderFailover, isFalse);
+    expect(request.trustedCloudSourceEvidence, isNull);
+    expect(request.systemPrompt, contains('https://example.test/fixture'));
+  });
+
+  test('protected HYBRID keeps actual page excerpts if local model is unavailable', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    when(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    )).thenAnswer((_) async => const ToolResult(
+      toolId: 'web_search', output: 'Retrieved evidence',
+      metadata: {'source_pages': [
+        {'url': 'https://example.test/fixture', 'text': 'Synthetic public evidence.'},
+      ]},
+    ));
+    when(() => inference.stream(any())).thenAnswer((_) => Stream.value(
+      InferenceResponse.error('No local model',
+          state: InferenceTerminalState.modelUnavailable),
+    ));
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async => () => true).handleStream(
+      'Chi gioca stasera con il PSG?', sessionId: 'source-fallback',
+    ).toList();
+    expect(result.single.providerId, 'web_search_sources');
+    expect(result.single.text, contains('non è disponibile'));
+    expect(result.single.text, contains('Synthetic public evidence.'));
+    expect(result.single.text, contains('https://example.test/fixture'));
+    expect(result.single.tokensGenerated, 0);
     verifyNever(() => webSearch.execute(any()));
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.routeDirective, InferenceRouteDirective.localOnly);
+    expect(request.allowWebSearchTool, isFalse);
+  });
+
+  test('model-unavailable fallback never promotes snippets to page evidence', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    when(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    )).thenAnswer((_) async => const ToolResult(
+      toolId: 'web_search', output: 'Discovery only',
+      metadata: {'results': [
+        {'url': 'https://example.test/fixture', 'snippet': 'unverified snippet'},
+      ]},
+    ));
+    when(() => inference.stream(any())).thenAnswer((_) => Stream.value(
+      InferenceResponse.error('No local model',
+          state: InferenceTerminalState.modelUnavailable),
+    ));
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async => () => true).handleStream(
+      'Chi gioca stasera con il PSG?', sessionId: 'snippet-only',
+    ).toList();
+    expect(result.single.terminalState, InferenceTerminalState.modelUnavailable);
+    expect(result.single.isError, isTrue);
+  });
+
+  test('protected HYBRID actual offline never presents Web review', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    var reviews = 0;
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      reviews++;
+      return () => true;
+    }).handleStream('Quali treni ci sono domani?',
+      sessionId: 'protected-offline', isOffline: true).toList();
+    expect(result.single.providerId, 'web_offline');
+    expect(reviews, 0);
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    ));
+  });
+
+  test('protected HYBRID revoked review cannot dispatch a query', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async => () => false).handleStream('Quali treni ci sono domani?',
+      sessionId: 'protected-revoked').toList();
+    expect(result.single.providerId, 'web_consent_required');
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    ));
   });
 
   test('HYBRID discards Chat provenance if Web results are injected',
@@ -872,7 +1061,7 @@ void main() {
     expect(request.cloudProviderId, 'gemini');
   });
 
-  test('Hybrid web failure degrades to the original inference request',
+  test('Hybrid missing current price evidence stops unverified inference',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
@@ -899,12 +1088,55 @@ void main() {
         )
         .toList();
 
-    expect(chunks.single.text, 'ok');
+    expect(chunks.single.providerId, 'web_verification_unavailable');
     verify(() => webSearch.execute(any())).called(1);
+    verifyNever(() => inference.stream(any()));
+  });
 
+  test('HYBRID local preference still searches current transport data', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.shouldPreferCloudFor(any())).thenReturn(false);
+    when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
+      toolId: 'web_search', output: 'Train evidence https://example.test/trains',
+    ));
+    final chunks = await build().handleStream(
+      'Quali treni ci sono domani?', sessionId: 'hybrid-trains',
+    ).toList();
+    expect(chunks.last.text, 'ok');
+    verify(() => webSearch.execute(any())).called(1);
     final request = verify(() => inference.stream(captureAny())).captured.single
         as InferenceRequest;
-    expect(request.systemPrompt, 'Base prompt.');
+    expect(request.systemPrompt, contains('https://example.test/trains'));
+  });
+
+  test('HYBRID local preference still searches current fixtures', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.shouldPreferCloudFor(any())).thenReturn(false);
+    when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
+      toolId: 'web_search', output: 'Fixture evidence https://example.test/fixtures',
+    ));
+    final chunks = await build().handleStream(
+      'Quali partite ci sono stasera?', sessionId: 'hybrid-fixtures',
+    ).toList();
+    expect(chunks.last.text, 'ok');
+    verify(() => webSearch.execute(any())).called(1);
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.systemPrompt, contains('https://example.test/fixtures'));
+  });
+
+  test('HYBRID failed fixture lookup cannot generate invented fixtures', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.shouldPreferCloudFor(any())).thenReturn(false);
+    when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
+      toolId: 'web_search', output: '', success: false,
+    ));
+    final chunks = await build().handleStream(
+      'Quali partite ci sono stasera?', sessionId: 'hybrid-fixtures-unavailable',
+    ).toList();
+    expect(chunks.last.providerId, 'web_verification_unavailable');
+    verify(() => webSearch.execute(any())).called(1);
+    verifyNever(() => inference.stream(any()));
   });
 
   test('pre-searches Local mode without asking the model to emit a tool call', () async {
@@ -1389,6 +1621,74 @@ void main() {
     verifyNever(() => inference.stream(any()));
     verifyNever(() => webSearch.execute(any()));
     verifyNever(() => cloud.shouldPreferCloudFor(any()));
+  });
+
+  test('protected HYBRID approved public link returns excerpt without model or search',
+      () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    final reader = _TestPublicWebReader(const AssistantPublicWebExcerpt(
+      host: 'example.org', text: 'Public release details.',
+    ));
+    var reviews = 0;
+    final result = await build(
+      publicWebReader: reader,
+      hybridPublicLinkReview: ({required chatSessionId, required query}) async {
+        reviews++;
+        expect(chatSessionId, 'hybrid-link');
+        expect(query, 'https://example.org/release');
+        return () => true;
+      },
+    ).handleStream(
+      'leggi https://example.org/release', sessionId: 'hybrid-link',
+    ).toList();
+    expect(reviews, 1);
+    expect(reader.calls, 1);
+    expect(result.single.providerId, 'public_web_link_excerpt');
+    expect(result.single.text, contains('Public release details.'));
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => cloud.shouldPreferCloudFor(any()));
+  });
+
+  test('protected HYBRID denied direct public link never loads model or fetches',
+      () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    final reader = _TestPublicWebReader(null);
+    final result = await build(
+      publicWebReader: reader,
+      hybridPublicLinkReview: ({required chatSessionId, required query}) async => null,
+    ).handleStream(
+      'leggi https://example.org/release', sessionId: 'hybrid-link-denied',
+    ).toList();
+    expect(result.single.isFinal, isTrue);
+    expect(reader.calls, 0);
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
+  });
+
+  test('protected HYBRID offline direct link never requests consent or fetches',
+      () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    final reader = _TestPublicWebReader(null);
+    var reviews = 0;
+    final result = await build(
+      publicWebReader: reader,
+      hybridPublicLinkReview: ({required chatSessionId, required query}) async {
+        reviews++;
+        return () => true;
+      },
+    ).handleStream(
+      'non usare internet https://example.org/release',
+      sessionId: 'hybrid-link-offline',
+    ).toList();
+    expect(result.single.providerId, 'public_web_link_offline');
+    expect(reviews, 0);
+    expect(reader.calls, 0);
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
   });
 
   test('public link respects explicitly offline intent, no fetch', () async {

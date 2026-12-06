@@ -215,4 +215,86 @@ void main() {
     expect(await fresh, isEmpty);
     gateway.unbind(currentBinding);
   });
+
+  testWidgets('Web approval shows exact query and expires on navigation',
+      (tester) async {
+    BuildContext? context;
+    await tester.pumpWidget(app((value) => context = value));
+    await tester.pumpAndSettle();
+    var activeId = 'chat-web';
+    final binding = gateway.bind(
+      context: context!,
+      activeSessionId: () => activeId,
+      isSending: () => true,
+    );
+    final pending = gateway.askWeb(
+      chatSessionId: 'chat-web', query: 'Quali treni ci sono domani?',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Autorizzare la ricerca Web?'), findsOneWidget);
+    expect(find.textContaining('fino a quattro pagine pubbliche'), findsOneWidget);
+    final preview = tester.widget<SelectableText>(
+      find.byType(SelectableText),
+    );
+    expect(preview.data, 'Quali treni ci sono domani?');
+    await tester.tap(find.text('Consenti questa ricerca'));
+    await tester.pumpAndSettle();
+    final lease = await pending;
+    expect(lease, isNotNull);
+    expect(lease!(), isTrue);
+    activeId = 'another-chat';
+    gateway.invalidate();
+    expect(lease(), isFalse);
+    gateway.unbind(binding);
+  });
+
+  testWidgets('direct public link review displays exact destination and no search',
+      (tester) async {
+    BuildContext? context;
+    await tester.pumpWidget(app((value) => context = value));
+    await tester.pumpAndSettle();
+    final binding = gateway.bind(
+      context: context!,
+      activeSessionId: () => 'chat-link',
+      isSending: () => true,
+    );
+    final pending = gateway.askWeb(
+      chatSessionId: 'chat-link',
+      query: 'https://example.org/release',
+      directLink: true,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Aprire il collegamento pubblico?'), findsOneWidget);
+    expect(find.textContaining('DuckDuckGo'), findsNothing);
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data,
+      'https://example.org/release');
+    await tester.tap(find.text('Apri collegamento'));
+    await tester.pumpAndSettle();
+    final lease = await pending;
+    expect(lease, isNotNull);
+    expect(lease!(), isTrue);
+    gateway.invalidate();
+    expect(lease(), isFalse);
+    gateway.unbind(binding);
+  });
+
+  testWidgets('Web denial cannot authorize transport', (tester) async {
+    BuildContext? context;
+    await tester.pumpWidget(app((value) => context = value));
+    await tester.pumpAndSettle();
+    final binding = gateway.bind(
+      context: context!,
+      activeSessionId: () => 'chat-web',
+      isSending: () => true,
+    );
+    final pending = gateway.askWeb(
+      chatSessionId: 'chat-web', query: 'Public query',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Annulla'));
+    await tester.pumpAndSettle();
+    expect(await pending, isNull);
+    gateway.unbind(binding);
+  });
+
 }
