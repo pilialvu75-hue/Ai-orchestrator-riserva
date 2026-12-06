@@ -46,6 +46,7 @@ class AivexusStlPreview extends HTMLElement {
             <label><input type="checkbox" data-photo-confirm> Confermo le quote della scatola</label>
           </div>
           <button type="button" data-refresh hidden>Aggiorna generazione</button>
+          <progress data-job-progress aria-label="Avanzamento generazione CAD" max="1" hidden></progress>
           <output data-job role="status"></output>
         </form>
         <label hidden>Revisione salvata <select data-cad-history></select></label>
@@ -236,6 +237,8 @@ class AivexusStlPreview extends HTMLElement {
     }
     const refresh = form.querySelector('[data-refresh]');
     const jobStatus = form.querySelector('[data-job]');
+    const jobProgress = form.querySelector('[data-job-progress]');
+    let verifiedJob = false;
     const estimateNote = form.querySelector('[data-estimate-note]');
     const estimatedFields = new Map();
     const manuallyEntered = new Set();
@@ -291,11 +294,15 @@ class AivexusStlPreview extends HTMLElement {
       fields.disabled = busy || resuming || Boolean(pending) || !historyReady;
       refresh.hidden = !pending;
       refresh.disabled = busy;
+      jobProgress.hidden = !(busy || pending?.submitted || verifiedJob);
+      if (verifiedJob) jobProgress.value = 1;
+      else jobProgress.removeAttribute('value');
     }
 
     async function runJob(action) {
       if (busy || !pending) return;
       busy = true;
+      verifiedJob = false;
       updateControls();
       try {
         const { revisionId, parameters, photoEstimates, instruction, baseRevisionId } = pending;
@@ -324,6 +331,7 @@ class AivexusStlPreview extends HTMLElement {
         switch (state) {
           case 'verified':
             remember(null);
+            verifiedJob = true;
             jobStatus.textContent = 'Revisione CAD verificata.';
             instructionField.value = '';
             try { await persistRevision(revisionId); } catch {

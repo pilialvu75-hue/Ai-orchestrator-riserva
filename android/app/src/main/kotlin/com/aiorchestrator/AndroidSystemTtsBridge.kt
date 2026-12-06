@@ -41,7 +41,17 @@ class AndroidSystemTtsBridge(
                         if (!ok) { result.error("TTS_UNAVAILABLE", "Android TTS engine unavailable", null); return@ensureReady }
                         val engineTts = tts ?: run { result.error("TTS_UNAVAILABLE", "Android TTS engine unavailable", null); return@ensureReady }
                         val locale = Locale.forLanguageTag(language.ifBlank { "it" })
-                        val selected = engineTts.voices?.firstOrNull { !it.isNetworkConnectionRequired && it.locale.language == locale.language }
+                        val offlineVoices = engineTts.voices.orEmpty()
+                            .filter { !it.isNetworkConnectionRequired && it.locale.language == locale.language }
+                        val selected = offlineVoices.firstOrNull { it.locale == locale }
+                            ?: offlineVoices.firstOrNull {
+                                locale.country.isNotEmpty() && it.locale.country == locale.country &&
+                                    (locale.script.isEmpty() || it.locale.script == locale.script)
+                            }
+                            ?: offlineVoices.firstOrNull {
+                                locale.script.isNotEmpty() && it.locale.script == locale.script
+                            }
+                            ?: offlineVoices.firstOrNull()
                         if (selected == null) {
                             result.error("OFFLINE_VOICE_MISSING", "No offline Android voice for $language", null)
                             return@ensureReady

@@ -154,9 +154,11 @@ class WorkshopModelAssignments {
 
   static String? modelIdFor(
     AppAiRole role, {
-    List<WorkshopModelAssignment> assignments = defaults,
+    List<WorkshopModelAssignment>? assignments,
   }) {
-    for (final assignment in assignments) {
+    final effectiveAssignments =
+        assignments ?? defaultsForPlatform(defaultTargetPlatform);
+    for (final assignment in effectiveAssignments) {
       if (assignment.role == role) {
         return assignment.modelId;
       }
@@ -335,14 +337,14 @@ class WorkshopModelAssignments {
       final decoded = jsonDecode(raw);
 
       if (decoded is! List) {
-        return defaults;
+        return platformDefaults;
       }
 
       final loaded = <WorkshopModelAssignment>[];
 
       for (final item in decoded) {
         if (item is! Map) {
-          return defaults;
+          return platformDefaults;
         }
 
         loaded.add(

@@ -12,6 +12,8 @@ export function onRequest({ request, env }) {
     configuredOwnerSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     configuredOwnerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
+    enrollmentPaused: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    allowPausedAdministration: true,
     db: env.AIVEXUS_WEB_D1,
   })(request);
 }

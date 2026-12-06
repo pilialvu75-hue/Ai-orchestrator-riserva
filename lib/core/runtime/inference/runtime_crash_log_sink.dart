@@ -116,6 +116,10 @@ class RuntimeCrashLogSink {
     _flushTimer ??= Timer(_progressFlushInterval, () => _flushPending(durable: false));
   }
 
+  /// Drain deferred progress at an explicit lifecycle boundary.
+  /// Critical events already flush via append; an empty queue is a no-op.
+  void flushPending() => _flushPending();
+
   void _discardPending() {
     _flushTimer?.cancel();
     _flushTimer = null;

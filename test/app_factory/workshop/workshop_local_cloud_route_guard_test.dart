@@ -72,6 +72,29 @@ void main() {
     expect(service.lastRequest!.cloudProviderId, 'nvidiaNim');
   });
 
+  test('role model replacement discards stale model path and forwards caller token',
+      () async {
+    final service = _RecordingService();
+    final adapter = WorkshopInferenceProviderAdapter(
+      inferenceService: service,
+      role: AppAiRole.engineer,
+      modelId: 'qwen2_5_3b_instruct',
+    );
+    final caller = CancellationToken();
+    await adapter.streamInference(
+      request: const InferenceRequest(
+        sessionId: 'workshop-model-isolation',
+        prompt: 'Create a star',
+        modelId: 'other_model',
+        modelPath: '/tmp/other.gguf',
+      ),
+      cancellationToken: caller,
+    ).drain<void>();
+    expect(service.lastRequest!.modelId, 'qwen2_5_3b_instruct');
+    expect(service.lastRequest!.modelPath, isNull);
+    expect(service.lastRequest!.callerCancellationToken, same(caller));
+  });
+
   test('offline local model keeps existing local inference path', () async {
     final service = _RecordingService();
     final adapter = WorkshopInferenceProviderAdapter(
