@@ -11,7 +11,9 @@ export function onRequest({ request, env }) {
     // Preview can only delegate to explicitly enrolled members of a verified app.
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     ownerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
-    ownerOnly: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED !== 'true',
-    clientAccessEnabled: false,
+    appMemberInvitesEnabled: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED === 'true',
+    ownerOnly: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED !== 'true' &&
+      env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
   })(request);
 }

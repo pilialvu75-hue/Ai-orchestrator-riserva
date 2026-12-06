@@ -71,6 +71,11 @@ final class AndroidChatVideoStoryboardService
       }
       return result;
     } on PlatformException catch (error) {
+      if (error.code == 'VIDEO_BUSY') {
+        throw StateError(
+          'Video: un’altra estrazione è già in corso. Riprova al termine.',
+        );
+      }
       throw StateError(
         'Video: impossibile leggere il filmato (${error.code}). '
         'Prova un MP4 breve e ripeti.',

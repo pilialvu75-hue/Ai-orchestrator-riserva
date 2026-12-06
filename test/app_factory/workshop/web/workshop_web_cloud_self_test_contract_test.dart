@@ -16,7 +16,7 @@ void main() {
     expect(source, contains("temperature: selfTest"));
     expect(source, contains("topP: selfTest"));
     expect(source, contains('reportedModel:'));
-    expect(source, contains('provider: providerForEndpoint(route.endpoint)'));
+    expect(source, contains('provider: route.provider ?? providerForEndpoint(route.endpoint)'));
   });
 
   test('Self-test UI stays in Web Status and never uses local inference', () {

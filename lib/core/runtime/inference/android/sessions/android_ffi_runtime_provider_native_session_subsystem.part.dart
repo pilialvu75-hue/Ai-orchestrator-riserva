@@ -412,6 +412,22 @@ class _AndroidFfiNativeSessionSubsystem {
     _owner._nativeSessionsByModel[modelPath] = sessionId;
   }
 
+  /// Called from the serial inference queue before an isolated verification.
+  /// A pending shutdown is still a native allocation, even outside the LRU.
+  Future<void> prepareIsolatedVerification(LlamaBridgeBindings bindings) async {
+    if (_owner._nativeSessionsByModel.isNotEmpty || _pendingShutdowns.isNotEmpty) {
+      ResourceMonitor.instance.readNative = null;
+    }
+    for (final entry in _pendingShutdowns.entries.toList()) {
+      await shutdownNativeSessionGracefully(bindings, entry.key,
+          reason: 'verification_pending_shutdown', modelPath: entry.value);
+    }
+    await releaseAllNativeSessions(bindings, reason: 'verification_admission');
+    if (_owner._nativeSessionsByModel.isNotEmpty || _pendingShutdowns.isNotEmpty) {
+      throw StateError('Previous local session has not stopped safely.');
+    }
+  }
+
   Future<void> releaseAllNativeSessions(
     LlamaBridgeBindings bindings, {
     required String reason,

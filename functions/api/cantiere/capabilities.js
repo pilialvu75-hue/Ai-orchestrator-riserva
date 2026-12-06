@@ -1,3 +1,5 @@
+import { freeProviderModels } from './inference.js';
+
 const CAPABILITIES = new Set([
   'orchestration',
   'architecture_reasoning',
@@ -69,11 +71,13 @@ export async function onRequest(context) {
   }
 
   const routes = parseRoutes(context.env);
+  const capabilities = freeProviderModels(context.env).some(row => row.selectable && !row.manualOnly)
+    ? [...CAPABILITIES] : Object.keys(routes);
   return new Response(
     JSON.stringify({
       version: 1,
       mode: 'auto',
-      capabilities: Object.keys(routes),
+      capabilities,
     }),
     {
       status: 200,
