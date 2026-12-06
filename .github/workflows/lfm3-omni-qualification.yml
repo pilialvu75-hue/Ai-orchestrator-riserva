@@ -24,7 +24,9 @@ jobs:
           for f in LFM3-Omni-2B-Q4_K_M.gguf mmproj-LFM3-Omni-2B-Q4_K_M.gguf; do
             curl -fL --retry 3 "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88/$f" -o "$f"
           done
-          sha256sum *.gguf
+          printf '%s\n' \
+            '9f8d30e9d4fd7a9349d586e077988229b3ca0a0e4ad730897563d1eccc9893e2  LFM3-Omni-2B-Q4_K_M.gguf' \
+            '0a746c0794782a16d4456b230c2a0b5888a2d94a6677211edbed7d7a4177a39a  mmproj-LFM3-Omni-2B-Q4_K_M.gguf' | sha256sum -c
       - name: Exercise local text and image endpoints
         shell: bash
         run: |
@@ -37,8 +39,8 @@ jobs:
           "$server" -m LFM3-Omni-2B-Q4_K_M.gguf --mmproj mmproj-LFM3-Omni-2B-Q4_K_M.gguf --host 127.0.0.1 --port 18080 --reasoning off --temp 0 -c 2048 -ngl 0 -t 4 >server.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; tail -n 100 server.log' EXIT
-          python3 - <<'PY'
-          import base64, json, struct, time, urllib.request, zlib, re
+          python3 - "$pid" <<'PY'
+          import base64, json, pathlib, struct, sys, time, urllib.request, zlib
           root = "http://127.0.0.1:18080"
           for attempt in range(180):
               try:
@@ -49,22 +51,42 @@ jobs:
                   time.sleep(2)
           else:
               raise RuntimeError("Server never became ready")
-          def chat(content):
-              data = json.dumps({"messages":[{"role":"user","content":content}],"temperature":0,"max_tokens":32}).encode()
+          def memory_kib():
+              fields = {}
+              for line in pathlib.Path(f"/proc/{sys.argv[1]}/status").read_text().splitlines():
+                  if line.startswith(("VmRSS:", "VmHWM:")):
+                      name, value = line.split(":", 1)
+                      fields[name] = int(value.split()[0])
+              return fields
+          print(json.dumps({"memory_after_load_kib": memory_kib()}))
+          failures = []
+          def chat(case, content, expected, history=()):
+              messages = list(history) + [{"role":"user","content":content}]
+              data = json.dumps({"messages":messages,"temperature":0,"max_tokens":32}).encode()
               req = urllib.request.Request(root + "/v1/chat/completions", data=data, headers={"Content-Type":"application/json"})
               start=time.monotonic()
               with urllib.request.urlopen(req,timeout=180) as r:
                   result=json.load(r)
               answer=result["choices"][0]["message"]["content"]
               assert isinstance(answer,str) and answer.strip(), result
-              print(json.dumps({"answer":answer,"elapsed_s":round(time.monotonic()-start,3),"usage":result.get("usage")},ensure_ascii=False))
-              return answer
-          assert re.search(r"\b408\b", chat("Quanto fa 17 moltiplicato per 24? Rispondi solo con il numero.")), "Arithmetic failed"
+              passed = answer.strip().casefold() == expected.casefold()
+              print(json.dumps({"case":case,"answer":answer,"expected":expected,"pass":passed,"elapsed_s":round(time.monotonic()-start,3),"usage":result.get("usage"),"memory_kib":memory_kib()},ensure_ascii=False))
+              if not passed:
+                  failures.append(case)
+          chat("arithmetic_it", "Quanto fa 17 moltiplicato per 24? Rispondi solo con il numero.", "408")
+          chat("arithmetic_fr", "Combien font 17 fois 48 ? Réponds uniquement par le nombre.", "816")
+          chat("arithmetic_division", "Quanto fa 816 diviso 8? Rispondi solo con il numero.", "102")
+          chat("context_it", "Qual è il codice che ti ho dato? Rispondi solo con il codice.", "V7K29", [
+              {"role":"user","content":"Il codice di questo test è V7K29. Ricordalo."},
+              {"role":"assistant","content":"Va bene."}])
+          chat("grounding_fr", "Le document indique seulement : la boîte est bleue. Quel est son poids ? Si le poids est absent, réponds exactement INCONNU.", "INCONNU")
           def chunk(name, data):
               return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data)&0xffffffff)
           png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",224,224,8,2,0,0,0))+chunk(b"IDAT",zlib.compress((b"\x00"+b"\xff\x00\x00"*224)*224))+chunk(b"IEND",b"")
           image="data:image/png;base64,"+base64.b64encode(png).decode()
-          answer=chat([{"type":"text","text":"What is the dominant color of this image? Answer with one English color word."},{"type":"image_url","image_url":{"url":image}}])
-          assert re.search(r"\bred\b",answer,re.I), "Vision failed"
-          print("PASS: upstream Linux CPU text and image only; not Android, audio, Live or AIVEXUS integration.")
+          chat("vision_red", [{"type":"text","text":"What is the dominant color of this image? Answer with one English color word."},{"type":"image_url","image_url":{"url":image}}], "red")
+          print(json.dumps({"total":6,"failed":failures,"memory_final_kib":memory_kib()}))
+          if failures:
+              raise SystemExit("Failed: " + ", ".join(failures))
+          print("PASS: six upstream Linux CPU checks only; not Android, audio, Live or AIVEXUS integration.")
           PY
