@@ -315,7 +315,7 @@ export async function saveWebApplicationCandidate({ db, ownerSubject, generation
     const serialized = JSON.stringify({ source, sourceSha256, provenance, checks });
     if (encoder.encode(serialized).byteLength <= 65536) resultJson = serialized;
   }
-  const status = resultJson ? 'generated' : 'failed';
+  const status = source && resultJson ? 'generated' : 'failed';
   const written = await db.prepare(FINISH).bind(ownerSubject, generationId, status, resultJson).first();
   if (!written) {
     const row = await db.prepare(READ).bind(ownerSubject, generationId).first();
