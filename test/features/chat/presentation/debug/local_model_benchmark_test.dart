@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
@@ -5,6 +6,25 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/local_model_ben
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('benchmark accepts only a successful terminal response', () {
+    final success = InferenceResponse.finalChunk(text: '408', tokensGenerated: 1);
+    expect(() => LocalModelBenchmarkRunner.requireSuccessfulBenchmarkTerminal(success),
+        returnsNormally);
+    for (final terminal in <InferenceResponse?>[
+      null,
+      InferenceResponse.token(text: '408'),
+      InferenceResponse.error('timeout', state: InferenceTerminalState.timeout),
+      InferenceResponse.error('cancelled', state: InferenceTerminalState.cancelled),
+      InferenceResponse(text: '408', timestamp: 0, isFinal: true),
+      InferenceResponse(text: '408', timestamp: 0, isFinal: true,
+          terminalState: InferenceTerminalState.failed),
+    ]) {
+      expect(() => LocalModelBenchmarkRunner.requireSuccessfulBenchmarkTerminal(terminal),
+          throwsStateError);
+    }
+  });
+
+
   test('benchmark memory lease tracks samples and releases on failure', () async {
     var available = 3000;
     final monitor = ResourceMonitor(

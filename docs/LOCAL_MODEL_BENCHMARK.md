@@ -56,3 +56,5 @@ a sustainable phone configuration rather than an unsafe warm-session peak.
 ## Research: sampled memory extrema
 
 Inspired by the public LiteRT-LM benchmarking interface (https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/getting-started/build-and-run.md), the existing debug runner observes the already available resource samples during inference and reports the lowest observed system available RAM, highest observed app RSS, and sample count. The debug case retains and releases the existing shared two-second sampler while inference runs, including when no other consumer holds a lease; it creates no second timer, model, or dependency. These are sampled extrema, not OS high-water marks; short-lived peaks can be missed. App RSS does not include a separate desktop engine process and is not GPU VRAM. Unknown values stay unknown. The existing public log schema and benchmark scoring are unchanged.
+
+Benchmark scoring also requires a successful terminal inference response. An interrupted or incomplete stream cannot earn a quality score simply because its partial text matches the expected answer.

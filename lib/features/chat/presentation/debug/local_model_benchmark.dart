@@ -2946,6 +2946,19 @@ class LocalModelBenchmarkRunner {
     return cancellationIssued && cancellationConfirmed;
   }
 
+  /// A partial stream must not be scored as a completed model response.
+  static void requireSuccessfulBenchmarkTerminal(InferenceResponse? terminal) {
+    if (terminal == null ||
+        !terminal.isFinal ||
+        terminal.isError ||
+        terminal.terminalState != InferenceTerminalState.success) {
+      throw StateError(
+        'Benchmark inference did not complete successfully: '
+        '${terminal?.terminalState?.name ?? 'missing_terminal'}',
+      );
+    }
+  }
+
   Future<LocalModelBenchmarkCaseResult> _runCase({
     required AiModel model,
     required LocalModelBenchmarkCase benchmarkCase,
@@ -2987,6 +3000,7 @@ class LocalModelBenchmarkRunner {
     final streamedText = StringBuffer();
 
     String? finalText;
+    InferenceResponse? terminal;
     var reportedTokens = 0;
     var firstContentMs = -1;
     var observedPrefillMs = -1;
@@ -3063,6 +3077,7 @@ class LocalModelBenchmarkRunner {
         }
   
         if (chunk.isFinal) {
+          terminal = chunk;
           if (chunk.text.trim().isNotEmpty) {
             finalText = chunk.text.trim();
           }
@@ -3072,6 +3087,7 @@ class LocalModelBenchmarkRunner {
     });
 
     stopwatch.stop();
+    requireSuccessfulBenchmarkTerminal(terminal);
 
     final response =
         (finalText?.trim().isNotEmpty ?? false)
