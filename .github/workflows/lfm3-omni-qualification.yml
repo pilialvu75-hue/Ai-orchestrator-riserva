@@ -2,7 +2,7 @@ name: LFM3 Omni isolated qualification
 on:
   push:
     branches: [qualification/lfm3-omni-2b]
-    paths: ['.github/workflows/lfm3-omni-qualification.yml']
+    paths: ['.github/workflows/lfm3-omni-qualification.yml', 'tool/qualification/omni_*_smoke.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,8 +10,16 @@ jobs:
   upstream-cpu-smoke:
     if: github.ref == 'refs/heads/qualification/lfm3-omni-2b'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install synthetic speech fixture generator and check Python syntax
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng
+          python3 -m py_compile tool/qualification/omni_audio_smoke.py tool/qualification/omni_tool_smoke.py
       - name: Fetch and verify official runtime and model
         shell: bash
         run: |
@@ -27,7 +35,7 @@ jobs:
           printf '%s\n' \
             '9f8d30e9d4fd7a9349d586e077988229b3ca0a0e4ad730897563d1eccc9893e2  LFM3-Omni-2B-Q4_K_M.gguf' \
             '0a746c0794782a16d4456b230c2a0b5888a2d94a6677211edbed7d7a4177a39a  mmproj-LFM3-Omni-2B-Q4_K_M.gguf' | sha256sum -c
-      - name: Exercise local text and image endpoints
+      - name: Exercise text, image, audio and structured tool endpoints
         shell: bash
         run: |
           set -euo pipefail
@@ -39,7 +47,8 @@ jobs:
           "$server" -m LFM3-Omni-2B-Q4_K_M.gguf --mmproj mmproj-LFM3-Omni-2B-Q4_K_M.gguf --host 127.0.0.1 --port 18080 --reasoning off --temp 0 -c 2048 -ngl 0 -t 4 >server.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; tail -n 100 server.log' EXIT
-          python3 - "$pid" <<'PY'
+          text_rc=0
+          python3 - "$pid" <<'PY' || text_rc=$?
           import base64, json, pathlib, struct, sys, time, urllib.request, zlib
           root = "http://127.0.0.1:18080"
           for attempt in range(180):
@@ -90,3 +99,10 @@ jobs:
               raise SystemExit("Failed: " + ", ".join(failures))
           print("PASS: six upstream Linux CPU checks only; not Android, audio, Live or AIVEXUS integration.")
           PY
+          tool_rc=0
+          audio_rc=0
+          python3 "$GITHUB_WORKSPACE/tool/qualification/omni_tool_smoke.py" || tool_rc=$?
+          python3 "$GITHUB_WORKSPACE/tool/qualification/omni_audio_smoke.py" || audio_rc=$?
+          awk '/^VmRSS:|^VmHWM:/{print "Final server memory:", $0}' "/proc/$pid/status" || true
+          printf 'Suite exit codes: text=%s tool=%s audio=%s\n' "$text_rc" "$tool_rc" "$audio_rc"
+          if (( text_rc || tool_rc || audio_rc )); then exit 1; fi
