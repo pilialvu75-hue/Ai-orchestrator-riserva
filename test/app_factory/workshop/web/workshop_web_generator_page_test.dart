@@ -295,7 +295,10 @@ void main() {
         find.byKey(const Key('web_generator_first_prompt')), prompt);
     await tester.pump();
     await tester.tap(find.text('Genera'));
-    await tester.pumpAndSettle();
+    // The generation bar is intentionally indeterminate/animated until the
+    // provider replies. pumpAndSettle would advance through background polls.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
     expect(find.text('Generazione in corso'), findsOneWidget);
     expect(requests, 1);
     expect(find.byKey(const Key('web_generator_first_prompt')), findsNothing);
