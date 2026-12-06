@@ -369,7 +369,10 @@ void main() {
     expect(preferences.getString('aivexus.web.lastGeneration.v1'), revisionId);
     await tester.ensureVisible(find.text('Versioni'));
     await tester.tap(find.text('Versioni'));
-    await tester.pumpAndSettle();
+    // The underlying revision generation remains animated until it reaches
+    // a terminal state. Complete only the history popup transition.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Versione 2'), findsOneWidget);
     await tester.tap(find.text('Versione 1'));
     await tester.pumpAndSettle();
