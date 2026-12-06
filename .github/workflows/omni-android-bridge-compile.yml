@@ -25,11 +25,17 @@ jobs:
           ref: 8642541b255bfb5dc39cd351a178be09013a55d6
           path: third_party/llama.cpp
           persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
       - name: Configure pinned Android NDK
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "ndk;29.0.14206865"
+          sdkmanager --install "ndk;29.0.14206865"
+          command -v ninja
           ndk="$ANDROID_HOME/ndk/29.0.14206865"
           cmake -S native/android -B "$RUNNER_TEMP/omni-bridge" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
