@@ -280,8 +280,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         // FLUX supports four private image references with explicit indices.
         final cast = [
           for (var n = 0; n < _characters.length; n++)
-            'image $n: ${_characters[n].name.substring(0, '
-              'math.min(24, _characters[n].name.length))}',
+            'image $n: ${_characters[n].name.substring(0, math.min(24, _characters[n].name.length))}',
         ].join('; ');
         final prompt = 'Original ${_characters.first.style} comic panel '
           '${i + 1} of ${_scenes.length}. Scene: '
