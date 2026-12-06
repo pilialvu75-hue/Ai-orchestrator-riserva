@@ -1,0 +1,61 @@
+name: One-time Comics Web provenance tag
+
+# Creates the *exact lightweight tag* required by the existing private
+# deploy gate. Never deploys, moves main, changes Cloudflare, or force-pushes.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/web-comics-provenance-tag-once.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  tag-approved-web-deploy:
+    if: ${{ github.repository == 'pilialvu75-hue/Ai-orchestrator-riserva' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Create only the approved lightweight tag (without force)
+        shell: bash
+        run: |
+          set -euo pipefail
+          target='46e5bc441a19bbec9632365193897b436cd00717'
+          tag="aivexus-web-${target}"
+          ref="refs/tags/${tag}"
+
+          # This job is not an alternative to the existing protected deploy.
+          test "$(git rev-parse "${target}^{commit}")" = "${target}"
+          git merge-base --is-ancestor "${target}" HEAD
+          jq -e '
+            .schemaVersion == 1 and
+            .operation == "deploy_private" and
+            .confirmation == "DEPLOY_PRIVATE_CANTIERE" and
+            .environment == "web-private-production" and
+            .requestId == "aivexus-web-comics-beta-1394-20261206"
+          ' .airlab/deploy/web-private-request.json >/dev/null
+
+          existing="$(git ls-remote --refs origin "${ref}" | cut -f1)"
+          if [[ -n "${existing}" ]]; then
+            test "${existing}" = "${target}" || {
+              echo 'Tag exists with a different object: refusing to overwrite.'
+              exit 1
+            }
+            echo 'Approved provenance tag already exists at the required commit.'
+            exit 0
+          fi
+
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag "${tag}" "${target}"
+          git push origin "${ref}"
+          resolved="$(git ls-remote --refs origin "${ref}" | cut -f1)"
+          test "${resolved}" = "${target}"
+          echo 'WEB_COMICS_APPROVED_LIGHTWEIGHT_TAG_VERIFIED'
