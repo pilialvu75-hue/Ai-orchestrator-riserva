@@ -246,6 +246,23 @@ void main() {
     );
   });
 
+  test('empty discovery is never cached and a subsequent search can recover', () async {
+    final results = <SearchResult>[];
+    final provider = _FakeSearchProvider(results);
+    final cache = InMemorySearchCache();
+    final tool = WebSearchTool(searchProvider: provider, searchCache: cache);
+    final first = await tool.execute({'query': 'public fact'});
+    expect(first.success, isFalse);
+    expect(cache.get('public fact'), isNull);
+    // Also ignore empty entries left by older callers.
+    cache.put('public fact', const <SearchResult>[]);
+    results.add(const SearchResult(title: 'Recovered', url: 'https://example.com/article', snippet: 'Recovered evidence'));
+    final second = await tool.execute({'query': 'public fact'});
+    expect(second.success, isTrue);
+    expect(provider.calls, 2);
+    expect(cache.get('public fact'), hasLength(1));
+  });
+
   test('reuses cached search results', () async {
     RuntimeEventLog.instance.clear();
     final provider = _FakeSearchProvider(
