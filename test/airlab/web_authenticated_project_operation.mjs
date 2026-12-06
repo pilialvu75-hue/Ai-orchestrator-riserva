@@ -839,8 +839,15 @@ test('Pages generates and persists sources through the dedicated free route', as
 
   for (const prompt of ['Percorso non valido', 'Provider non disponibile']) {
     const bad = { generationId: crypto.randomUUID(), prompt };
-    assert.equal((await (await submit(token, bad)).json()).status, 'failed');
-    assert.equal((await (await submit(token, bad)).json()).status, 'failed');
+    const firstFailure = await (await submit(token, bad)).json();
+    assert.equal(firstFailure.status, 'failed');
+    assert.match(firstFailure.diagnosis,
+      /^(model_output_invalid_json|model_output_invalid_source|model_output_limit|provider_unavailable|provider_unauthorized|provider_quota|provider_timeout)$/);
+    // Reloading an idempotent failure must preserve its safe diagnosis
+    // without resubmitting to the model or leaking its raw response.
+    const reloadedFailure = await (await submit(token, bad)).json();
+    assert.equal(reloadedFailure.status, 'failed');
+    assert.equal(reloadedFailure.diagnosis, firstFailure.diagnosis);
     assert.equal(prompts.filter(value => value === prompt).length, 1);
   }
   // Sixty-six recorded reservations bring the owner to 71 attempts (of 72).
