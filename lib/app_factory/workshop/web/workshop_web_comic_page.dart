@@ -284,7 +284,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         ].join('; ');
         final prompt = 'Original ${_characters.first.style} comic panel '
           '${i + 1} of ${_scenes.length}. Scene: '
-          '${_scenes[i].scene.substring(0, math.min(200, _scenes[i].scene.length))}. '
+          '${_scenes[i].scene.substring(0, math.min(150, _scenes[i].scene.length))}. '
           'Characters: $cast. Show only the characters needed for this scene. '
           'Keep their appearances from their reference images. '
           'No lettering or speech bubbles.';
