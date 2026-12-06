@@ -110,6 +110,7 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
   // endpoints. No new generation or repair model call is issued by polling.
   static const _maximumAutomaticChecks = 90;
   Timer? _progressTimer;
+  Timer? _quotaRefreshTimer;
   int _automaticChecks = 0;
   final Set<String> _verificationDispatchAttempts = <String>{};
 
@@ -137,10 +138,15 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
       _busy = false;
     }
     _refreshQuota();
+    // Read-only, low-frequency refresh; the server remains the quota authority.
+    _quotaRefreshTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (mounted && !_busy && !_quotaLoading) _refreshQuota();
+    });
   }
 
   @override
   void dispose() {
+    _quotaRefreshTimer?.cancel();
     _progressTimer?.cancel();
     if (widget.client == null) _client.close();
     _prompt.dispose();
@@ -404,13 +410,10 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
       return null;
     }
     if (_quota?['tier'] != 'administrator') {
-      if (mounted) {
-        setState(() => _builderNotice =
-            externalModel == null
-                ? 'Generazione NVIDIA riservata all’amministratore verificato: uso Gemma 4.'
-                : 'Selezione manuale riservata all’amministratore: uso Gemma 4 in AUTO.');
-      }
-      return null;
+      const label = 'Modello scelto non autorizzato per generare app. '
+          'Nessuna generazione avviata e nessuna quota consumata.';
+      if (mounted) setState(() => _builderNotice = label);
+      throw const _GeneratorRequestException(label);
     }
     try {
       final response = await _client
@@ -435,14 +438,30 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     } catch (_) {
       // Noncritical catalogue failures must not prevent creating the app.
     }
-    if (mounted) {
-      setState(() => _builderNotice =
-          externalModel == null
-              ? 'Modello NVIDIA non autorizzato per generare app: uso Gemma 4.'
-              : 'Provider selezionato indisponibile: uso Gemma 4 in AUTO.');
-    }
-    return null;
+    const label = 'Modello selezionato non disponibile per generare app. '
+        'Nessuna generazione avviata e nessuna quota consumata. '
+        'Controlla Scelta modello.';
+    if (mounted) setState(() => _builderNotice = label);
+    throw const _GeneratorRequestException(label);
   }
+
+  String _diagnosisLabel(String? code) => switch (code) {
+    'model_output_limit' =>
+      'Il modello ha raggiunto il limite di output prima di terminare l’app.',
+    'model_output_invalid_json' =>
+      'Il modello non ha restituito un JSON completo e valido.',
+    'model_output_invalid_source' =>
+      'I sorgenti restituiti non superano i controlli di formato e dimensione.',
+    'provider_unauthorized' =>
+      'Il provider ha rifiutato l’autenticazione o l’autorizzazione.',
+    'provider_quota' =>
+      'Il provider ha rifiutato la richiesta per quota o crediti esauriti.',
+    'provider_timeout' =>
+      'Il provider non ha risposto entro il tempo previsto.',
+    'provider_unavailable' =>
+      'Il provider non ha restituito un risultato utilizzabile.',
+    _ => 'Il server non conserva la causa di questa generazione precedente.',
+  };
 
   Future<void> _submit() async {
     final prompt = _pendingPrompt ?? _prompt.text.trim();
@@ -990,6 +1009,17 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
               ),
               const SizedBox(height: 12),
               if (_busy) const LinearProgressIndicator(),
+              if (status == 'failed' || status == 'interrupted')
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    status == 'failed'
+                        ? _diagnosisLabel(receipt?['diagnosis'] as String?)
+                        : 'Richiesta interrotta prima della generazione completa.',
+                    key: const Key('web_generator_failure_diagnosis'),
+                    style: const TextStyle(color: Colors.orangeAccent),
+                  ),
+                ),
               if (_error case final error?) ...[
                 const SizedBox(height: 8),
                 Text(tr(error), style: const TextStyle(color: Colors.orangeAccent)),
@@ -1079,15 +1109,17 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
                   turn.content,
                   fromUser: turn.role == ChatRole.user,
                 ),
-              if (_busy || status != null) ...[
+              if (_busy || (status != null &&
+                  status != 'failed' && status != 'interrupted')) ...[
                 const SizedBox(height: 8),
                 LinearProgressIndicator(
                   semanticsLabel: tr('Avanzamento del progetto'),
+                  // The provider exposes no token-level percentage. An
+                  // indeterminate animated bar is more truthful than 0%.
                   value: switch ((status, verificationStatus)) {
                     (_, 'verified') => 1,
                     ('generated', _) => 0.5,
-                    (null, _) => null,
-                    _ => 0,
+                    _ => null,
                   },
                 ),
                 Text(tr(switch ((status, verificationStatus)) {
