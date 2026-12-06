@@ -144,6 +144,29 @@ void main() {
     expect(find.text('Previous error'), findsNothing);
   });
 
+  testWidgets('confirmed LOCAL transition uses existing inline notice and expires',
+      (tester) async {
+    const composer = Key('hybrid-composer');
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: const Column(children: [
+          InlineRuntimeNotice(message: 'hybrid_fallback:provider_unavailable'),
+          Expanded(child: SizedBox.expand()),
+        ]),
+        bottomNavigationBar: const TextField(key: composer),
+      ),
+    ));
+    final notice = find.byKey(const Key('inline-runtime-notice'));
+    expect(find.text('Provider unavailable · LOCAL active'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.getBottomLeft(notice).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.byKey(composer)).dy));
+    await tester.enterText(find.byKey(composer), 'New question');
+    expect(find.text('New question'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    expect(notice, findsNothing);
+  });
+
   testWidgets('inline runtime error never covers desktop composer and expires',
       (tester) async {
     const composer = Key('composer');

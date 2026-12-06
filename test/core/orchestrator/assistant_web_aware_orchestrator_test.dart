@@ -645,6 +645,37 @@ void main() {
         isTrue);
   });
 
+  test('LOCAL fallback notice is not emitted for a failed replacement', () async {
+    final chunks = await withConfirmedLocalFallbackNotice(
+      Stream<InferenceResponse>.fromIterable([
+        InferenceResponse.notice('loading'),
+        InferenceResponse.error('No local model',
+          state: InferenceTerminalState.modelUnavailable),
+      ]),
+      InferenceErrorCode.cloudProviderUnavailable,
+    ).toList();
+    expect(chunks.last.isError, isTrue);
+    expect(chunks.where((c) =>
+        c.runtimeNotice?.startsWith('hybrid_fallback:') ?? false), isEmpty);
+  });
+
+  test('LOCAL fallback notice is emitted once at first actual text', () async {
+    final chunks = await withConfirmedLocalFallbackNotice(
+      Stream<InferenceResponse>.fromIterable([
+        InferenceResponse.notice('loading'),
+        InferenceResponse.token(text: 'First'),
+        InferenceResponse.finalChunk(text: 'First answer', tokensGenerated: 2),
+      ]),
+      InferenceErrorCode.cloudTransportUnavailable,
+    ).toList();
+    expect(chunks[0].runtimeNotice, 'loading');
+    expect(chunks[1].runtimeNotice, 'hybrid_fallback:network_lost');
+    expect(chunks[1].providerId, 'local');
+    expect(chunks[2].text, 'First');
+    expect(chunks.where((c) =>
+        c.runtimeNotice == 'hybrid_fallback:network_lost'), hasLength(1));
+  });
+
   test('HYBRID connectivity failure cannot resume without trusted Chat evidence',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
