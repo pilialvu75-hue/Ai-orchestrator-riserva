@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_craft_audit_page.dart';
 import 'package:ai_orchestrator/app/desktop/desktop_workspace_scope.dart';
@@ -86,8 +87,7 @@ class WorkshopDashboardPage extends StatefulWidget {
        _loadPendingPrompt = loadPendingPrompt,
        _clearPendingPrompt = clearPendingPrompt,
        _persistCurrentProject = persistCurrentProject,
-       _modelAssignments =
-           modelAssignments ?? WorkshopModelAssignments.defaults;
+       _providedModelAssignments = modelAssignments;
 
   final WorkshopAppEmissionController? _emissionController;
   final WorkshopDashboardController? _dashboardController;
@@ -112,7 +112,10 @@ class WorkshopDashboardPage extends StatefulWidget {
   /// Configurazione esclusiva dei modelli del Cantiere.
   ///
   /// Non contiene e non modifica il modello dell'Assistente.
-  final List<WorkshopModelAssignment> _modelAssignments;
+  final List<WorkshopModelAssignment>? _providedModelAssignments;
+  List<WorkshopModelAssignment> get _modelAssignments =>
+      _providedModelAssignments ??
+      WorkshopModelAssignments.defaultsForPlatform(defaultTargetPlatform);
 
   @override
   State<WorkshopDashboardPage> createState() => _WorkshopDashboardPageState();

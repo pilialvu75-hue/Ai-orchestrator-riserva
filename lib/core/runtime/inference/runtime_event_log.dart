@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBindingObserver;
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_crash_log_sink.dart';
 
@@ -154,6 +156,9 @@ class RuntimeEventLog {
       _clearController.add(null);
     }
   }
+
+  /// Drain pending progress without exporting or clearing the log.
+  void flushPending() => RuntimeCrashLogSink.instance.flushPending();
 
   /// Reads the full persisted on-disk log as text, including entries
   /// from previous app runs (e.g. before a crash).
@@ -396,6 +401,29 @@ class RuntimeEventLog {
     'MODEL_SIZE',
     'MODEL_READABLE',
   };
+}
+
+/// Best-effort lifecycle boundary for buffered diagnostics. Android may kill
+/// the process without notification; critical/native markers remain immediate.
+final class RuntimeEventLogLifecycleObserver with WidgetsBindingObserver {
+  RuntimeEventLogLifecycleObserver(this._log);
+
+  final RuntimeEventLog _log;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _log.flushPending();
+    }
+  }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    _log.flushPending();
+    return AppExitResponse.exit;
+  }
 }
 
 /// Mixin that wires a class's private `_log` calls to [RuntimeEventLog].

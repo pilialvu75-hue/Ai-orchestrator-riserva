@@ -91,14 +91,22 @@ SOFTWARE.
     ui.Image? image;
     ui.Image? rendered;
     try {
-      descriptor = await ui.ImageDescriptor.encoded(input);
-      final w = descriptor.width;
-      final h = descriptor.height;
+      if (kIsWeb) {
+        // Encoded image descriptors do not expose dimensions on Flutter Web.
+        codec = await ui.instantiateImageCodec(source);
+        image = (await codec.getNextFrame()).image;
+      } else {
+        descriptor = await ui.ImageDescriptor.encoded(input);
+      }
+      final w = image?.width ?? descriptor!.width;
+      final h = image?.height ?? descriptor!.height;
       if (w <= 0 || h <= 0 || w * h > maxPixels) {
         throw const FormatException('Raster dimensions exceed memory budget');
       }
-      codec = await descriptor.instantiateCodec();
-      image = (await codec.getNextFrame()).image;
+      if (image == null) {
+        codec = await descriptor!.instantiateCodec();
+        image = (await codec.getNextFrame()).image;
+      }
       if (operation == ImageStudioRasterOperation.brighten ||
           operation == ImageStudioRasterOperation.darken) {
         final raw = await image.toByteData(format: ui.ImageByteFormat.rawRgba);

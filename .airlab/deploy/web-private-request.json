@@ -3,6 +3,6 @@
   "operation": "deploy_private",
   "confirmation": "DEPLOY_PRIVATE_CANTIERE",
   "environment": "web-private-production",
-  "requestId": "aivexus-web-owner-nim-manual-trial-deploy-20261130",
-  "reason": "Owner-authorized private AIVEXUS Web redeployment after guarded NVIDIA NIM Kimi/DeepSeek trial builder route enrollment (#1336). Cloudflare Pages Production config verified by protected GitOps workflow. Only signed owner may manually select trial models, Gemma 4 remains default, no AUTO or billing changes and no customer rollout. Keep Cloudflare Access fail-closed and run existing focused Web tests and deploy verification. Stop without uploading if Access or owner binding is absent. Zero monetary spending authorized."
+  "requestId": "aivexus-web-comics-beta-1394-20261206",
+  "reason": "Owner-requested private first Comics beta (#1394) using photos, from-scratch or automatic original characters, selectable chibi/storybook doll/manga/cartoon/watercolor, original Gemma 4 three-panel storyboard and illustration via existing private image edit, PNG export. Previous Studio fixes #1389 also included in current main. Protected Cloudflare Access owner/tester isolation and provenance mandatory, explicit owner-only manual AI, no public sharing, no new paid services, 0 EUR budget. Web Cantiere Build PASS run #47651832141; no live owner AI generation verified yet. Keep fail-closed tag and access checks."
 }

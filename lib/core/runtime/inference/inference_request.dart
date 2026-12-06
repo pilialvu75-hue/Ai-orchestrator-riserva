@@ -1,4 +1,5 @@
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
 
 /// Optional caller directive for the runtime boundary.
@@ -48,6 +49,7 @@ class InferenceRequest {
     this.cloudProviderId,
     this.allowCloudProviderFailover = true,
     this.firstTokenTimeoutOverride,
+    this.callerCancellationToken,
   });
 
   final String sessionId;
@@ -113,6 +115,10 @@ class InferenceRequest {
   /// first-token watchdog may ignore it. Android clamps the value to the
   /// canonical lifecycle bounds, so callers cannot disable the watchdog.
   final Duration? firstTokenTimeoutOverride;
+
+  /// In-process caller cancellation. Consumed at the inference-service
+  /// boundary; never forwarded to native workers or cloud payloads.
+  final CancellationToken? callerCancellationToken;
 
   static int maxTokensForModel(String? modelId) {
     final id = (modelId ?? '').toLowerCase();
@@ -210,6 +216,9 @@ class InferenceRequest {
     HybridCloudRuntimeSourceEvidence? trustedCloudSourceEvidence,
     bool discardTrustedCloudSourceEvidence = false,
     bool discardCloudProviderId = false,
+    bool discardModelPath = false,
+    CancellationToken? callerCancellationToken,
+    bool discardCallerCancellationToken = false,
     int? maxTokens,
     double? temperature,
     bool? preserveMaxTokens,
@@ -247,7 +256,10 @@ class InferenceRequest {
       topP: topP ?? this.topP,
       repeatPenalty: repeatPenalty ?? this.repeatPenalty,
       modelId: modelId ?? this.modelId,
-      modelPath: modelPath ?? this.modelPath,
+      modelPath: discardModelPath ? null : modelPath ?? this.modelPath,
+      callerCancellationToken: discardCallerCancellationToken
+          ? null
+          : callerCancellationToken ?? this.callerCancellationToken,
       requestId: requestId ?? this.requestId,
       projectId: projectId ?? this.projectId,
       taskId: taskId ?? this.taskId,

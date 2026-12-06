@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show AppExitResponse, AppLifecycleState;
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -161,6 +162,47 @@ void main() {
     log.emit('[FINAL_RESPONSE] case=error isFinal=false isError=true');
     expect(file.readAsStringSync(), contains('case=terminal'));
     expect(file.readAsStringSync(), contains('case=error'));
+  });
+
+  test('explicit flush drains pending progress exactly once without export', () {
+    log.emit('[TOKEN_EVAL] token_index=17 elapsed_ms=100');
+    expect(file.readAsStringSync(), isEmpty);
+    log.flushPending();
+    final persisted = file.readAsStringSync();
+    expect(persisted, contains('token_index=17'));
+    log.flushPending();
+    expect(file.readAsStringSync(), persisted);
+  });
+
+  for (final state in [
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.detached,
+  ]) {
+    test('lifecycle ${state.name} drains buffered progress', () {
+      log.emit('[TOKEN_EVAL] token_index=18 elapsed_ms=100');
+      expect(file.readAsStringSync(), isEmpty);
+      RuntimeEventLogLifecycleObserver(log).didChangeAppLifecycleState(state);
+      expect(file.readAsStringSync(), contains('token_index=18'));
+    });
+  }
+
+  test('exit request drains progress without vetoing app exit', () async {
+    log.emit('[TOKEN_EVAL] token_index=19 elapsed_ms=100');
+    expect(file.readAsStringSync(), isEmpty);
+    final result = await RuntimeEventLogLifecycleObserver(log).didRequestAppExit();
+    expect(result, AppExitResponse.exit);
+    expect(file.readAsStringSync(), contains('token_index=19'));
+  });
+
+  test('inference finished remains a durable ordered boundary', () {
+    log.emit('[TOKEN_EVAL] token_index=20 elapsed_ms=100');
+    log.emit('[INFERENCE_FINISHED] session=diagnostic-test');
+    final persisted = file.readAsStringSync();
+    expect(persisted, contains('token_index=20'));
+    expect(persisted, contains('[INFERENCE_FINISHED]'));
+    expect(persisted.indexOf('token_index=20'),
+        lessThan(persisted.indexOf('[INFERENCE_FINISHED]')));
   });
 
   test('timer flushes progress even without a later event', () async {

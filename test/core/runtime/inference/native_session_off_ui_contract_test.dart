@@ -85,6 +85,37 @@ void main() {
       );
     });
 
+    test('isolated verification waits for resident cleanup and samples RAM again', () {
+      final source = readSource(verificationPath);
+      final admission = source.indexOf(
+        'await _nativeSessionSubsystem.prepareIsolatedVerification(',
+      );
+      final sample = source.indexOf('final sample = await resources.sample();', admission);
+      final guard = source.indexOf('sample?.critical == true || cancellationToken.isCancelled', sample);
+      final create = source.indexOf('final verificationSessionId = await createNativeSessionOffUi(');
+      expect(admission, greaterThanOrEqualTo(0));
+      expect(sample, greaterThan(admission));
+      expect(guard, greaterThan(sample));
+      expect(create, greaterThan(guard));
+      expect(source, contains('memoryConstrained: resources.isMemoryConstrained(modelId)'));
+    });
+
+    test('verification admission retries pending shutdowns before releasing cached sessions', () {
+      final source = readSource(sessionSubsystemPath);
+      final start = source.indexOf('Future<void> prepareIsolatedVerification(');
+      final end = source.indexOf('Future<void> releaseAllNativeSessions(', start);
+      expect(start, greaterThanOrEqualTo(0));
+      expect(end, greaterThan(start));
+      final admission = source.substring(start, end);
+      expect(admission, contains('await shutdownNativeSessionGracefully('));
+      expect(admission, contains("reason: 'verification_pending_shutdown'"));
+      expect(admission, contains("await releaseAllNativeSessions(bindings, reason: 'verification_admission')"));
+      expect(admission, contains('_owner._nativeSessionsByModel.isNotEmpty || _pendingShutdowns.isNotEmpty'));
+      expect(admission, contains("throw StateError('Previous local session has not stopped safely.')"));
+      expect(admission.indexOf('await shutdownNativeSessionGracefully('),
+          lessThan(admission.indexOf('await releaseAllNativeSessions(')));
+    });
+
     test('real requests do not load a throwaway synthetic generation first', () {
       final source = readSource(startupPath);
       expect(source, isNot(contains('await _ensureWarmup(')));
@@ -99,6 +130,38 @@ void main() {
         source,
         contains('await _owner._ensureNativeSession(bindings, modelPath)'),
       );
+    });
+
+    test('background model release uses the serial inference boundary', () {
+      final source = readSource(runtimeCorePath);
+      final lifecycle = source.substring(
+        source.indexOf('Future<void> setAppBackgrounded('),
+        source.indexOf('int? _benchmarkGpuLayersOverride;'),
+      );
+      expect(lifecycle, contains('await _concurrencyManager.runInferenceSerially('));
+      expect(lifecycle, contains('if (!_appBackgrounded) return;'));
+      expect(lifecycle, contains('await _nativeSessionSubsystem.releaseAllNativeSessions('));
+      expect(lifecycle, contains("reason: 'app_background_idle'"));
+      final shell = readSource('lib/app/app_shell.dart');
+      expect(shell, contains('provider.setAppBackgrounded(true)'));
+      expect(shell, contains('provider.setAppBackgrounded(false)'));
+      expect(shell, contains('AppLifecycleState.hidden'));
+      final streaming = readSource(
+        'lib/core/runtime/inference/android/streaming/'
+        'android_ffi_runtime_provider_streaming.part.dart',
+      );
+      expect(streaming, contains('await _releaseBackgroundNativeSessions();'));
+    });
+
+    test('output uses spare context after fitting history', () {
+      final startup = readSource(startupPath);
+      final fit = startup.indexOf('final tokenBudget = NativeTokenContextBudget.fit(');
+      final reserve = startup.indexOf('final maxTokens = NativeGenerationBudget.generationReserve(', fit);
+      final start = startup.indexOf('call: () => bindings.startGeneration(', reserve);
+      expect(fit, greaterThanOrEqualTo(0));
+      expect(reserve, greaterThan(fit));
+      expect(start, greaterThan(reserve));
+      expect(startup.substring(reserve, start), contains('promptTokens: tokenBudget.promptTokens'));
     });
 
     test('runtime core exposes asynchronous session acquisition only', () {
