@@ -33,6 +33,30 @@ jobs:
         with:
           packages: 'ndk;29.0.14206865'
           log-accepted-android-sdk-licenses: false
+      - name: Adapt three changed upstream API call sites (qualification only)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("native/android/llama_bridge.cpp")
+          text = path.read_text()
+          changes = [
+              (
+                  "llama_sampler_init_penalties(\n        /* penalty_last_n */ 64,",
+                  "llama_sampler_init_penalties(\n        llama_vocab_n_tokens(vocab),\n        /* penalty_last_n */ 64,",
+              ),
+              (
+                  "    mparams.use_mmap = true;\n    mparams.use_mlock = false;",
+                  "    mparams.load_mode = LLAMA_LOAD_MODE_MMAP;",
+              ),
+          ]
+          for old, new in changes:
+              if text.count(old) != 1:
+                  raise SystemExit("Pinned bridge differs; refusing ambiguous edit: " + old)
+              text = text.replace(old, new)
+          path.write_text(text)
+          PY
+          git diff -- native/android/llama_bridge.cpp
       - name: Configure pinned Android NDK
         shell: bash
         run: |
