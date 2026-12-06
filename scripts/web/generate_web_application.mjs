@@ -201,8 +201,25 @@ export function normalizeSource(parsed) {
   return runtime && !paths.has('aivexus-runtime.json') ? { title, requirements, files, runtime } : null;
 }
 
+// Failure diagnostics are a closed vocabulary: never expose upstream messages,
+// credentials, prompts, model output or stack traces to the browser.
+const GENERATION_DIAGNOSES = new Set([
+  'model_output_limit', 'model_output_invalid_json',
+  'model_output_invalid_source', 'provider_unavailable',
+  'provider_unauthorized', 'provider_quota', 'provider_timeout',
+]);
+
 export function receipt(generationId, status, saved) {
-  if (status !== 'generated') return { ok: true, generationId, status };
+  if (status !== 'generated') {
+    let diagnosis;
+    if (status === 'failed' && typeof saved === 'string') {
+      try {
+        const detail = JSON.parse(saved);
+        if (GENERATION_DIAGNOSES.has(detail?.diagnosis)) diagnosis = detail.diagnosis;
+      } catch { /* Older failed rows may have no receipt. */ }
+    }
+    return { ok: true, generationId, status, ...(diagnosis ? { diagnosis } : {}) };
+  }
   const { source, sourceSha256, provenance } = JSON.parse(saved);
   return {
     ok: true, generationId, status, sourceSha256, provenance,
@@ -266,12 +283,31 @@ export async function generateWebApplication({ request, ownerSubject, adminSubje
     { role: 'user', content: brief },
   ], isManual ? builderRouteId : null).catch(() => ({ ok: false }));
   const reply = inference.ok ? parseResponse(inference.text) : null;
+  const source = normalizeSource(reply);
+  const diagnosis = !inference.ok
+    ? inference.failureKind === 'output_limit' ? 'model_output_limit'
+    : ['not_free_authorized', 'upstream_auth', 'upstream_unauthorized',
+      'upstream_http_401', 'upstream_http_403'].includes(inference.failureKind)
+        ? 'provider_unauthorized'
+    : ['upstream_quota', 'upstream_http_402', 'upstream_http_429'].includes(inference.failureKind)
+        ? 'provider_quota'
+    : ['upstream_timeout'].includes(inference.failureKind)
+        ? 'provider_timeout'
+    : 'provider_unavailable'
+    : reply === null ? 'model_output_invalid_json'
+    : source === null ? 'model_output_invalid_source' : null;
   return saveWebApplicationCandidate({ db, ownerSubject, generationId, inference,
-    source: normalizeSource(reply), checks: validateWebApplicationChecks(reply?.checks) });
+    source, checks: validateWebApplicationChecks(reply?.checks), diagnosis });
 }
 
-export async function saveWebApplicationCandidate({ db, ownerSubject, generationId, inference, source, checks }) {
+export async function saveWebApplicationCandidate({ db, ownerSubject, generationId, inference, source, checks, diagnosis }) {
   let resultJson = null;
+  if (!source) {
+    // Keep an allowlisted diagnosis across reloads while retaining D1's
+    // existing terminal status and idempotent reservation semantics.
+    resultJson = JSON.stringify({ diagnosis:
+      GENERATION_DIAGNOSES.has(diagnosis) ? diagnosis : 'provider_unavailable' });
+  }
   if (source) {
     const { model, reportedModel, provider, routeId, tokensGenerated } = inference;
     const provenance = { model, reportedModel, provider, routeId, tokensGenerated };
