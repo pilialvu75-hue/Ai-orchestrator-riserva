@@ -5,6 +5,46 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/local_model_ben
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('benchmark memory lease tracks samples and releases on failure', () async {
+    var available = 3000;
+    final monitor = ResourceMonitor(
+      sampler: () async => {'availableBytes': available},
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final observation = LocalBenchmarkMemoryObservation();
+    await expectLater(observation.track<void>(monitor, () async {
+      await monitor.sample();
+      available = 1000;
+      await monitor.sample();
+      throw StateError('inference failed');
+    }), throwsStateError);
+    expect(observation.minAvailableBytes, 1000);
+    expect(observation.sampleCount, 2);
+    available = 500;
+    await monitor.sample();
+    expect(observation.minAvailableBytes, 1000);
+    expect(observation.sampleCount, 2);
+  });
+
+  test('benchmark memory lease returns successful result and detaches', () async {
+    final monitor = ResourceMonitor(
+      sampler: () async => {'availableBytes': 1234},
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final observation = LocalBenchmarkMemoryObservation();
+    final value = await observation.track<int>(monitor, () async {
+      await monitor.sample();
+      return 42;
+    });
+    expect(value, 42);
+    expect(observation.sampleCount, 1);
+    await monitor.sample();
+    expect(observation.sampleCount, 1);
+  });
+
+
   test('memory observation preserves transient extrema and ignores missing samples', () {
     final observation = LocalBenchmarkMemoryObservation();
     observation.observe(null);

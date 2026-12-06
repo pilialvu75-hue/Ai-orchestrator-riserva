@@ -96,6 +96,20 @@ class LocalBenchmarkMemoryObservation {
   int? minAvailableBytes;
   int? maxAppRssBytes;
 
+  /// Own a lease on the shared sampler even when the Debug Lab is the
+  /// only consumer. Always release it after success, cancellation or error.
+  Future<T> track<T>(ResourceMonitor monitor, Future<T> Function() work) async {
+    void listener() => observe(monitor.latest);
+    monitor.addListener(listener);
+    try {
+      monitor.retain();
+      return await work();
+    } finally {
+      monitor.removeListener(listener);
+      monitor.release();
+    }
+  }
+
   void observe(ResourceSample? sample) {
     if (sample == null || identical(sample, _last)) return;
     _last = sample;
@@ -2991,9 +3005,7 @@ class LocalModelBenchmarkRunner {
     );
 
     final memory = LocalBenchmarkMemoryObservation()..observe(startSample);
-    void observeMemory() => memory.observe(_resourceMonitor.latest);
-    _resourceMonitor.addListener(observeMemory);
-    try {
+    await memory.track<void>(_resourceMonitor, () async {
       await for (final chunk in _runtimeProvider.streamInference(
         request: InferenceRequest(
           sessionId: sessionId,
@@ -3057,9 +3069,7 @@ class LocalModelBenchmarkRunner {
           reportedTokens = chunk.tokensGenerated;
         }
       }
-    } finally {
-      _resourceMonitor.removeListener(observeMemory);
-    }
+    });
 
     stopwatch.stop();
 
