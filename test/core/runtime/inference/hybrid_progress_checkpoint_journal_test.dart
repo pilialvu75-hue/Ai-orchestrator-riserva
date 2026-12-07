@@ -7,6 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 final class _CheckpointProtectedBackend implements HybridCloudConsentStorage {
   final Map<String, String> entries = <String, String>{};
   bool rejectWrites = false;
+  bool dropKeyWrite = false;
+  bool dropProgressWrite = false;
+  bool dropDelete = false;
 
   @override
   Future<String?> read(String key) async => entries[key];
@@ -16,11 +19,15 @@ final class _CheckpointProtectedBackend implements HybridCloudConsentStorage {
     if (rejectWrites) {
       throw StateError('OS-secure storage unavailable');
     }
+    if (dropKeyWrite && key == 'aivexus.hybrid.progress.hmac.v1') return;
+    if (dropProgressWrite && key.startsWith('aivexus.hybrid.progress.v1.')) return;
     entries[key] = value;
   }
 
   @override
-  Future<void> delete(String key) async => entries.remove(key);
+  Future<void> delete(String key) async {
+    if (!dropDelete) entries.remove(key);
+  }
 }
 
 void main() {
@@ -216,6 +223,61 @@ void main() {
     expect(await store.load(
       ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
     ), isNull);
+  });
+
+  test('H56 silent key write failure cannot create a usable checkpoint', () async {
+    final store = journal();
+    backend.dropKeyWrite = true;
+    await expectLater(store.begin(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1', totalSteps: 2,
+    ), throwsStateError);
+    expect(backend.entries, isEmpty);
+    backend.dropKeyWrite = false;
+    expect((await store.begin(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1', totalSteps: 2,
+    )).completedSteps, 0);
+  });
+
+  test('H56 silent progress write failure cannot acknowledge start or advance',
+      () async {
+    final store = journal();
+    backend.dropProgressWrite = true;
+    await expectLater(store.begin(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1', totalSteps: 2,
+    ), throwsStateError);
+    expect(await store.load(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'), isNull);
+    backend.dropProgressWrite = false;
+    await store.begin(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1', totalSteps: 2);
+    backend.dropProgressWrite = true;
+    await expectLater(store.completeStep(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
+      expectedRevision: 0, executor: HybridCheckpointExecutor.local,
+    ), throwsStateError);
+    expect((await journal().load(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'))!.revision, 0);
+    backend.dropProgressWrite = false;
+    expect((await store.completeStep(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
+      expectedRevision: 0, executor: HybridCheckpointExecutor.local,
+    )).revision, 1);
+  });
+
+  test('H56 silent deletion failure is not acknowledged', () async {
+    final store = journal();
+    await store.begin(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1', totalSteps: 2);
+    backend.dropDelete = true;
+    await expectLater(store.remove(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'), throwsStateError);
+    expect(await store.load(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'), isNotNull);
+    backend.dropDelete = false;
+    await store.remove(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1');
+    expect(await store.load(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'), isNull);
   });
 
   test('H48 rejects non-opaque ids and impossible step counts', () async {

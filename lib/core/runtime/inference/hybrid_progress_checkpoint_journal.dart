@@ -154,7 +154,11 @@ final class HybridProgressCheckpointJournal {
     required String taskId,
   }) => _serialize(() async {
         await _requireAuthorized(ownerId, sessionId, taskId);
-        await _storage.delete(_recordKey(ownerId, sessionId, taskId));
+        final key = _recordKey(ownerId, sessionId, taskId);
+        await _storage.delete(key);
+        if (await _storage.read(key) != null) {
+          throw StateError('Protected checkpoint deletion readback failed');
+        }
       });
 
   Future<void> _requireAuthorized(
@@ -188,7 +192,11 @@ final class HybridProgressCheckpointJournal {
     if (!create) return null;
     final random = Random.secure();
     final key = List<int>.generate(32, (_) => random.nextInt(256));
-    await _storage.write(_secretKey, base64.encode(key));
+    final encoded = base64.encode(key);
+    await _storage.write(_secretKey, encoded);
+    if (await _storage.read(_secretKey) != encoded) {
+      throw StateError('Protected checkpoint integrity key readback failed');
+    }
     return key;
   }
 
@@ -220,10 +228,15 @@ final class HybridProgressCheckpointJournal {
       'status': entry.status.name,
       'updatedAt': entry.updatedAt.toUtc().toIso8601String(),
     });
-    await _storage.write(scope, jsonEncode(<String, String>{
+    final envelope = jsonEncode(<String, String>{
       'payload': payload,
       'mac': _mac(key, payload),
-    }));
+    });
+    await _storage.write(scope, envelope);
+    // A successful Future alone is not a durable acknowledgement.
+    if (await _storage.read(scope) != envelope) {
+      throw StateError('Protected checkpoint progress readback failed');
+    }
   }
 
   Future<HybridProgressCheckpoint?> _read(

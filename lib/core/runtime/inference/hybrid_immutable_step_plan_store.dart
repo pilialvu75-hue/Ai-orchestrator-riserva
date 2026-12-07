@@ -74,7 +74,11 @@ final class HybridImmutableStepPlanStore {
     if (!create) throw StateError('Missing protected plan key');
     final random = Random.secure();
     final key = List<int>.generate(32, (_) => random.nextInt(256));
-    await _storage.write(_secret, base64.encode(key));
+    final encoded = base64.encode(key);
+    await _storage.write(_secret, encoded);
+    if (await _storage.read(_secret) != encoded) {
+      throw StateError('Protected plan integrity key readback failed');
+    }
     return key;
   }
 
