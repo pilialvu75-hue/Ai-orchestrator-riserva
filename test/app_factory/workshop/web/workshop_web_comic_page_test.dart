@@ -1,4 +1,5 @@
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -40,4 +41,43 @@ void main() {
     expect(requests, 0);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('Comic controls update in FR EN ES without inference',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final language = WorkshopWebLanguage(initialCode: 'it');
+    var requests = 0;
+    final client = MockClient((request) async {
+      requests++;
+      return http.Response('{"error":"disabled"}', 503);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebLanguageScope(
+        language: language, child: WorkshopWebComicPage(client: client),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    for (final (code, title, mode, action, panels) in [
+      ('fr', 'AIVEXUS Bandes dessinées • Bêta', 'Automatique',
+        'Créer la BD (3 cases)', 'Nombre de cases'),
+      ('en', 'AIVEXUS Comics • Beta', 'Automatic',
+        'Create comic (3 panels)', 'Number of panels'),
+      ('es', 'AIVEXUS Cómics • Beta', 'Automático',
+        'Crear cómic (3 viñetas)', 'Número de viñetas'),
+    ]) {
+      await language.select(code);
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsOneWidget);
+      expect(find.text(mode), findsOneWidget);
+      expect(find.text(action), findsOneWidget);
+      expect(find.text(panels), findsOneWidget);
+      expect(find.text('AIVEXUS Fumetti • Beta'), findsNothing);
+    }
+    expect(requests, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    language.dispose();
+  });
+
 }
