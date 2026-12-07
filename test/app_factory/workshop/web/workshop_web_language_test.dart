@@ -110,4 +110,24 @@ void main() {
     expect(find.text('Subir foto'), findsOneWidget);
   });
 
+  test('Web Counter actions and terminal states are translated in all locales', () {
+    const keys = [
+      'Contatore Web', 'Prepara proposta', 'Approva proposta',
+      'Prenota esecuzione', 'Avvia il contatore', 'Controlla il runner',
+      'Proposta pronta per l’approvazione', 'Proposta approvata',
+      'Esecuzione prenotata', 'Invio al runner in corso',
+      'Runner GitHub in attesa o in esecuzione', 'Esecuzione in corso',
+      'Esecuzione da verificare', 'Esecuzione non riuscita',
+      'Esecuzione completata',
+      'Operazione non completata. Controlla la sessione e riprova.',
+    ];
+    for (final code in ['fr', 'en', 'es']) {
+      final language = WorkshopWebLanguage(initialCode: code);
+      for (final key in keys) {
+        expect(language.text(key), isNot(key),
+          reason: '$code missing Web Counter translation: $key');
+      }
+    }
+  });
+
 }
