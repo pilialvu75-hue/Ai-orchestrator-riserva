@@ -391,6 +391,8 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
                     pendingAssistantProvider =
                         cloudProvider;
                   }
+                } else if (normalizedNotice.startsWith('hybrid_fallback:')) {
+                  pendingAssistantProvider = 'local';
                 }
 
                 if (emit.isDone) {

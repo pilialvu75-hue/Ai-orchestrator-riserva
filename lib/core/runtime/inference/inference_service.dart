@@ -1969,6 +1969,7 @@ class InferenceService {
       'local_request_available=${localRequest != null}',
     );
 
+    var cloudContentEmitted = false;
     await for (final chunk
         in _cloudRuntimeProvider
             .streamInference(
@@ -1984,12 +1985,18 @@ class InferenceService {
         continue;
       }
 
+      if (!chunk.isError && chunk.text.isNotEmpty) {
+        cloudContentEmitted = true;
+      }
       if (chunk.isError) {
-        if (localRequest != null &&
-            _cloudRuntimeProvider
-                .shouldFallBackToLocal(
-          chunk.errorMessage,
-        )) {
+        if (localRequest != null && chunk.isFinal &&
+            !cloudContentEmitted && !cancellationToken.isCancelled &&
+            chunk.terminalState != InferenceTerminalState.cancelled &&
+            chunk.errorCode != InferenceErrorCode.cloudConsentDenied &&
+            (chunk.errorCode == InferenceErrorCode.cloudTransportUnavailable ||
+             chunk.errorCode == InferenceErrorCode.cloudProviderUnavailable ||
+             (!_cloudRuntimeProvider.consentGated &&
+              _cloudRuntimeProvider.shouldFallBackToLocal(chunk.errorMessage)))) {
           _log(
             'fallback routing '
             'session=${cloudRequest.sessionId} '
@@ -2015,14 +2022,13 @@ class InferenceService {
             );
           }
 
-          yield* _streamLocalInference(
+          final continuation = _streamLocalInference(
             localRequest: localRequest,
             cloudRequest: cloudRequest,
-            cancellationToken:
-                cancellationToken,
+            cancellationToken: cancellationToken,
             allowCloudFallback: false,
           );
-
+          yield* withConfirmedLocalFallbackNotice(continuation, chunk.errorCode);
           return;
         }
       }

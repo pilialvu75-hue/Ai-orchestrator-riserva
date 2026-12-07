@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_response.dart';
 import 'package:ai_orchestrator/core/error/failures.dart';
+import 'package:ai_orchestrator/core/error/exceptions.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_provider_catalog.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_preferences.dart';
@@ -221,7 +222,10 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         normalized.contains('verify your api key') ||
         normalized.contains('rate limit') ||
         normalized.contains('quota') ||
-        normalized.contains('all providers unavailable');
+        normalized.contains('all providers unavailable') ||
+        normalized.contains('providers are unavailable') ||
+        normalized.contains('temporarily unavailable') ||
+        normalized.contains('network unavailable');
   }
 
   bool shouldPreferCloudFor(InferenceRequest request) {
@@ -302,6 +306,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
 
     String? lastError;
     String? lastProvider;
+    InferenceErrorCode? lastFailureCode;
 
     for (final provider in providerOrder) {
       if (!_isProviderReady(
@@ -331,6 +336,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       );
 
       final stopwatch = Stopwatch()..start();
+      var dispatched = false;
       try {
         final selectedModel = _selectedModel(provider);
         final nativeSource = AiRequest(
@@ -358,6 +364,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
                 'checkpointId': optimized.checkpointId,
             },
           );
+        dispatched = true;
         final response = consentGated
             ? await _consentGatedSend!(
                 // Send the original runtime request. A trusted source
@@ -393,6 +400,12 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         return;
       } on HybridCloudConsentDenied {
         stopwatch.stop();
+        // Cancellation must not look like a refusal eligible for LOCAL restart.
+        if (cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled, providerId: provider);
+          return;
+        }
         // Refusal ends this dispatch. NEVER try another provider.
         yield InferenceResponse.error(
           'Cloud disclosure was not approved.',
@@ -424,9 +437,36 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         return;
       } catch (error) {
         stopwatch.stop();
-        final mapped = _mapError(error, provider);
-        _markFailure(provider, error, mapped, stopwatch.elapsedMilliseconds);
+        if (cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled, providerId: provider);
+          return;
+        }
+        // Only a typed HTTP response from the approved destination proves
+        // a protected provider failure; unknown review/preflight errors do not.
+        final approvedHttp = consentGated && error is CloudHttpException &&
+            error.provider == provider &&
+            error.statusCode >= 400 && error.statusCode <= 599;
+        Object classified = error;
+        if (approvedHttp && error is CloudHttpException) {
+          final kind = switch (error.statusCode) {
+            401 || 403 => CloudFailureKind.authentication,
+            402 => CloudFailureKind.quota,
+            429 => CloudFailureKind.rateLimit,
+            408 => CloudFailureKind.timeout,
+            _ => CloudFailureKind.providerUnavailable,
+          };
+          classified = CloudFailure('Approved Cloud provider request failed.',
+            kind: kind, statusCode: error.statusCode,
+            retryAfter: error.retryAfter);
+        }
+        final mapped = consentGated && !approvedHttp
+            ? 'Approved Cloud request could not be completed.'
+            : _mapError(classified, provider);
+        _markFailure(provider, classified, mapped, stopwatch.elapsedMilliseconds);
         lastError = mapped;
+        lastFailureCode = approvedHttp || (!consentGated && dispatched)
+            ? InferenceErrorCode.cloudProviderUnavailable : null;
 
         // A consented destination cannot be silently switched after HTTP
         // failure, quota error or a late network exception.
@@ -455,6 +495,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         message,
         state: InferenceTerminalState.modelUnavailable,
         providerId: lastProvider,
+        errorCode: lastFailureCode,
       );
       return;
     }
@@ -464,6 +505,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     yield InferenceResponse.error(
       message,
       providerId: lastProvider,
+      errorCode: lastFailureCode,
     );
   }
 

@@ -26,6 +26,9 @@ enum InferenceErrorCode {
 
   /// Approved Cloud HTTP transport returned no usable response.
   cloudTransportUnavailable,
+
+  /// A provider dispatch failed; this is not a connectivity or consent event.
+  cloudProviderUnavailable,
 }
 
 class InferenceResponse {
@@ -129,5 +132,27 @@ class InferenceResponse {
       isFinal: false,
       runtimeNotice: message,
     );
+  }
+}
+
+/// Report a LOCAL transition only after the replacement stream actually
+/// produces answer text. Loading notices and terminal failures do not prove
+/// that the local model has started. Never infer network loss from error text.
+Stream<InferenceResponse> withConfirmedLocalFallbackNotice(
+  Stream<InferenceResponse> local, InferenceErrorCode? cause,
+) async* {
+  final notice = switch (cause) {
+    InferenceErrorCode.cloudTransportUnavailable => 'hybrid_fallback:network_lost',
+    InferenceErrorCode.cloudConsentDenied => 'hybrid_fallback:consent_denied',
+    _ => 'hybrid_fallback:provider_unavailable',
+  };
+  var announced = false;
+  await for (final chunk in local) {
+    if (!announced && !chunk.isError && chunk.runtimeNotice == null &&
+        chunk.text.trim().isNotEmpty) {
+      announced = true;
+      yield InferenceResponse.notice(notice, providerId: 'local');
+    }
+    yield chunk;
   }
 }

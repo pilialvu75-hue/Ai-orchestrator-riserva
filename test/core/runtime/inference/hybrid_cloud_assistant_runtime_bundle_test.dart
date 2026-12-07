@@ -288,9 +288,9 @@ void main() {
     client.close();
   });
 
-  test('HTTP auth/quota/provider failures are NOT typed as connectivity loss',
+  test('approved HTTP failures are typed separately from connectivity loss',
       () async {
-    for (final status in <int>[401, 429, 503]) {
+    for (final status in <int>[401, 402, 429, 503]) {
       final credentials = CloudCredentialStore(storage: _Secrets());
       await credentials.initialize();
       await credentials.setApiKey(
@@ -321,7 +321,8 @@ void main() {
         cancellationToken: CancellationToken(),
       ).toList();
       expect(result.last.isError, isTrue, reason: 'HTTP $status');
-      expect(result.last.errorCode, isNull, reason: 'HTTP $status');
+      expect(result.last.errorCode, InferenceErrorCode.cloudProviderUnavailable,
+        reason: 'HTTP $status must not be connectivity loss');
       expect(result.last.errorMessage, isNot(contains('PROVIDER PRIVATE')));
       expect(sends, 1, reason: 'HTTP $status');
       client.close();
