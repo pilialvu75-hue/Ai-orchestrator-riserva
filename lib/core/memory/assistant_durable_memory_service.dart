@@ -63,6 +63,9 @@ class AssistantDurableMemoryService {
     required AssistantMemoryKind kind,
     required String content,
     required int updatedAt,
+    String? reason,
+    String? before,
+    String? after,
   }) {
     return _store.upsert(
       AssistantDurableMemoryRecord(
@@ -74,6 +77,9 @@ class AssistantDurableMemoryService {
         source: AssistantMemorySource.userStatement,
         updatedAt: updatedAt,
         status: AssistantMemoryStatus.candidate,
+        reason: reason,
+        before: before,
+        after: after,
       ),
     );
   }
@@ -142,6 +148,36 @@ class AssistantDurableMemoryService {
     );
   }
 
+  /// Resolve a proposed, version-checked change to an existing car color.
+  /// Both the candidate and the old confirmed record are checked atomically.
+  Future<bool> resolveReviewedCarColorCorrection({
+    required AssistantDurableMemoryRecord reviewed,
+    required bool approve,
+    required int reviewedAt,
+    String? correctedContent,
+  }) {
+    return _store.resolveReviewedCarColorCorrection(
+      reviewed: reviewed,
+      approve: approve,
+      reviewedAt: reviewedAt,
+      correctedContent: correctedContent,
+    );
+  }
+
+  /// Only an explicitly owner-approved, version-checked named correction
+  /// can become a confirmed replacement. A candidate alone is invisible.
+  Future<bool> resolveReviewedNamedRelationCorrection({
+    required AssistantDurableMemoryRecord reviewed,
+    required bool approve,
+    required int reviewedAt,
+  }) {
+    return _store.resolveReviewedNamedRelationCorrection(
+      reviewed: reviewed,
+      approve: approve,
+      reviewedAt: reviewedAt,
+    );
+  }
+
   Future<bool> confirmCandidate({
     required AssistantMemoryScope scope,
     required String scopeId,
@@ -190,6 +226,18 @@ class AssistantDurableMemoryService {
     required AssistantDurableMemoryRecord reviewed,
   }) {
     return _store.removeReviewedConfirmedUserMemory(reviewed: reviewed);
+  }
+
+  /// Delete only explicit user-originated facts on a whole-token topic,
+  /// after the application has obtained an explicit broad-delete confirmation.
+  Future<int> removeExplicitUserFactsForTopic({
+    required String scopeId,
+    required String topic,
+  }) {
+    return _store.removeExplicitUserFactsForTopic(
+      scopeId: scopeId,
+      topic: topic,
+    );
   }
 
   Future<bool> remove({

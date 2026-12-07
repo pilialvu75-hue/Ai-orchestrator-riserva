@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import 'workshop_web_cad_preview_page.dart';
+import 'workshop_web_image_page.dart';
+import 'workshop_web_comic_page.dart';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 
 import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_project_extension.dart';
 
@@ -10,10 +14,15 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
     super.key,
     required this.controller,
     required this.storage,
+    this.onOpenWebStudio,
+    this.newProjectRequest = 0,
   });
 
   final WorkshopChatController controller;
   final WorkshopWebProjectStorage storage;
+  final void Function(String projectId, String brief)? onOpenWebStudio;
+  /// Change this token to open the existing new-project chooser from navigation.
+  final int newProjectRequest;
 
   @override
   State<WorkshopWebProjectsPage> createState() =>
@@ -44,11 +53,21 @@ final class _WorkshopWebProjectsPageState
   bool _showNewProject = false;
   bool _busy = false;
 
+  String _tr(String source) => WorkshopWebLanguageScope.tr(context, source);
+
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onControllerChanged);
     _reload();
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkshopWebProjectsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.newProjectRequest != oldWidget.newProjectRequest) {
+      _startNewProject();
+    }
   }
 
   @override
@@ -128,6 +147,15 @@ final class _WorkshopWebProjectsPageState
     });
   }
 
+  void _openCreativeStudio({required bool comic}) {
+    if (_busy || _editingProject != null) return;
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => comic
+          ? const WorkshopWebComicPage()
+          : const WorkshopWebImagePage(),
+    ));
+  }
+
   Future<void> _submitNewProject() async {
     if (_newProjectKind == AivexusProjectKind.software) {
       await _prepareProposal();
@@ -175,7 +203,9 @@ final class _WorkshopWebProjectsPageState
         status: WorkshopWebProjectStatus.draft,
         progress: 0,
         currentPhase: _projectKindLabel(kind),
-        currentItem: 'Bozza salvata · runner non ancora collegato',
+        currentItem: kind == AivexusProjectKind.cad
+            ? 'Apri Studio Stampa 3D per generare il modello'
+            : 'Apri AIVEXUS Studio',
         createdAt: now,
         updatedAt: now,
         extension: AivexusProjectExtension.draft(kind),
@@ -256,11 +286,14 @@ final class _WorkshopWebProjectsPageState
     });
 
     widget.controller.clearConversation();
+    final replyLanguage =
+        WorkshopWebLanguageScope.maybeOf(context)?.replyLanguageName ?? 'italiano';
     final prompt =
         '''
 Titolo progetto: $title
 Piattaforme richieste: ${platforms.join(', ')}
 Cosa deve fare: $goal
+Lingua della risposta: $replyLanguage
 
 Prepara esclusivamente la proposta del progetto. Non iniziare la creazione,
 non dichiarare file creati e non avviare build. Se manca un dato indispensabile
@@ -316,7 +349,7 @@ proposta breve, concreta e approvabile.
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Approva progetto'),
+        title: Text(_tr('Approva progetto')),
         content: Text(
           'Approvi la proposta di “${project.title}”? '
           'Nessuna creazione parte prima di questa conferma.',
@@ -324,11 +357,11 @@ proposta breve, concreta e approvabile.
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Annulla'),
+            child: Text(_tr('Annulla')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Approva'),
+            child: Text(_tr('Approva')),
           ),
         ],
       ),
@@ -387,7 +420,7 @@ proposta breve, concreta e approvabile.
               const SizedBox(height: 12),
               OutlinedButton(
                 onPressed: _reload,
-                child: const Text('Riprova lettura'),
+                child: Text(_tr('Riprova lettura')),
               ),
             ],
           ),
@@ -414,17 +447,17 @@ proposta breve, concreta e approvabile.
     return SafeArea(
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
+          constraints: const BoxConstraints(maxWidth: 1050),
           child: ListView(
             padding: const EdgeInsets.all(24),
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text(
+                        const Text(
                           'Aivexus',
                           style: TextStyle(
                             color: Colors.white54,
@@ -433,8 +466,8 @@ proposta breve, concreta e approvabile.
                         ),
                         SizedBox(height: 6),
                         Text(
-                          'Cantiere',
-                          style: TextStyle(
+                          _tr('Cantiere'),
+                          style: const TextStyle(
                             fontSize: 34,
                             fontWeight: FontWeight.w700,
                           ),
@@ -445,15 +478,15 @@ proposta breve, concreta e approvabile.
                   FilledButton.icon(
                     onPressed: _startNewProject,
                     icon: const Icon(Icons.add),
-                    label: const Text('Nuovo progetto'),
+                    label: Text(_tr('Nuovo progetto')),
                   ),
                 ],
               ),
               const SizedBox(height: 10),
-              const Text(
-                'Ogni progetto ha il proprio stato. La vecchia cronologia chat '
-                'globale non viene mescolata con i nuovi progetti.',
-                style: TextStyle(color: Colors.white60, height: 1.4),
+              Text(
+                _tr('Ogni progetto ha il proprio stato. La vecchia cronologia chat '
+                'globale non viene mescolata con i nuovi progetti.'),
+                style: const TextStyle(color: Colors.white60, height: 1.4),
               ),
               const SizedBox(height: 24),
               _sectionTitle('In corso', active.length),
@@ -478,7 +511,7 @@ proposta breve, concreta e approvabile.
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Text(
-        '$title ($count)',
+        '${_tr(title)} ($count)',
         style: Theme.of(context).textTheme.titleMedium,
       ),
     );
@@ -504,12 +537,12 @@ proposta breve, concreta e approvabile.
               Text(
                 '${_projectKindLabel(project.projectKind)}'
                 '${project.platforms.isEmpty ? '' : ' · ${project.platforms.join(' · ')}'}'
-                ' · ${_statusLabel(project.status)}',
+                ' · ${_tr(_statusLabel(project.status))}',
               ),
               const SizedBox(height: 8),
               LinearProgressIndicator(value: project.progress),
               const SizedBox(height: 5),
-              Text('$percent% · ${project.currentPhase}'),
+              Text('$percent% · ${_tr(project.currentPhase)}'),
             ],
           ),
         ),
@@ -536,9 +569,9 @@ proposta breve, concreta e approvabile.
                     icon: const Icon(Icons.arrow_back),
                   ),
                   const SizedBox(width: 8),
-                  const Text(
-                    'Nuovo progetto',
-                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+                  Text(
+                    _tr('Nuovo progetto'),
+                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
                   ),
                 ],
               ),
@@ -546,54 +579,98 @@ proposta breve, concreta e approvabile.
               TextField(
                 controller: _titleController,
                 enabled: !_busy,
-                decoration: const InputDecoration(
-                  labelText: 'Titolo',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: _tr('Titolo'),
+                  border: const OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 18),
               Text(
-                'Tipo progetto',
+                _tr('Tipo progetto'),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
-              SegmentedButton<AivexusProjectKind>(
-                segments: const <ButtonSegment<AivexusProjectKind>>[
-                  ButtonSegment<AivexusProjectKind>(
-                    value: AivexusProjectKind.software,
-                    icon: Icon(Icons.apps_outlined),
-                    label: Text('App'),
+              if (_editingProject != null)
+                // Project kinds on existing drafts are immutable.
+                SegmentedButton<AivexusProjectKind>(
+                  segments: const <ButtonSegment<AivexusProjectKind>>[
+                    ButtonSegment<AivexusProjectKind>(
+                      value: AivexusProjectKind.software,
+                      icon: Icon(Icons.apps_outlined),
+                      label: Text('App'),
+                    ),
+                    ButtonSegment<AivexusProjectKind>(
+                      value: AivexusProjectKind.cad,
+                      icon: Icon(Icons.view_in_ar_outlined),
+                      label: Text('3D'),
+                    ),
+                    ButtonSegment<AivexusProjectKind>(
+                      value: AivexusProjectKind.game,
+                      icon: Icon(Icons.sports_esports_outlined),
+                      label: Text('Game'),
+                    ),
+                  ],
+                  selected: <AivexusProjectKind>{_newProjectKind},
+                  onSelectionChanged: null,
+                )
+              else
+                // One responsive entry point for every currently accessible
+                // workflow. Image and Comics still open their existing Studios;
+                // neither creates a fake persisted project.
+                Wrap(
+                  key: const Key('web_all_project_types'),
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    for (final option in <({AivexusProjectKind kind, String title, IconData icon})>[
+                      (kind: AivexusProjectKind.software, title: 'App', icon: Icons.apps_outlined),
+                      (kind: AivexusProjectKind.cad, title: '3D', icon: Icons.view_in_ar_outlined),
+                      (kind: AivexusProjectKind.game, title: 'Game', icon: Icons.sports_esports_outlined),
+                    ])
+                      ChoiceChip(
+                        key: Key('web_project_type_${option.kind.name}'),
+                        avatar: Icon(option.icon, size: 19),
+                        label: Text(option.title),
+                        selected: _newProjectKind == option.kind,
+                        onSelected: _busy
+                            ? null
+                            : (_) => setState(() {
+                                _newProjectKind = option.kind;
+                                _selectedPlatforms.clear();
+                              }),
+                      ),
+                    ActionChip(
+                      key: const Key('web_project_type_images'),
+                      avatar: const Icon(Icons.image_outlined, size: 19),
+                      label: Text(_tr('Immagini')),
+                      onPressed: _busy ? null : () => _openCreativeStudio(comic: false),
+                    ),
+                    ActionChip(
+                      key: const Key('web_project_type_comics'),
+                      avatar: const Icon(Icons.auto_stories_outlined, size: 19),
+                      label: Text(_tr('Fumetti')),
+                      onPressed: _busy ? null : () => _openCreativeStudio(comic: true),
+                    ),
+                  ],
+                ),
+              if (_editingProject == null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _tr('Immagini e Fumetti aprono i rispettivi Studio. '
+                        'Non vengono ancora salvati nella lista dei progetti.'),
+                    style: const TextStyle(color: Colors.white60, height: 1.35),
                   ),
-                  ButtonSegment<AivexusProjectKind>(
-                    value: AivexusProjectKind.cad,
-                    icon: Icon(Icons.view_in_ar_outlined),
-                    label: Text('3D'),
-                  ),
-                  ButtonSegment<AivexusProjectKind>(
-                    value: AivexusProjectKind.game,
-                    icon: Icon(Icons.sports_esports_outlined),
-                    label: Text('Game'),
-                  ),
-                ],
-                selected: <AivexusProjectKind>{_newProjectKind},
-                onSelectionChanged: _busy || _editingProject != null
-                    ? null
-                    : (selection) {
-                        setState(() {
-                          _newProjectKind = selection.single;
-                          _selectedPlatforms.clear();
-                        });
-                      },
-              ),
+                ),
               const SizedBox(height: 8),
               Text(
-                _projectKindDescription(_newProjectKind),
+                _tr(_projectKindDescription(_newProjectKind)),
                 style: const TextStyle(color: Colors.white60, height: 1.35),
               ),
               if (_newProjectKind == AivexusProjectKind.software) ...<Widget>[
                 const SizedBox(height: 18),
                 Text(
-                  'Piattaforme',
+                  _tr('Piattaforme'),
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 6),
@@ -630,15 +707,15 @@ proposta breve, concreta e approvabile.
                 maxLines: 10,
                 decoration: InputDecoration(
                   labelText: _newProjectKind == AivexusProjectKind.software
-                      ? 'Cosa deve fare?'
+                      ? _tr('Cosa deve fare?')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? 'Descrivi il modello 3D'
-                          : 'Descrivi il gioco',
+                          ? _tr('Descrivi il modello 3D')
+                          : _tr('Descrivi il gioco'),
                   hintText: _newProjectKind == AivexusProjectKind.software
-                      ? 'Descrivi il comportamento e il risultato desiderato.'
+                      ? _tr('Descrivi il comportamento e il risultato desiderato.')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? 'Descrivi forma, misure e risultato desiderato.'
-                          : 'Descrivi regole, obiettivo e controlli desiderati.',
+                          ? _tr('Descrivi forma, misure e risultato desiderato.')
+                          : _tr('Descrivi regole, obiettivo e controlli desiderati.'),
                   alignLabelWithHint: true,
                   border: const OutlineInputBorder(),
                 ),
@@ -655,22 +732,22 @@ proposta breve, concreta e approvabile.
                     : Icon(_projectKindIcon(_newProjectKind)),
                 label: Text(
                   _busy
-                      ? 'Salvataggio in corso…'
+                      ? _tr('Salvataggio in corso…')
                       : _newProjectKind == AivexusProjectKind.software
-                          ? 'Prepara proposta'
+                          ? _tr('Prepara proposta')
                           : _newProjectKind == AivexusProjectKind.cad
-                              ? 'Crea bozza Stampa 3D'
-                              : 'Crea bozza Videogioco',
+                              ? _tr('Crea bozza Stampa 3D')
+                              : _tr('Crea bozza Videogioco'),
                 ),
               ),
               const SizedBox(height: 8),
               Text(
-                _newProjectKind == AivexusProjectKind.software
+                _tr(_newProjectKind == AivexusProjectKind.software
                     ? 'La creazione non parte da questo pulsante. Prima vedrai '
                         'la proposta e dovrai approvarla esplicitamente.'
-                    : 'La bozza viene salvata nello stesso elenco progetti. '
-                        'Il runner specializzato non è ancora collegato e '
-                        'nessuna generazione viene simulata.',
+                    : _newProjectKind == AivexusProjectKind.cad
+                        ? 'Apri Studio Stampa 3D dopo aver salvato il progetto.'
+                        : 'Apri AIVEXUS Studio dopo aver salvato il progetto.'),
                 style: const TextStyle(color: Colors.white54, height: 1.4),
               ),
             ],
@@ -711,7 +788,7 @@ proposta breve, concreta e approvabile.
               ),
               const SizedBox(height: 8),
               Text(
-                _projectKindLabel(project.projectKind) +
+                _tr(_projectKindLabel(project.projectKind)) +
                     (project.platforms.isEmpty
                         ? ''
                         : ' · ${project.platforms.join(' · ')}'),
@@ -731,13 +808,16 @@ proposta breve, concreta e approvabile.
                 ],
               ),
               const SizedBox(height: 12),
-              _infoRow('Tipo', _projectKindLabel(project.projectKind)),
-              _infoRow('Fase', project.currentPhase),
-              _infoRow('Elemento', project.currentItem),
-              _infoRow('Stato', _statusLabel(project.status)),
+              _infoRow('Tipo', _tr(_projectKindLabel(project.projectKind))),
+              _infoRow('Fase', _tr(project.currentPhase)),
+              _infoRow(
+                'Elemento',
+                _tr(_currentItem(project)),
+              ),
+              _infoRow('Stato progetto', _tr(_statusLabel(project.status))),
               const SizedBox(height: 16),
               Text(
-                'Cosa deve fare',
+                _tr('Cosa deve fare'),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 6),
@@ -751,9 +831,9 @@ proposta breve, concreta e approvabile.
                   project.proposal!.trim().isNotEmpty) ...<Widget>[
                 const SizedBox(height: 14),
                 Text(
-                  project.status == WorkshopWebProjectStatus.draft
+                  _tr(project.status == WorkshopWebProjectStatus.draft
                       ? 'Domanda / chiarimento del Cantiere'
-                      : 'Proposta del Cantiere',
+                      : 'Proposta del Cantiere'),
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 6),
@@ -770,36 +850,48 @@ proposta breve, concreta e approvabile.
                 Card(
                   child: ListTile(
                     leading: const Icon(Icons.error_outline),
-                    title: const Text('Errore'),
+                    title: Text(_tr('Errore')),
                     subtitle: Text(project.error!),
                   ),
                 ),
               ],
               const SizedBox(height: 18),
               if (project.isReadOnly)
-                const Card(
+                Card(
                   child: ListTile(
                     leading: Icon(Icons.lock_outline),
-                    title: Text('Progetto in sola lettura'),
+                    title: Text(_tr('Progetto in sola lettura')),
                     subtitle: Text(
                       'I dati sono conservati, ma questa versione non riconosce '
                       'l’estensione del progetto.',
                     ),
                   ),
                 ),
-              if (!project.isReadOnly &&
-                  project.projectKind != AivexusProjectKind.software)
-                Card(
-                  child: ListTile(
-                    leading: Icon(_projectKindIcon(project.projectKind)),
-                    title: Text(
-                      '${_projectKindLabel(project.projectKind)} · bozza salvata',
-                    ),
-                    subtitle: const Text(
-                      'Il percorso condiviso è attivo, ma il runner specializzato '
-                      'non è ancora collegato. Nessuna generazione viene simulata.',
+              if (project.projectKind == AivexusProjectKind.cad)
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => WorkshopWebCadPreviewPage(
+                        projectId: project.id,
+                        description: project.goal,
+                      ),
                     ),
                   ),
+                  icon: const Icon(Icons.view_in_ar_outlined),
+                  label: const Text('Apri Studio Stampa 3D'),
+                ),
+              if (!project.isReadOnly &&
+                  project.projectKind == AivexusProjectKind.game &&
+                  widget.onOpenWebStudio != null)
+                FilledButton.icon(
+                  onPressed: () => widget.onOpenWebStudio!(
+                    project.id,
+                    'Crea un gioco 2D autonomo per il browser. '
+                    'Usa risorse originali e locali, controlli per computer '
+                    'e touch e un layout adattabile.\n\n${project.goal}',
+                  ),
+                  icon: Icon(_projectKindIcon(project.projectKind)),
+                  label: Text(_tr('Apri AIVEXUS Studio')),
                 ),
               if (!project.isReadOnly &&
                   project.projectKind == AivexusProjectKind.software &&
@@ -807,7 +899,7 @@ proposta breve, concreta e approvabile.
                 FilledButton.icon(
                   onPressed: _busy ? null : _approveProject,
                   icon: const Icon(Icons.check_circle_outline),
-                  label: const Text('Approva progetto'),
+                  label: Text(_tr('Approva progetto')),
                 ),
               if (!project.isReadOnly &&
                   project.projectKind == AivexusProjectKind.software &&
@@ -819,29 +911,53 @@ proposta breve, concreta e approvabile.
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _editProject,
                   icon: const Icon(Icons.edit_outlined),
-                  label: const Text('Modifica progetto'),
+                  label: Text(_tr('Modifica progetto')),
                 ),
               ],
-              if (project.status ==
-                  WorkshopWebProjectStatus.approved) ...<Widget>[
+              if (!project.isReadOnly &&
+                  project.status == WorkshopWebProjectStatus.approved) ...[
                 const SizedBox(height: 8),
-                const Card(
-                  child: ListTile(
-                    leading: Icon(Icons.construction_outlined),
-                    title: Text('Inizia creazione'),
-                    subtitle: Text(
-                      'Il gate è pronto, ma l’esecutore Web server-side non è '
-                      'ancora collegato. Il Cantiere non simulerà file o percentuali.',
+                if (project.projectKind == AivexusProjectKind.software &&
+                    project.platforms.length == 1 &&
+                    project.platforms.single.toLowerCase() == 'web' &&
+                    widget.onOpenWebStudio != null)
+                  FilledButton.icon(
+                    onPressed: () => widget.onOpenWebStudio!(
+                      project.id,
+                      [project.goal, project.proposal?.trim()]
+                          .whereType<String>()
+                          .where((value) => value.isNotEmpty)
+                          .join('\n\n'),
                     ),
-                    trailing: Icon(Icons.lock_clock_outlined),
+                    icon: const Icon(Icons.construction_outlined),
+                    label: Text(_tr('Inizia creazione')),
+                  )
+                else
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.desktop_windows_outlined),
+                      title: Text(_tr('Inizia creazione')),
+                      subtitle: Text(_tr('Studio genera app Web. Per un eseguibile nativo serve un runner dedicato.')),
+                    ),
                   ),
-                ),
               ],
             ],
           ),
         ),
       ),
     );
+  }
+
+  String _currentItem(WorkshopWebProject project) {
+    if (project.currentItem != 'Bozza salvata · runner non ancora collegato') {
+      return project.currentItem;
+    }
+    return switch (project.projectKind) {
+      AivexusProjectKind.cad => 'Apri Studio Stampa 3D per generare il modello',
+      AivexusProjectKind.game when !project.isReadOnly &&
+          widget.onOpenWebStudio != null => 'Apri AIVEXUS Studio',
+      _ => project.currentItem,
+    };
   }
 
   static String _projectKindLabel(AivexusProjectKind? kind) => switch (kind) {
@@ -855,9 +971,9 @@ proposta breve, concreta e approvabile.
     AivexusProjectKind.software =>
       'App e software seguono il flusso proposta → approvazione del Cantiere.',
     AivexusProjectKind.cad =>
-      'Stampa 3D salva una bozza CAD nello stesso progetto; il runner 3D arriverà nello Studio dedicato.',
+      'Salva il progetto per aprire Studio Stampa 3D e generare il modello.',
     AivexusProjectKind.game =>
-      'Videogiochi salva una bozza GameSpec nello stesso progetto; il runner gioco arriverà nello Studio dedicato.',
+      'Crea un gioco 2D per il browser con AIVEXUS Studio.',
   };
 
   static IconData _projectKindIcon(AivexusProjectKind? kind) => switch (kind) {
@@ -875,7 +991,7 @@ proposta breve, concreta e approvabile.
         children: <Widget>[
           SizedBox(
             width: 82,
-            child: Text(label, style: const TextStyle(color: Colors.white54)),
+            child: Text(_tr(label), style: const TextStyle(color: Colors.white54)),
           ),
           Expanded(child: Text(value)),
         ],
@@ -905,7 +1021,7 @@ final class _EmptyProjectCard extends StatelessWidget {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
-        child: Text(text, style: const TextStyle(color: Colors.white54)),
+        child: Text(WorkshopWebLanguageScope.tr(context, text), style: const TextStyle(color: Colors.white54)),
       ),
     );
   }

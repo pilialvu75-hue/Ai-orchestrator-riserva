@@ -29,18 +29,22 @@ class WindowsUpdateManager extends UpdateManager {
     required AndroidIntentHandler intentHandler,
     required String currentVersion,
     WindowsUpdateInstallerPort? windowsInstaller,
+    Future<Directory> Function()? temporaryDirectoryProvider,
     Dio? dio,
   })  : _windowsComparator = comparator,
         _windowsPreferences = preferences,
         _windowsCurrentVersion =
             comparator.normalize(currentVersion) ?? currentVersion,
         _windowsInstaller = windowsInstaller ?? WindowsUpdateInstaller(dio: dio),
+        _temporaryDirectoryProvider =
+            temporaryDirectoryProvider ?? getTemporaryDirectory,
         super(
           updateChecker: updateChecker,
           comparator: comparator,
           preferences: preferences,
           intentHandler: intentHandler,
           currentVersion: currentVersion,
+          enableWindowsBetaBuildNumberComparison: true,
           dio: dio,
         );
 
@@ -55,6 +59,7 @@ class WindowsUpdateManager extends UpdateManager {
   final VersionComparator _windowsComparator;
   final SharedPreferences _windowsPreferences;
   final WindowsUpdateInstallerPort _windowsInstaller;
+  final Future<Directory> Function() _temporaryDirectoryProvider;
   final String _windowsCurrentVersion;
 
   Timer? _windowsPeriodicTimer;
@@ -161,7 +166,7 @@ class WindowsUpdateManager extends UpdateManager {
     );
 
     try {
-      final root = await getTemporaryDirectory();
+      final root = await _temporaryDirectoryProvider();
       final versionKey = _sanitizeVersionForPath(manifest.version);
       final directory = Directory(
         p.join(
@@ -284,7 +289,10 @@ class WindowsUpdateManager extends UpdateManager {
     final pending = await _readPendingInstaller();
     if (pending == null) return;
 
-    if (_windowsComparator.compare(_windowsCurrentVersion, pending.version) >= 0) {
+    // A verified beta build with a higher numeric build code is newer when
+    // Beta is selected, even though conventional SemVer ranks stable higher.
+    // Reuse the same rule as update discovery to avoid deleting the installer.
+    if (compareCandidateToInstalled(pending.version) <= 0) {
       await _clearPendingInstaller(deleteFile: true);
       if (state.value.status == UpdateStatus.readyToInstall) {
         state.value = state.value.copyWith(

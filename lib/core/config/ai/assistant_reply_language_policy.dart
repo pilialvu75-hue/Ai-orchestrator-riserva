@@ -14,6 +14,8 @@ abstract final class AssistantReplyLanguagePolicy {
       'bonjour', 'comment', 'mon', 'pote', "s'appelle", 'suis', 'est',
       'résultat', 'championnat', 'votre', 'prénom', 'peux',
       'pouvez', 'vous', 'merci', 'français', 'quelle',
+      'vont', 'ensemble', 'dans', 'prochain', 'prochaine', 'épisode',
+      'episode', 'saison', 'personnages', 'épisodes',
     },
     'English': <String>{
       'hello', 'what', 'how', 'my', 'name', 'friend', 'please',
@@ -26,10 +28,61 @@ abstract final class AssistantReplyLanguagePolicy {
     },
   };
 
+  // Whole-turn matches keep quoted text and mixed greetings as ordinary data.
+  // Hints apply only to this response and are never persisted.
+  static const Map<String, String> _shortTurns = <String, String>{
+    'ciao': 'Italian',
+    'bonjour': 'French',
+    'hello': 'English',
+    'hola': 'Spanish',
+    'parlami in italiano': 'Italian',
+    'rispondi in italiano': 'Italian',
+    'reply in italian': 'Italian',
+    'réponds en italien': 'Italian',
+    'responde en italiano': 'Italian',
+    'parlami in inglese': 'English',
+    'rispondi in inglese': 'English',
+    'reply in english': 'English',
+    'réponds en anglais': 'English',
+    'responde en inglés': 'English',
+    'parlami in francese': 'French',
+    'rispondi in francese': 'French',
+    'reply in french': 'French',
+    'réponds en français': 'French',
+    'responde en francés': 'French',
+    'parlami in spagnolo': 'Spanish',
+    'rispondi in spagnolo': 'Spanish',
+    'reply in spanish': 'Spanish',
+    'réponds en espagnol': 'Spanish',
+    'responde en español': 'Spanish',
+  };
+
+  // A complete, short Italian named-person statement is unambiguous even
+  // when the vocabulary scorer sees only "alto". Keep these patterns bounded
+  // to the reviewed relational-memory phrases; do not guess on a single word.
+  static final RegExp _shortItalianNamedStatement = RegExp(
+    r"^(?:[\p{L}\p{M}'’-]+\s+è\s+alto|"
+    r"non\s+[\p{L}\p{M}'’-]+\s*,\s*[\p{L}\p{M}'’-]+\s+è\s+alto)$",
+    unicode: true,
+    caseSensitive: false,
+  );
+
   /// Returns null when a message is too short or mixed to classify safely.
   static String? detect(String userPrompt) {
     final text = userPrompt.trim().toLowerCase();
     if (text.isEmpty) return null;
+    final wholeTurn = text.replaceAll(RegExp(r'[.!?]+$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ').trim();
+    final explicitLanguage = _shortTurns[wholeTurn];
+    if (explicitLanguage != null) return explicitLanguage;
+    if (_shortItalianNamedStatement.hasMatch(wholeTurn)) return 'Italian';
+    // Short Italian stadium searches can lack the words used by the
+    // general multilingual scoring heuristic.
+    if (wholeTurn.startsWith('stadio del ') ||
+        wholeTurn.startsWith('stadio della ') ||
+        wholeTurn.startsWith('stadio di ')) {
+      return 'Italian';
+    }
     final words = RegExp(
       r"[\p{L}]+(?:['’][\p{L}]+)?",
       unicode: true,
@@ -58,8 +111,25 @@ abstract final class AssistantReplyLanguagePolicy {
   }) {
     final language = detect(userPrompt);
     if (language == null) return systemPrompt;
-    return '$systemPrompt\n\nFor this response, write in $language. '
+    final baseHint = '$systemPrompt\n\nFor this response, write in $language. '
         'The latest user message determines the reply language, even when '
         'earlier messages used another language. Preserve proper names.';
+    if (language == 'French') {
+      return '$baseHint\n'
+          'Réponds entièrement en français, dès le premier mot. '
+          'Garde les noms propres, les citations littérales et le code. '
+          'Ne prétends pas avoir vérifié une information sans preuve.';
+    }
+    if (language != 'Italian') return baseHint;
+    // Small LOCAL models sometimes prefix otherwise-correct Italian answers
+    // with an English acknowledgment. Reinforce the *whole* turn without
+    // rewriting model output or changing the user's stored preferences.
+    return '$baseHint\n'
+        'Rispondi interamente in italiano, fin dalla prima parola. '
+        'Anche le conferme brevi e le introduzioni devono essere in italiano, '
+        'senza formule iniziali inglesi. '
+        'Rispondi direttamente senza simulare turni User:, AI Orchestrator: '
+        'o Assistant:. Non inventare date o eventi non verificati. '
+        'Lascia invariati i nomi propri, le citazioni letterali e il codice.';
   }
 }

@@ -3,6 +3,53 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('desktop chat error floats above composer, leaving input tappable',
+      (tester) async {
+    final presenter = RuntimeNoticePresenter();
+    addTearDown(presenter.dispose);
+    late BuildContext chatContext;
+    const composerKey = Key('chat-composer');
+
+    // Desktop shell has a parent Scaffold. A chat-local messenger must own
+    // the notice, otherwise the parent snackbar overlaps the inner composer.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScaffoldMessenger(
+            child: Scaffold(
+              body: Builder(builder: (context) {
+                chatContext = context;
+                return const Center(child: Text('Chat'));
+              }),
+              bottomNavigationBar: const SizedBox(
+                height: 76,
+                child: TextField(key: composerKey),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    presenter.update(chatContext, 'Errore di inferenza');
+    await tester.pumpAndSettle();
+
+    final snackBar = find.byType(SnackBar);
+    expect(snackBar, findsOneWidget);
+    expect(tester.widget<SnackBar>(snackBar).behavior,
+        SnackBarBehavior.floating);
+    expect(
+      tester.getBottomLeft(snackBar).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.byKey(composerKey)).dy),
+    );
+    await tester.enterText(find.byKey(composerKey), 'Posso ancora scrivere');
+    expect(find.text('Posso ancora scrivere'), findsOneWidget);
+    // The fake async test must release the six-second notice timer before
+    // teardown, just like a new chat request clears the runtime notice.
+    presenter.update(chatContext, null);
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('repeated notices expire once and leave the composer usable', (
     tester,
   ) async {
@@ -95,5 +142,76 @@ void main() {
     presenter.update(context, null);
     await tester.pumpAndSettle();
     expect(find.text('Previous error'), findsNothing);
+  });
+
+  testWidgets('confirmed LOCAL transition uses existing inline notice and expires',
+      (tester) async {
+    const composer = Key('hybrid-composer');
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: const Column(children: [
+          InlineRuntimeNotice(message: 'hybrid_fallback:provider_unavailable'),
+          Expanded(child: SizedBox.expand()),
+        ]),
+        bottomNavigationBar: const TextField(key: composer),
+      ),
+    ));
+    final notice = find.byKey(const Key('inline-runtime-notice'));
+    expect(find.text('Provider unavailable · LOCAL active'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.getBottomLeft(notice).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.byKey(composer)).dy));
+    await tester.enterText(find.byKey(composer), 'New question');
+    expect(find.text('New question'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    expect(notice, findsNothing);
+  });
+
+  testWidgets('inline runtime error never covers desktop composer and expires',
+      (tester) async {
+    const composer = Key('composer');
+    String? message = 'Errore di inferenza';
+    late StateSetter refresh;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(builder: (context, setState) {
+          refresh = setState;
+          return Scaffold(
+            appBar: AppBar(title: const Text('HYBRID')),
+            body: Column(
+              children: [
+                InlineRuntimeNotice(message: message),
+                const Expanded(child: SizedBox.expand()),
+              ],
+            ),
+            bottomNavigationBar: const TextField(key: composer),
+          );
+        }),
+      ),
+    ));
+    final notice = find.byKey(const Key('inline-runtime-notice'));
+    expect(notice, findsOneWidget);
+    expect(tester.getTopLeft(notice).dy, tester.getBottomLeft(find.byType(AppBar)).dy);
+    final composerPosition = tester.getRect(find.byKey(composer));
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.getBottomLeft(notice).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.byKey(composer)).dy));
+    await tester.tap(find.byKey(composer));
+    await tester.enterText(find.byKey(composer), 'Testo ancora accessibile');
+    expect(find.text('Testo ancora accessibile'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pump();
+    expect(notice, findsNothing);
+    expect(tester.getRect(find.byKey(composer)), composerPosition);
+    refresh(() {});
+    await tester.pump();
+    expect(notice, findsNothing);
+    refresh(() => message = null);
+    await tester.pump();
+    refresh(() => message = 'Errore di inferenza');
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    await tester.pump(const Duration(seconds: 7));
+    expect(notice, findsNothing);
   });
 }

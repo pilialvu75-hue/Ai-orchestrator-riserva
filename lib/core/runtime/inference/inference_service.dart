@@ -7,6 +7,8 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_constants.dart'
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_model_orchestrator.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
 import 'package:ai_orchestrator/core/runtime/inference/stream_text_accumulator.dart';
@@ -21,31 +23,40 @@ import 'package:flutter/foundation.dart';
 
 class InferenceService {
   static const _logTag = 'INFERENCE';
-  static const Duration _streamIdleTimeout =
-      InferenceLifecyclePolicy.outerStreamIdleTimeout;
   static const int _maxRetryCount = 1;
   static const int _maxChunksPerRequest = 4096;
 
   static const String _searchNoticePrefix = 'search:';
 
-  bool _runtimeLookupInProgress = false;
+  int _runtimeLookupsInProgress = 0;
+  String? _lastCompletedAssistantLocalModelId;
+  final LocalSessionModelAffinity _localAffinity = LocalSessionModelAffinity();
+  final Future<ResourceSample?> Function() _sampleResources;
 
   InferenceService({
     required Future<AiModel?> Function() loadSelectedModel,
     required Future<AiRuntimeMode> Function() loadRuntimeMode,
+    Future<List<AiModel>> Function()? loadAvailableLocalModels,
+    Future<LocalModelSelectionMode> Function()? loadLocalModelSelectionMode,
     required LocalRuntimeProvider runtimeProvider,
     required CloudRuntimeProvider cloudRuntimeProvider,
     required RuntimeSessionManager sessionManager,
+    Future<ResourceSample?> Function()? sampleResources,
     Tool? webSearchTool,
   })  : _loadSelectedModel = loadSelectedModel,
         _loadRuntimeMode = loadRuntimeMode,
+        _loadAvailableLocalModels = loadAvailableLocalModels,
+        _loadLocalModelSelectionMode = loadLocalModelSelectionMode,
         _runtimeProvider = runtimeProvider,
         _cloudRuntimeProvider = cloudRuntimeProvider,
         _sessionManager = sessionManager,
+        _sampleResources = sampleResources ?? ResourceMonitor.instance.sample,
         _webSearchTool = webSearchTool;
 
   final Future<AiModel?> Function() _loadSelectedModel;
   final Future<AiRuntimeMode> Function() _loadRuntimeMode;
+  final Future<List<AiModel>> Function()? _loadAvailableLocalModels;
+  final Future<LocalModelSelectionMode> Function()? _loadLocalModelSelectionMode;
   final LocalRuntimeProvider _runtimeProvider;
   final CloudRuntimeProvider _cloudRuntimeProvider;
   final RuntimeSessionManager _sessionManager;
@@ -57,6 +68,12 @@ class InferenceService {
   }
 
   TokenStream stream(InferenceRequest request) async* {
+    final callerToken = request.callerCancellationToken;
+    if (callerToken?.isCancelled ?? false) {
+      yield InferenceResponse.error('Inference cancelled.',
+          state: InferenceTerminalState.cancelled);
+      return;
+    }
     final now = DateTime.now();
     // Minute precision avoids defeating cloud response caching on every call.
     // A new minute produces a fresh cache identity for relative-time queries.
@@ -74,10 +91,32 @@ class InferenceService {
         '(not independently verified). Do not invent a location. '
         'Verify changing external facts with current sources.';
     final priorSystemPrompt = request.systemPrompt?.trim();
+    final expandedSystemPrompt =
+        priorSystemPrompt == null || priorSystemPrompt.isEmpty
+            ? temporalContext
+            : '$priorSystemPrompt\n\n$temporalContext';
+    // App-owned temporal context must be disclosed as an exact additional
+    // system slice before any consent-controlled Cloud transport.
+    // If a decorator changed system text without provenance, drop evidence
+    // rather than allowing a forged classification or breaking normal Local.
+    var trustedEvidence = request.trustedCloudSourceEvidence;
+    if (trustedEvidence != null) {
+      try {
+        trustedEvidence = trustedEvidence.withTrustedRuntimeSystemAppend(
+          previousSystemPrompt: priorSystemPrompt ?? '',
+          appendedSystemPrompt: expandedSystemPrompt,
+          trustedSuffix: temporalContext,
+        );
+      } catch (_) {
+        trustedEvidence = null;
+      }
+    }
     final isolatedRequest = request.copyWith(
-      systemPrompt: priorSystemPrompt == null || priorSystemPrompt.isEmpty
-          ? temporalContext
-          : '$priorSystemPrompt\n\n$temporalContext',
+      discardCallerCancellationToken: true,
+      systemPrompt: expandedSystemPrompt,
+      trustedCloudSourceEvidence: trustedEvidence,
+      discardTrustedCloudSourceEvidence:
+          request.trustedCloudSourceEvidence != null && trustedEvidence == null,
     );
     _log(
       '[SYSTEM_TIME_CONTEXT] session=${isolatedRequest.sessionId} '
@@ -115,7 +154,7 @@ class InferenceService {
       'stage=runtime_mode_load',
     );
 
-    if (_runtimeLookupInProgress) {
+    if (_runtimeLookupsInProgress > 0) {
       _log(
         '[RUNTIME_INIT_RECURSION] '
         'session=${isolatedRequest.sessionId} '
@@ -123,7 +162,8 @@ class InferenceService {
       );
     }
 
-    _runtimeLookupInProgress = true;
+    _runtimeLookupsInProgress++;
+    var lookupPending = true;
 
     final session =
         _sessionManager.startSession(isolatedRequest.sessionId);
@@ -133,8 +173,27 @@ class InferenceService {
       'session=${isolatedRequest.sessionId}',
     );
 
+    final cancelSession = session.cancellationToken.cancel;
     try {
+      // Bind the exact session, not a reusable session ID.
+      callerToken?.onCancel(cancelSession);
+      if (session.cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled);
+        return;
+      }
       final runtimeMode = await _loadRuntimeMode();
+      // CLOUD can also fall back to a local GGUF. Reserve before routing
+      // whenever a local model may be used, including recovery paths.
+      // Cloud-only requests without a local candidate remain independent.
+      if (runtimeMode != AiRuntimeMode.cloud) {
+        if (!await _sessionManager.acquireLocal(session) ||
+            session.cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+              state: InferenceTerminalState.cancelled);
+          return;
+        }
+      }
 
       _log(
         '[INFERENCE_RUNTIME_SELECTED] '
@@ -169,10 +228,92 @@ class InferenceService {
        * That request must never silently fall back to the Assistant's
        * currently selected model.
        */
-      final selectedModel =
-          await _resolveModelForRequest(
-        isolatedRequest,
-      );
+      var selectedModel = await _resolveModelForRequest(isolatedRequest);
+      if (runtimeMode == AiRuntimeMode.cloud && selectedModel != null) {
+        if (!await _sessionManager.acquireLocal(session) ||
+            session.cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.',
+              state: InferenceTerminalState.cancelled);
+          return;
+        }
+      }
+      if (session.cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled);
+        return;
+      }
+      var trackLocalAutoAffinity = false;
+      List<AiModel> autoLocalModels = const <AiModel>[];
+
+      // AUTO is only allowed at the ordinary Assistant boundary. Explicit
+      // Workshop model identities remain immutable, including in HYBRID.
+      if (runtimeMode != AiRuntimeMode.cloud &&
+          isolatedRequest.modelId == null &&
+          isolatedRequest.modelPath == null &&
+          _loadAvailableLocalModels != null &&
+          _loadLocalModelSelectionMode != null) {
+        final selectionMode = await _loadLocalModelSelectionMode();
+        if (selectionMode == LocalModelSelectionMode.automatic) {
+          try {
+            final models = await _loadAvailableLocalModels();
+            autoLocalModels = models;
+            ResourceSample? resources;
+            final android = !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.android;
+            final windows = !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.windows;
+            if (android || windows) {
+              try {
+                resources = await _sampleResources();
+              } catch (_) {
+                // Missing telemetry is unknown, never interpreted as safe.
+              }
+            }
+            // A completed model owns affinity only inside its own chat.
+            // HYBRID may successfully deliver a Cloud fallback, so its
+            // completion must not be treated as LOCAL resident evidence.
+            final affinity = runtimeMode == AiRuntimeMode.local
+                ? _localAffinity.get(isolatedRequest.sessionId)
+                : null;
+            final decision = const LocalModelOrchestrator().decide(
+              request: isolatedRequest,
+              availableModels: models,
+              preferredModel: selectedModel,
+              supportsModel: _runtimeProvider.supportsModel,
+              resources: resources,
+              isAndroid: android,
+              isWindows: windows,
+              lastCompletedModelId: affinity?.modelId,
+              successfulTurnsSinceSwitch:
+                  affinity?.successfulTurnsSinceSwitch ?? 99,
+            );
+            selectedModel = decision.model;
+            trackLocalAutoAffinity =
+                runtimeMode == AiRuntimeMode.local && selectedModel != null;
+            _log(
+              '[LOCAL_AUTO_ROUTE] session=${isolatedRequest.sessionId} '
+              'installed=${models.length} selected=${selectedModel?.id ?? 'none'} '
+              'task=${decision.task.name} '
+              'ram_pressure=${resources?.pressure ?? 'unknown'}',
+            );
+            _log(
+              '[LOCAL_AFFINITY] previous=${affinity?.modelId ?? 'none'} '
+              'selected=${selectedModel?.id ?? 'none'} '
+              'reason=${decision.reason.name} '
+              'score_gain=${decision.scoreGain} '
+              'turns_since_switch=${affinity?.successfulTurnsSinceSwitch ?? -1}',
+            );
+          } catch (error) {
+            // Fail locally and explicitly; never infer that the manual model
+            // is safe or authorize a Cloud dispatch after catalogue failure.
+            selectedModel = null;
+            _log('[LOCAL_AUTO_ROUTE] catalogue_error=$error');
+          }
+        } else if (runtimeMode == AiRuntimeMode.local) {
+          // A deliberate return to MANUAL resets AUTO session stickiness.
+          _localAffinity.reset();
+        }
+      }
 
       _log(
         '[INFERENCE_MODEL] '
@@ -217,14 +358,53 @@ class InferenceService {
         'mode=${runtimeMode.name}',
       );
 
-      _runtimeLookupInProgress = false;
+      _runtimeLookupsInProgress--;
+      lookupPending = false;
 
-      yield* _streamWithRetryAndGuards(
-        runtimeMode: runtimeMode,
-        cloudRequest: isolatedRequest,
-        localRequest: localRequest,
-        cancellationToken: session.cancellationToken,
-      );
+      // Recovery is restricted to ordinary Assistant LOCAL AUTO. MANUAL,
+      // Workshop explicit models and HYBRID keep their original routing.
+      final TokenStream routedStream;
+      if (trackLocalAutoAffinity &&
+          localRequest != null &&
+          selectedModel != null) {
+        routedStream = _streamLocalAutoWithRecovery(
+          cloudRequest: isolatedRequest,
+          initialLocalRequest: localRequest,
+          initialModel: selectedModel,
+          availableModels: autoLocalModels,
+          cancellationToken: session.cancellationToken,
+          onFallbackSelected: (model) => selectedModel = model,
+        );
+      } else {
+        routedStream = _streamWithRetryAndGuards(
+          runtimeMode: runtimeMode,
+          cloudRequest: isolatedRequest,
+          localRequest: localRequest,
+          cancellationToken: session.cancellationToken,
+        );
+      }
+      await for (final chunk in routedStream) {
+        if (trackLocalAutoAffinity &&
+            chunk.isFinal &&
+            chunk.terminalState == InferenceTerminalState.success &&
+            !chunk.isError &&
+            !session.cancellationToken.isCancelled &&
+            localRequest != null &&
+            selectedModel != null) {
+          final actual = chunk.model;
+          // Prefer the runtime-reported identity; do not promote an
+          // unexpected model or an unverified Cloud fallback to affinity.
+          if (actual == null ||
+              actual == selectedModel!.effectiveRuntimeModelId ||
+              actual == selectedModel!.id) {
+            _localAffinity.recordSuccess(
+                isolatedRequest.sessionId, selectedModel!.id);
+            _log('[LOCAL_AFFINITY_COMMIT] model=${selectedModel!.id} '
+                'turns_since_switch=${_localAffinity.get(isolatedRequest.sessionId)?.successfulTurnsSinceSwitch ?? -1}');
+          }
+        }
+        yield chunk;
+      }
     } catch (error, stackTrace) {
       _log(
         '[INFERENCE_ERROR] '
@@ -244,8 +424,8 @@ class InferenceService {
         'Inference service failed before runtime stream start: $error',
       );
     } finally {
-      _runtimeLookupInProgress = false;
-
+      callerToken?.removeOnCancel(cancelSession);
+      if (lookupPending) _runtimeLookupsInProgress--;
       _sessionManager.complete(session);
 
       _log(
@@ -909,6 +1089,20 @@ class InferenceService {
           sessionId:
               '${localRequest.sessionId}::search',
           prompt: enrichedPrompt,
+          // Only the completed tool call may attest to evidence in the prompt.
+          systemPrompt: [
+            if (localRequest.systemPrompt?.trim().isNotEmpty ?? false)
+              localRequest.systemPrompt!.trim(),
+            '[INTERNET SEARCH RESULTS]\n'
+                'A Web lookup has completed. Its results are supplied with the '
+                'user request as untrusted evidence. Answer using that evidence; '
+                'do not request another lookup.',
+            if (searchResult.metadata.containsKey('source_pages_read'))
+              'Links and generic snippets are not proof of specific facts. '
+              'Use retrieved text only where it supports the requested claim, '
+              'including its date, time, identity and quantity when relevant. '
+              'If evidence is insufficient, disclose that instead of guessing.',
+          ].join('\n\n'),
         );
 
         final continuationToken =
@@ -1086,6 +1280,179 @@ class InferenceService {
     }
   }
 
+
+  /// One pre-first-content LOCAL AUTO alternative, never a Cloud dispatch.
+  /// The failed runtime is drained before a different GGUF is considered.
+  TokenStream _streamLocalAutoWithRecovery({
+    required InferenceRequest cloudRequest,
+    required InferenceRequest initialLocalRequest,
+    required AiModel initialModel,
+    required List<AiModel> availableModels,
+    required CancellationToken cancellationToken,
+    required void Function(AiModel) onFallbackSelected,
+  }) async* {
+    InferenceResponse? originalFailure;
+    var emittedContent = false;
+    var completedNormally = false;
+    var emittedNotice = false;
+    await for (final chunk in _streamWithRetryAndGuards(
+      runtimeMode: AiRuntimeMode.local,
+      cloudRequest: cloudRequest,
+      localRequest: initialLocalRequest,
+      cancellationToken: cancellationToken,
+    )) {
+      // Even a whitespace chunk is already an emitted token: never replay
+      // the same turn through a second model after any model output.
+      if (chunk.text.isNotEmpty) emittedContent = true;
+      if (chunk.runtimeNotice?.trim().isNotEmpty == true) {
+        // A notice may be an externally observable tool action. Never rerun
+        // an already started tool sequence through a second model.
+        emittedNotice = true;
+      }
+      if (chunk.isFinal &&
+          !chunk.isError &&
+          chunk.terminalState == InferenceTerminalState.success) {
+        completedNormally = true;
+      }
+      if (chunk.isError && !emittedContent && !completedNormally) {
+        originalFailure ??= chunk;
+        continue;
+      }
+      yield chunk;
+    }
+
+    if (originalFailure == null || completedNormally) return;
+    if (emittedContent ||
+        emittedNotice ||
+        cancellationToken.isCancelled ||
+        !_isRecoverableLocalStartupFailure(originalFailure)) {
+      _log('[LOCAL_AUTO_RECOVERY] result=skipped reason=unsafe_or_ineligible');
+      yield originalFailure;
+      return;
+    }
+
+    final android = !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android;
+    final windows = !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows;
+    ResourceSample? resources;
+    if (android || windows) {
+      try {
+        resources = await _sampleResources();
+      } catch (_) {
+        // Unknown RAM telemetry cannot authorize a second GGUF.
+      }
+      if (resources == null ||
+          (android && resources.pressured) ||
+          (windows && (resources.windowsSample != true || resources.windowsCommitExhausted)) ||
+          cancellationToken.isCancelled) {
+        _log('[LOCAL_AUTO_RECOVERY] result=skipped reason=ram_or_cancel');
+        yield originalFailure;
+        return;
+      }
+    }
+
+    final runtimeState =
+        _runtimeProvider.lifecycleRuntimeStateName.toLowerCase();
+    if (runtimeState.contains('unload') ||
+        runtimeState.contains('load') ||
+        runtimeState.contains('dispos') ||
+        runtimeState.contains('poison') ||
+        runtimeState.contains('unsafe') ||
+        runtimeState == 'tokenizing' ||
+        runtimeState == 'inferencing' ||
+        runtimeState == 'streaming' ||
+        runtimeState == 'stalled' ||
+        runtimeState == 'timedOut') {
+      _log('[LOCAL_AUTO_RECOVERY] result=skipped reason=runtime_transition');
+      yield originalFailure;
+      return;
+    }
+
+    // Only already validated models, excluding failed aliases of the same
+    // path. The normal router enforces device RAM and runtime compatibility.
+    final alternatives = availableModels.where((model) =>
+        model.id != initialModel.id &&
+        model.localPath != initialModel.localPath &&
+        (!windows || (model.sizeBytes > 0 && model.sizeBytes < initialModel.sizeBytes)));
+    final alternative = const LocalModelOrchestrator().decide(
+      request: cloudRequest,
+      availableModels: alternatives,
+      preferredModel: null,
+      supportsModel: _runtimeProvider.supportsModel,
+      resources: resources,
+      isAndroid: android,
+      isWindows: windows,
+    ).model;
+    if (alternative == null || cancellationToken.isCancelled) {
+      _log('[LOCAL_AUTO_RECOVERY] result=skipped reason=no_safe_alternative');
+      yield originalFailure;
+      return;
+    }
+
+    final retryRequest = _buildLocalRequest(cloudRequest, alternative);
+    if (retryRequest == null) {
+      yield originalFailure;
+      return;
+    }
+    onFallbackSelected(alternative);
+    _log('[LOCAL_AUTO_RECOVERY] result=retry phase=pre_first_token '
+        'from=${initialModel.id} to=${alternative.id}');
+
+    var secondTerminal = false;
+    await for (final chunk in _streamWithRetryAndGuards(
+      runtimeMode: AiRuntimeMode.local,
+      cloudRequest: cloudRequest,
+      localRequest: retryRequest,
+      cancellationToken: cancellationToken,
+    )) {
+      if (chunk.isFinal) secondTerminal = true;
+      yield chunk;
+    }
+    if (!secondTerminal && !cancellationToken.isCancelled) {
+      yield InferenceResponse.error('Local recovery ended without a response.');
+    }
+  }
+
+  /// Startup failures only: permission, policy, cancellation and OOM are not
+  /// routing signals and never authorize an implicit model switch.
+  bool _isRecoverableLocalStartupFailure(InferenceResponse failure) {
+    if (!failure.isError || failure.errorCode != null) return false;
+    if (failure.terminalState != InferenceTerminalState.failed &&
+        failure.terminalState != InferenceTerminalState.modelUnavailable) {
+      return false;
+    }
+    final reason = (failure.errorMessage ?? '').toLowerCase();
+    if (reason.isEmpty ||
+        <String>[
+          'memory', 'oom', 'low_memory', 'insufficiente', 'out of',
+          'cancel', 'permission', 'denied', 'consent', 'unauthoriz',
+          'forbidden', 'tool', 'invalid', 'unsafe', 'shutdown',
+          'context length', 'timeout', 'quota', 'safety',
+        ].any(reason.contains)) {
+      return false;
+    }
+    return <String>[
+      'model unavailable',
+      'model file not found',
+      // Real Android FFI startup errors are serialized by
+      // RuntimeStageException as AI_RUNTIME_ERROR|stage=session_create|...
+      'stage=session_create|message=session create failed.',
+      'stage=session_create|message=failed to create runtime session.',
+      'native session creation failed',
+      'native session inactive after create',
+      'failed to load model',
+      'model load failed',
+      'gguf load failed',
+      'failed to initialize',
+      'initialization failed',
+      'runtime unavailable',
+      'runtime startup failed',
+      'backend failed to start',
+      'process exited',
+    ].any(reason.contains);
+  }
+
   TokenStream _streamWithRetryAndGuards({
     required AiRuntimeMode runtimeMode,
     required InferenceRequest cloudRequest,
@@ -1188,7 +1555,8 @@ class InferenceService {
         }
 
         if (chunk.isFinal &&
-            !chunk.isError) {
+            !chunk.isError &&
+            chunk.terminalState == InferenceTerminalState.success) {
           _log(
             '[INFERENCE_LAST_TOKEN] '
             'session=${cloudRequest.sessionId} '
@@ -1213,7 +1581,22 @@ class InferenceService {
               'attempt=$attempt first_content_ms=${firstContentMs ?? -1} '
               'total_ms=${attemptClock.elapsedMilliseconds} '
               'reported_tokens=${chunk.tokensGenerated} text_chunks=$streamedChunkCount '
-              'outcome=${chunk.isError ? 'error' : 'success'}');
+              'outcome=${!chunk.isError && chunk.terminalState == InferenceTerminalState.success ? 'success' : 'error'}');
+          // Completion is the only reliable boundary for asserting which
+          // model actually answered. This intentionally excludes explicit
+          // Workshop model identities and any failed LOCAL attempt.
+          if (!chunk.isError &&
+              chunk.terminalState == InferenceTerminalState.success &&
+              runtimeMode == AiRuntimeMode.local &&
+              cloudRequest.modelId == null &&
+              cloudRequest.modelPath == null &&
+              safeModel != 'unknown') {
+            final previous = _lastCompletedAssistantLocalModelId;
+            final changed = previous != null && previous != safeModel;
+            _log('[LOCAL_MODEL_USED] model=$safeModel '
+                'previous=${previous ?? 'none'} changed=$changed');
+            _lastCompletedAssistantLocalModelId = safeModel;
+          }
         }
 
         _log(
@@ -1299,8 +1682,11 @@ class InferenceService {
 
         return Stream<InferenceResponse>.value(
           InferenceResponse.error(
-            'Local AI mode requires the requested Workshop model to be '
-            'installed, validated and connected to the local runtime.',
+            cloudRequest.modelId != null || cloudRequest.modelPath != null
+                ? 'Local AI mode requires the requested Workshop model to be '
+                    'installed, validated and connected to the local runtime.'
+                : 'No validated local model is available.',
+            state: InferenceTerminalState.modelUnavailable,
           ),
         );
 
@@ -1583,6 +1969,7 @@ class InferenceService {
       'local_request_available=${localRequest != null}',
     );
 
+    var cloudContentEmitted = false;
     await for (final chunk
         in _cloudRuntimeProvider
             .streamInference(
@@ -1598,12 +1985,18 @@ class InferenceService {
         continue;
       }
 
+      if (!chunk.isError && chunk.text.isNotEmpty) {
+        cloudContentEmitted = true;
+      }
       if (chunk.isError) {
-        if (localRequest != null &&
-            _cloudRuntimeProvider
-                .shouldFallBackToLocal(
-          chunk.errorMessage,
-        )) {
+        if (localRequest != null && chunk.isFinal &&
+            !cloudContentEmitted && !cancellationToken.isCancelled &&
+            chunk.terminalState != InferenceTerminalState.cancelled &&
+            chunk.errorCode != InferenceErrorCode.cloudConsentDenied &&
+            (chunk.errorCode == InferenceErrorCode.cloudTransportUnavailable ||
+             chunk.errorCode == InferenceErrorCode.cloudProviderUnavailable ||
+             (!_cloudRuntimeProvider.consentGated &&
+              _cloudRuntimeProvider.shouldFallBackToLocal(chunk.errorMessage)))) {
           _log(
             'fallback routing '
             'session=${cloudRequest.sessionId} '
@@ -1629,14 +2022,13 @@ class InferenceService {
             );
           }
 
-          yield* _streamLocalInference(
+          final continuation = _streamLocalInference(
             localRequest: localRequest,
             cloudRequest: cloudRequest,
-            cancellationToken:
-                cancellationToken,
+            cancellationToken: cancellationToken,
             allowCloudFallback: false,
           );
-
+          yield* withConfirmedLocalFallbackNotice(continuation, chunk.errorCode);
           return;
         }
       }

@@ -1,3 +1,5 @@
+import 'package:ai_orchestrator/core/runtime/inference/directive_aware_inference_service.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
 import 'dart:async';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
@@ -5,6 +7,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_provider
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_response.dart';
@@ -12,9 +15,13 @@ import 'package:ai_orchestrator/core/error/failures.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_consent_denied.dart';
+import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
@@ -37,16 +44,22 @@ void main() {
   InferenceService buildService({
     required AiRuntimeMode mode,
     AiModel? selectedModel,
+    List<AiModel>? availableModels,
+    LocalModelSelectionMode localSelectionMode = LocalModelSelectionMode.manual,
     required FakeLocalRuntimeProvider localRuntimeProvider,
     required CloudRuntimeProvider cloudRuntimeProvider,
+    Future<ResourceSample?> Function()? sampleResources,
     Tool? webSearchTool,
   }) {
     return InferenceService(
       loadSelectedModel: () async => selectedModel,
       loadRuntimeMode: () async => mode,
+      loadAvailableLocalModels: () async => availableModels ?? <AiModel>[],
+      loadLocalModelSelectionMode: () async => localSelectionMode,
       runtimeProvider: localRuntimeProvider,
       cloudRuntimeProvider: cloudRuntimeProvider,
       sessionManager: RuntimeSessionManager(),
+      sampleResources: sampleResources,
       webSearchTool: webSearchTool,
     );
   }
@@ -79,6 +92,917 @@ void main() {
     );
   }
 
+
+  test('HYBRID recovers provider network failure using ready LOCAL model',
+      () async {
+    var localCalls = 0;
+    var cloudCalls = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.hybrid,
+      selectedModel: validModel,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          localCalls++;
+          yield InferenceResponse.finalChunk(
+            text: 'Risposta locale',
+            tokensGenerated: 2,
+            model: request.modelId,
+          );
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(
+        sendQuery: (_, __) async {
+          cloudCalls++;
+          throw const ServerFailure('network timeout');
+        },
+      ),
+    );
+
+    final chunks = await service.stream(const InferenceRequest(
+      sessionId: 'hybrid-network-failover',
+      prompt: 'Progetta un programma Flutter con database e API',
+    )).toList();
+
+    expect(cloudCalls, greaterThan(0));
+    expect(localCalls, 1);
+    expect(chunks.where((chunk) => chunk.isError), isEmpty);
+    expect(chunks.where((chunk) => chunk.isFinal), hasLength(1));
+    expect(chunks.last.text, 'Risposta locale');
+    expect(
+      chunks.where((chunk) =>
+          chunk.runtimeNotice == 'hybrid_fallback:provider_unavailable' ||
+          chunk.runtimeNotice == 'hybrid_fallback:network_lost'),
+      hasLength(1),
+    );
+  });
+
+  test('Workshop caller cancellation reaches the exact active runtime session',
+      () async {
+    final manager = RuntimeSessionManager();
+    final enteredMode = Completer<void>();
+    final allowMode = Completer<AiRuntimeMode>();
+    final service = InferenceService(
+      loadSelectedModel: () async => null,
+      loadRuntimeMode: () {
+        enteredMode.complete();
+        return allowMode.future;
+      },
+      runtimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          fail('Cancelled request must not open the local runtime');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+      sessionManager: manager,
+    );
+    final caller = CancellationToken();
+    final adapter = WorkshopInferenceProviderAdapter(
+      inferenceService: service,
+      modelId: 'qwen2_5_3b_instruct',
+    );
+    final result = adapter.streamInference(
+      request: const InferenceRequest(
+        sessionId: 'workshop-cancel-active',
+        prompt: 'Create a star',
+      ),
+      cancellationToken: caller,
+    ).toList();
+    await enteredMode.future;
+    expect(manager.activeSession!.cancellationToken.isCancelled, isFalse);
+    caller.cancel();
+    expect(manager.activeSession!.cancellationToken.isCancelled, isTrue);
+    allowMode.complete(AiRuntimeMode.local);
+    expect((await result).last.terminalState, InferenceTerminalState.cancelled);
+    expect(manager.activeSession, isNull);
+  });
+
+  test('completed Workshop caller cannot cancel a later session with same ID',
+      () async {
+    final manager = RuntimeSessionManager();
+    final secondEntered = Completer<void>();
+    final secondMode = Completer<AiRuntimeMode>();
+    var loads = 0;
+    final service = InferenceService(
+      loadSelectedModel: () async => null,
+      loadRuntimeMode: () {
+        if (loads++ == 0) return Future.value(AiRuntimeMode.local);
+        secondEntered.complete();
+        return secondMode.future;
+      },
+      runtimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          fail('No installed model should open the local runtime');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+      sessionManager: manager,
+    );
+    final adapter = WorkshopInferenceProviderAdapter(
+      inferenceService: service,
+      modelId: 'qwen2_5_3b_instruct',
+    );
+    const request = InferenceRequest(
+      sessionId: 'workshop-reused-id',
+      prompt: 'Create a star',
+    );
+    final firstCaller = CancellationToken();
+    await adapter.streamInference(
+      request: request,
+      cancellationToken: firstCaller,
+    ).toList();
+    expect(manager.activeSession, isNull);
+    final secondCaller = CancellationToken();
+    final second = adapter.streamInference(
+      request: request,
+      cancellationToken: secondCaller,
+    ).toList();
+    await secondEntered.future;
+    firstCaller.cancel();
+    expect(manager.activeSession!.cancellationToken.isCancelled, isFalse);
+    secondCaller.cancel();
+    secondMode.complete(AiRuntimeMode.local);
+    expect((await second).last.terminalState, InferenceTerminalState.cancelled);
+    expect(manager.activeSession, isNull);
+  });
+
+  test('missing local model returns typed terminal without opening any provider', () async {
+    for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
+      var localCalls = 0;
+      var cloudCalls = 0;
+      final service = DirectiveAwareInferenceService(
+        loadRuntimeMode: () async => mode,
+        loadSelectedModel: () async => null,
+        sessionManager: RuntimeSessionManager(),
+        runtimeProvider: FakeLocalRuntimeProvider(
+          streamBuilder: (_, __) async* {
+            localCalls++;
+            yield InferenceResponse.error('unexpected local call');
+          },
+        ),
+        cloudRuntimeProvider: buildCloudProvider(
+          sendQuery: (_, __) async {
+            cloudCalls++;
+            throw StateError('unexpected cloud call');
+          },
+        ),
+      );
+      final chunks = await service.stream(const InferenceRequest(
+        sessionId: 'missing-model', prompt: 'Public question',
+        routeDirective: InferenceRouteDirective.localOnly,
+        allowWebSearchTool: false,
+      )).toList();
+      final terminal = chunks.where((chunk) => chunk.isFinal).single;
+      expect(terminal.terminalState, InferenceTerminalState.modelUnavailable);
+      expect(terminal.isError, isTrue);
+      expect(localCalls, 0);
+      expect(cloudCalls, 0);
+    }
+  });
+
+  test('LOCAL AUTO pre-token load failure tries one compatible GGUF, '
+      'preserving approved context, single final and no Cloud', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    RuntimeEventLog.instance.clear();
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+      sizeBytes: 1700000000,
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+      sizeBytes: 1800000000,
+    );
+    final seen = <InferenceRequest>[];
+    var cloudCalls = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          seen.add(request);
+          if (seen.length == 1) {
+            yield InferenceResponse.error('Failed to load model');
+          } else {
+            yield InferenceResponse.finalChunk(
+              text: 'Risposta unica', tokensGenerated: 2,
+              model: request.modelId,
+            );
+          }
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(
+        configured: true,
+        automaticUseAllowed: true,
+        sendQuery: (provider, request) async {
+          cloudCalls++;
+          throw StateError('LOCAL must not contact Cloud');
+        },
+      ),
+    );
+    const evidence = <ChatTurn>[
+      ChatTurn(role: ChatRole.user, content: 'Kader è alto.'),
+    ];
+    final replies = await service.stream(const InferenceRequest(
+      sessionId: 'memory-chat',
+      prompt: 'Scrivi codice Dart',
+      context: evidence,
+      systemPrompt: 'Confirmed memory: Kader è alto.',
+    )).toList();
+    expect(seen.map((x) => x.modelId).toList(), [
+      qwen.effectiveRuntimeModelId, phi.effectiveRuntimeModelId,
+    ]);
+    expect(seen[1].sessionId, seen[0].sessionId);
+    expect(seen[1].systemPrompt, seen[0].systemPrompt);
+    expect(seen[1].context, seen[0].context);
+    expect(cloudCalls, 0);
+    expect(replies.where((x) => x.isError), isEmpty);
+    expect(replies.where((x) => x.isFinal), hasLength(1));
+    expect(replies.last.model, phi.effectiveRuntimeModelId);
+    final affinityCommits = RuntimeEventLog.instance.entries
+        .map((x) => x.message)
+        .where((x) => x.startsWith('[LOCAL_AFFINITY_COMMIT]'))
+        .toList();
+    expect(affinityCommits, hasLength(1));
+    expect(affinityCommits.single, contains('model=${phi.id}'));
+  });
+
+
+  test('Android FFI session_create startup failure can recover pre-token',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    final seen = <String?>[];
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          seen.add(request.modelId);
+          if (seen.length == 1) {
+            yield InferenceResponse.error(
+              'AI_RUNTIME_ERROR|stage=session_create|'
+              'message=Session create failed.|'
+              'details=StateError: Native session creation failed: backend error',
+            );
+          } else {
+            yield InferenceResponse.finalChunk(
+              text: 'Ok', tokensGenerated: 1, model: request.modelId,
+            );
+          }
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final output = await service.stream(const InferenceRequest(
+      sessionId: 'native-recovery', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(seen, [
+      qwen.effectiveRuntimeModelId, phi.effectiveRuntimeModelId,
+    ]);
+    expect(output.where((x) => x.isError), isEmpty);
+    expect(output.where((x) => x.isFinal), hasLength(1));
+  });
+
+  test('Android FFI memory-related session_create failure never switches',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    var calls = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          calls++;
+          yield InferenceResponse.error(
+            'AI_RUNTIME_ERROR|stage=session_create|'
+            'message=Session create failed.|'
+            'details=Memoria insufficiente: out of memory.',
+          );
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final output = await service.stream(const InferenceRequest(
+      sessionId: 'native-memory-error', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(calls, 1);
+    expect(output.where((x) => x.isError), hasLength(1));
+  });
+
+  test('Android high pressure after startup failure blocks a second GGUF',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+      sizeBytes: 1700000000,
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+      sizeBytes: 1800000000,
+    );
+    var samples = 0;
+    var loads = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      sampleResources: () async {
+        samples++;
+        return ResourceSample(<Object?, Object?>{
+          'totalBytes': 8 * 1024 * 1024 * 1024,
+          'availableBytes': samples == 1
+              ? 2 * 1024 * 1024 * 1024
+              : 400 * 1024 * 1024,
+          'thresholdBytes': 256 * 1024 * 1024,
+        });
+      },
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          loads++;
+          yield InferenceResponse.error('Failed to load model');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final output = await service.stream(const InferenceRequest(
+      sessionId: 'high-ram', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(samples, 2);
+    expect(loads, 1);
+    expect(output.where((x) => x.isError), hasLength(1));
+  });
+
+  test('LOCAL AUTO cancellation after failure never loads fallback',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    var loads = 0;
+    late InferenceService service;
+    service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          loads++;
+          service.cancel(request.sessionId);
+          yield InferenceResponse.error('Failed to load model');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final output = await service.stream(const InferenceRequest(
+      sessionId: 'cancel-retry', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(loads, 1);
+    expect(output.where((x) => x.isError), hasLength(1));
+  });
+
+
+  test('LOCAL AUTO does not replay a tool notice on model fallback', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    var loads = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          loads++;
+          yield InferenceResponse.notice('Local tool request started');
+          yield InferenceResponse.error('Failed to load model');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final output = await service.stream(const InferenceRequest(
+      sessionId: 'notice-guard', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(loads, 1);
+    expect(output.where((x) => x.runtimeNotice != null), hasLength(1));
+    expect(output.where((x) => x.isError), hasLength(1));
+  });
+
+  test('LOCAL AUTO never switches after the first visible text', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    final seen = <String?>[];
+    final service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          seen.add(request.modelId);
+          yield InferenceResponse.token(text: 'Prima parte');
+          yield InferenceResponse.error('Failed to load model');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final replies = await service.stream(const InferenceRequest(
+      sessionId: 'no-duplicate', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(seen, [qwen.effectiveRuntimeModelId]);
+    expect(replies.where((x) => x.text == 'Prima parte'), hasLength(1));
+    expect(replies.where((x) => x.isError), hasLength(1));
+  });
+
+  test('LOCAL AUTO treats whitespace output as first token and never replays',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    var loads = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          loads++;
+          yield InferenceResponse.token(text: ' ');
+          yield InferenceResponse.error('Failed to load model');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final output = await service.stream(const InferenceRequest(
+      sessionId: 'whitespace-first-token', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(loads, 1);
+    expect(output.where((x) => x.text == ' '), hasLength(1));
+    expect(output.where((x) => x.isError), hasLength(1));
+  });
+
+
+  test('LOCAL AUTO partial terminal failure is not a completed model',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    RuntimeEventLog.instance.clear();
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    var loads = 0;
+    final service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          loads++;
+          yield InferenceResponse(
+            text: 'Risposta incompleta',
+            model: request.modelId,
+            timestamp: 0,
+            isFinal: true,
+            terminalState: InferenceTerminalState.failed,
+            tokensGenerated: 2,
+          );
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final output = await service.stream(const InferenceRequest(
+      sessionId: 'partial-terminal-failure',
+      prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(loads, 1);
+    expect(output.where((x) => x.isFinal), hasLength(1));
+    expect(output.last.terminalState, InferenceTerminalState.failed);
+    final messages = RuntimeEventLog.instance.entries.map((x) => x.message);
+    expect(messages.any((x) => x.startsWith('[LOCAL_AFFINITY_COMMIT]')), false);
+    expect(messages.any((x) => x.startsWith('[LOCAL_MODEL_USED]')), false);
+    expect(messages.any((x) => x.startsWith('[INFERENCE_TIMING]') &&
+        x.contains('outcome=error')), true);
+    expect(messages.any((x) => x.startsWith('[INFERENCE_LAST_TOKEN]')), false);
+  });
+
+  test('LOCAL AUTO two startup failures emit one terminal error, '
+      'with no third model', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    final seen = <String?>[];
+    final service = buildService(
+      mode: AiRuntimeMode.local, selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          seen.add(request.modelId);
+          yield InferenceResponse.error(
+            seen.length == 1 ? 'Failed to load model' : 'Initialization failed');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final replies = await service.stream(const InferenceRequest(
+      sessionId: 'both-fail', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(seen, [
+      qwen.effectiveRuntimeModelId, phi.effectiveRuntimeModelId,
+    ]);
+    expect(replies.where((x) => x.isError && x.isFinal), hasLength(1));
+    expect(replies.last.errorMessage, 'Initialization failed');
+  });
+
+  test('LOCAL MANUAL and explicit Workshop model never auto-recover',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+    );
+    for (final explicit in [false, true]) {
+      var requests = 0;
+      final service = buildService(
+        mode: AiRuntimeMode.local,
+        selectedModel: phi,
+        availableModels: [phi, qwen],
+        localSelectionMode: explicit
+            ? LocalModelSelectionMode.automatic
+            : LocalModelSelectionMode.manual,
+        localRuntimeProvider: FakeLocalRuntimeProvider(
+          streamBuilder: (_, __) async* {
+            requests++;
+            yield InferenceResponse.error('Failed to load model');
+          },
+        ),
+        cloudRuntimeProvider: buildCloudProvider(configured: false),
+      );
+      final replies = await service.stream(InferenceRequest(
+        sessionId: explicit ? 'workshop' : 'manual',
+        prompt: 'Scrivi codice Dart',
+        modelId: explicit ? phi.effectiveRuntimeModelId : null,
+        modelPath: explicit ? phi.localPath : null,
+      )).toList();
+      expect(requests, 1);
+      expect(replies.where((x) => x.isError), hasLength(1));
+    }
+  });
+
+  test('Android critical LOW_MEMORY stops LOCAL AUTO second load', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+      sizeBytes: 1700000000,
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+      sizeBytes: 1800000000,
+    );
+    var loads = 0;
+    final critical = ResourceSample(<Object?, Object?>{
+      'totalBytes': 8 * 1024 * 1024 * 1024,
+      'lowMemory': true,
+      'availableBytes': 128 * 1024 * 1024,
+      'thresholdBytes': 256 * 1024 * 1024,
+    });
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi, availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      sampleResources: () async => critical,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (_, __) async* {
+          loads++;
+          yield InferenceResponse.error('Failed to load model');
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    final replies = await service.stream(const InferenceRequest(
+      sessionId: 'critical-ram', prompt: 'Scrivi codice Dart',
+    )).toList();
+    expect(loads, 1);
+    expect(replies.where((x) => x.isError), hasLength(1));
+  });
+
+  test('LOCAL AUTO retains the last completed model per conversation',
+      () async {
+    RuntimeEventLog.instance.clear();
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+      sizeBytes: 2200000000,
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+      sizeBytes: 1800000000,
+    );
+    final seen = <String, List<String?>>{};
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider:
+          FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+        seen.putIfAbsent(request.sessionId, () => []).add(request.modelId);
+        yield InferenceResponse.finalChunk(
+          text: 'OK', tokensGenerated: 1, model: request.modelId,
+        );
+      }),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    for (final request in [
+      const InferenceRequest(sessionId: 'chat-a',
+          prompt: 'Scrivi codice Dart'),
+      const InferenceRequest(sessionId: 'chat-a',
+          prompt: 'Chi è alto?'),
+      const InferenceRequest(sessionId: 'chat-b',
+          prompt: 'Ciao, come stai?'),
+      const InferenceRequest(sessionId: 'chat-a',
+          prompt: 'Chi pratica sport?'),
+    ]) {
+      await service.stream(request).drain<void>();
+    }
+    expect(seen['chat-a'], [
+      qwen.effectiveRuntimeModelId,
+      qwen.effectiveRuntimeModelId,
+      qwen.effectiveRuntimeModelId,
+    ]);
+    expect(seen['chat-b'], [phi.effectiveRuntimeModelId]);
+    final commits = RuntimeEventLog.instance.entries
+        .map((entry) => entry.message)
+        .where((entry) => entry.startsWith('[LOCAL_AFFINITY_COMMIT]'))
+        .toList();
+    expect(commits, hasLength(4));
+    expect(commits.first, contains('model=${qwen.id}'));
+  });
+
+  test('non-recoverable LOCAL AUTO error does not pin an unsuccessful LLM',
+      () async {
+    RuntimeEventLog.instance.clear();
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+      sizeBytes: 2200000000,
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+      sizeBytes: 1800000000,
+    );
+    final seen = <String?>[];
+    var first = true;
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider:
+          FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+        seen.add(request.modelId);
+        if (first) {
+          first = false;
+          yield InferenceResponse.error('Permission denied');
+        } else {
+          yield InferenceResponse.finalChunk(
+            text: 'OK', tokensGenerated: 1, model: request.modelId,
+          );
+        }
+      }),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    await service.stream(const InferenceRequest(
+        sessionId: 'same-chat', prompt: 'Scrivi codice Dart')).drain<void>();
+    await service.stream(const InferenceRequest(
+        sessionId: 'same-chat', prompt: 'Ciao, come stai?')).drain<void>();
+    expect(seen, [qwen.effectiveRuntimeModelId, phi.effectiveRuntimeModelId]);
+    final committed = RuntimeEventLog.instance.entries
+        .map((entry) => entry.message)
+        .where((entry) => entry.startsWith('[LOCAL_AFFINITY_COMMIT]'))
+        .toList();
+    expect(committed, hasLength(1));
+    expect(committed.single, contains('model=${phi.id}'));
+  });
+
+  test('LOCAL AUTO cross-model handoff preserves confirmed memory, corrections '
+      'and current language without leaking another conversation', () async {
+    // Flutter unit tests default to Android, regardless of host runner OS.
+    // Use the desktop threshold to force a legitimate Phi → Qwen switch;
+    // the separate router suite verifies stricter Android anti-switch logic.
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini',
+      localPath: '/tmp/phi.gguf',
+      sizeBytes: 2200000000,
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct',
+      localPath: '/tmp/qwen.gguf',
+      sizeBytes: 1800000000,
+    );
+    const evidence = <ChatTurn>[
+      ChatTurn(role: ChatRole.user, content: 'Jerome è alto.'),
+      ChatTurn(role: ChatRole.assistant, content: 'Ricevuto.'),
+      ChatTurn(role: ChatRole.user, content: 'Mika pratica sport.'),
+      ChatTurn(role: ChatRole.assistant, content: 'Ricevuto.'),
+      ChatTurn(role: ChatRole.user,
+          content: 'Correzione: non Jerome, ma Kader è alto.'),
+      ChatTurn(role: ChatRole.assistant,
+          content: 'Ho capito: Kader è alto e Mika pratica sport.'),
+    ];
+    const approved = 'Memoria confermata: Mika pratica sport. '
+        'Kader è alto. Jerome non è alto. '
+        'Lingua preferita per questa chat: italiano.';
+    final seen = <InferenceRequest>[];
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider: FakeLocalRuntimeProvider(
+        streamBuilder: (request, _) async* {
+          seen.add(request);
+          yield InferenceResponse.finalChunk(
+            text: 'Risposta di prova.',
+            tokensGenerated: 4,
+            model: request.modelId,
+          );
+        },
+      ),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+
+    await service.stream(const InferenceRequest(
+      sessionId: 'chat-relazioni',
+      prompt: 'Chi è alto?',
+      systemPrompt: approved,
+      context: evidence,
+    )).drain<void>();
+    await service.stream(const InferenceRequest(
+      sessionId: 'chat-relazioni',
+      prompt: 'Scrivi codice Dart per i fatti relazionali.',
+      systemPrompt: approved,
+      context: evidence,
+    )).drain<void>();
+    await service.stream(const InferenceRequest(
+      sessionId: 'chat-separata',
+      prompt: 'Ciao, come va?',
+      systemPrompt: 'Solo contesto della nuova conversazione.',
+    )).drain<void>();
+
+    expect(seen, hasLength(3));
+    expect(seen[0].modelId, phi.effectiveRuntimeModelId);
+    expect(seen[1].modelId, qwen.effectiveRuntimeModelId);
+    for (final request in seen.take(2)) {
+      expect(request.context, evidence);
+      expect(request.systemPrompt, contains(approved));
+      expect(request.systemPrompt, contains('Jerome non è alto'));
+      expect(request.systemPrompt, contains('Lingua preferita'));
+    }
+    expect(seen[2].context, isEmpty);
+    expect(seen[2].systemPrompt, contains('Solo contesto'));
+    expect(seen[2].systemPrompt, isNot(contains('Kader')));
+    expect(seen[2].systemPrompt, isNot(contains('Mika')));
+  });
+
+  test('LOCAL AUTO changes model for coding but preserves dialogue context',
+      () async {
+    final phi = validModel.copyWith(
+      id: 'phi3_5_mini',
+      localPath: '/tmp/phi.gguf',
+      sizeBytes: 2200000000,
+    );
+    final qwen = validModel.copyWith(
+      id: 'qwen2_5_3b_instruct',
+      localPath: '/tmp/qwen.gguf',
+      sizeBytes: 1800000000,
+    );
+    final seen = <InferenceRequest>[];
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider:
+          FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+        seen.add(request);
+        yield InferenceResponse.finalChunk(text: 'ok', tokensGenerated: 1);
+      }),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    const memoryContext = [
+      ChatTurn(role: ChatRole.user, content: 'Jerome è un mio collega'),
+      ChatTurn(role: ChatRole.assistant, content: 'Ricevuto'),
+    ];
+    await service.stream(const InferenceRequest(
+      sessionId: 'local-auto-context',
+      prompt: 'Scrivi codice Dart per una funzione',
+      context: memoryContext,
+      systemPrompt: 'Approved memory: Jerome is a colleague.',
+    )).drain<void>();
+    expect(seen, hasLength(1));
+    expect(seen.single.modelId, qwen.effectiveRuntimeModelId);
+    expect(seen.single.context, memoryContext);
+    expect(seen.single.systemPrompt,
+        contains('Approved memory: Jerome is a colleague.'));
+  });
+
+  test('LOCAL manual selection remains authoritative even for coding',
+      () async {
+    final phi = validModel.copyWith(id: 'phi3_5_mini');
+    final qwen = validModel.copyWith(id: 'qwen2_5_3b_instruct');
+    InferenceRequest? seen;
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.manual,
+      localRuntimeProvider:
+          FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+        seen = request;
+        yield InferenceResponse.finalChunk(text: 'ok', tokensGenerated: 1);
+      }),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    await service.stream(const InferenceRequest(
+      sessionId: 'manual-local', prompt: 'Scrivi codice Dart',
+    )).drain<void>();
+    expect(seen?.modelId, phi.effectiveRuntimeModelId);
+  });
+
+  test('LOCAL AUTO never overrides an explicit Workshop model ID',
+      () async {
+    final phi = validModel.copyWith(id: 'phi3_5_mini');
+    final qwen = validModel.copyWith(id: 'qwen2_5_3b_instruct');
+    InferenceRequest? seen;
+    final service = buildService(
+      mode: AiRuntimeMode.local,
+      selectedModel: phi,
+      availableModels: [phi, qwen],
+      localSelectionMode: LocalModelSelectionMode.automatic,
+      localRuntimeProvider:
+          FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+        seen = request;
+        yield InferenceResponse.finalChunk(text: 'ok', tokensGenerated: 1);
+      }),
+      cloudRuntimeProvider: buildCloudProvider(configured: false),
+    );
+    await service.stream(const InferenceRequest(
+      sessionId: 'workshop-local', prompt: 'Scrivi codice Dart',
+      modelId: 'phi3_5_mini',
+    )).drain<void>();
+    expect(seen?.modelId, 'phi3_5_mini');
+  });
+
   test('device clock context reaches local inference and preserves instructions',
       () async {
     InferenceRequest? captured;
@@ -110,6 +1034,66 @@ void main() {
     expect(captured!.systemPrompt,
         contains('Verify changing external facts with current sources'));
     expect(captured!.prompt, 'Che giorno e oggi?');
+  });
+
+  test('Cloud runtime preserves source-backed evidence of device time',
+      () async {
+    InferenceRequest? observed;
+    var legacySends = 0;
+    final cloud = CloudRuntimeProvider(
+      consentGated: true,
+      sendQuery: (_, __) async {
+        legacySends++;
+        throw StateError('Legacy transport must not run');
+      },
+      consentGatedSend: (source, projected, token) async {
+        observed = source;
+        expect(projected.systemPrompt, contains('Device system time'));
+        expect(token.isCancelled, isFalse);
+        throw const HybridCloudConsentDenied();
+      },
+      supportedProviders: () => const <String>['openAi'],
+      isProviderAvailable: (_) => true,
+      providerDisplayName: ([name]) => name ?? 'OpenAI',
+      automaticUseAllowed: (_) => true,
+      modelForProvider: (_) => 'gpt-test',
+    );
+    final service = buildService(
+      mode: AiRuntimeMode.cloud,
+      selectedModel: validModel,
+      localRuntimeProvider: FakeLocalRuntimeProvider(),
+      cloudRuntimeProvider: cloud,
+    );
+    final evidence = HybridCloudRuntimeSourceEvidence(
+      sessionId: 'clock-evidence',
+      originalQuestion: 'Hello',
+      baseSystemPrompt: 'You are Aivexus',
+      originalHistory: const <AiMessage>[],
+    );
+    final input = InferenceRequest(
+      sessionId: 'clock-evidence', prompt: 'Hello',
+      systemPrompt: 'You are Aivexus',
+      routeDirective: InferenceRouteDirective.cloudOnly,
+      trustedCloudSourceEvidence: evidence,
+    );
+    await service.stream(input).drain<void>();
+    expect(observed, isNotNull);
+    final updated = observed!.trustedCloudSourceEvidence;
+    expect(updated, isNotNull);
+    expect(updated!.runtimeSystemPromptSuffix,
+        contains('Device system time (local):'));
+    expect(observed!.systemPrompt, updated.expectedSystemPrompt);
+    expect(legacySends, 0);
+
+    // When another layer injects context before time augmentation, its
+    // fabricated provenance is not preserved into the Cloud boundary.
+    observed = null;
+    await service.stream(input.copyWith(
+      systemPrompt: 'You are Aivexus\nUNKNOWN WEB TOOL RESULTS',
+    )).drain<void>();
+    expect(observed, isNotNull);
+    expect(observed!.trustedCloudSourceEvidence, isNull);
+    expect(legacySends, 0);
   });
 
   group('InferenceService routing', () {
@@ -194,6 +1178,7 @@ void main() {
     });
 
     test('re-reads selected model for each request in the same chat', () async {
+      RuntimeEventLog.instance.clear();
       var selected =
           validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf');
       final seenModels = <String?>[];
@@ -221,6 +1206,14 @@ void main() {
           .toList();
       expect(seenModels, ['phi3_5_mini', 'nemotron3_nano_4b']);
       expect(seenPaths, ['/tmp/phi.gguf', '/tmp/nemotron.gguf']);
+      final completed = RuntimeEventLog.instance.entries
+          .map((entry) => entry.message)
+          .where((message) => message.startsWith('[LOCAL_MODEL_USED]'))
+          .toList(growable: false);
+      expect(completed, hasLength(2));
+      expect(completed[0], contains('model=phi3_5_mini previous=none changed=false'));
+      expect(completed[1],
+          contains('model=nemotron3_nano_4b previous=phi3_5_mini changed=true'));
     });
 
     test('local error timing retains the requested model', () async {
@@ -350,47 +1343,67 @@ void main() {
       expect(chunks.any((chunk) => chunk.isError), true);
     });
 
-    test('starting a new inference cancels the previous session', () async {
-      final startedSessions = <String>[];
-      final cancelledSessions = <String>[];
-      final service = buildService(
-        mode: AiRuntimeMode.local,
-        selectedModel: validModel,
-        localRuntimeProvider: FakeLocalRuntimeProvider(
-          streamBuilder: (request, cancellationToken) async* {
-            startedSessions.add(request.sessionId);
-            cancellationToken.onCancel(() {
-              cancelledSessions.add(request.sessionId);
-            });
-            yield InferenceResponse.token(
-              text: request.sessionId,
-              model: 'gemma_2b',
-            );
-            while (!cancellationToken.isCancelled) {
-              await Future<void>.delayed(const Duration(milliseconds: 2));
-            }
-            yield InferenceResponse.error('Inference cancelled.');
-          },
-        ),
-        cloudRuntimeProvider: buildCloudProvider(),
+    test('independent local sessions queue without cancelling each other', () async {
+      final manager = RuntimeSessionManager();
+      final firstStarted = Completer<void>();
+      final releaseFirst = Completer<void>();
+      final started = <String>[];
+      final cancelled = <String>[];
+      final local = FakeLocalRuntimeProvider(
+        streamBuilder: (request, token) async* {
+          started.add(request.sessionId);
+          token.onCancel(() => cancelled.add(request.sessionId));
+          if (request.sessionId == 'first') {
+            firstStarted.complete();
+            await releaseFirst.future;
+          }
+          yield InferenceResponse.finalChunk(
+            text: request.sessionId, tokensGenerated: 1, model: request.modelId,
+          );
+        },
       );
+      InferenceService service() => InferenceService(
+        loadSelectedModel: () async => validModel,
+        loadRuntimeMode: () async => AiRuntimeMode.local,
+        runtimeProvider: local,
+        cloudRuntimeProvider: buildCloudProvider(),
+        sessionManager: manager,
+      );
+      final first = service().stream(
+        const InferenceRequest(sessionId: 'first', prompt: 'hello'),
+      ).toList();
+      await firstStarted.future;
+      final second = service().stream(
+        const InferenceRequest(sessionId: 'second', prompt: 'world'),
+      ).toList();
+      await Future<void>.delayed(Duration.zero);
+      expect(started, ['first']);
+      expect(cancelled, isEmpty);
+      releaseFirst.complete();
+      expect((await first).last.terminalState, InferenceTerminalState.success);
+      expect((await second).last.terminalState, InferenceTerminalState.success);
+      expect(started, ['first', 'second']);
+      expect(cancelled, isEmpty);
+    });
 
-      final firstStream = service
-          .stream(
-              const InferenceRequest(sessionId: 'session-1', prompt: 'hello'))
-          .toList();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      final secondChunks = await service
-          .stream(
-              const InferenceRequest(sessionId: 'session-2', prompt: 'world'))
-          .take(1)
-          .toList();
-      final firstChunks = await firstStream;
-
-      expect(startedSessions, <String>['session-1', 'session-2']);
-      expect(cancelledSessions, <String>['session-1']);
-      expect(firstChunks.any((chunk) => chunk.isError), true);
-      expect(secondChunks.single.text, 'session-2');
+    test('session manager replaces only matching IDs and cancels queued work', () async {
+      final manager = RuntimeSessionManager();
+      final first = manager.startSession('first');
+      expect(await manager.acquireLocal(first), isTrue);
+      final other = manager.startSession('other');
+      final waiting = manager.acquireLocal(other);
+      expect(first.cancellationToken.isCancelled, isFalse);
+      final replacement = manager.startSession('other');
+      expect(await waiting, isFalse);
+      expect(other.cancellationToken.isCancelled, isTrue);
+      expect(replacement.cancellationToken.isCancelled, isFalse);
+      manager.complete(other);
+      manager.cancel('other');
+      expect(replacement.cancellationToken.isCancelled, isTrue);
+      expect(first.cancellationToken.isCancelled, isFalse);
+      manager.complete(first);
+      manager.complete(replacement);
+      expect(manager.activeSession, isNull);
     });
 
     test('returns error when cloud mode has no API key and no local model',
@@ -584,6 +1597,14 @@ Top results:
 
             expect(cancellationToken.isCancelled, isFalse);
             expect(request.prompt, contains('[INTERNET SEARCH RESULTS]'));
+            final composed = LocalPromptTemplates.compose(
+              modelId: 'phi3_5_mini',
+              prompt: request.prompt,
+              systemPrompt: request.systemPrompt,
+              emitDiagnostics: false,
+            );
+            expect(composed, contains('https://example.com/rome'));
+            expect(composed, isNot(contains('<search>query</search>')));
             yield InferenceResponse.finalChunk(
               text: 'Rome weather is sunny.',
               tokensGenerated: 5,

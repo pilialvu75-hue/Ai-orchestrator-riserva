@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
@@ -18,29 +19,64 @@ import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_generation_metrics.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_memory_guard.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_memory_review.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/runtime/inference/sampling_metadata.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/native/runtime/windows/windows_llama_runtime.dart';
 import 'package:ai_orchestrator/native/runtime/windows/windows_vulkan_device.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_cuda_device.dart';
 import 'package:ai_orchestrator/native/runtime/windows/windows_gpu_probe_cache.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_gpu_device_capacity.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_gguf_block_sizes.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_large_model_admission.dart';
 
 /// Assistant-only warm desktop runtime. Workshop and diagnostics retain their
 /// canonical provider. Unsupported platforms and startup failures use the CLI.
 final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   AssistantResidentLocalRuntimeProvider({required LocalRuntimeProvider delegate,
-      ResidentCompletionRuntime? runtime, String? Function()? executable})
-      : _delegate = delegate, _runtime = runtime ?? ResidentCompletionRuntime(),
-        _executable = executable ?? _bundledServer;
+      ResidentCompletionRuntime? runtime, String? Function()? executable,
+      bool Function()? isWindowsHost, bool Function()? isModernWindowsHost,
+      Future<String?> Function(String executable)? gpuDeviceListing,
+      bool Function()? cudaQaEnabled,
+      Future<WindowsMemoryChoice> Function(String, WindowsMemoryReview, CancellationToken)? memoryReview})
+      : _delegate = delegate, _runtime = runtime ?? ResidentCompletionRuntime(
+          windowsResources: Platform.isWindows ? ResourceMonitor.instance : null),
+        _executable = executable ?? _bundledServer,
+        _isWindowsHost = isWindowsHost ?? _platformIsWindows,
+        _isModernWindowsHost = isModernWindowsHost ?? _platformIsModernWindows,
+        _gpuDeviceListing = gpuDeviceListing,
+        _cudaQaEnabled = cudaQaEnabled ?? _defaultCudaQaEnabled,
+        _memoryReview = memoryReview;
+
+  static bool _platformIsWindows() => Platform.isWindows;
+
+  // A stale runtime-cuda directory from a Beta must never affect Stable.
+  // Only a deliberately compiled Windows CUDA QA build may select it.
+  static bool _defaultCudaQaEnabled() => const bool.fromEnvironment(
+        'AIVEXUS_WINDOWS_CUDA_QA', defaultValue: false);
+  static bool _platformIsModernWindows() => Platform.isWindows &&
+      WindowsLlamaRuntime.isModernWindows(Platform.operatingSystemVersion);
 
   final LocalRuntimeProvider _delegate;
   final ResidentCompletionRuntime _runtime;
   final String? Function() _executable;
+  final bool Function() _isWindowsHost;
+  final bool Function() _isModernWindowsHost;
+  final Future<String?> Function(String executable)? _gpuDeviceListing;
+  final bool Function() _cudaQaEnabled;
+  final Future<WindowsMemoryChoice> Function(String, WindowsMemoryReview, CancellationToken)? _memoryReview;
   AppLifecycleListener? _lifecycle;
   bool _unavailable = false;
   bool _gpuUnavailable = false;
+  bool _cudaUnavailable = false;
   final _gpuDevices = WindowsGpuProbeCache();
+  final _cudaDevices = WindowsGpuProbeCache();
   Future<void>? _preparation;
+  ({String model, String session, int pid, WindowsLargeModelAdmission plan})? _largeRoute;
 
   /// Prepare only the measured Windows GPU route while the app opens.
   /// This does not verify inference or populate the conversation cache.
@@ -49,14 +85,37 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   }
 
   Future<void> _prepareSelectedModel(AiModel model) async {
-    if (!Platform.isWindows || _gpuUnavailable ||
-        !AssistantWindowsGpuPolicy.supports(model.effectiveRuntimeModelId)) return;
+    if (!_isWindowsHost() || !_isModernWindowsHost() || _gpuUnavailable ||
+        !AssistantWindowsGpuPolicy.supportsAutomaticPreparation(model.effectiveRuntimeModelId)) return;
     final cpuExecutable = _executable();
     final modelPath = model.localPath;
     if (cpuExecutable == null || modelPath == null || !File(modelPath).existsSync()) return;
+    final watch = Stopwatch()..start();
+    final modelBytes = await File(modelPath).length();
+    // Large files must go through the explicit fresh-memory admission path.
+    if (modelBytes > WindowsLargeModelAdmission.protectedFileBytes) return;
+    final cudaCandidate = p.join(p.dirname(cpuExecutable), '..', 'runtime-cuda', 'llama-server.exe');
+    if (_cudaQaEnabled() && !_cudaUnavailable && File(cudaCandidate).existsSync()) {
+      final cudaListing = await _cudaDevices.get(() => _listGpuDevices(cudaCandidate),
+          usable: (value) => WindowsCudaDevice.select(value, modelBytes: modelBytes) != null);
+      final cudaDevice = WindowsCudaDevice.select(cudaListing ?? '', modelBytes: modelBytes);
+      if (cudaDevice != null) {
+        try {
+          await _runtime.prepare(executable: cudaCandidate, modelPath: modelPath,
+              sessionId: 'default', threads: (Platform.numberOfProcessors ~/ 2).clamp(1, 8),
+              device: cudaDevice, batchSize: 512, ubatchSize: 256, flashAttention: true);
+          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_PREPARE] backend=cuda status=ready elapsed_ms=${watch.elapsedMilliseconds}');
+          return;
+        } on WindowsMemoryPressure {
+          RuntimeEventLog.instance.emit('[WINDOWS_MEMORY_GUARD] stage=prepare action=stop');
+          return;
+        } catch (_) {
+          _cudaUnavailable = true;
+        }
+      }
+    }
     final candidate = p.join(p.dirname(cpuExecutable), '..', 'runtime-vulkan', 'llama-server.exe');
     if (!File(candidate).existsSync()) return;
-    final watch = Stopwatch()..start();
     try {
       final listing = await _gpuDevices.get(() => _listGpuDevices(candidate),
           usable: (value) => WindowsVulkanDevice.select(value, modelBytes: File(modelPath).lengthSync()) != null);
@@ -67,23 +126,32 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       }
       await _runtime.prepare(executable: candidate, modelPath: modelPath,
           sessionId: 'default', threads: (Platform.numberOfProcessors ~/ 2).clamp(1, 8), device: device);
-      RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_PREPARE] status=ready elapsed_ms=${watch.elapsedMilliseconds}');
+      RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_PREPARE] backend=vulkan status=ready elapsed_ms=${watch.elapsedMilliseconds}');
     } catch (_) {
       RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_PREPARE] status=failed action=normal_request_startup');
     }
   }
 
   Future<String?> _listGpuDevices(String executable) async {
+    final injected = _gpuDeviceListing;
+    if (injected != null) return injected(executable);
     Process? probe;
     try {
       probe = await Process.start(executable, ['--list-devices']);
+      // llama.cpp builds can emit --list-devices to either stdout or stderr.
+      // Drain both pipes concurrently to avoid blocking if either fills up.
       final stdout = probe.stdout.transform(utf8.decoder).join();
-      final stderr = probe.stderr.drain<void>();
+      final stderr = probe.stderr.transform(utf8.decoder).join();
       final code = await probe.exitCode.timeout(const Duration(seconds: 15));
-      await stderr;
       final listing = await stdout;
-      RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU_PROBE] exit_code=$code output_chars=${listing.length}');
-      return code == 0 ? listing : null;
+      final diagnosticListing = await stderr;
+      RuntimeEventLog.instance.emit(
+        '[ASSISTANT_LOCAL_GPU_PROBE] '
+        'backend=${p.basename(p.dirname(executable))} '
+        'exit_code=$code stdout_chars=${listing.length} '
+        'stderr_chars=${diagnosticListing.length}',
+      );
+      return code == 0 ? '$listing\n$diagnosticListing' : null;
     } catch (error) {
       RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU_PROBE] error_type=${error.runtimeType}');
       return null;
@@ -95,13 +163,39 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   static String? _bundledServer() {
     final appDir = p.dirname(Platform.resolvedExecutable);
     if (Platform.isWindows) {
-      if (!WindowsLlamaRuntime.isModernWindows(Platform.operatingSystemVersion)) return null;
-      final file = p.join(appDir, 'runtime-modern', 'llama-server.exe');
-      return File(file).existsSync() ? file : null;
+      return bundledWindowsServerFor(
+        appDir,
+        modernWindows: WindowsLlamaRuntime.isModernWindows(
+          Platform.operatingSystemVersion,
+        ),
+        cudaQaEnabled: _defaultCudaQaEnabled(),
+      );
     }
     if (Platform.isMacOS || Platform.isLinux) {
       final file = p.join(appDir, 'llama-server');
       return File(file).existsSync() ? file : null;
+    }
+    return null;
+  }
+
+  /// Resolve the exact locally bundled resident server, without relying on
+  /// PATH, the working directory or another locally installed application.
+  /// The extra QA-only fallback is needed because the unsigned CUDA owner
+  /// release intentionally ships runtime-cuda but not runtime-modern.
+  @visibleForTesting
+  static String? bundledWindowsServerFor(
+    String appDir, {
+    required bool modernWindows,
+    required bool cudaQaEnabled,
+    bool Function(String)? fileExists,
+  }) {
+    if (!modernWindows) return null;
+    final exists = fileExists ?? (String file) => File(file).existsSync();
+    final modern = p.join(appDir, 'runtime-modern', 'llama-server.exe');
+    if (exists(modern)) return modern;
+    if (cudaQaEnabled) {
+      final cuda = p.join(appDir, 'runtime-cuda', 'llama-server.exe');
+      if (exists(cuda)) return cuda;
     }
     return null;
   }
@@ -128,12 +222,49 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     await _runtime.close();
   }
 
+  /// Diagnostic communication check uses the same admitted backend and RAM
+  /// guard, but observes raw synthetic output rather than chat answer quality.
+  TokenStream streamVerificationInference({required InferenceRequest request,
+      required CancellationToken cancellationToken}) =>
+      _streamInference(request: request, cancellationToken: cancellationToken, verification: true);
+
   @override
   TokenStream streamInference({required InferenceRequest request,
-      required CancellationToken cancellationToken}) async* {
+      required CancellationToken cancellationToken}) =>
+      _streamInference(request: request, cancellationToken: cancellationToken);
+
+  TokenStream _streamInference({required InferenceRequest request,
+      required CancellationToken cancellationToken, bool verification = false}) async* {
+    // Scope presentation telemetry to this attempt. A recursive fallback
+    // obtains a newer id, so the outer finally cannot overwrite it.
+    final metrics = Platform.isWindows ? WindowsGenerationMetrics.instance : null;
+    final metricId = metrics?.begin();
+    if (metrics != null && metricId == null) {
+      yield InferenceResponse.error('Local inference is already running.');
+      return;
+    }
+    try {
+    // Use the ordinary resident CUDA/Vulkan/CPU route also for Qwen 2.5 3B.
+    // Existing guarded CLI recovery remains available on actual failures.
     final executable = _unavailable ? null : _executable();
     if (executable == null) {
-      yield* _delegate.streamInference(request: request, cancellationToken: cancellationToken);
+      if (metricId != null) metrics?.selectRoute(metricId, 'process_cli');
+      RuntimeEventLog.instance.emit(
+        '[ASSISTANT_LOCAL_ROUTE] backend=process_cli reason=resident_server_missing_or_unavailable',
+      );
+      await for (final response in _delegate.streamInference(
+          request: request, cancellationToken: cancellationToken)) {
+        if (metricId != null) {
+          if (!response.isFinal && !response.isError && response.text.isNotEmpty) {
+            metrics?.firstText(metricId);
+          }
+          if (response.isFinal) {
+            metrics?.finish(metricId, success: !response.isError &&
+                response.terminalState == InferenceTerminalState.success);
+          }
+        }
+        yield response;
+      }
       return;
     }
     final preparing = _preparation;
@@ -170,8 +301,171 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     } finally { await bytes.close(); }
     String? gpuExecutable;
     String? gpuDevice;
-    if (Platform.isWindows && !_gpuUnavailable &&
-        WindowsLlamaRuntime.isModernWindows(Platform.operatingSystemVersion) &&
+    String? gpuBackend;
+    int? gpuLayers;
+    final largeAdmission = _isWindowsHost() && _isModernWindowsHost() &&
+        _runtime.windowsResources != null &&
+        await file.length() > WindowsLargeModelAdmission.protectedFileBytes;
+    WindowsLargeModelAdmission? largePlan;
+    var confirmedReducedReserve = false;
+    var reducedSettings = false;
+    if (largeAdmission) {
+      final previous = _largeRoute;
+      if (previous != null && previous.pid == _runtime.processId &&
+          previous.model == model && previous.session == request.sessionId) {
+        largePlan = previous.plan;
+      } else {
+        _largeRoute = null;
+        try {
+          await _runtime.releaseForAdmission();
+        } on ResidentRuntimeBusy {
+          yield InferenceResponse.error('Local inference is already running.');
+          return;
+        } on ResidentRuntimeShutdownPending {
+          yield InferenceResponse.error('Previous local engine has not exited. Retry after shutdown completes.');
+          return;
+        }
+        final modelBytes = await file.length();
+        final layoutResult = await WindowsGgufBlockSizes.readDetailed(model);
+        final layout = layoutResult.layout;
+        final measuredBlocks = layout?.modelBytes == modelBytes ? layout?.blockBytes : null;
+        RuntimeEventLog.instance.emit(
+          '[WINDOWS_MODEL_LAYOUT] model_id=${request.modelId} model_bytes=$modelBytes '
+          'reason=${layoutResult.reason} '
+          'layout_verified=${measuredBlocks != null} '
+          'blocks=${measuredBlocks?.length ?? -1} '
+          'block_bytes=${measuredBlocks?.fold<int>(0, (a, b) => a + b) ?? -1}');
+        Future<({WindowsLargeModelAdmission? normal, WindowsLargeModelAdmission? relaxed,
+            int? ram, int? vram})> assess() async {
+          WindowsLargeModelAdmission? normal;
+          WindowsLargeModelAdmission? relaxed;
+          int? availableVram;
+          final readings = <String, List<WindowsGpuDeviceCapacity>>{};
+          for (final backend in ['cuda', 'vulkan']) {
+            if (cancellationToken.isCancelled) break;
+            if (backend == 'cuda' && (!_cudaQaEnabled() || _cudaUnavailable)) continue;
+            if (backend == 'vulkan' && _gpuUnavailable) continue;
+            final candidate = p.join(p.dirname(executable), '..', 'runtime-$backend', 'llama-server.exe');
+            if (!File(candidate).existsSync()) continue;
+            final listing = await _listGpuDevices(candidate);
+            final devices = WindowsGpuDeviceCapacity.parse(listing ?? '', cuda: backend == 'cuda');
+            readings[backend] = devices;
+            RuntimeEventLog.instance.emit('[WINDOWS_GPU_CAPACITY] backend=$backend parsed_devices=${devices.length} nvidia_devices=${devices.where((d) => d.isNvidia).length}');
+            for (final device in devices.where((d) => d.isNvidia)) {
+              RuntimeEventLog.instance.emit('[WINDOWS_GPU_CAPACITY] backend=$backend device=${device.device} total_mib=${device.totalMiB} free_mib=${device.freeMiB}');
+            }
+            for (final device in devices.where((d) => d.isNvidia)) {
+              if (availableVram == null || device.freeBytes > availableVram) {
+                availableVram = device.freeBytes;
+              }
+            }
+          }
+          // Evaluate all candidates against the same final RAM reading.
+          final ram = await _runtime.windowsResources!.sample();
+          final availableRam = ram?.windowsSample == true ? ram?.availableBytes : null;
+          if (!cancellationToken.isCancelled && ram?.critical == false && availableRam != null) {
+            for (final entry in readings.entries) {
+              normal ??= WindowsLargeModelAdmission.gpu(
+                backend: entry.key, devices: entry.value, modelBytes: modelBytes,
+                blockBytes: measuredBlocks, freeRamBytes: availableRam,
+              );
+              relaxed ??= WindowsLargeModelAdmission.gpu(
+                backend: entry.key, devices: entry.value, modelBytes: modelBytes,
+                blockBytes: measuredBlocks, freeRamBytes: availableRam, reduced: true,
+              );
+            }
+            if (WindowsLargeModelAdmission.cpuFits(modelBytes, availableRam)) {
+              normal ??= const WindowsLargeModelAdmission('resident_cpu', null, 0);
+            }
+            if (WindowsLargeModelAdmission.cpuFits(modelBytes, availableRam, reduced: true)) {
+              relaxed ??= const WindowsLargeModelAdmission('resident_cpu', null, 0);
+            }
+          }
+          RuntimeEventLog.instance.emit(
+            '[WINDOWS_MODEL_BUDGET] model_bytes=$modelBytes '
+            'ram_bytes=${availableRam ?? -1} vram_bytes=${availableVram ?? -1} '
+            'ram_critical=${ram?.critical} layout_verified=${measuredBlocks != null} '
+            'normal_backend=${normal?.backend ?? 'none'} normal_layers=${normal?.layers ?? -1} '
+            'reduced_backend=${relaxed?.backend ?? 'none'} reduced_layers=${relaxed?.layers ?? -1}');
+          return (normal: normal, relaxed: relaxed, ram: availableRam, vram: availableVram);
+        }
+
+        final initial = await assess();
+        largePlan = initial.normal;
+        if (largePlan == null && !cancellationToken.isCancelled && _memoryReview != null && !verification) {
+          final choice = await _memoryReview!(request.sessionId,
+              WindowsMemoryReview(modelBytes: modelBytes,
+                availableRamBytes: initial.ram, availableVramBytes: initial.vram,
+                canAttempt: initial.relaxed != null,
+                layoutVerified: measuredBlocks != null),
+              cancellationToken);
+          if (!cancellationToken.isCancelled && choice != WindowsMemoryChoice.cancel) {
+            // Confirmation is request-scoped. Re-measure after the dialog,
+            // never authorize a load from the pre-dialog memory snapshot.
+            final refreshed = await assess();
+            largePlan = refreshed.normal;
+            final allowRelaxed = initial.relaxed != null &&
+                (choice == WindowsMemoryChoice.tryAnyway || choice == WindowsMemoryChoice.reduced);
+            if (largePlan == null && allowRelaxed) {
+              largePlan = refreshed.relaxed;
+              confirmedReducedReserve = largePlan != null;
+            }
+            reducedSettings = largePlan != null && choice == WindowsMemoryChoice.reduced;
+            RuntimeEventLog.instance.emit('[WINDOWS_MODEL_ADMISSION] user_choice=${choice.name} reduced_reserve=$confirmedReducedReserve reduced_settings=$reducedSettings');
+          } else {
+            RuntimeEventLog.instance.emit(
+              '[WINDOWS_MODEL_ADMISSION] result=cancelled choice=${choice.name} '
+              'request_cancelled=${cancellationToken.isCancelled} can_attempt=${initial.relaxed != null}');
+            yield InferenceResponse.error('Caricamento annullato. Il modello resta selezionato.',
+                state: InferenceTerminalState.cancelled);
+            return;
+          }
+        }
+      }
+      if (cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Inference cancelled.', state: InferenceTerminalState.cancelled);
+        return;
+      }
+      final plan = largePlan;
+      if (plan == null) {
+        RuntimeEventLog.instance.emit('[WINDOWS_MODEL_ADMISSION] result=warning reason=insufficient_or_unknown_memory action=defer_load');
+        const warning = 'Avviso: RAM/VRAM disponibile insufficiente o non verificabile. '
+            'Il modello resta selezionato. Libera memoria e riprova.';
+        // A temporary resource warning is not an incompatible model or a
+        // request to switch automatically to another model/backend.
+        yield InferenceResponse.notice(warning);
+        yield InferenceResponse.error(warning);
+        return;
+      }
+      if (plan.device != null) {
+        gpuBackend = plan.backend;
+        gpuDevice = plan.device;
+        gpuLayers = plan.layers;
+        gpuExecutable = p.join(p.dirname(executable), '..', 'runtime-${plan.backend}', 'llama-server.exe');
+      }
+      RuntimeEventLog.instance.emit('[WINDOWS_MODEL_ADMISSION] result=allowed backend=${plan.backend} requested_gpu_layers=${plan.layers}');
+    } else if (_isWindowsHost() && _cudaQaEnabled() && !_cudaUnavailable &&
+        _isModernWindowsHost() &&
+        AssistantWindowsGpuPolicy.supports(request.modelId!)) {
+      final candidate = p.join(p.dirname(executable), '..', 'runtime-cuda', 'llama-server.exe');
+      if (File(candidate).existsSync()) {
+        final listing = await _cudaDevices.get(() => _listGpuDevices(candidate),
+            usable: (value) => WindowsCudaDevice.select(value, modelBytes: file.lengthSync()) != null);
+        if (cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.', state: InferenceTerminalState.cancelled);
+          return;
+        }
+        gpuDevice = WindowsCudaDevice.select(listing ?? '', modelBytes: await file.length());
+        if (gpuDevice != null) {
+          gpuExecutable = candidate;
+          gpuBackend = 'cuda';
+        } else {
+          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=cuda stage=request reason=no_eligible_device_or_headroom retry_after_s=30');
+        }
+      }
+    }
+    if (!largeAdmission && gpuDevice == null && _isWindowsHost() && !_gpuUnavailable &&
+        _isModernWindowsHost() &&
         AssistantWindowsGpuPolicy.supports(request.modelId!)) {
       final candidate = p.join(p.dirname(executable), '..', 'runtime-vulkan', 'llama-server.exe');
       if (File(candidate).existsSync()) {
@@ -184,8 +478,9 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         gpuDevice = WindowsVulkanDevice.select(listing ?? '', modelBytes: await file.length());
         if (gpuDevice != null) {
           gpuExecutable = candidate;
+          gpuBackend = 'vulkan';
         } else {
-          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] stage=request reason=no_eligible_device_or_headroom retry_after_s=30');
+          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=vulkan stage=request reason=no_eligible_device_or_headroom retry_after_s=30');
         }
       }
     }
@@ -197,7 +492,12 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     final text = StringBuffer();
     var chunks = 0;
     try {
-      RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=${gpuDevice ?? 'cpu'}');
+      RuntimeEventLog.instance.emit(
+        '[ASSISTANT_LOCAL_ROUTE] backend=${gpuBackend ?? 'resident_cpu'} '
+        'engine=${p.basename(p.dirname(gpuExecutable ?? executable))} '
+        'device=${gpuDevice ?? 'none'} requested_gpu_layers=${gpuLayers ?? (gpuDevice == null ? 0 : 99)}',
+      );
+      if (metricId != null) metrics?.selectRoute(metricId, gpuBackend ?? 'resident_cpu');
       final output = _runtime.generate(executable: gpuExecutable ?? executable, modelPath: model,
         sessionId: request.sessionId, prompt: metadata.stripFrom(prompt),
         maxTokens: request.maxTokens, temperature: metadata.temperature ?? request.temperature,
@@ -205,18 +505,37 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         repeatPenalty: metadata.repeatPenalty ?? request.repeatPenalty,
         threads: (Platform.numberOfProcessors ~/ 2).clamp(1, 8), cancellation: cancellationToken,
         device: gpuDevice,
-        rejectTokenLimit: Platform.isWindows,
-        batchSize: gpuDevice == null && Platform.isWindows && LocalInferenceModelIds.resolveTemplate(request.modelId!) ==
-            LocalInferenceModelIds.templateNemotron ? 128 : null,
+        gpuLayers: gpuLayers,
+        rejectTokenLimit: Platform.isWindows && !verification,
+        batchSize: reducedSettings ? 128 : gpuBackend == 'cuda'
+            ? 512
+            : (gpuDevice == null && Platform.isWindows &&
+                    LocalInferenceModelIds.resolveTemplate(request.modelId!) ==
+                        LocalInferenceModelIds.templateNemotron
+                ? 128
+                : null),
+        ubatchSize: reducedSettings ? 64 : gpuBackend == 'cuda' ? 256 : null,
+        flashAttention: gpuBackend == 'cuda',
         onPromptUsage: (cached, evaluated) => RuntimeEventLog.instance.emit(
           '[ASSISTANT_LOCAL_CACHE] cached_tokens=$cached evaluated_tokens=$evaluated'),
       );
-      final answer = Platform.isWindows &&
-              LocalPromptTemplates.usesDeepSeekR1AssistantOutput(request.modelId!)
-          ? AssistantReasoningOutput.answerAfterInitialReasoning(output)
-          : output;
+      final Stream<String> answer;
+      if (verification) {
+        answer = output;
+      } else if (Platform.isWindows &&
+          LocalPromptTemplates.usesDeepSeekR1AssistantOutput(request.modelId!)) {
+        answer = AssistantReasoningOutput.answerAfterInitialReasoning(output);
+      } else if (_isWindowsHost() &&
+          LocalInferenceModelIds.resolveTemplate(request.modelId!) ==
+              LocalInferenceModelIds.templateQwen &&
+          !AssistantReasoningOutput.requestsLiteralThinkTags(request.prompt)) {
+        answer = AssistantReasoningOutput.answerAfterOptionalInitialReasoning(output);
+      } else {
+        answer = output;
+      }
       await for (final chunk in CompletionOutput.visible(answer)) {
         if (chunk.isEmpty) continue;
+        if (chunks == 0 && metricId != null) metrics?.firstText(metricId);
         text.write(chunk);
         chunks++;
         yield InferenceResponse.token(text: chunk, model: request.modelId);
@@ -224,11 +543,25 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       if (cancellationToken.isCancelled) throw StateError('Inference cancelled.');
       if (text.toString().trim().isEmpty) throw StateError('No generated text.');
       markRuntimeVerified(model);
+      final pid = _runtime.processId;
+      if (largePlan != null && pid != null && !confirmedReducedReserve && !reducedSettings && !verification) {
+        _largeRoute = (model: model, session: request.sessionId, pid: pid, plan: largePlan);
+      } else if (confirmedReducedReserve || reducedSettings || verification) {
+        _largeRoute = null;
+        await _runtime.close();
+      }
+      if (metricId != null) metrics?.finish(metricId, success: true, stats: _runtime.lastGenerationMetrics);
       yield InferenceResponse.finalChunk(text: text.toString(),
           tokensGenerated: (text.length / 4).ceil(), model: request.modelId);
     } catch (error) {
       clearRuntimeVerification();
-      if (cancellationToken.isCancelled) {
+      if (error is ResidentRuntimeShutdownPending) {
+        RuntimeEventLog.instance.emit('[ASSISTANT_RESIDENT_CLOSE] status=pending action=stop_no_fallback');
+        yield InferenceResponse.error('Previous local engine has not exited. Retry after shutdown completes.');
+      } else if (error is WindowsMemoryPressure) {
+        RuntimeEventLog.instance.emit('[WINDOWS_MEMORY_GUARD] stage=generation action=stop_no_fallback');
+        yield InferenceResponse.error(WindowsMemoryPressure.message);
+      } else if (cancellationToken.isCancelled) {
         yield InferenceResponse.error('Inference cancelled.', state: InferenceTerminalState.cancelled);
       } else if (error is ResidentRuntimeBusy) {
         yield InferenceResponse.error('Local inference is already running.');
@@ -239,19 +572,44 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         // A reasoning budget/format failure is not an unavailable GPU/model.
         // Do not silently retry another backend or rank thoughts as an answer.
         yield InferenceResponse.error('The response ended before a final answer. The reasoning budget may be insufficient.');
+      } else if (largeAdmission) {
+        _largeRoute = null;
+        RuntimeEventLog.instance.emit('[WINDOWS_MODEL_ADMISSION] result=failed action=stop_no_unsafe_fallback');
+        yield InferenceResponse.error('Large model inference failed. No unbudgeted fallback was attempted.');
       } else if (chunks == 0) {
         if (gpuExecutable != null) {
-          _gpuUnavailable = true;
-          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] status=unavailable action=resident_cpu_fallback');
-          yield* streamInference(request: request, cancellationToken: cancellationToken);
+          if (gpuBackend == 'cuda') {
+            _cudaUnavailable = true;
+          } else {
+            _gpuUnavailable = true;
+          }
+          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=${gpuBackend ?? 'unknown'} status=unavailable action=resident_fallback');
+          if (metricId != null) metrics?.finish(metricId, success: false);
+          yield* _streamInference(request: request, cancellationToken: cancellationToken, verification: verification);
           return;
         }
         _unavailable = true;
+        if (metricId != null) metrics?.selectRoute(metricId, 'process_cli');
         RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_CACHE] status=unavailable action=cli_fallback');
-        yield* _delegate.streamInference(request: request, cancellationToken: cancellationToken);
+        await for (final response in _delegate.streamInference(
+          request: request, cancellationToken: cancellationToken)) {
+        if (metricId != null) {
+          if (!response.isFinal && !response.isError && response.text.isNotEmpty) {
+            metrics?.firstText(metricId);
+          }
+          if (response.isFinal) {
+            metrics?.finish(metricId, success: !response.isError &&
+                response.terminalState == InferenceTerminalState.success);
+          }
+        }
+        yield response;
+      }
       } else {
         yield InferenceResponse.error('Local inference interrupted before completion.');
       }
+    }
+    } finally {
+      if (metricId != null) metrics?.finish(metricId, success: false);
     }
   }
 }

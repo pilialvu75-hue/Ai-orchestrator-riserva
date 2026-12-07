@@ -15,7 +15,8 @@ typedef WorkshopPinnedHostResolver = Future<List<InternetAddress>> Function(
 /// first validated a hostname and then delegated the real connection to a
 /// normal client that resolves the hostname again. `HttpClient` still receives
 /// the original request URI, so HTTPS continues to use the requested host for
-/// its normal TLS handling while the underlying TCP socket is pinned here.
+/// its HTTP Host handling. The custom connection factory must explicitly negotiate
+/// TLS for HTTPS using the original hostname over the pinned TCP socket.
 ///
 /// The transport is deliberately direct-only: proxy resolution is disabled and
 /// any unexpected proxy arguments fail closed.
@@ -91,7 +92,40 @@ final class WorkshopPinnedPublicHttpClient extends http.BaseClient {
       // happen after that task is returned, so pretending to sequentially try
       // all DNS answers here would be misleading. Pin explicitly to the first
       // validated address from the shared DNS snapshot instead.
-      return Socket.startConnect(addresses.first, port);
+      final tcp = await Socket.startConnect(addresses.first, port);
+      if (scheme == 'http') return tcp;
+
+      // A custom HttpClient.connectionFactory replaces the default
+      // SecureSocket.startConnect path. Returning a plain TCP socket on
+      // port 443 sends HTTP without TLS. Upgrade the existing pinned
+      // connection, retaining the original DNS name for SNI and normal
+      // certificate verification; SecureSocket.secure does not resolve it.
+      var cancelled = false;
+      Socket? connected;
+      final secure = tcp.socket.then<Socket>((socket) async {
+        connected = socket;
+        if (cancelled) {
+          socket.destroy();
+          throw const SocketException('Connection cancelled.');
+        }
+        try {
+          final tls = await SecureSocket.secure(socket, host: host);
+          connected = tls;
+          if (cancelled) {
+            tls.destroy();
+            throw const SocketException('Connection cancelled.');
+          }
+          return tls;
+        } catch (_) {
+          socket.destroy();
+          rethrow;
+        }
+      });
+      return ConnectionTask.fromSocket<Socket>(secure, () {
+        cancelled = true;
+        tcp.cancel();
+        connected?.destroy();
+      });
     };
 
     return IOClient(dartClient);

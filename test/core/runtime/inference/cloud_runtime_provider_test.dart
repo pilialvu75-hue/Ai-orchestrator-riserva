@@ -10,6 +10,33 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('CloudRuntimeProvider', () {
+    test('failed real Cloud request exposes typed provider failure', () async {
+      final provider = CloudRuntimeProvider(
+        sendQuery: (_, __) async {
+          throw const ServerFailure('network timeout');
+        },
+        supportedProviders: () => const <String>['openAi'],
+        isProviderAvailable: (_) => true,
+        providerDisplayName: ([name]) => name ?? 'OpenAI',
+        automaticUseAllowed: (_) => true,
+      );
+
+      final results = await provider
+          .streamInference(
+            request: const InferenceRequest(
+              sessionId: 'typed-cloud-failure',
+              prompt: 'Debug Flutter architecture and database design',
+            ),
+            cancellationToken: CancellationToken(),
+          )
+          .toList();
+
+      expect(results.last.isError, isTrue);
+      expect(results.last.errorCode,
+          InferenceErrorCode.cloudProviderUnavailable);
+      expect(results.last.isFinal, isTrue);
+    });
+
     test('preserves structured history and execution identity metadata', () async {
       AiRequest? captured;
       final provider = CloudRuntimeProvider(
@@ -413,6 +440,90 @@ void main() {
           .toList();
       expect(calls, 1, reason: 'cooldown must prevent another API request');
       expect(repeated.single.isError, isTrue);
+    });
+
+    test('AUTO avoids repeating incomplete, quota and invalid credential routes', () async {
+      final attempts = <String>[];
+      var now = DateTime(2026, 11, 28, 8, 33);
+      final provider = CloudRuntimeProvider(
+        sendQuery: (id, _) async {
+          attempts.add(id);
+          if (id == 'openRouter') {
+            throw const CloudFailure('incomplete', kind: CloudFailureKind.incompleteOutput);
+          }
+          if (id == 'mistral') {
+            throw const CloudFailure('payment required', kind: CloudFailureKind.quota, statusCode: 402);
+          }
+          throw const CloudFailure('invalid credential secret-test-value', kind: CloudFailureKind.authentication, statusCode: 401);
+        },
+        supportedProviders: () => ['openRouter', 'mistral', 'nvidiaNim'],
+        isProviderAvailable: (_) => true,
+        providerDisplayName: ([id]) => id ?? 'Cloud',
+        automaticUseAllowed: (_) => true,
+        automaticUseAllowedForTask: (_, __) => true,
+        now: () => now,
+      );
+      const request = InferenceRequest(sessionId: 'auto', prompt: 'hello',
+          routeDirective: InferenceRouteDirective.cloudOnly,
+          allowCloudProviderFailover: true);
+      Future<List<InferenceResponse>> run() => provider.streamInference(
+        request: request, cancellationToken: CancellationToken()).toList();
+      final first = await run();
+      expect(first.last.isError, isTrue);
+      expect(attempts.toSet(), {'openRouter', 'mistral', 'nvidiaNim'});
+      final states = {for (final status in provider.providerStatuses)
+        status.providerId: status.state};
+      expect(states['openRouter'], CloudProviderOperationalState.temporarilyUnavailable);
+      expect(states['mistral'], CloudProviderOperationalState.quotaExhausted);
+      expect(states['nvidiaNim'], CloudProviderOperationalState.authRequired);
+      attempts.clear();
+      expect((await run()).last.isError, isTrue);
+      expect(attempts, isEmpty);
+      now = now.add(const Duration(seconds: 21));
+      await run();
+      expect(attempts, ['openRouter']);
+    });
+
+    test('output cooldown blocks AUTO but permits an explicitly pinned retry', () async {
+      for (final failure in const [
+        CloudFailure('private secret response was incomplete (length).',
+          kind: CloudFailureKind.incompleteOutput),
+        CloudFailure('private empty result', kind: CloudFailureKind.emptyOutput),
+        CloudFailure('private timeout', kind: CloudFailureKind.timeout),
+      ]) {
+        var calls = 0;
+        final provider = CloudRuntimeProvider(
+          sendQuery: (_, __) async {
+            if (++calls == 1) throw failure;
+            return AiResponse(text: 'recovered', model: 'test',
+              tokensUsed: 1, timestamp: 0);
+          },
+          supportedProviders: () => const ['nvidiaNim'],
+          isProviderAvailable: (_) => true,
+          providerDisplayName: ([name]) => 'NVIDIA NIM',
+          automaticUseAllowed: (_) => true,
+        );
+        const automatic = InferenceRequest(sessionId: 'auto-output',
+          prompt: 'Return a result', routeDirective: InferenceRouteDirective.cloudOnly);
+        Future<List<InferenceResponse>> run(InferenceRequest request) =>
+            provider.streamInference(request: request,
+              cancellationToken: CancellationToken()).toList();
+        final first = (await run(automatic)).last;
+        expect(first.isError, isTrue);
+        expect(first.errorMessage, isNot(contains('private')));
+        if (failure.kind == CloudFailureKind.incompleteOutput) {
+          expect(first.errorMessage, 'NVIDIA NIM response was incomplete (length).');
+        } else if (failure.kind == CloudFailureKind.emptyOutput) {
+          expect(first.errorMessage, 'NVIDIA NIM returned an empty response.');
+        }
+        expect((await run(automatic)).last.isError, isTrue);
+        expect(calls, 1);
+        final retry = await run(automatic.copyWith(
+          cloudProviderId: 'nvidiaNim', allowCloudProviderFailover: false,
+        ));
+        expect(retry.last.text, 'recovered');
+        expect(calls, 2);
+      }
     });
 
     test('Mistral HTTP 429 classified as quota uses quota cooldown', () async {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
+import 'package:ai_orchestrator/core/voice/read_aloud_transport.dart';
 import 'package:ai_orchestrator/core/voice/voice_text_normalizer.dart';
 
 class VoiceOutputService {
@@ -31,10 +32,58 @@ class VoiceOutputService {
   /// - tap su un altro messaggio -> interrompe il precedente e riproduce
   ///   quello nuovo
   String? _activeNormalizedText;
+  int _requestGeneration = 0;
 
   VoiceEngineStatus? get lastStatus => _lastStatus;
 
   bool get isSpeaking => _engine.isSpeaking;
+
+  ReadAloudVoiceEngine? get _transport {
+    final engine = _engine;
+    if (engine is! ReadAloudVoiceEngine) return null;
+    final transport = engine as ReadAloudVoiceEngine;
+    return transport.supportsRealReadAloudControls ? transport : null;
+  }
+
+  bool get supportsRealReadAloudControls => _transport != null;
+
+  ReadAloudSnapshot get readAloudSnapshot =>
+      _transport?.readAloudSnapshot ?? const ReadAloudSnapshot();
+
+  Future<ReadAloudSnapshot> refreshReadAloud() async =>
+      await _transport?.refreshReadAloud() ?? const ReadAloudSnapshot();
+
+  /// Rebuilds the PCM timeline on an explicit new Play request and starts
+  /// from the last measured position when the Android engine supports it.
+  /// Falls back to a normal read on non-Android engines.
+  Future<void> speakFromPosition(String text, Duration position) {
+    final normalized = _normalizer.normalizeForTts(text);
+    if (normalized.isEmpty) return Future<void>.value();
+    if (position <= Duration.zero ||
+        !supportsRealReadAloudControls ||
+        _engine is! ReadAloudResumeTarget) {
+      return speak(text);
+    }
+    final token = ++_requestGeneration;
+    return _speakPcm(normalized, token, resumeFrom: position);
+  }
+
+  Future<void> pauseReadAloud() async {
+    await _transport?.pauseReadAloud();
+  }
+
+  Future<void> resumeReadAloud() async {
+    await _transport?.resumeReadAloud();
+  }
+
+  Future<void> skipReadAloud(Duration delta) async {
+    await _transport?.skipReadAloud(delta);
+  }
+
+  Future<void> seekReadAloud(Duration position) async {
+    await _transport?.seekReadAloud(position);
+  }
+
 
   Future<bool> initialize() async {
     if (_lastStatus?.initialized == true) {
@@ -64,7 +113,16 @@ class VoiceOutputService {
       return Future<void>.value();
     }
 
+    final requestToken = ++_requestGeneration;
+    if (supportsRealReadAloudControls) {
+      // A PCM synthesis can take seconds while producing the first phrase.
+      // Do not place the next user tap behind its entire awaited speak().
+      // The isolated Kokoro engine safely drains a cancelled worker before
+      // admitting a new synthesis, without replaying its stale PCM.
+      return _speakPcm(normalized, requestToken);
+    }
     return _enqueue(() async {
+      if (requestToken != _requestGeneration) return;
       final currentlySpeaking =
           _engine.isSpeaking;
 
@@ -104,6 +162,7 @@ class VoiceOutputService {
        * funzionare indipendentemente dalla Live e dal riconoscimento vocale.
        */
       await _engine.speak(normalized);
+      if (requestToken != _requestGeneration) return;
 
       // Impostiamo il testo attivo soltanto dopo che il comando speak è
       // stato consegnato correttamente al motore.
@@ -123,13 +182,70 @@ class VoiceOutputService {
     });
   }
 
-  /// Interrompe sempre qualsiasi riproduzione TTS in corso.
-  Future<void> stopSpeaking() {
-    return _enqueue(() async {
+  /// Preemptible user-initiated PCM read-aloud: latest tap wins.
+  ///
+  /// The former _operationQueue awaited all Kokoro phrases, so switching to
+  /// another chat message could be delayed until that entire synthesis ended.
+  /// Non-PCM engines still use the original serial queue above.
+  Future<void> _speakPcm(String normalized, int token,
+      {Duration resumeFrom = Duration.zero}) async {
+    if (token != _requestGeneration) return;
+    final previous = _activeNormalizedText;
+    if (previous != null || _engine.isSpeaking) {
+      // A previous media session may have ended following permanent audio
+      // focus loss (e.g. YouTube). Re-tapping that message must start a new
+      // session, not turn into an invisible second Stop.
+      var wasActive = _engine.isSpeaking;
+      if (previous == normalized) {
+        final snapshot = await refreshReadAloud();
+        if (token != _requestGeneration) return;
+        wasActive = wasActive || snapshot.active;
+      }
       await _engine.stopSpeaking();
-
+      if (token != _requestGeneration) return;
       _activeNormalizedText = null;
+      if (previous == normalized && wasActive) {
+        await _refreshStatusSafely();
+        return;
+      }
+    }
+    if (token != _requestGeneration) return;
 
+    // Claim the message before generation: before the first PCM frame,
+    // isSpeaking can still be false while the worker is genuinely busy.
+    _activeNormalizedText = normalized;
+    try {
+      // Set AFTER any old session's Stop. No bookmark can leak into a
+      // superseded request and the engine still owns its native worker.
+      if (resumeFrom > Duration.zero && _engine is ReadAloudResumeTarget) {
+        (_engine as ReadAloudResumeTarget)
+            .setNextReadAloudPosition(resumeFrom);
+      }
+      await _engine.speak(normalized);
+      if (token == _requestGeneration) await _refreshStatusSafely();
+    } catch (_) {
+      if (token == _requestGeneration) _activeNormalizedText = null;
+      rethrow;
+    }
+  }
+
+  /// Interrompe sempre qualsiasi riproduzione TTS in corso.
+  Future<void> stopSpeaking() async {
+    final token = ++_requestGeneration;
+    if (supportsRealReadAloudControls) {
+      // Do not wait for synthesis of every phrase in a long answer.
+      await _engine.stopSpeaking();
+      // A new Play may have started while native Stop was awaiting its
+      // platform-channel acknowledgment. Never clear the newer selection.
+      if (token == _requestGeneration) {
+        _activeNormalizedText = null;
+        await _refreshStatusSafely();
+      }
+      return;
+    }
+    await _enqueue(() async {
+      await _engine.stopSpeaking();
+      _activeNormalizedText = null;
       await _refreshStatusSafely();
     });
   }

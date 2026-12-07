@@ -8,6 +8,8 @@ import 'package:ai_orchestrator/core/config/storage/preferences_service.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
 import 'package:ai_orchestrator/core/memory/context_window_manager.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_capture_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_natural_memory_consent_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_relational_memory_consent_service.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_service.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_store.dart';
 import 'package:ai_orchestrator/core/memory/fabric/memory_fabric_record.dart';
@@ -33,6 +35,7 @@ import 'package:ai_orchestrator/core/runtime/llm_role_assignment_service.dart';
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/search_cache.dart';
+import 'package:ai_orchestrator/core/tools/search/expiring_search_cache.dart';
 import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/sherpa_onnx_voice_engine.dart';
@@ -47,6 +50,7 @@ import 'package:ai_orchestrator/core/sync/network/local_sync_client.dart';
 import 'package:ai_orchestrator/core/sync/network/local_sync_server.dart';
 import 'package:ai_orchestrator/core/sync/network/sync_discovery_service.dart';
 import 'package:ai_orchestrator/core/sync/sync_manager.dart';
+import 'package:ai_orchestrator/core/sync/sync_node_identity.dart';
 import 'package:ai_orchestrator/core/system/update/update_checker.dart';
 import 'package:ai_orchestrator/core/system/update/update_manager.dart';
 import 'package:ai_orchestrator/core/system/update/version_comparator.dart';
@@ -127,8 +131,14 @@ Future<void> initDependencies({
   String appVersion = '1.0.0',
 }) async {
   // ── External ──────────────────────────────────────────────────────────────
-  sl.registerLazySingleton<http.Client>(() => http.Client());
   final sharedPreferences = await SharedPreferences.getInstance();
+  final nodeId = await resolveSyncNodeId(
+    read: () => sharedPreferences.getString('sync_node_id'),
+    persist: (id) => sharedPreferences.setString('sync_node_id', id),
+    reload: sharedPreferences.reload,
+    generate: generateSyncNodeId,
+  );
+  sl.registerLazySingleton<http.Client>(() => http.Client());
   sl.registerSingleton<SharedPreferences>(sharedPreferences);
   sl.registerLazySingleton<PreferencesService>(
     () => PreferencesService(sl<SharedPreferences>()),
@@ -192,6 +202,16 @@ Future<void> initDependencies({
   sl.registerLazySingleton<AssistantDurableMemoryCaptureService>(
     () => AssistantDurableMemoryCaptureService(
       memoryService: sl<AssistantDurableMemoryService>(),
+    ),
+  );
+  sl.registerLazySingleton<AssistantNaturalMemoryConsentService>(
+    () => AssistantNaturalMemoryConsentService(
+      preferences: sl<SharedPreferences>(),
+    ),
+  );
+  sl.registerLazySingleton<AssistantRelationalMemoryConsentService>(
+    () => AssistantRelationalMemoryConsentService(
+      preferences: sl<SharedPreferences>(),
     ),
   );
   sl.registerLazySingleton<LocalDocumentIndexService>(
@@ -294,7 +314,7 @@ Future<void> initDependencies({
   sl.registerSingleton<SyncManager>(
     SyncManager(
       databaseHelper: sl<DatabaseHelper>(),
-      nodeId: _resolveNodeId(sharedPreferences),
+      nodeId: nodeId,
     ),
   );
   sl.registerLazySingleton<LocalCrdtMemoryFabricProvider>(
@@ -506,6 +526,17 @@ Future<void> initDependencies({
         );
       },
       loadRuntimeMode: () => sl<AiRuntimeSettingsService>().loadRuntimeMode(),
+      loadLocalModelSelectionMode: () =>
+          sl<AiRuntimeSettingsService>().loadLocalModelSelectionMode(),
+      loadAvailableLocalModels: () async {
+        final result = await sl<LocalAiRepository>().getAvailableModels();
+        return result.fold(
+          (failure) => throw StateError(
+            'LOCAL model catalogue unavailable: ${failure.message}',
+          ),
+          (models) => models,
+        );
+      },
       runtimeProvider: sl<LocalRuntimeProvider>(),
       cloudRuntimeProvider: sl<CloudRuntimeProvider>(),
       sessionManager: sl<RuntimeSessionManager>(),
@@ -514,7 +545,7 @@ Future<void> initDependencies({
   sl.registerLazySingleton<SearchProvider>(
     () => DuckDuckGoProvider(client: sl<http.Client>()),
   );
-  sl.registerLazySingleton<SearchCache>(() => InMemorySearchCache());
+  sl.registerLazySingleton<SearchCache>(() => ExpiringSearchCache());
   sl.registerLazySingleton<WebSearchTool>(
     () => WebSearchTool(
       searchProvider: sl<SearchProvider>(),
@@ -580,17 +611,6 @@ Future<void> initDependencies({
   );
 }
 
-String _resolveNodeId(SharedPreferences prefs) {
-  const key = 'sync_node_id';
-  final existing = prefs.getString(key);
-  if (existing != null && existing.isNotEmpty) return existing;
-  final nodeId = _generateNodeId();
-  prefs.setString(key, nodeId); 
-  return nodeId;
-}
 
-String _generateNodeId() {
-  final t = DateTime.now();
-  final entropy = t.microsecondsSinceEpoch ^ (t.millisecondsSinceEpoch * 1000003);
-  return entropy.toRadixString(16).padLeft(16, '0');
-}
+
+

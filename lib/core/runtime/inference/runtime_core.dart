@@ -230,6 +230,39 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
     _log('[BENCHMARK_SESSION_RESET] status=complete');
   }
 
+  bool _appBackgrounded = false;
+
+  /// Do not pin a multi-gigabyte idle model behind the Android launcher.
+  /// Queue the release behind any active native inference. Resuming before
+  /// the queued action starts keeps the warm session available.
+  Future<void> setAppBackgrounded(bool value) async {
+    if (_appBackgrounded == value) return;
+    _appBackgrounded = value;
+    if (!value) return;
+    await _concurrencyManager.runInferenceSerially(() async {
+      await _releaseBackgroundNativeSessions();
+    });
+  }
+
+  /// Called only inside the serial native inference boundary. A background
+  /// request that finishes after the lifecycle event also releases its model.
+  Future<void> _releaseBackgroundNativeSessions() async {
+    if (!_appBackgrounded) return;
+    final bindings = _bindings;
+    if (bindings == null || _nativeSessionsByModel.isEmpty) return;
+    try {
+      await _nativeSessionSubsystem.releaseAllNativeSessions(
+        bindings,
+        reason: 'app_background_idle',
+      );
+      ResourceMonitor.instance.readNative = null;
+      _log('[BACKGROUND_MODEL_RELEASE] status=complete');
+    } on Object {
+      // Keep failed shutdowns tracked by the subsystem for a safe retry.
+      _log('[BACKGROUND_MODEL_RELEASE] status=failed');
+    }
+  }
+
   int? _benchmarkGpuLayersOverride;
 
   int get requestedGpuLayers =>
@@ -914,8 +947,10 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
         modelPath: modelPath,
       );
 
-  static void _log(String message) {
-    _AndroidFfiRuntimeLoggingService.log(message);
+  static void _log(String message, {bool routineTokenTelemetry = false}) {
+    _AndroidFfiRuntimeLoggingService.log(
+      message, routineTokenTelemetry: routineTokenTelemetry,
+    );
   }
 
   static void _logAi(String message) {

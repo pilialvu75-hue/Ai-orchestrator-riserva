@@ -920,26 +920,136 @@ class ModelDownloadService {
             _filePickerPlatformExceptionCode;
   }
 
+  /// Removes a model safely without deleting a file selected from elsewhere.
+  ///
+  /// A GGUF imported with the file picker remains owned by its original
+  /// directory: remove only its AIVEXUS registry entry. A downloaded GGUF is
+  /// app-owned, so its private file is deleted and a custom URL entry is also
+  /// removed. Active models must be switched away before removal.
   Future<void> deleteModel(AiModel model) async {
+    if (await loadSelectedModelId() == model.id) {
+      throw StateError(
+        'Cambia prima il modello LOCAL attivo per poterlo rimuovere.',
+      );
+    }
+
+    final prefs = await SharedPreferences.getInstance();
     if (model.isImportedModel) {
+      final imported = await loadImportedModelEntries();
+      // Perform a safe, verified cache deletion before unregistering so that
+      // an I/O failure does not leave a large inaccessible orphan file.
+      final cachedCopy = await _ownedPickerCacheCopy(model, imported);
+      if (cachedCopy != null) {
+        await cachedCopy.delete();
+      }
+      final remaining = imported.where((m) => m.id != model.id).toList();
+      final stored = await prefs.setString(
+        _importedModelsKey,
+        jsonEncode(remaining.map(_modelToJson).toList()),
+      );
+      if (!stored) {
+        throw StateError('Impossibile rimuovere il modello importato.');
+      }
       return;
     }
 
+    if (model.fileName.isEmpty ||
+        p.basename(model.fileName) != model.fileName ||
+        !model.fileName.toLowerCase().endsWith('.gguf')) {
+      throw const DownloadException('Nome file GGUF non valido.');
+    }
+
     final modelsDir = await _modelsDirectory();
+    final normalizedDir = p.normalize(modelsDir.path);
+    final localPath = p.normalize(p.join(normalizedDir, model.fileName));
+    if (!p.isWithin(normalizedDir, localPath)) {
+      throw const DownloadException('Percorso del modello non autorizzato.');
+    }
 
-    final file = File(
-      '${modelsDir.path}/${model.fileName}',
-    );
+    // Avoid deleting a file still referenced by another installed model.
+    final entries = await getAvailableModels();
+    if (entries.any((other) =>
+        other.id != model.id &&
+        !other.isImportedModel &&
+        other.fileName == model.fileName &&
+        other.isDownloaded)) {
+      throw StateError(
+        'Il file GGUF è condiviso con un altro modello installato.',
+      );
+    }
 
-    final partFile = File('${file.path}.part');
-
+    final file = File(localPath);
+    final partFile = File('$localPath.part');
     if (await file.exists()) {
       await file.delete();
     }
-
     if (await partFile.exists()) {
       await partFile.delete();
     }
+
+    if (model.source == 'custom_url') {
+      final custom = await loadCustomModelEntries();
+      final remaining = custom.where((m) => m.id != model.id).toList();
+      final stored = await prefs.setString(
+        _customModelsKey,
+        jsonEncode(remaining.map(_modelToJson).toList()),
+      );
+      if (!stored) {
+        throw StateError('Impossibile aggiornare i modelli personalizzati.');
+      }
+    }
+  }
+
+
+  /// Returns a removable file only when an imported model points at an
+  /// app-owned `file_picker` cache *copy*. Never delete an external file.
+  ///
+  /// Symbolic links are rejected at the leaf and both paths are canonicalised
+  /// to handle Android /data/data vs /data/user/0 aliases safely.
+  Future<File?> _ownedPickerCacheCopy(
+    AiModel model,
+    List<AiModel> imported,
+  ) async {
+    final localPath = model.localPath;
+    if (!model.isImportedModel ||
+        localPath == null ||
+        localPath.trim().isEmpty ||
+        model.fileName.trim().isEmpty ||
+        p.extension(localPath).toLowerCase() != '.gguf' ||
+        p.basename(localPath) != model.fileName) {
+      return null;
+    }
+
+    final cache = await getTemporaryDirectory();
+    final pickerRoot = Directory(p.join(cache.path, 'file_picker'));
+    if (!await pickerRoot.exists()) return null;
+    final candidate = File(localPath);
+    // Do not follow a symlink in the final path component.
+    if (await FileSystemEntity.type(candidate.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+
+    final rootPath = p.normalize(await pickerRoot.resolveSymbolicLinks());
+    final candidatePath = p.normalize(await candidate.resolveSymbolicLinks());
+    if (!p.isWithin(rootPath, candidatePath)) return null;
+
+    for (final other in imported) {
+      final otherPath = other.localPath;
+      if (other.id == model.id ||
+          otherPath == null ||
+          otherPath.trim().isEmpty) {
+        continue;
+      }
+      final otherFile = File(otherPath);
+      if (await otherFile.exists() &&
+          p.normalize(await otherFile.resolveSymbolicLinks()) == candidatePath) {
+        throw StateError(
+          'Questo file GGUF è utilizzato anche da un altro modello importato.',
+        );
+      }
+    }
+    return candidate;
   }
 
   // ── Export ─────────────────────────────────────────────────────────────────

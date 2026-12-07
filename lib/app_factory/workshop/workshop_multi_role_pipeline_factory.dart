@@ -26,8 +26,7 @@ final class WorkshopMultiRolePipelineFactory {
   /// gateway injection seam for focused tests.
   static WorkshopRoleInferenceRouter createRouter({
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     Map<AppAiRole, WorkshopInferenceGateway>? gateways,
   }) {
     return WorkshopRoleInferenceComposer.compose(
@@ -40,8 +39,7 @@ final class WorkshopMultiRolePipelineFactory {
   static WorkshopStageRoleInference createStageInference({
     WorkshopRoleInferenceRouter? router,
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     Map<AppAiRole, WorkshopInferenceGateway>? gateways,
   }) {
     if (router != null) {
@@ -70,8 +68,7 @@ final class WorkshopMultiRolePipelineFactory {
     WorkshopStageRoleInference? stageInference,
     WorkshopRoleInferenceRouter? router,
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     Map<AppAiRole, WorkshopInferenceGateway>? gateways,
   }) {
     return WorkshopTaskInferencePipeline(
@@ -95,8 +92,7 @@ final class WorkshopMultiRolePipelineFactory {
     WorkshopStageRoleInference? stageInference,
     WorkshopRoleInferenceRouter? router,
     InferenceService? inferenceService,
-    List<WorkshopModelAssignment> assignments =
-        WorkshopModelAssignments.defaults,
+    List<WorkshopModelAssignment>? assignments,
     Map<AppAiRole, WorkshopInferenceGateway>? gateways,
   }) {
     final resolvedPipeline = pipeline ??

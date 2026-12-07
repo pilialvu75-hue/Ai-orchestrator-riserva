@@ -2,9 +2,129 @@ import 'dart:async';
 
 import 'package:ai_orchestrator/core/runtime/inference/android/native_generation_budget.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('engine readings preserve zero and reject invalid CPU percentages', () {
+    final tracker = WindowsEngineProcessTracker();
+    addTearDown(tracker.dispose);
+    final lease = tracker.register(123);
+    final reading = ResourceSample({
+      'enginePid': 123, 'engineGeneration': lease.generation,
+      'engineRssBytes': 4096, 'engineCpuPercent': 0, 'appCpuPercent': 12.5,
+    });
+    expect(reading.belongsTo(lease), isTrue);
+    expect(reading.engineCpuPercent, 0);
+    expect(reading.engineRssBytes, 4096);
+    expect(reading.appCpuPercent, 12.5);
+    tracker.unregister(lease);
+    final replacement = tracker.register(123);
+    expect(reading.belongsTo(replacement), isFalse);
+    for (final value in [null, -1, 101, double.nan, double.infinity, '25']) {
+      final invalid = ResourceSample({
+        'engineCpuPercent': value, 'appCpuPercent': value,
+      });
+      expect(invalid.engineCpuPercent, isNull);
+      expect(invalid.appCpuPercent, isNull);
+    }
+  });
+
+  test('late Windows native sample cannot attach to a replacement process', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    const channel = MethodChannel('com.aiorchestrator/resources');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final tracker = WindowsEngineProcessTracker.instance;
+    final first = tracker.register(123);
+    WindowsEngineProcessLease? replacement;
+    final monitor = ResourceMonitor(logger: (_) {});
+    addTearDown(() {
+      monitor.dispose();
+      tracker.unregister(first);
+      if (replacement != null) tracker.unregister(replacement!);
+      messenger.setMockMethodCallHandler(channel, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+    final entered = Completer<void>();
+    final reply = Completer<Map<String, Object?>>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments, {'enginePid': 123});
+      entered.complete();
+      return reply.future;
+    });
+    final pending = monitor.sample();
+    await entered.future;
+    tracker.unregister(first);
+    replacement = tracker.register(123);
+    reply.complete({'enginePid': 123, 'engineRssBytes': 4096,
+      'engineCpuPercent': 25, 'appCpuPercent': 5});
+    final reading = await pending;
+    expect(reading?.enginePid, isNull);
+    expect(reading?.engineRssBytes, isNull);
+    expect(reading?.engineCpuPercent, isNull);
+    expect(reading?.appCpuPercent, 5);
+  });
+
+  test('system CPU accepts measured zero and rejects unavailable or invalid data', () {
+    for (final value in [0, 37.5, 100]) {
+      expect(ResourceSample({'systemCpuPercent': value}).systemCpuPercent,
+          value.toDouble());
+    }
+    for (final value in [null, -1, 101, double.nan, double.infinity, '25']) {
+      expect(ResourceSample({'systemCpuPercent': value}).systemCpuPercent,
+          isNull);
+    }
+    expect(ResourceSample({}).systemCpuPercent, isNull);
+    expect(ResourceSample({'rssBytes': 123456}).rssBytes, 123456);
+  });
+
+  test('Windows resource channel returns real RAM fields without inventing Android data',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    const channel = MethodChannel('com.aiorchestrator/resources');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final monitor = ResourceMonitor(logger: (_) {});
+    addTearDown(() {
+      monitor.dispose();
+      messenger.setMockMethodCallHandler(channel, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'sample');
+      return {'availableBytes': 4 << 30, 'totalBytes': 16 << 30};
+    });
+    final sample = await monitor.sample();
+    expect(sample?.availableBytes, 4 << 30);
+    expect(sample?.totalBytes, 16 << 30);
+    expect(sample?.thresholdBytes, isNull);
+    expect(sample?.pressure, 'normal');
+    expect(sample?.critical, isFalse);
+    expect(sample?.windowsPressureThresholdBytes, (16 << 30) ~/ 20);
+  });
+  test('Windows physical RAM pressure recognizes owner logs and preserves unknown data', () {
+    for (final available in [13742080, 478056448, 0]) {
+      final reading = ResourceSample({
+        'windowsSample': true,
+        'totalBytes': 16784617472,
+        'availableBytes': available,
+      });
+      expect(reading.pressure, 'critical', reason: '$available');
+      expect(reading.thresholdBytes, isNull);
+    }
+    expect(ResourceSample({'windowsSample': true, 'totalBytes': 16 << 30,
+      'availableBytes': 1100 << 20}).pressure, 'high');
+    expect(ResourceSample({'windowsSample': true, 'totalBytes': 16 << 30,
+      'availableBytes': 4 << 30}).pressure, 'normal');
+    expect(ResourceSample({'windowsSample': true,
+      'availableBytes': 0}).pressure, 'unknown');
+    expect(ResourceSample({'totalBytes': 16 << 30,
+      'availableBytes': 13742080}).pressure, 'unknown');
+  });
+
   test('Phi remembers pressure after unloading and uses a smaller next session',
       () async {
     var data = <Object?, Object?>{
@@ -321,6 +441,61 @@ void main() {
 
     expect(recovered, isFalse);
     monitor.dispose();
+  });
+
+  test('RAM recovery rejects incomplete and invalid threshold samples', () async {
+    final readings = <Map<Object?, Object?>>[
+      {},
+      {'trimLevel': 0},
+      {'availableBytes': 3 << 30},
+      {'thresholdBytes': 400 << 20},
+      {'availableBytes': 3 << 30, 'thresholdBytes': 0},
+      {'availableBytes': 3 << 30, 'thresholdBytes': 400 << 20},
+    ];
+    var calls = 0;
+    final monitor = ResourceMonitor(
+      sampler: () async => readings[calls++],
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    expect(await monitor.waitForNonCritical(
+      timeout: const Duration(seconds: 2),
+      pollInterval: Duration.zero,
+    ), isTrue);
+    expect(calls, readings.length);
+  });
+
+  test('RAM recovery never accepts an indefinitely unknown sample', () async {
+    final monitor = ResourceMonitor(
+      sampler: () async => {'trimLevel': 0},
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    expect(await monitor.waitForNonCritical(
+      timeout: const Duration(milliseconds: 10),
+      pollInterval: const Duration(milliseconds: 1),
+    ), isFalse);
+  });
+
+  test('RAM recovery honors cancellation during an in-flight sample', () async {
+    final entered = Completer<void>();
+    final reply = Completer<Map<Object?, Object?>?>();
+    var cancelled = false;
+    final monitor = ResourceMonitor(
+      sampler: () {
+        entered.complete();
+        return reply.future;
+      },
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final waiting = monitor.waitForNonCritical(
+      isCancelled: () => cancelled,
+    );
+    await entered.future;
+    cancelled = true;
+    reply.complete({'availableBytes': 3 << 30, 'thresholdBytes': 400 << 20});
+    expect(await waiting, isFalse);
   });
 
   testWidgets('panel release preserves inference sampling lease', (

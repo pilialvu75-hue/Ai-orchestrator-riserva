@@ -3,9 +3,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:ai_orchestrator/presentation/chat/controllers/runtime_notice_presenter.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/android_keyboard_aware_composer.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -13,7 +13,6 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:ai_orchestrator/core/voice/voice_output_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
 import 'package:ai_orchestrator/core/runtime/chat_ui_preferences_service.dart';
@@ -26,8 +25,8 @@ import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
 import 'package:ai_orchestrator/core/voice/voice_model_downloader.dart';
-import 'package:ai_orchestrator/core/voice/sherpa_onnx_voice_engine.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_bloc.dart';
+import 'package:ai_orchestrator/features/local_ai/domain/entities/ai_model.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_event.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_state.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/settings_page.dart';
@@ -36,13 +35,24 @@ import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_event.dart';
 import 'package:ai_orchestrator/features/chat/presentation/bloc/chat_event.dart';
 import 'package:ai_orchestrator/features/chat/presentation/bloc/chat_state.dart';
 import 'package:ai_orchestrator/features/chat/data/services/chat_session_store.dart';
+import 'package:ai_orchestrator/features/chat/data/services/trashed_chat_purge_coordinator.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/empty_trash_confirmation_dialog.dart';
+import 'package:ai_orchestrator/features/chat_memory/conversation_memory_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_durable_memory_capture_service.dart';
+import 'package:ai_orchestrator/features/chat/presentation/services/hybrid_cloud_chat_consent_gateway.dart';
+import 'package:ai_orchestrator/features/chat/presentation/services/windows_memory_review_gateway.dart';
 import 'package:ai_orchestrator/core/database/database_helper.dart';
+import 'package:ai_orchestrator/features/chat/data/datasources/chat_local_datasource.dart';
+import 'package:ai_orchestrator/features/chat/data/services/live_chat_transcript_recorder.dart';
 import 'package:uuid/uuid.dart';
 import 'package:ai_orchestrator/features/chat/presentation/debug/debug_lab_controller.dart';
+import 'package:ai_orchestrator/features/chat/presentation/debug/debug_lab_tap_target.dart';
 import 'package:ai_orchestrator/features/chat/presentation/debug/debug_overlay.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_input_bar.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_session_tile.dart';
 import 'package:ai_orchestrator/presentation/chat/components/high_performance_chat_list.dart';
+import 'package:ai_orchestrator/presentation/chat/components/chat_audio_playback_bar.dart';
+import 'package:ai_orchestrator/presentation/chat/controllers/chat_audio_playback_controller.dart';
 import 'package:ai_orchestrator/presentation/chat/components/live_voice_overlay.dart';
 import 'package:ai_orchestrator/presentation/chat/components/runtime_metrics_widget.dart';
 import 'package:ai_orchestrator/presentation/chat/controllers/chat_deadlock_controller.dart';
@@ -60,6 +70,8 @@ const double _kSidebarBreakpoint = 720;
 enum _ChatSessionAction {
   togglePin, rename, archive, export, share, trash, showTrash
 }
+
+enum _TrashSheetAction { emptyAll }
 
 /// Shared UI state for narrow and wide layouts. Choosing another session
 /// switches the view; only the Debug Lab's explicit Clear Chat can erase data.
@@ -291,8 +303,6 @@ class _ChatPageState extends State<ChatPage>
       _runtimeSettings;
   late final VoiceEngine _voiceEngine;
   late final VoiceLoopManager _voiceLoopManager;
-  late final SherpaOnnxVoiceEngine
-      _sherpaVoiceEngine;
   late final VoiceModelDownloader
       _voiceModelDownloader;
   late final RuntimeStateController
@@ -305,9 +315,31 @@ class _ChatPageState extends State<ChatPage>
       _deadlockController;
 
   bool _isSending = false;
+  bool _trashPurgeInProgress = false;
   String _activeSessionId = _kDefaultSessionId;
   List<ChatSessionInfo> _chatSessions = const <ChatSessionInfo>[];
   late final ChatSessionStore _sessionStore;
+  Object? _cloudConsentBinding;
+  Object? _windowsMemoryReviewBinding;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The normal Cloud runtime is not consent-gated yet. This host merely
+    // binds the translated review dialog to the currently visible Chat.
+    if (Platform.isWindows) {
+      _windowsMemoryReviewBinding ??= WindowsMemoryReviewGateway.instance.bind(
+        context: context,
+        activeSessionId: () => _activeSessionId,
+        isSending: () => _isSending,
+      );
+    }
+    _cloudConsentBinding ??= HybridCloudChatConsentGateway.instance.bind(
+      context: context,
+      activeSessionId: () => _activeSessionId,
+      isSending: () => _isSending,
+    );
+  }
 
   @override
   void initState() {
@@ -323,8 +355,6 @@ class _ChatPageState extends State<ChatPage>
     _voiceEngine = di.sl<VoiceEngine>();
     _voiceLoopManager =
         di.sl<VoiceLoopManager>();
-    _sherpaVoiceEngine =
-        di.sl<SherpaOnnxVoiceEngine>();
     _voiceModelDownloader =
         di.sl<VoiceModelDownloader>();
 
@@ -396,6 +426,10 @@ class _ChatPageState extends State<ChatPage>
     try {
       final id = await _sessionStore.restoreActiveSession();
       if (!mounted) return;
+      if (id != _activeSessionId) {
+        WindowsMemoryReviewGateway.instance.invalidate(_windowsMemoryReviewBinding);
+        HybridCloudChatConsentGateway.instance.invalidate();
+      }
       setState(() => _activeSessionId = id);
       context.read<OrchestratorStateEngine>().add(LoadMessagesEvent(sessionId: id));
       await _refreshChatSessions();
@@ -447,6 +481,8 @@ class _ChatPageState extends State<ChatPage>
     try {
       await _sessionStore.selectSession(id);
       if (!mounted) return;
+      WindowsMemoryReviewGateway.instance.invalidate(_windowsMemoryReviewBinding);
+      HybridCloudChatConsentGateway.instance.invalidate();
       setState(() {
         _activeSessionId = id;
         _debugLabMessages.clear();
@@ -645,11 +681,72 @@ class _ChatPageState extends State<ChatPage>
     }
   }
 
+  Future<void> _emptyTrash() async {
+    if (_isSending || _trashPurgeInProgress) {
+      _showChatNavigationError(
+        'Attendi la fine della risposta o dell’eliminazione prima di svuotare il cestino.',
+      );
+      return;
+    }
+
+    // Take a fresh snapshot: a chat restored since the sheet opened must
+    // never be purged. ChatSessionStore independently verifies trash status
+    // inside the final SQLite transaction.
+    final trashed = await _sessionStore.listSessions(inTrash: true);
+    if (!mounted || trashed.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => EmptyTrashConfirmationDialog(
+        chatCount: trashed.length,
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (_isSending || _trashPurgeInProgress) return;
+    setState(() => _trashPurgeInProgress = true);
+
+    final purge = TrashedChatPurgeCoordinator(
+      sessionStore: _sessionStore,
+      conversationMemoryService: di.sl<ConversationMemoryService>(),
+      memoryCaptureService: di.sl<AssistantDurableMemoryCaptureService>(),
+    );
+    var removedChats = 0;
+    try {
+      for (final chat in trashed) {
+        // The barriers drain memory capture and indexing before each SQL
+        // transaction. Confirmed USER-scoped memories always survive.
+        await purge.purgeTrashedSession(
+          sessionId: chat.id,
+          userConfirmed: true,
+        );
+        removedChats++;
+      }
+      await _refreshChatSessions();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Cestino svuotato: $removedChats conversazioni eliminate.')),
+      );
+    } catch (error) {
+      // Batch purges are individually atomic, not an all-or-nothing batch.
+      // If storage fails midway, explicitly report partial completion.
+      if (mounted) {
+        _showChatNavigationError(
+          'Eliminate $removedChats di ${trashed.length} conversazioni. '
+          'Le rimanenti sono ancora nel cestino.',
+        );
+      }
+      await _refreshChatSessions();
+    } finally {
+      if (mounted) setState(() => _trashPurgeInProgress = false);
+    }
+  }
+
   Future<void> _openTrash() async {
+    if (_trashPurgeInProgress) return;
     try {
       final sessions = await _sessionStore.listSessions(inTrash: true);
       if (!mounted) return;
-      final selectedId = await showModalBottomSheet<String>(
+      final selected = await showModalBottomSheet<Object>(
         context: context,
         isScrollControlled: true,
         builder: (sheetContext) => SafeArea(
@@ -669,17 +766,35 @@ class _ChatPageState extends State<ChatPage>
                             ListTile(
                               leading: const Icon(Icons.restore_outlined),
                               title: Text(session.title),
-                              onTap: () => Navigator.of(sheetContext).pop(session.id),
+                              onTap: () => Navigator.of(sheetContext).pop(session),
                             ),
                         ],
                       ),
               ),
+              if (sessions.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.delete_forever_outlined),
+                      label: const Text('Svuota cestino'),
+                      onPressed: () => Navigator.of(sheetContext)
+                          .pop(_TrashSheetAction.emptyAll),
+                    ),
+                  ),
+                ),
             ]),
           ),
         ),
       );
-      if (selectedId == null) return;
-      await _sessionStore.restoreFromTrash(selectedId);
+      if (!mounted || selected == null) return;
+      if (selected == _TrashSheetAction.emptyAll) {
+        await _emptyTrash();
+        return;
+      }
+      if (selected is! ChatSessionInfo) return;
+      await _sessionStore.restoreFromTrash(selected.id);
       await _refreshChatSessions();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -729,6 +844,12 @@ class _ChatPageState extends State<ChatPage>
 
   @override
   void dispose() {
+    final memoryBinding = _windowsMemoryReviewBinding;
+    if (memoryBinding != null) WindowsMemoryReviewGateway.instance.unbind(memoryBinding);
+    final consentBinding = _cloudConsentBinding;
+    if (consentBinding != null) {
+      HybridCloudChatConsentGateway.instance.unbind(consentBinding);
+    }
     WidgetsBinding.instance
         .removeObserver(this);
 
@@ -781,6 +902,9 @@ class _ChatPageState extends State<ChatPage>
       'attachments=${attachments.length}',
     );
 
+    // A new message must never inherit a pending review for an older turn.
+    WindowsMemoryReviewGateway.instance.invalidate(_windowsMemoryReviewBinding);
+    HybridCloudChatConsentGateway.instance.invalidate();
     _isSending = true;
 
     _deadlockController
@@ -811,6 +935,8 @@ class _ChatPageState extends State<ChatPage>
           'session=$_activeSessionId '
           'reason=deadlock_breaker',
         );
+        WindowsMemoryReviewGateway.instance.invalidate(_windowsMemoryReviewBinding);
+        HybridCloudChatConsentGateway.instance.invalidate();
 
         context
             .read<OrchestratorStateEngine>()
@@ -953,29 +1079,53 @@ class _ChatPageState extends State<ChatPage>
     );
   }
 
-  Future<void>
-      _openLiveVoiceSession() async {
+  /// Record only the text that STT/LLM already produced, in the active
+  /// conversation. This is offline SQLite storage, not another inference.
+  Future<void> _persistLiveTurn({
+    required String sessionId,
+    required String role,
+    required String text,
+  }) async {
+    final recorder = LiveChatTranscriptRecorder(
+      localDataSource: ChatLocalDataSourceImpl(
+        databaseHelper: di.sl<DatabaseHelper>(),
+      ),
+    );
+    await recorder.append(
+      sessionId: sessionId,
+      role: role,
+      text: text,
+    );
+    _uiLog('[LIVE_TRANSCRIPT_SAVED] role=$role chars=${text.trim().length}');
+  }
+
+  Future<void> _openLiveVoiceSession() async {
+    final sessionId = _activeSessionId;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor:
-          Colors.transparent,
-      barrierColor:
-          Colors.black.withValues(
-        alpha: 0.76,
-      ),
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.76),
       isDismissible: false,
       enableDrag: false,
-      builder: (_) =>
-          LiveVoiceOverlay(
-        voiceLoopManager:
-            _voiceLoopManager,
-        voiceEngine:
-            _sherpaVoiceEngine,
-        voiceModelDownloader:
-            _voiceModelDownloader,
+      builder: (_) => LiveVoiceOverlay(
+        voiceLoopManager: _voiceLoopManager,
+        // The actual isolated voice engine owns output and TTS playback;
+        // the old Sherpa-only engine cannot report its output status.
+        voiceEngine: _voiceEngine,
+        voiceModelDownloader: _voiceModelDownloader,
+        onUserTranscript: (text) => _persistLiveTurn(
+          sessionId: sessionId, role: 'user', text: text),
+        onAssistantTranscript: (text) => _persistLiveTurn(
+          sessionId: sessionId, role: 'assistant', text: text),
       ),
     );
+    if (mounted && sessionId == _activeSessionId) {
+      context.read<OrchestratorStateEngine>().add(
+        LoadMessagesEvent(sessionId: sessionId),
+      );
+      await _refreshChatSessions();
+    }
   }
 
   @override
@@ -1477,9 +1627,13 @@ class _ChatBody
 
 class _ChatBodyState
     extends State<_ChatBody> {
-  final _runtimeNoticePresenter = RuntimeNoticePresenter();
 
   static const String _automaticCloudProviderMenuValue = '__automatic__';
+  static const String _automaticLocalModelMenuValue = '__automatic_local__';
+
+  StreamSubscription<RuntimeEventEntry>? _localInferenceLogSubscription;
+  String? _lastSuccessfulLocalModelId;
+  late LocalModelSelectionMode _lastObservedLocalRoutingMode;
 
   final DebugLabController
       _debugLabController =
@@ -1502,6 +1656,8 @@ class _ChatBodyState
 
   ChatMessage?
       _editingUserMessage;
+  final ChatAudioPlaybackController _audioPlayback =
+      ChatAudioPlaybackController.shared;
 
   bool get _isEditingUserMessage =>
       _editingUserMessage != null;
@@ -1521,6 +1677,10 @@ class _ChatBodyState
         di.sl<AiRuntimeSettingsService>();
     _manualCloudProvider =
         _runtimeSettingsService.manualCloudProvider;
+    _lastObservedLocalRoutingMode = _runtimeSettingsService.localModelSelectionMode;
+    _localInferenceLogSubscription = RuntimeEventLog.instance.stream.listen(
+      _trackSuccessfulLocalInference,
+    );
 
     _debugLabController.addListener(
       _handleDebugLabVisibilityChanged,
@@ -1533,13 +1693,19 @@ class _ChatBodyState
     _runtimeSettingsService.addListener(
       _handleRuntimeSettingsChanged,
     );
+    _audioPlayback.addListener(_refreshAudio);
 
     _loadAssistantTextSize();
   }
 
+  void _refreshAudio() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
-    _runtimeNoticePresenter.dispose();
+    _localInferenceLogSubscription?.cancel();
+    _audioPlayback.removeListener(_refreshAudio);
     _debugLabController
         .removeListener(
       _handleDebugLabVisibilityChanged,
@@ -1565,6 +1731,7 @@ class _ChatBodyState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chatNavigation.sessionId != widget.chatNavigation.sessionId) {
       _editingUserMessage = null;
+      // The audio transport is shared across conversations.
     }
   }
 
@@ -1581,9 +1748,166 @@ class _ChatBodyState
   void _handleRuntimeSettingsChanged() {
     if (!mounted) return;
     setState(() {
-      _manualCloudProvider =
-          _runtimeSettingsService.manualCloudProvider;
+      _manualCloudProvider = _runtimeSettingsService.manualCloudProvider;
+      final mode = _runtimeSettingsService.localModelSelectionMode;
+      if (_lastObservedLocalRoutingMode != mode) {
+        _lastSuccessfulLocalModelId = null;
+        _lastObservedLocalRoutingMode = mode;
+      }
     });
+  }
+
+  void _trackSuccessfulLocalInference(RuntimeEventEntry entry) {
+    if (entry.tag != 'INFERENCE_TIMING' ||
+        !entry.message.contains('outcome=success')) {
+      return;
+    }
+    final match = RegExp(
+      r'\bmodel=([A-Za-z0-9_.-]{1,80}) mode=local\b',
+    ).firstMatch(entry.message);
+    final modelId = match?.group(1);
+    if (!mounted || modelId == null || modelId == _lastSuccessfulLocalModelId) {
+      return;
+    }
+    setState(() => _lastSuccessfulLocalModelId = modelId);
+  }
+
+  Future<void> _setLocalModelSelection(String selection) async {
+    try {
+      if (selection == _automaticLocalModelMenuValue) {
+        await _runtimeSettingsService.setLocalModelSelectionMode(
+          LocalModelSelectionMode.automatic,
+        );
+      } else {
+        // Explicit model selection means MANUAL, even when previously in AUTO.
+        context.read<ModelDownloadBloc>().add(
+          SelectActiveModel(modelId: selection),
+        );
+        await _runtimeSettingsService.setLocalModelSelectionMode(
+          LocalModelSelectionMode.manual,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.t('local_routing_save_failed'))),
+        );
+      }
+    }
+  }
+
+  Widget _buildLocalModelSelector(Color surfaceColor) {
+    final l10n = context.l10n;
+    final automatic = _runtimeSettingsService.localModelSelectionMode ==
+        LocalModelSelectionMode.automatic;
+
+    return BlocBuilder<ModelDownloadBloc, ModelDownloadState>(
+      builder: (context, state) {
+        final loaded = state is ModelsLoaded ? state : null;
+        final installed = (loaded?.models ?? <AiModel>[])
+            .where((model) =>
+                model.isDownloaded &&
+                model.validationStatus == ModelValidationStatus.validatedOk &&
+                (model.localPath?.trim().isNotEmpty ?? false))
+            .toList(growable: false);
+        final activeId = automatic
+            ? _lastSuccessfulLocalModelId
+            : loaded?.selectedModelId;
+        AiModel? current;
+        for (final model in installed) {
+          if (model.id == activeId ||
+              model.effectiveRuntimeModelId == activeId) {
+            current = model;
+            break;
+          }
+        }
+        final displayName = current?.displayName ?? activeId;
+        final chipLabel = automatic
+            ? displayName == null
+                ? 'AUTO'
+                : 'AUTO · $displayName'
+            : displayName ?? l10n.t('local_routing_manual');
+
+        return PopupMenuButton<String>(
+          key: const Key('chat-local-model-selector'),
+          tooltip: automatic
+              ? l10n.t('local_routing_last_successful')
+              : l10n.t('local_routing_manual'),
+          color: surfaceColor,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          onSelected: (value) => unawaited(_setLocalModelSelection(value)),
+          itemBuilder: (context) => <PopupMenuEntry<String>>[
+            PopupMenuItem<String>(
+              value: _automaticLocalModelMenuValue,
+              child: Row(children: [
+                SizedBox(
+                  width: 24,
+                  child: automatic
+                      ? const Icon(Icons.check, size: 18, color: Color(0xFF4ADE80))
+                      : null,
+                ),
+                Text(l10n.t('local_routing_auto')),
+              ]),
+            ),
+            const PopupMenuDivider(),
+            PopupMenuItem<String>(
+              enabled: false,
+              child: Text(l10n.t('local_routing_manual')),
+            ),
+            ...installed.map((model) => PopupMenuItem<String>(
+              value: model.id,
+              child: Row(children: [
+                SizedBox(
+                  width: 24,
+                  child: !automatic && loaded?.selectedModelId == model.id
+                      ? const Icon(Icons.check, size: 18, color: Color(0xFF4ADE80))
+                      : null,
+                ),
+                Flexible(child: Text(model.displayName)),
+              ]),
+            )),
+            if (installed.isEmpty)
+              PopupMenuItem<String>(
+                enabled: false,
+                child: Text(l10n.t('no_local_model')),
+              ),
+            if (automatic && displayName != null)
+              PopupMenuItem<String>(
+                enabled: false,
+                child: Text(
+                  '${l10n.t('local_routing_last_successful')}: $displayName',
+                ),
+              ),
+          ],
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 144),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: surfaceColor,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: 0.35)),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Flexible(
+                child: Text(
+                  chipLabel,
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    color: Color(0xFF4ADE80),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const Icon(Icons.arrow_drop_down, color: Color(0xFF4ADE80), size: 15),
+            ]),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _setCloudProviderSelection(String selection) async {
@@ -1620,61 +1944,95 @@ class _ChatBodyState
     };
   }
 
-  Widget _buildRuntimeModePill(Color surfaceColor) {
-    return GestureDetector(
-      onTap:
-          _appearanceViewModel
-              .handleSecretPatternClick,
+  Future<void> _switchRuntimeMode(AiRuntimeMode next) async {
+    if (_runtimeSettingsService.runtimeMode == next) return;
+    if (context.read<OrchestratorStateEngine>().state is ChatSending) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Attendi la fine della risposta prima di cambiare modalità.'),
+      ));
+      return;
+    }
+    try {
+      await _runtimeSettingsService.setRuntimeMode(next);
+      // The settings service notifies all runtime-dependent selectors.
+      // This changes the *requested* mode, not the actual provider identity.
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Impossibile cambiare la modalità. Riprova.'),
+        ));
+      }
+    }
+  }
+
+  String? _actualLastResponseBackend(String? source) {
+    final provider = source?.trim();
+    if (provider == null || provider.isEmpty) return null;
+    if (provider == 'local' || provider == 'android_ffi') {
+      return 'LOCAL · modello n/d';
+    }
+    final cloud = CloudProviderCatalog.definitionFor(provider);
+    if (cloud != null) return 'CLOUD · ${cloud.displayName}';
+    // Only display a model identity that the inference response persisted.
+    // Never infer it from an AUTO preference or the active model in Settings.
+    if (RegExp(r'^(qwen|phi|llama|tinyllama|gemma|nemotron|deepseek)',
+        caseSensitive: false).hasMatch(provider) &&
+        provider.length <= 50) {
+      return 'LOCAL · $provider';
+    }
+    return null;
+  }
+
+  Widget _buildRuntimeModePill(Color surfaceColor, {
+    String? latestResponseProvider,
+  }) {
+    final current = _runtimeSettingsService.runtimeMode;
+    final lastBackend = _actualLastResponseBackend(latestResponseProvider);
+    return PopupMenuButton<AiRuntimeMode>(
+      key: const Key('chat-runtime-mode-selector'),
+      tooltip: 'Modalità IA: ${current.name.toUpperCase()}',
+      color: surfaceColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+      ),
+      onSelected: (mode) => unawaited(_switchRuntimeMode(mode)),
+      itemBuilder: (context) => AiRuntimeMode.values
+          .map((mode) => PopupMenuItem<AiRuntimeMode>(
+                value: mode,
+                child: Row(children: [
+                  SizedBox(
+                    width: 24,
+                    child: current == mode
+                        ? const Icon(Icons.check, size: 18,
+                            color: Color(0xFF4ADE80))
+                        : null,
+                  ),
+                  Text(mode.name.toUpperCase()),
+                ]),
+              ))
+          .toList(growable: false),
       child: Container(
-        padding:
-            const EdgeInsets
-                .symmetric(
-          horizontal: 14,
-          vertical: 6,
+        constraints: const BoxConstraints(maxWidth: 204),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          color: surfaceColor,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.white12),
         ),
-        decoration:
-            BoxDecoration(
-          color:
-              surfaceColor,
-          borderRadius:
-              BorderRadius.circular(
-            20,
-          ),
-          border:
-              Border.all(
-            color:
-                Colors.white12,
-          ),
-        ),
-        child: Row(
-          mainAxisSize:
-              MainAxisSize.min,
-          children: [
-            Text(
-              widget
-                  .runtimeModeName
-                  .toUpperCase(),
-              style:
-                  const TextStyle(
-                color:
-                    Colors.white70,
-                fontSize: 13,
-                fontWeight:
-                    FontWeight.w600,
-              ),
-            ),
-            const SizedBox(
-              width: 4,
-            ),
-            const Icon(
-              Icons
-                  .arrow_drop_down,
-              color:
-                  Colors.white38,
-              size: 16,
-            ),
-          ],
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Text(current.name.toUpperCase(),
+                style: const TextStyle(color: Colors.white70,
+                    fontSize: 12, fontWeight: FontWeight.w600)),
+            const SizedBox(width: 4),
+            const Icon(Icons.arrow_drop_down,
+                color: Colors.white38, size: 16),
+          ]),
+          if (lastBackend != null)
+            Text(lastBackend, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Color(0xFF8AB4F8),
+                    fontSize: 10, height: 1.1)),
+        ]),
       ),
     );
   }
@@ -1973,20 +2331,8 @@ class _ChatBodyState
     );
   }
 
-  Future<void>
-      _speakAssistantResponse(
-    String text,
-  ) async {
-    try {
-      await di
-          .sl<VoiceOutputService>()
-          .speak(text);
-    } catch (error) {
-      debugPrint(
-        'TTS playback failed: $error',
-      );
-    }
-  }
+  Future<void> _speakAssistantResponse(ChatMessage message) =>
+      _audioPlayback.play(message.content);
 
   String? _runtimeMessageForState(
     ChatState state,
@@ -2012,7 +2358,10 @@ class _ChatBodyState
     const surfaceColor =
         Color(0xFF1E1F20);
 
-    return BlocConsumer<
+    // Scope chat notices to the chat Scaffold, not the desktop shell's outer
+    // Scaffold. This is necessary for snackbars to respect the composer.
+    return ScaffoldMessenger(
+      child: BlocConsumer<
         OrchestratorStateEngine,
         ChatState>(
       listener:
@@ -2022,22 +2371,6 @@ class _ChatBodyState
           widget.scrollToBottom();
         }
 
-        final runtimeMessage =
-            _runtimeMessageForState(
-          state,
-        );
-
-        _runtimeNoticePresenter.update(
-          context,
-          runtimeMessage,
-          action: state is ChatLoaded && state.suggestOpeningSettings
-              ? SnackBarAction(
-                  label: context.l10n.t('settings'),
-                  textColor: Colors.white,
-                  onPressed: widget.onSettings,
-                )
-              : null,
-        );
       },
       builder:
           (context, state) {
@@ -2101,12 +2434,29 @@ class _ChatBodyState
               .debugLabMessages,
         ];
 
+        String? latestResponseProvider;
+        for (final entry in combinedMessages.reversed) {
+          if (entry.role == 'assistant' && !entry.isPending &&
+              entry.content.trim().isNotEmpty) {
+            latestResponseProvider = entry.provider;
+            break;
+          }
+        }
+
         final isLoading =
             state is ChatSending;
 
         Widget chatMainContent =
             Column(
           children: [
+            InlineRuntimeNotice(
+              key: ValueKey('runtime-notice-${widget.chatNavigation.sessionId}'),
+              message: _runtimeMessageForState(state),
+              settingsLabel: context.l10n.t('settings'),
+              onSettings: state is ChatLoaded && state.suggestOpeningSettings
+                  ? widget.onSettings
+                  : null,
+            ),
             Expanded(
               child: Stack(
                 children: [
@@ -2171,10 +2521,7 @@ class _ChatBodyState
                                   onSpeakAssistantMessage:
                                       (message) {
                                     unawaited(
-                                      _speakAssistantResponse(
-                                        message
-                                            .content,
-                                      ),
+                                      _speakAssistantResponse(message),
                                     );
                                   },
                                 ),
@@ -2227,30 +2574,14 @@ class _ChatBodyState
               ),
             ),
 
-            ChatInputBar(
-              key: ValueKey(widget.chatNavigation.sessionId),
-              onSend:
-                  _sendFromComposer,
-              isLoading:
-                  isLoading,
-              onStartLiveSession:
-                  widget
-                      .onStartLiveSession,
-              liveSessionEnabled:
-                  widget
-                      .liveSessionEnabled,
-              editingText:
-                  _editingUserMessage
-                      ?.content,
-              onCancelEdit:
-                  _cancelEditingUserMessage,
-            ),
           ],
         );
 
         return Scaffold(
           backgroundColor:
               backgroundColor,
+          // Android chat manages IME displacement in its composer, not the body.
+          resizeToAvoidBottomInset: !Platform.isAndroid,
 
           appBar: AppBar(
             backgroundColor:
@@ -2283,7 +2614,12 @@ class _ChatBodyState
             title: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _buildRuntimeModePill(surfaceColor),
+                _buildRuntimeModePill(surfaceColor,
+                    latestResponseProvider: latestResponseProvider),
+                if (_runtimeSettingsService.runtimeMode == AiRuntimeMode.local) ...[
+                  const SizedBox(width: 6),
+                  _buildLocalModelSelector(surfaceColor),
+                ],
                 if (_runtimeSettingsService.runtimeMode == AiRuntimeMode.cloud) ...[
                   const SizedBox(width: 6),
                   _buildCloudProviderSelector(surfaceColor),
@@ -2292,6 +2628,7 @@ class _ChatBodyState
             ),
 
             actions: [
+              DebugLabTapTarget(controller: _debugLabController),
               PopupMenuButton<int>(
                 icon:
                     const Icon(
@@ -2598,10 +2935,61 @@ class _ChatBodyState
                       ),
                     ),
 
+          // The runtime notice lives at the top of the chat body; keep the
+          // composer independent of notice visibility.
+          bottomNavigationBar: AndroidKeyboardAwareComposer(
+            enabled: Platform.isAndroid,
+            child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+            if (_audioPlayback.isOpen)
+              ChatAudioPlaybackBar(
+                isPlaying: _audioPlayback.isPlaying,
+                isBusy: _audioPlayback.isBusy,
+                onStop: () => unawaited(_audioPlayback.stop()),
+                onRestart: () => unawaited(_audioPlayback.restart()),
+                onClose: _audioPlayback.close,
+                realTransport: _audioPlayback.canSeek,
+                isPaused: _audioPlayback.isPaused,
+                position: _audioPlayback.measuredPlayback.position,
+                buffered: _audioPlayback.measuredPlayback.buffered,
+                complete: _audioPlayback.measuredPlayback.complete,
+                onPause: () => unawaited(_audioPlayback.pause()),
+                onResume: () => unawaited(_audioPlayback.resume()),
+                onBack: () => unawaited(
+                  _audioPlayback.skip(const Duration(seconds: -10)),
+                ),
+                onForward: () => unawaited(
+                  _audioPlayback.skip(const Duration(seconds: 10)),
+                ),
+                onSeek: (position) => unawaited(_audioPlayback.seek(position)),
+              ),
+            ChatInputBar(
+              key: ValueKey(widget.chatNavigation.sessionId),
+              onSend:
+                  _sendFromComposer,
+              isLoading:
+                  isLoading,
+              onStartLiveSession:
+                  widget
+                      .onStartLiveSession,
+              liveSessionEnabled:
+                  widget
+                      .liveSessionEnabled,
+              editingText:
+                  _editingUserMessage
+                      ?.content,
+              onCancelEdit:
+                  _cancelEditingUserMessage,
+            ),
+            ],
+            ),
+          ),
           body:
               chatMainContent,
         );
       },
+      ),
     );
   }
 

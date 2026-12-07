@@ -1,5 +1,8 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/voice/voice_input_service.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
@@ -65,6 +68,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
   bool _hasText = false;
   bool _hasLongDraft = false;
+  bool _dictationWasUsed = false;
+  bool _submissionInFlight = false;
+  int _dictationButtonEpoch = 0;
   final GlobalKey _composerFieldKey = GlobalKey();
   final DictationDraftBuffer _dictationDraft = DictationDraftBuffer();
   String? _loadedEditingText;
@@ -180,8 +186,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
   bool get _canSubmit =>
       _hasText || _attachments.isNotEmpty;
 
-  void _submit() {
-    if (widget.isLoading) {
+  Future<void> _submit() async {
+    if (widget.isLoading || _submissionInFlight) {
       return;
     }
 
@@ -192,6 +198,58 @@ class _ChatInputBarState extends State<ChatInputBar> {
     }
 
     final bool wasEditing = _isEditing;
+
+    // Sending a dictated message must not leave the Sherpa microphone
+    // recorder/OnlineStream alive while a large local LLM loads. The
+    // dictation button only schedules teardown after the native final
+    // callback; this awaited barrier also covers user Send on a partial
+    // transcript before that final callback arrives.
+    _submissionInFlight = true;
+    try {
+      final bool wasDictated = _dictationWasUsed;
+      if (wasDictated || _voiceInputService.isListening) {
+        await _voiceInputService.stopListening();
+        if (!mounted) return;
+      }
+      // On <=8 GiB Android devices the large native Sherpa recognizer can
+      // overlap with Phi's model load even though the microphone is stopped.
+      // Hand off only short chat dictation, never continuous Live. If the
+      // Android sample is unavailable, preserve existing behavior.
+      if (wasDictated && !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          final monitor = ResourceMonitor.instance;
+          final sample = monitor.latest ?? await monitor.sample();
+          final totalRam = sample?.totalBytes;
+          if (totalRam != null && totalRam > 0 &&
+              totalRam <= 8 * 1024 * 1024 * 1024) {
+            final released = await _voiceInputService
+                .releaseRecognitionMemoryForInference();
+            RuntimeEventLog.instance.emit(
+              '[ASR_MEMORY_HANDOFF] low_ram=true released=$released '
+              'total_bytes=$totalRam',
+            );
+            if (!mounted) return;
+          }
+        } on Object catch (error) {
+          // Reclaim is a memory optimization, not a reason to lose a draft.
+          debugPrint('[ASR_MEMORY_HANDOFF_WARN] type=' +
+              error.runtimeType.toString());
+        }
+      }
+      _dictationWasUsed = false;
+    } catch (error) {
+      debugPrint('[VOICE_DICTATION_SEND_STOP_FAILED] $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Impossibile fermare il microfono: riprova prima di inviare.'),
+        ));
+      }
+      return; // Do not start inference while capture teardown is failing.
+    } finally {
+      _submissionInFlight = false;
+    }
+    if (!mounted) return;
 
     debugPrint(
       '[UI_SEND] '
@@ -221,6 +279,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
     setState(() {
       _attachments.clear();
       _hasText = false;
+      // The native mic is now stopped before dispatch. Recreate the button
+      // so its mic icon cannot remain in the old 'recording' state.
+      _dictationButtonEpoch++;
     });
 
     RuntimeEventLog.instance.emit(
@@ -566,9 +627,11 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   onSubmitted: (_) => _submit(),
                 ),
                 voiceButton: VoiceInputButton(
+                  key: ValueKey('chat-dictation-$_dictationButtonEpoch'),
                   voiceInputService: _voiceInputService,
                   size: 42,
                   onRecordingStarted: () {
+                    _dictationWasUsed = true;
                     _dictationDraft.begin(_controller.text);
                   },
                   onRecordingStopped: () {

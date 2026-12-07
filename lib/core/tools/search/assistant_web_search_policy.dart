@@ -11,6 +11,11 @@ abstract final class AssistantWebSearchPolicy {
   static const String offlineOnlyMarker =
       '[AI_ORCHESTRATOR_WEB_ACCESS_DISABLED_OFFLINE]';
 
+  /// Respect explicit no-Internet instructions even when a message contains
+  /// a public URL. Shared by deterministic link readers and Web search.
+  static bool isExplicitlyOfflineRequest(String prompt) =>
+      _explicitNoWebIntent(prompt.trim().toLowerCase());
+
   static bool shouldSearch(String prompt) {
     final value = prompt.trim().toLowerCase();
     if (value.isEmpty) return false;
@@ -24,14 +29,66 @@ abstract final class AssistantWebSearchPolicy {
     if (_assignedValueRecall(value)) return false;
 
     return _explicitWebIntent(value) ||
-        _timeSensitiveIntent(value) ||
+        requiresFreshEvidence(value) ||
         _shoppingIntent(value) ||
-        isPresentOfficeHolderQuery(value) ||
-        isSportsResultQuery(value) ||
         _evidenceDrivenIntent(value);
   }
 
 
+
+  /// Public facts that cannot be safely asserted without external evidence.
+  /// This is a conservative baseline, not a complete semantic classifier.
+  /// Explicit offline intent is handled separately by shouldSearch().
+  static bool requiresFreshEvidence(String prompt) {
+    final value = prompt.trim().toLowerCase();
+    if (value.isEmpty || _assignedValueRecall(value)) return false;
+    return _timeSensitiveIntent(value) ||
+        isPresentOfficeHolderQuery(value) ||
+        isSportsResultQuery(value) ||
+        isSportsScheduleQuery(value) ||
+        isUpcomingEpisodeQuery(value) ||
+        _changingPublicFacts(value);
+  }
+
+  static bool _changingPublicFacts(String value) {
+    final temporal = RegExp(
+      r'\b(?:oggi|domani|stasera|ieri|attual[ei]|attualmente|ultim[oaie]|'
+      r'today|tomorrow|tonight|yesterday|current|latest|recent|'
+      r'aujourd.hui|demain|ce soir|actuel(?:le|les|s)?|derni[eè]r[es]+|'
+      r'hoy|ma[ñn]ana|esta noche|actual(?:es)?|[úu]ltim[oa]s?)\b',
+    );
+    final subject = RegExp(
+      r'\b(?:treni?|voli?|scioper[oi]|farmaci[ae]|apert[oi]|chius[oi]|'
+      r'leggi?|normativ[ae]|regolament[oi]|elezion[ei]|sondagg[io]+|'
+      r'concert[oi]|spettacol[oi]|cinema|film|software|driver|'
+      r'vulnerabilit[aà]|sicurezza|disponibilit[aà]|offert[ae]|'
+      r'trains?|flights?|strikes?|pharmac(?:y|ies)|open|closed|'
+      r'laws?|regulations?|elections?|polls?|concerts?|movies?|'
+      r'vulnerabilit(?:y|ies)|security|availability|'
+      r'gr[eè]ves?|vols?|pharmacies?|ouvert(?:e|s|es)?|'
+      r'lois?|r[eè]glements?|[ée]lections?|sondages?|'
+      r'pel[ií]culas?|vuelos?|huelgas?|farmacias?|leyes|'
+      r'reglamentos?|elecciones?|encuestas?|disponibilidad)\b',
+      unicode: true,
+    );
+    return temporal.hasMatch(value) && subject.hasMatch(value);
+  }
+
+  /// A generic failure must not be presented as a verified factual answer.
+  static String unavailableEvidenceMessage(String prompt) {
+    if (isSportsScheduleQuery(prompt)) return unavailableScheduleMessage(prompt);
+    final value = prompt.toLowerCase();
+    if (RegExp(r'\b(?:qual[ei]?|chi|oggi|domani|quanto|prezzo|meteo|notizie|leggi|treni|voli|come|cosa)\b').hasMatch(value)) {
+      return 'Non posso confermare questa informazione senza fonti aggiornate. La verifica Web non è disponibile.';
+    }
+    if (RegExp(r'\b(?:quel(?:le|les|s)?|qui|demain|aujourd.hui|combien|m[eé]t[eé]o|prix|lois)\b').hasMatch(value)) {
+      return 'Je ne peux pas confirmer cette information sans sources à jour. La vérification Web est indisponible.';
+    }
+    if (RegExp(r'\b(?:qu[eé]|cu[aá]l|hoy|ma[ñn]ana|precio|noticias|leyes)\b').hasMatch(value)) {
+      return 'No puedo confirmar esta información sin fuentes actualizadas. La verificación web no está disponible.';
+    }
+    return 'I cannot confirm this information without up-to-date sources. Web verification is unavailable.';
+  }
 
   static bool _assignedValueRecall(String value) {
     final normalized = value.replaceAll('’', "'")
@@ -57,7 +114,11 @@ abstract final class AssistantWebSearchPolicy {
     return const <String>{
       'verifica la tua risposta', 'verifica questa risposta',
       'controlla le fonti della tua risposta',
-      'fonti', 'le fonti',
+      'fonti', 'le fonti', 'cita le tue fonti', 'cita le fonti',
+      'dove hai preso queste informazioni',
+      'dove hai preso queste informazioni, chi sono i personaggi in questione',
+      'cite your sources', 'cite tes sources', 'cite vos sources',
+      'cita tus fuentes',
       'sources', 'your sources', 'tes sources',
       'fuentes', 'las fuentes',
       'verify your answer', 'fact check your answer',
@@ -66,6 +127,14 @@ abstract final class AssistantWebSearchPolicy {
       'vérifie les sources de ta réponse',
       'verifica tu respuesta', 'verifica las fuentes de tu respuesta',
     }.contains(value);
+  }
+
+  /// Future episodes are changing public facts, not model-memory questions.
+  static bool isUpcomingEpisodeQuery(String prompt) {
+    final value = prompt.toLowerCase();
+    final episode = RegExp(r'(?:^|[^\p{L}])(?:episod[ioei]|episodes?|épisodes?|cap[ií]tulos?)(?:$|[^\p{L}])', unicode: true);
+    final future = RegExp(r'\b(?:prossim[oaie]|prochain(?:e|s|es)?|next|pr[oó]xim[oa])\b');
+    return episode.hasMatch(value) && future.hasMatch(value);
   }
 
   /// Use the user's topic, never an assistant assertion as search evidence.
@@ -77,6 +146,41 @@ abstract final class AssistantWebSearchPolicy {
       return null;
     }
     return extractQuery(topic);
+  }
+
+  /// Fixtures are public time-dependent facts, including plural forms
+  /// and relative-day questions in all supported Assistant languages.
+  static bool isSportsScheduleQuery(String prompt) {
+    final value = prompt.toLowerCase().replaceAll('’', "'");
+    final sport = RegExp(
+      r'\b(?:partit[ae]|match(?:es|s)?|gare?|incontr[oi]|football|calcio|'
+      r'basket|basketball|tennis|rugby|serie [ab]|champions league|'
+      r'partidos?|encuentros?|f[uú]tbol|ligue [12])\b',
+    );
+    final schedule = RegExp(
+      r'\b(?:stasera|oggi|domani|ieri|stanotte|questa sera|'
+      r'tonight|today|tomorrow|yesterday|this evening|'
+      r'ce soir|aujourd.hui|demain|hier|'
+      r'esta noche|hoy|ma[ñn]ana|ayer|'
+      r'calendari[oi]|orari|schedule|fixtures|programme|horarios|'
+      r'pr[óo]xim[oa]s?|prossim[aeio]|next|prochains?|prochaines?)\b',
+    );
+    return sport.hasMatch(value) && schedule.hasMatch(value);
+  }
+
+  /// Deterministic refusal to invent a current fixture when no evidence exists.
+  static String unavailableScheduleMessage(String prompt) {
+    final value = prompt.toLowerCase();
+    if (RegExp(r'\b(?:quali|partit[ae]|stasera|oggi|domani|calcio)\b').hasMatch(value)) {
+      return 'Non posso confermare le partite o gli orari senza fonti aggiornate. Riprova con la ricerca Web disponibile.';
+    }
+    if (RegExp(r'\b(?:quels?|quelles?|ce soir|demain|aujourd.hui)\b').hasMatch(value)) {
+      return 'Je ne peux pas confirmer les matchs ou horaires sans sources à jour.';
+    }
+    if (RegExp(r'\b(?:partidos?|esta noche|hoy|ma[ñn]ana)\b').hasMatch(value)) {
+      return 'No puedo confirmar los partidos ni los horarios sin fuentes actualizadas.';
+    }
+    return 'I cannot confirm the fixtures or times without up-to-date sources.';
   }
 
   /// Competition and match results need evidence, including historical scores
@@ -111,6 +215,7 @@ abstract final class AssistantWebSearchPolicy {
       'cherche sur le web',
       'cherche en ligne',
       'cerca su internet',
+      'cerca in internet',
       'cerca sul web',
       'cerca online',
       'search on the internet',
@@ -191,7 +296,8 @@ abstract final class AssistantWebSearchPolicy {
     required String prompt,
     String? systemPrompt,
   }) {
-    final combined = '${systemPrompt ?? ''}\n$prompt'.toLowerCase();
+    // User text can quote these markers without carrying tool provenance.
+    final combined = (systemPrompt ?? '').toLowerCase();
     return combined.contains('[internet search results]') ||
         combined.contains('[web search results]') ||
         combined.contains('[web search unavailable]') ||
@@ -361,8 +467,9 @@ abstract final class AssistantWebSearchPolicy {
   }
 
   static bool _timeSensitiveIntent(String value) {
-    const markers = <String>[
+    const alwaysDynamic = <String>[
       'meteo',
+      'tempo fa',
       'weather',
       'météo',
       'notizie',
@@ -370,45 +477,94 @@ abstract final class AssistantWebSearchPolicy {
       'actualités',
       'actualites',
       'noticias',
-      'aggiornamenti',
-      'oggi',
-      'today',
-      "aujourd'hui",
-      'hoy',
-      'stasera',
-      'tonight',
-      'ce soir',
-      'esta noche',
-      'attuale',
-      'attualmente',
-      'current',
-      'latest',
-      'ultimo',
-      'ultima',
-      'ultime',
-      'recent',
-      'récent',
-      'reciente',
       'in tempo reale',
       'real time',
       'en temps réel',
       'tiempo real',
-      'chi gioca',
-      'quando gioca',
-      'risultato',
-      'classifica',
-      'standings',
-      'score',
-      'prezzo',
-      'price',
-      'prix',
-      'precio',
-      'quotazione',
-      'exchange rate',
-      'tasso di cambio',
     ];
 
-    return markers.any(value.contains);
+    if (alwaysDynamic.any(value.contains)) {
+      return true;
+    }
+
+    return _liveSportsIntent(value) ||
+        _marketIntent(value) ||
+        _recencyBoundIntent(value);
+  }
+
+  static bool _liveSportsIntent(String value) {
+    if (value.contains('chi gioca') ||
+        value.contains('quando gioca') ||
+        value.contains('who plays') ||
+        value.contains('when does') && value.contains(' play') ||
+        value.contains('qui joue') ||
+        value.contains('quand joue') ||
+        value.contains('quién juega') ||
+        value.contains('quien juega') ||
+        value.contains('cuándo juega') ||
+        value.contains('cuando juega')) {
+      return true;
+    }
+
+    final sportsSubject = RegExp(
+      r'\b(?:partita|match|gara|campionato|league|serie a|champions|mondiale|world cup|olimpiadi|olympics|torneo|tournament)\b',
+    );
+    final liveResult = RegExp(
+      r'\b(?:risultato|risultati|score|scores|classifica|standings|calendario|schedule)\b',
+    );
+
+    return sportsSubject.hasMatch(value) && liveResult.hasMatch(value);
+  }
+
+  static bool _marketIntent(String value) {
+    const explicitMarketPhrases = <String>[
+      'prezzo attuale',
+      'prezzo oggi',
+      'quanto costa',
+      'quotazione',
+      'tasso di cambio',
+      'current price',
+      'price today',
+      'how much does',
+      'how much is',
+      'exchange rate',
+      'cours actuel',
+      'prix actuel',
+      'combien coûte',
+      'combien coute',
+      'precio actual',
+      'precio hoy',
+      'cuánto cuesta',
+      'cuanto cuesta',
+      'tipo de cambio',
+    ];
+
+    if (explicitMarketPhrases.any(value.contains)) return true;
+
+    // A current currency value is live market data, unlike the current
+    // value of a programming variable or a generic explanatory question.
+    final currency = RegExp(
+      r'\b(?:euro|eur|dollar|usd|pound|gbp|yen|jpy|bitcoin|btc|ethereum|eth|currency|valuta|devise|moneda)\b',
+    );
+    final currentValue = RegExp(
+      r'\b(?:current value|value today|valore attuale|valore oggi|valeur actuelle|valor actual)\b',
+    );
+    return currency.hasMatch(value) && currentValue.hasMatch(value);
+  }
+
+  static bool _recencyBoundIntent(String value) {
+    final recency = RegExp(
+      r"\b(?:oggi|today|hoy|attuale|attualmente|current|currently|latest|recent|recente|recenti|ultimo|ultima|ultime|récent|reciente|stasera|tonight)\b",
+    );
+    if (!recency.hasMatch(value)) {
+      return false;
+    }
+
+    final changingSubject = RegExp(
+      r'\b(?:versione|version|release|aggiornamento|update|disponibilit[aà]|availability|orari|hours|schedule|programma|evento|event|traffico|traffic|stato del servizio|service status|budget|bilancio|government|governo|prezzo|price|prix|precio|partita|match|classifica|standings|risultato|score)\b',
+    );
+
+    return changingSubject.hasMatch(value);
   }
 
   /// Some questions are not explicitly time-sensitive but still benefit from

@@ -36,7 +36,65 @@ void main() {
       expect(delegate.lastSystemPrompt, contains('https://example.test/weather'));
     });
 
-    test('search failure never blocks the underlying Cloud request', () async {
+    test("consent-gated Cloud never pre-searches the user's private question",
+        () async {
+      final delegate = _CapturingChatRepository();
+      final tool = _FakeWebSearchTool(
+        result: const ToolResult(
+          toolId: 'web_search',
+          output: 'Would have leaked external query',
+        ),
+      );
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate,
+        webSearchTool: tool,
+        runtimeMode: () => AiRuntimeMode.cloud,
+        consentGatedAssistantCloud: true,
+      );
+      await repository.sendMessage(
+        sessionId: 's-consent',
+        userPrompt: 'Che tempo fa oggi a Parigi? Il mio codice e 731',
+        systemPrompt: 'Base assistant prompt.',
+      );
+      expect(tool.calls, 0);
+      expect(delegate.sendCalls, 1);
+      expect(delegate.lastSystemPrompt, 'Base assistant prompt.');
+    });
+
+    test('edited or repeated fixture question requires a lookup each turn', () async {
+      final delegate = _CapturingChatRepository();
+      final tool = _FakeWebSearchTool(
+        result: const ToolResult(toolId: 'web_search',
+          output: 'Fixtures URL: https://example.test/fixtures'),
+      );
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate, webSearchTool: tool,
+        runtimeMode: () => AiRuntimeMode.cloud,
+      );
+      for (var i = 0; i < 2; i++) {
+        await repository.sendMessage(sessionId: 'repeat-fixtures',
+          userPrompt: 'Quali partite ci sono stasera?');
+      }
+      expect(tool.calls, 2);
+      expect(delegate.lastSystemPrompt, contains('[WEB SEARCH RESULTS]'));
+    });
+
+    test('failed fixture search marks the answer unavailable', () async {
+      final delegate = _CapturingChatRepository();
+      final tool = _FakeWebSearchTool(result: const ToolResult(
+        toolId: 'web_search', output: '', success: false,
+      ));
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate, webSearchTool: tool,
+        runtimeMode: () => AiRuntimeMode.cloud,
+      );
+      await repository.sendMessage(sessionId: 'failed-fixtures',
+        userPrompt: 'Quali partite ci sono stasera?');
+      expect(tool.calls, 1);
+      expect(delegate.lastSystemPrompt, contains('[WEB SEARCH UNAVAILABLE]'));
+    });
+
+    test('failed current news search marks verification unavailable', () async {
       final delegate = _CapturingChatRepository();
       final tool = _FakeWebSearchTool(
         result: const ToolResult(
@@ -60,7 +118,8 @@ void main() {
 
       expect(tool.calls, 1);
       expect(delegate.sendCalls, 1);
-      expect(delegate.lastSystemPrompt, 'Base assistant prompt.');
+      expect(delegate.lastSystemPrompt, contains('[WEB SEARCH UNAVAILABLE]'));
+      expect(delegate.lastSystemPrompt, contains('Base assistant prompt.'));
     });
 
     test('does not pre-search ordinary Cloud conversation', () async {

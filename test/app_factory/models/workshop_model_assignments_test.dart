@@ -89,6 +89,52 @@ void main() {
     });
   });
 
+  group('Android Workshop fallback safety', () {
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    });
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    for (final payload in <String>['{}', '[null]', '[1]', 'invalid JSON']) {
+      test('invalid stored shape uses Android defaults: $payload', () async {
+        SharedPreferences.setMockInitialValues(<String, Object>{
+          preferencesKey: payload,
+        });
+        expect(await WorkshopModelAssignments.load(),
+            WorkshopModelAssignments.androidDefaults);
+      });
+    }
+
+    test('implicit lookup uses Android defaults for each role', () {
+      for (final role in WorkshopModelAssignments.workshopRoles) {
+        expect(WorkshopModelAssignments.modelIdFor(role),
+            'qwen2_5_3b_instruct');
+      }
+    });
+
+    test('explicit assignments are not replaced by platform defaults', () {
+      expect(
+        WorkshopModelAssignments.modelIdFor(
+          AppAiRole.architect,
+          assignments: WorkshopModelAssignments.defaults,
+        ),
+        'qwen2_5_coder_7b_instruct',
+      );
+    });
+
+    test('valid custom assignments are preserved on Android', () async {
+      final custom = WorkshopModelAssignments.withAssignment(
+        WorkshopModelAssignments.androidDefaults,
+        AppAiRole.engineer,
+        'deepseek_coder_6_7b_instruct',
+      );
+      await WorkshopModelAssignments.save(custom);
+      expect(await WorkshopModelAssignments.load(), custom);
+    });
+  });
+
   group('WorkshopModelAssignments platform defaults', () {
     test('Android defaults keep all Workshop roles on the phone-safe Qwen 3B',
         () {

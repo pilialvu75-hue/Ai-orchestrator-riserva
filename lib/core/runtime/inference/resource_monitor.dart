@@ -5,16 +5,26 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_generation_metrics.dart';
 
 /// Unknown readings stay null. RSS, native heap and system RAM are distinct;
 /// they must never be added together as an estimate of app memory.
 class ResourceSample {
   ResourceSample(Map<Object?, Object?> data, {DateTime? timestamp})
       : timestamp = timestamp ?? DateTime.now(),
+        windowsSample = data['windowsSample'] == true,
         availableBytes = _number(data['availableBytes']),
         totalBytes = _number(data['totalBytes']),
+        windowsCommitAvailableBytes = _number(data['windowsCommitAvailableBytes']),
         thresholdBytes = _number(data['thresholdBytes']),
         rssBytes = _number(data['rssBytes']),
+        systemCpuPercent = _percent(data['systemCpuPercent']),
+        appCpuPercent = _percent(data['appCpuPercent']),
+        enginePid = _positiveInt(data['enginePid']),
+        engineGeneration = _positiveInt(data['engineGeneration']),
+        engineRssBytes = _number(data['engineRssBytes']),
+        engineCpuPercent = _percent(data['engineCpuPercent']),
         nativeHeapBytes = _number(data['nativeHeapBytes']),
         batteryTemperatureDeciC = _number(data['batteryTempDeciC']),
         deviceManufacturer = _text(data['deviceManufacturer']),
@@ -26,6 +36,32 @@ class ResourceSample {
         trimLevel = _number(data['trimLevel']) ?? 0;
 
   final DateTime timestamp;
+  final bool windowsSample;
+  final int? windowsCommitAvailableBytes;
+
+  // A diagnostic physical-RAM threshold alone never proves that the
+  // system-wide commit limit is exhausted. Unknown remains unknown.
+  bool get windowsCommitExhausted => windowsSample &&
+      windowsCommitAvailableBytes == 0;
+
+  /// Diagnostic policy, not an OS low-memory notification or allocation guarantee.
+  /// Reserve 5% of physical RAM, bounded to 256–1024 MiB.
+  int? get windowsPressureThresholdBytes {
+    final total = totalBytes;
+    if (!windowsSample || total == null || total <= 0) return null;
+    return (total ~/ 20).clamp(256 * 1048576, 1024 * 1048576).toInt();
+  }
+  int? get effectiveThresholdBytes => windowsSample
+      ? windowsPressureThresholdBytes : thresholdBytes;
+  final double? systemCpuPercent, appCpuPercent, engineCpuPercent;
+  final int? enginePid, engineGeneration, engineRssBytes;
+
+  bool belongsTo(WindowsEngineProcessLease? lease) =>
+      lease != null && enginePid == lease.pid &&
+      engineGeneration == lease.generation;
+
+  static int? _positiveInt(Object? value) =>
+      value is int && value > 0 ? value : null;
   final int? availableBytes,
       totalBytes,
       thresholdBytes,
@@ -45,6 +81,11 @@ class ResourceSample {
       : batteryTemperatureDeciC! / 10.0;
   static int? _number(Object? value) =>
       value is num && value.isFinite && value >= 0 ? value.toInt() : null;
+
+  static double? _percent(Object? value) =>
+      value is num && value.isFinite && value >= 0 && value <= 100
+          ? value.toDouble()
+          : null;
 
   static String? _text(Object? value) {
     final text = value is String ? value.trim() : '';
@@ -67,20 +108,20 @@ class ResourceSample {
       lowMemory ||
       trimLevel == 15 ||
       (availableBytes != null &&
-          thresholdBytes != null &&
-          availableBytes! <= thresholdBytes!);
+          effectiveThresholdBytes != null &&
+          availableBytes! <= effectiveThresholdBytes!);
   bool get pressured =>
       critical ||
       trimLevel == 5 ||
       trimLevel == 10 ||
       (availableBytes != null &&
-          thresholdBytes != null &&
-          availableBytes! < thresholdBytes! + 512 * 1024 * 1024);
+          effectiveThresholdBytes != null &&
+          availableBytes! < effectiveThresholdBytes! + 512 * 1024 * 1024);
   String get pressure => critical
       ? 'critical'
       : pressured
           ? 'high'
-          : availableBytes != null && thresholdBytes != null
+          : availableBytes != null && effectiveThresholdBytes != null
               ? 'normal'
               : 'unknown';
 }
@@ -178,8 +219,32 @@ class ResourceMonitor extends ChangeNotifier {
       _criticalListeners.remove(listener);
 
   static Future<Map<Object?, Object?>?> _platformSample() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
-    return _channel.invokeMapMethod<Object?, Object?>('sample');
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.windows)) {
+      return null;
+    }
+    if (defaultTargetPlatform != TargetPlatform.windows) {
+      return _channel.invokeMapMethod<Object?, Object?>('sample');
+    }
+    final tracker = WindowsEngineProcessTracker.instance;
+    final lease = tracker.current;
+    final data = await _channel.invokeMapMethod<Object?, Object?>(
+      'sample', lease == null ? null : {'enginePid': lease.pid},
+    );
+    if (data == null) return null;
+    final clean = Map<Object?, Object?>.of(data);
+    clean['windowsSample'] = true;
+    clean.remove('engineGeneration');
+    if (lease != null && identical(tracker.current, lease) &&
+        clean['enginePid'] == lease.pid) {
+      clean['engineGeneration'] = lease.generation;
+    } else {
+      clean.remove('enginePid');
+      clean.remove('engineRssBytes');
+      clean.remove('engineCpuPercent');
+    }
+    return clean;
   }
 
   void retain() {
@@ -226,7 +291,16 @@ class ResourceMonitor extends ChangeNotifier {
       }
 
       final reading = await sample();
-      if (reading != null && !reading.critical) {
+      // Cancellation/disposal can happen while the platform sample is in flight.
+      if (_disposed || isCancelled?.call() == true) return false;
+      // A partial reading (e.g. trim level only) cannot establish recovery.
+      // Require actual available RAM and a valid positive OS threshold.
+      final threshold = reading?.effectiveThresholdBytes;
+      if (reading != null &&
+          !reading.critical &&
+          reading.availableBytes != null &&
+          threshold != null &&
+          threshold > 0) {
         return true;
       }
 
@@ -266,15 +340,30 @@ class ResourceMonitor extends ChangeNotifier {
       if (_history.length >= 60) _history.removeFirst();
       _history.addLast(reading);
       try {
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+          final current = reading.belongsTo(WindowsEngineProcessTracker.instance.current);
+          _logger('[WINDOWS_PROCESS_RESOURCE] system_cpu=${reading.systemCpuPercent ?? -1} '
+              'app_cpu=${reading.appCpuPercent ?? -1} '
+              'app_rss_bytes=${reading.rssBytes ?? -1} '
+              'engine_cpu=${current ? reading.engineCpuPercent ?? -1 : -1} '
+              'engine_rss_bytes=${current ? reading.engineRssBytes ?? -1 : -1}');
+        }
+        final windowsPhase = WindowsGenerationMetrics.instance.phase;
+        final samplePhase = reading.windowsSample
+            ? (windowsPhase == 'preparing' || windowsPhase == 'streaming'
+                ? windowsPhase : 'idle')
+            : phase;
         _logger(
           '[RESOURCE_SAMPLE] available_bytes=${reading.availableBytes ?? -1} '
           'rss_bytes=${reading.rssBytes ?? -1} native_heap_bytes=${reading.nativeHeapBytes ?? -1} '
           'battery_temp_decic=${reading.batteryTemperatureDeciC ?? -1} '
-          'critical=${reading.critical} phase=$phase '
+          'critical=${reading.critical} phase=$samplePhase '
           'gpu_layers=${native['gpu_layers'] ?? -1} '
           'decode_calls=${native['decode_calls'] ?? -1} '
           'prefill_ms=${native['prefill_ms'] ?? -1} '
           'total_bytes=${reading.totalBytes ?? -1} threshold_bytes=${reading.thresholdBytes ?? -1} '
+          'windows_pressure_threshold_bytes=${reading.windowsPressureThresholdBytes ?? -1} '
+          'windows_commit_available_bytes=${reading.windowsCommitAvailableBytes ?? -1} '
           'pressure=${reading.pressure} low_memory=${reading.lowMemory} trim_level=${reading.trimLevel} '
           'n_ctx=${native['context'] ?? -1} n_batch=${native['batch'] ?? -1} '
           'n_ubatch=${native['micro_batch'] ?? -1}',

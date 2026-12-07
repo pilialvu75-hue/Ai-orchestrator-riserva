@@ -1,6 +1,13 @@
 name: Publish macOS Release Asset
 
 on:
+  # Replay only an already published, explicitly authorized Android release.
+  workflow_dispatch:
+    inputs:
+      android_run_id:
+        description: 'Successful manual Build & Release APK run ID'
+        type: string
+        required: true
   pull_request:
     branches:
       - main
@@ -53,18 +60,50 @@ jobs:
           command -v gh >/dev/null
           grep -Eq '^version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+(\+[0-9]+)?[[:space:]]*$' pubspec.yaml
           grep -q 'AI-Orchestrator-macOS.dmg' .github/workflows/macos-release-publish.yml
+          python3 scripts/check_android_release_gate.py .github/workflows/build.yml .github/workflows/macos-release-publish.yml .github/workflows/linux-release-publish.yml .github/workflows/windows-release-publish.yml
           echo 'macOS release publisher contract is valid.'
 
   publish-macos:
     if: >-
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'workflow_dispatch'
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'workflow_dispatch') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: macos-15
     timeout-minutes: 120
 
     steps:
-      - name: Check production signing availability
+      - name: Checkout publisher validation sources
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Validate already authorized Android release
+        id: android_source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.android_run_id || github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          run_id="$ANDROID_RUN_ID"
+          [[ "$run_id" =~ ^[0-9]{6,16}$ ]] || { echo 'Invalid Android release run ID' >&2; exit 1; }
+          source_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .name == "Build & Release APK" and
+            .event == "workflow_dispatch" and
+            .status == "completed" and
+            .conclusion == "success" and
+            .head_branch == "main" and
+            .repository.full_name == $repo and
+            (.head_sha | test("^[0-9a-f]{40}$")) and
+            (.run_number > 0)
+          ' <<<"$source_run" >/dev/null || { echo 'Not an authorized successful Android release' >&2; exit 1; }
+          echo "source_sha=$(jq -r .head_sha <<<"$source_run")" >> "$GITHUB_OUTPUT"
+          echo "run_number=$(jq -r .run_number <<<"$source_run")" >> "$GITHUB_OUTPUT"
+          echo "Verified manual Android release workflow run $run_id"
+
+      - name: Select signing mode (Developer ID or free internal ad-hoc)
         id: signing
         shell: bash
         env:
@@ -82,18 +121,21 @@ jobs:
           [[ -n "$NOTARY_KEY_ID" ]] || missing+=("APPLE_NOTARY_KEY_ID")
           [[ -n "$NOTARY_ISSUER_ID" ]] || missing+=("APPLE_NOTARY_ISSUER_ID")
 
+          # Personal-development releases must not depend on a paid Apple account.
+          # Keep the notarized path intact whenever all production secrets exist.
+          echo "ready=true" >> "$GITHUB_OUTPUT"
           if (( ${#missing[@]} > 0 )); then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=macOS production publisher skipped::Developer ID/notarization credentials are not configured: ${missing[*]}. PR macOS CI remains available with ad-hoc signing."
+            echo "production=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=macOS internal development publisher::Apple Developer credentials are absent; build a verified ad-hoc DMG for personal devices. macOS Gatekeeper may require an explicit local override. Missing: ${missing[*]}."
           else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "production=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout exact Android release commit
         if: steps.signing.outputs.ready == 'true'
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ steps.android_source.outputs.source_sha }}
           fetch-depth: 0
           submodules: recursive
 
@@ -116,7 +158,7 @@ jobs:
         run: |
           set -euo pipefail
           version_name="$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?[[:space:]]*$/\1/p' pubspec.yaml | head -n 1)"
-          version_code="$((100000 + ${{ github.event.workflow_run.run_number }}))"
+          version_code="$((500000 + ${{ steps.android_source.outputs.run_number }}))"
           if [[ -z "$version_name" ]]; then
             echo 'Unable to resolve semantic application version from pubspec.yaml.' >&2
             exit 1
@@ -154,7 +196,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Coordinated macOS version: $release_version"
           echo "Target GitHub release: $tag"
-          echo "Source commit: ${{ github.event.workflow_run.head_sha }}"
+          echo "Source commit: ${{ steps.android_source.outputs.source_sha }}"
 
       - name: Resolve existing explicitly published release tag
         if: steps.signing.outputs.ready == 'true'
@@ -183,8 +225,37 @@ jobs:
             echo "::error::Expected exactly one explicitly published release for $base and build $build"
             exit 1
           fi
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/${matches[0]}" --jq '.object.sha')"
+          if [[ "$tag_sha" != '${{ steps.android_source.outputs.source_sha }}' ]]; then
+            echo 'Release tag does not point to the authorized Android source commit' >&2
+            exit 1
+          fi
           echo "tag=${matches[0]}" >> "$GITHUB_OUTPUT"
           echo "Attaching desktop asset to ${matches[0]}"
+
+      - name: Verify release-bound HYBRID beta consent attestation
+        if: steps.signing.outputs.ready == 'true'
+        id: hybrid_gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f scripts/hybrid_beta_release_manifest.py ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          file="HYBRID-BETA-RELEASE-ATTESTATION.txt"
+          gh release download '${{ steps.publish_tag.outputs.tag }}' \
+            --repo "$GITHUB_REPOSITORY" --pattern "$file" \
+            --dir "$RUNNER_TEMP" --clobber
+          enabled="$(python3 scripts/hybrid_beta_release_manifest.py resolve \
+            --path "$RUNNER_TEMP/$file" \
+            --source-sha '${{ steps.android_source.outputs.source_sha }}' \
+            --run-number '${{ steps.android_source.outputs.run_number }}' \
+            --tag '${{ steps.publish_tag.outputs.tag }}')"
+          [[ "$enabled" == 'true' || "$enabled" == 'false' ]] || exit 1
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
 
       - name: Resolve Flutter dependencies
         if: steps.signing.outputs.ready == 'true'
@@ -198,9 +269,33 @@ jobs:
         if: steps.signing.outputs.ready == 'true'
         run: bash native/macos/build_llama_cli.sh
 
+      - name: Resolve mandatory Computer Use release profile
+        if: steps.signing.outputs.ready == 'true'
+        id: computer_use_lab
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.publish_tag.outputs.tag }}
+          HYBRID_ENABLED: ${{ steps.hybrid_gate.outputs.enabled }}
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta)?\+[0-9]+$ ]]; then
+            [[ "$HYBRID_ENABLED" == 'true' ]] || { echo "::error::Beta/stable lacks protected HYBRID attestation"; exit 1; }
+            enabled=true
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
+      - name: Verify mandatory Computer Use build flag
+        if: steps.signing.outputs.ready == 'true'
+        run: >-
+          flutter test --reporter expanded
+          --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=${{ steps.computer_use_lab.outputs.enabled }}
+          --dart-define=AIVEXUS_EXPECT_COMPUTER_USE_QA_ENABLED=${{ steps.computer_use_lab.outputs.enabled }}
+          test/features/computer_use/computer_use_build_policy_test.dart
+
       - name: Build coordinated macOS release
         if: steps.signing.outputs.ready == 'true'
-        run: flutter build macos --release
+        run: flutter build macos --release --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=${{ steps.hybrid_gate.outputs.enabled }} --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=${{ steps.computer_use_lab.outputs.enabled }}
 
       - name: Embed macOS runtime
         if: steps.signing.outputs.ready == 'true'
@@ -253,7 +348,7 @@ jobs:
           echo "macOS app embedded and ready for Developer ID signing: $app_path"
 
       - name: Developer ID sign, notarize, staple and build verified DMG
-        if: steps.signing.outputs.ready == 'true'
+        if: steps.signing.outputs.production == 'true'
         id: dmg
         shell: bash
         env:
@@ -336,6 +431,48 @@ jobs:
           echo "Notarized macOS DMG: $dmg_path ($dmg_size bytes)"
           echo "SHA256: $dmg_sha256"
 
+      # Internal testing only: use the same verified DMG contract as production,
+      # without requiring a paid Apple Developer membership for personal devices.
+      - name: Build verified ad-hoc macOS DMG for personal testing
+        if: steps.signing.outputs.production == 'false'
+        id: dev_dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_path='${{ steps.app.outputs.app_path }}'
+          helper_path='${{ steps.app.outputs.helper_path }}'
+          output_dir="$PWD/build/macos/release-publish"
+          dmg_path="$output_dir/AI-Orchestrator-macOS.dmg"
+          mkdir -p "$output_dir"
+
+          # Reuse the known working pre-notarization development signature.
+          codesign --force --sign - --timestamp=none "$helper_path"
+          codesign --force --sign - --timestamp=none \
+            --entitlements "$PWD/macos/Runner/Release.entitlements" \
+            "$app_path"
+          codesign --verify --deep --strict --verbose=2 "$app_path"
+
+          # package_dmg.sh independently validates the staged and mounted app,
+          # verifies the DMG and creates the SHA-256 sidecar.
+          bash native/macos/package_dmg.sh "$app_path" "$dmg_path"
+          hash_path="$dmg_path.sha256"
+          if [[ ! -s "$dmg_path" || ! -s "$hash_path" ]]; then
+            echo 'Development DMG or SHA-256 sidecar missing.' >&2
+            exit 1
+          fi
+          dmg_sha256="$(shasum -a 256 "$dmg_path" | awk '{print tolower($1)}')"
+          expected_sha256="$(awk '{print tolower($1)}' "$hash_path")"
+          if [[ "$dmg_sha256" != "$expected_sha256" ]]; then
+            echo 'Development DMG SHA-256 mismatch.' >&2
+            exit 1
+          fi
+          dmg_size="$(stat -f '%z' "$dmg_path")"
+          echo "dmg_path=$dmg_path" >> "$GITHUB_OUTPUT"
+          echo "hash_path=$hash_path" >> "$GITHUB_OUTPUT"
+          echo "dmg_size=$dmg_size" >> "$GITHUB_OUTPUT"
+          echo "dmg_sha256=$dmg_sha256" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Personal Mac testing build::Ad-hoc signed, not Apple-notarized; macOS Gatekeeper may require user approval. SHA-256 integrity is verified."
+
       - name: Verify matching Android release exists
         if: steps.signing.outputs.ready == 'true'
         shell: bash
@@ -355,8 +492,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload '${{ steps.publish_tag.outputs.tag }}' \
-            '${{ steps.dmg.outputs.dmg_path }}' \
-            '${{ steps.dmg.outputs.hash_path }}' \
+            '${{ steps.dmg.outputs.dmg_path || steps.dev_dmg.outputs.dmg_path }}' \
+            '${{ steps.dmg.outputs.hash_path || steps.dev_dmg.outputs.hash_path }}' \
             --clobber \
             --repo "$GITHUB_REPOSITORY"
 
@@ -381,7 +518,7 @@ jobs:
             echo "Published macOS DMG is missing a verified GitHub SHA-256 digest: $published_digest" >&2
             exit 1
           fi
-          if [[ "${published_digest#sha256:}" != '${{ steps.dmg.outputs.dmg_sha256 }}' ]]; then
+          if [[ "${published_digest#sha256:}" != '${{ steps.dmg.outputs.dmg_sha256 || steps.dev_dmg.outputs.dmg_sha256 }}' ]]; then
             echo 'Published GitHub digest does not match the locally verified DMG.' >&2
             exit 1
           fi
@@ -393,7 +530,7 @@ jobs:
         with:
           name: ai-orchestrator-macos-release-${{ steps.version.outputs.release_version }}
           path: |
-            ${{ steps.dmg.outputs.dmg_path }}
-            ${{ steps.dmg.outputs.hash_path }}
+            ${{ steps.dmg.outputs.dmg_path || steps.dev_dmg.outputs.dmg_path }}
+            ${{ steps.dmg.outputs.hash_path || steps.dev_dmg.outputs.hash_path }}
           if-no-files-found: error
           retention-days: 14

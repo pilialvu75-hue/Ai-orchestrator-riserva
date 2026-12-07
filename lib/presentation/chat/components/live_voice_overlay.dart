@@ -5,11 +5,17 @@ import 'package:flutter/material.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
+import 'package:ai_orchestrator/core/voice/live_next_turn_gate.dart';
+import 'package:ai_orchestrator/core/voice/live_voice_phase.dart';
 import 'package:ai_orchestrator/core/voice/voice_model_downloader.dart';
 
 enum _LiveVoiceUiState {
+  preparing,
   listening,
+  resolvingModel,
   thinking,
+  synthesizing,
+  playing,
   speaking,
   idle,
 }
@@ -20,11 +26,15 @@ class LiveVoiceOverlay extends StatefulWidget {
     required this.voiceLoopManager,
     required this.voiceEngine,
     required this.voiceModelDownloader,
+    this.onUserTranscript,
+    this.onAssistantTranscript,
   });
 
   final VoiceLoopManager voiceLoopManager;
   final VoiceEngine voiceEngine;
   final VoiceModelDownloader voiceModelDownloader;
+  final Future<void> Function(String text)? onUserTranscript;
+  final Future<void> Function(String text)? onAssistantTranscript;
 
   @override
   State<LiveVoiceOverlay> createState() => _LiveVoiceOverlayState();
@@ -39,6 +49,8 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
   bool _closing = false;
   bool _starting = false;
   bool _sessionStarted = false;
+  bool _resumeAfterInterrupt = false;
+  final LiveNextTurnGate _nextTurnGate = LiveNextTurnGate();
   bool _isDownloadingModels = false;
 
   String? _error;
@@ -76,6 +88,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
   @override
   void dispose() {
     _closing = true;
+    _nextTurnGate.close();
 
     _stateTicker?.cancel();
     _stateTicker = null;
@@ -370,32 +383,64 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
   }
 
   Future<void> _runLiveLoop() async {
+    // Run successive voice turns until the user closes Live or a real error
+    // occurs. The manager owns each STT -> inference -> TTS turn; restarting
+    // only after its Future completes prevents overlapping mic sessions.
     try {
-      await widget.voiceLoopManager.startLiveSession(
-        onError: (message) {
-          if (!mounted || _closing) {
-            return;
+      while (mounted && !_closing) {
+        var turnFailed = false;
+        try {
+          await widget.voiceLoopManager.startLiveSession(
+            onUserTranscript: widget.onUserTranscript,
+            onAssistantTranscript: widget.onAssistantTranscript,
+            onError: (message) {
+              turnFailed = true;
+              if (!mounted || _closing) {
+                return;
+              }
+              _showError(message);
+              _syncUiStateFromEngine();
+            },
+            onSubtitle: (_, __) {
+              if (!mounted || _closing) {
+                return;
+              }
+              _syncUiStateFromEngine();
+            },
+            onPhase: (_) {
+              if (!mounted || _closing) return;
+              _syncUiStateFromEngine();
+            },
+          );
+        } catch (error) {
+          turnFailed = true;
+          if (mounted && !_closing) {
+            _showError('Errore durante la sessione Live: $error');
           }
+        }
 
-          _showError(message);
-          _syncUiStateFromEngine();
-        },
-        onSubtitle: (_, __) {
-          if (!mounted || _closing) {
-            return;
-          }
+        if (!mounted || _closing || turnFailed) {
+          break;
+        }
 
+        // Continuous automatic reopening is temporarily unsafe on desktop:
+        // native PCM may continue playing or enter the microphone via echo.
+        // Require a new explicit tap after EVERY completed spoken turn.
+        if (_resumeAfterInterrupt) {
+          _resumeAfterInterrupt = false;
+          _log('[TURN_RESUMED_AFTER_MANUAL_INTERRUPT]');
+          continue;
+        }
+        final nextTurn = _nextTurnGate.waitForUser();
+        _log('[TURN_WAITING_FOR_USER]');
+        if (mounted && !_closing) {
           _syncUiStateFromEngine();
-        },
-      );
-    } catch (error) {
-      if (!mounted || _closing) {
-        return;
+          setState(() {});
+        }
+        await nextTurn;
+        if (!mounted || _closing) break;
+        _log('[TURN_STARTED_BY_USER]');
       }
-
-      _showError(
-        'Errore durante la sessione Live: $error',
-      );
     } finally {
       if (mounted && !_closing) {
         _sessionStarted = false;
@@ -405,6 +450,27 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
   }
 
   _LiveVoiceUiState _deriveUiState() {
+    if (_nextTurnGate.isWaiting || (_error?.trim().isNotEmpty ?? false)) {
+      return _LiveVoiceUiState.idle;
+    }
+    // The manager knows whether STT, inference, TTS generation or output
+    // drain is active. Engine isSpeaking alone misses queued native PCM.
+    switch (widget.voiceLoopManager.phase) {
+      case LiveVoicePhase.preparing:
+        return _LiveVoiceUiState.preparing;
+      case LiveVoicePhase.listening:
+        return _LiveVoiceUiState.listening;
+      case LiveVoicePhase.resolvingModel:
+        return _LiveVoiceUiState.resolvingModel;
+      case LiveVoicePhase.thinking:
+        return _LiveVoiceUiState.thinking;
+      case LiveVoicePhase.synthesizing:
+        return _LiveVoiceUiState.synthesizing;
+      case LiveVoicePhase.playing:
+        return _LiveVoiceUiState.playing;
+      case LiveVoicePhase.idle:
+        break;
+    }
     if (widget.voiceEngine.isListening) {
       return _LiveVoiceUiState.listening;
     }
@@ -453,12 +519,38 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
     RuntimeEventLog.instance.emit('[VOICE_LIVE] $message');
   }
 
+  void _requestNextTurn() {
+    if (_closing || !_sessionStarted || !_nextTurnGate.requestNextTurn()) {
+      return;
+    }
+    _log('[TURN_NEXT_MIC_TAP]');
+    if (mounted) {
+      setState(() {});
+      _syncUiStateFromEngine();
+    }
+  }
+
+  Future<void> _interruptCurrentTurn() async {
+    if (_closing || !_sessionStarted) {
+      return;
+    }
+    // Explicit user interruption is the only allowed immediate re-listening
+    // path, not automatically generated VAD or the assistant's own voice.
+    _resumeAfterInterrupt = true;
+    _log('[TURN_INTERRUPT_REQUESTED]');
+    await widget.voiceLoopManager.stopLiveSession();
+    if (mounted && !_closing) {
+      _syncUiStateFromEngine();
+    }
+  }
+
   Future<void> _closeOverlay() async {
     if (_closing) {
       return;
     }
 
     _closing = true;
+    _nextTurnGate.close();
 
     _stateTicker?.cancel();
     _stateTicker = null;
@@ -478,17 +570,31 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
 
   String _statusLabel(_LiveVoiceUiState state) {
     switch (state) {
+      case _LiveVoiceUiState.preparing:
+        return 'Preparo il sistema vocale...';
+
       case _LiveVoiceUiState.listening:
         return 'Ti ascolto...';
 
+      case _LiveVoiceUiState.resolvingModel:
+        return 'Preparo il modello IA...';
+
       case _LiveVoiceUiState.thinking:
-        return 'Sto pensando...';
+        return 'Sto generando la risposta...';
+
+      case _LiveVoiceUiState.synthesizing:
+        return 'Sto preparando la voce...';
+
+      case _LiveVoiceUiState.playing:
+        return 'Riproduzione / fine audio...';
 
       case _LiveVoiceUiState.speaking:
         return "L'assistente parla...";
 
       case _LiveVoiceUiState.idle:
-        return 'Sessione in attesa...';
+        return _nextTurnGate.isWaiting
+            ? 'Tocca per fare un’altra domanda'
+            : 'Sessione in attesa...';
     }
   }
 
@@ -497,9 +603,13 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
       case _LiveVoiceUiState.listening:
         return const Color(0xFF4ADE80);
 
+      case _LiveVoiceUiState.preparing:
+      case _LiveVoiceUiState.resolvingModel:
       case _LiveVoiceUiState.thinking:
         return const Color(0xFFF9A826);
 
+      case _LiveVoiceUiState.synthesizing:
+      case _LiveVoiceUiState.playing:
       case _LiveVoiceUiState.speaking:
         return const Color(0xFF8AB4F8);
 
@@ -670,8 +780,9 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
                           ],
                         ),
                         child: Icon(
-                          state ==
-                                  _LiveVoiceUiState.speaking
+                          (state == _LiveVoiceUiState.speaking ||
+                                  state == _LiveVoiceUiState.playing ||
+                                  state == _LiveVoiceUiState.synthesizing)
                               ? Icons.volume_up_rounded
                               : Icons.graphic_eq_rounded,
                           size: 46,
@@ -690,6 +801,32 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
                       ),
                       ..._buildErrorWidgetsIfPresent(errorText),
                       const Spacer(),
+                      if (_nextTurnGate.isWaiting) ...[
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: _requestNextTurn,
+                            icon: const Icon(Icons.mic_rounded),
+                            label: const Text('Ascolta un’altra domanda'),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (state == _LiveVoiceUiState.speaking ||
+                          state == _LiveVoiceUiState.thinking ||
+                          state == _LiveVoiceUiState.synthesizing ||
+                          state == _LiveVoiceUiState.playing ||
+                          state == _LiveVoiceUiState.resolvingModel) ...[
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _interruptCurrentTurn,
+                            icon: const Icon(Icons.mic_rounded),
+                            label: const Text('Interrompi e torna in ascolto'),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(

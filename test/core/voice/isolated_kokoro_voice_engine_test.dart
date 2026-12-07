@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
+import 'package:ai_orchestrator/core/voice/read_aloud_transport.dart';
 
 void main() {
   const assets = <String, String>{
@@ -13,6 +14,130 @@ void main() {
     'tokens': '/test/tokens.txt',
     'data': '/test/espeak-ng-data',
   };
+
+
+  test('native PCM prepare failure releases service and permits replay',
+      () async {
+    final sink = _FakeReadAloudSink()..failBegin = true;
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => assets,
+      audioSink: sink,
+      generationRunner: (_) async => KokoroTtsGeneratedAudio(
+        samples: Float32List.fromList(<double>[0.2]),
+        sampleRate: 24000,
+      ),
+    );
+
+    engine.beginLiveSpeechSequence();
+    await expectLater(
+      engine.speak('Preparazione audio non disponibile.'),
+      throwsStateError,
+    );
+    expect(sink.beginCount, 1);
+    expect(sink.stopCount, 1, reason: 'Failed prepare must clean service');
+    expect(sink.pushCount, 0);
+    expect(sink.finishCount, 0);
+
+    await engine.endLiveSpeechSequence(completed: false);
+    sink.failBegin = false;
+    await engine.speak('Nuova lettura normale.');
+    expect(sink.beginCount, 2);
+    expect(sink.pushCount, 1);
+    expect(sink.finishCount, 1);
+    await engine.dispose();
+  });
+
+  test('Live Stop mid-synthesis discards old PCM and allows fresh replay',
+      () async {
+    final sink = _FakeReadAloudSink();
+    final started = Completer<void>();
+    final pending = Completer<KokoroTtsGeneratedAudio>();
+    var calls = 0;
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => assets,
+      audioSink: sink,
+      generationRunner: (_) {
+        calls++;
+        if (calls == 1) {
+          started.complete();
+          return pending.future;
+        }
+        return Future.value(KokoroTtsGeneratedAudio(
+          samples: Float32List.fromList(<double>[0.3]),
+          sampleRate: 24000,
+        ));
+      },
+    );
+    engine.beginLiveSpeechSequence();
+    final speaking = engine.speak('Primo testo in sintesi.');
+    await started.future;
+    await engine.stopSpeaking();
+    pending.complete(KokoroTtsGeneratedAudio(
+      samples: Float32List.fromList(<double>[0.9]),
+      sampleRate: 24000,
+    ));
+    await speaking;
+    await engine.endLiveSpeechSequence(completed: false);
+    expect(sink.pushCount, 0, reason: 'Stale Live PCM must be discarded');
+    expect(sink.stopCount, 1);
+    expect(sink.finishCount, 0);
+    await engine.speak('Seconda lettura.');
+    expect(sink.beginCount, 2);
+    expect(sink.pushCount, 1);
+    expect(sink.finishCount, 1);
+    await engine.dispose();
+  });
+
+  test('Live multi-chunk output stays in one native PCM timeline', () async {
+    final sink = _FakeReadAloudSink();
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => assets,
+      languageCode: () => 'it',
+      audioSink: sink,
+      generationRunner: (_) async => KokoroTtsGeneratedAudio(
+        samples: Float32List.fromList(<double>[0.1, -0.1]),
+        sampleRate: 24000,
+      ),
+    );
+    engine.beginLiveSpeechSequence();
+    await engine.speak('Prima frase.');
+    await engine.speak('Seconda frase.');
+    expect(sink.beginCount, 1, reason: 'Live must not erase previous PCM');
+    expect(sink.pushCount, 2);
+    expect(sink.finishCount, 0, reason: 'Only the final Live chunk finishes');
+    await engine.endLiveSpeechSequence(completed: true);
+    expect(sink.finishCount, 1);
+    await engine.speak('Lettura di un normale messaggio.');
+    expect(sink.beginCount, 2, reason: 'Normal read-aloud starts fresh');
+    expect(sink.finishCount, 2);
+    await engine.dispose();
+  });
+
+  test('aborted Live output stops native PCM and keeps next replay clean',
+      () async {
+    final sink = _FakeReadAloudSink();
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => assets,
+      audioSink: sink,
+      generationRunner: (_) async => KokoroTtsGeneratedAudio(
+        samples: Float32List.fromList(<double>[0.2]),
+        sampleRate: 24000,
+      ),
+    );
+    engine.beginLiveSpeechSequence();
+    await engine.speak('Risposta interrotta.');
+    await engine.endLiveSpeechSequence(completed: false);
+    expect(sink.stopCount, 1);
+    expect(sink.finishCount, 0);
+    await engine.speak('Nuova lettura normale.');
+    expect(sink.beginCount, 2);
+    expect(sink.finishCount, 1);
+    await engine.dispose();
+  });
 
   test('plays the first phrase before the next synthesis finishes', () async {
     final sink = _FakeTtsAudioSink();
@@ -113,6 +238,87 @@ void main() {
     await first;
 
     expect(sink.pushCount, 1);
+  });
+
+  test('Stop followed immediately by Replay retains the new request', () async {
+    final started = Completer<void>();
+    final oldResult = Completer<KokoroTtsGeneratedAudio>();
+    final received = <String>[];
+    final sink = _FakeTtsAudioSink();
+
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => assets,
+      audioSink: sink,
+      generationRunner: (request) {
+        received.add(request.text);
+        if (received.length == 1) {
+          started.complete();
+          return oldResult.future;
+        }
+        return Future.value(KokoroTtsGeneratedAudio(
+          samples: Float32List.fromList([0.3, -0.3]),
+          sampleRate: 24000,
+        ));
+      },
+    );
+
+    final first = engine.speak('Prima risposta');
+    await started.future;
+    await engine.stopSpeaking();
+    final replay = engine.speak('Seconda risposta');
+
+    // The new reading is queued, not discarded or launched while the old
+    // native worker still owns its model context.
+    expect(received, ['Prima risposta']);
+    oldResult.complete(KokoroTtsGeneratedAudio(
+      samples: Float32List.fromList([0.1, -0.1]),
+      sampleRate: 24000,
+    ));
+    await Future.wait([first, replay]);
+
+    expect(received, ['Prima risposta', 'Seconda risposta']);
+    expect(sink.pushCount, 1); // stale PCM never reaches the player.
+    expect(sink.lastSamples, hasLength(2));
+    expect(sink.lastSamples!.first, closeTo(0.3, 0.001));
+    await engine.dispose();
+  });
+
+  test('only latest queued reading survives multiple rapid taps after Stop',
+      () async {
+    final started = Completer<void>();
+    final oldResult = Completer<KokoroTtsGeneratedAudio>();
+    final received = <String>[];
+    final sink = _FakeTtsAudioSink();
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => assets,
+      audioSink: sink,
+      generationRunner: (request) {
+        received.add(request.text);
+        if (received.length == 1) {
+          started.complete();
+          return oldResult.future;
+        }
+        return Future.value(KokoroTtsGeneratedAudio(
+          samples: Float32List.fromList([0.4]),
+          sampleRate: 24000,
+        ));
+      },
+    );
+    final first = engine.speak('Vecchio testo');
+    await started.future;
+    await engine.stopSpeaking();
+    final superseded = engine.speak('Messaggio intermedio');
+    final latest = engine.speak('Messaggio finale');
+    oldResult.complete(KokoroTtsGeneratedAudio(
+      samples: Float32List.fromList([0.1]),
+      sampleRate: 24000,
+    ));
+    await Future.wait([first, superseded, latest]);
+    expect(received, ['Vecchio testo', 'Messaggio finale']);
+    expect(sink.pushCount, 1);
+    await engine.dispose();
   });
 
   test('stop invalidates audio returned later by the worker', () async {
@@ -304,3 +510,42 @@ final class _FakeTtsAudioSink implements TtsAudioSink {
   }
 }
 
+
+
+final class _FakeReadAloudSink implements TtsAudioSink, ReadAloudSink {
+  bool failBegin = false;
+  int beginCount = 0;
+  int finishCount = 0;
+  int stopCount = 0;
+  int pushCount = 0;
+
+  @override
+  bool get isPlaying => false;
+  @override
+  ReadAloudSnapshot get snapshot => const ReadAloudSnapshot(supported: true);
+  @override
+  Future<void> beginReadAloud() async {
+    beginCount++;
+    if (failBegin) throw StateError('prepare failed');
+  }
+  @override
+  Future<void> finishReadAloud() async { finishCount++; }
+  @override
+  Future<void> stopReadAloud() async { stopCount++; }
+  @override
+  Future<ReadAloudSnapshot> refreshReadAloud() async => snapshot;
+  @override
+  Future<void> pauseReadAloud() async {}
+  @override
+  Future<void> resumeReadAloud() async {}
+  @override
+  Future<void> seekReadAloud(Duration position) async {}
+  @override
+  Future<void> skipReadAloud(Duration offset) async {}
+  @override
+  void push(Float32List samples, int sampleRate) { pushCount++; }
+  @override
+  void stop() { stopCount++; }
+  @override
+  void dispose() {}
+}

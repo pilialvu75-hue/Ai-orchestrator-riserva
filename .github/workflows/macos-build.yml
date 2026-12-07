@@ -5,26 +5,22 @@ on:
   pull_request:
     paths:
       - 'lib/**'
+      - 'test/app_factory/workshop/durable/**'
       - 'macos/**'
       - 'native/**'
       - 'assets/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.github/workflows/macos-build.yml'
+      - '.github/workflows/owner-beta-checkpoint.yml'
+  # Release checkpoint requires all five CI workflows for the exact main SHA.
+  # Do not skip desktop builds when a commit changes only tests, docs, or generated code.
   push:
     branches:
       - main
       - 'platform/macos-local-runtime'
       - 'platform/macos-runtime-smoke'
       - 'platform/macos-distribution'
-    paths:
-      - 'lib/**'
-      - 'macos/**'
-      - 'native/**'
-      - 'assets/**'
-      - 'pubspec.yaml'
-      - 'pubspec.lock'
-      - '.github/workflows/macos-build.yml'
 
 permissions:
   contents: read
@@ -47,6 +43,9 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify transient DMG retry safety (mocked diskimages)
+        run: bash test/native/macos/verify_dmg_with_retry_test.sh
 
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2

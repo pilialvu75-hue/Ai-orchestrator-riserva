@@ -1,4 +1,11 @@
-import 'dart:typed_data';
+export 'package:ai_orchestrator/core/voice/read_aloud_transport.dart' show TtsAudioSink;
+import 'dart:async';
+import 'package:flutter/services.dart';
+import 'package:ai_orchestrator/core/voice/voice_tts_preference.dart';
+
+import 'package:ai_orchestrator/core/voice/android_pcm_tts_audio_sink.dart';
+import 'package:ai_orchestrator/core/voice/read_aloud_transport.dart';
+import 'package:ai_orchestrator/core/voice/live_speech_sequence.dart';
 
 import 'package:ai_orchestrator/core/voice/kokoro_worker.dart';
 import 'package:ai_orchestrator/core/voice/tts_text_plan.dart';
@@ -63,16 +70,6 @@ typedef KokoroTtsGenerationRunner = Future<KokoroTtsGeneratedAudio> Function(
 
 typedef KokoroAssetsProvider = Future<Map<String, String>?> Function();
 
-abstract interface class TtsAudioSink {
-  bool get isPlaying;
-
-  void push(Float32List samples, int sampleRate);
-
-  void stop();
-
-  void dispose();
-}
-
 /// Audio sink for isolated Kokoro output.
 ///
 /// [AudioStreamPlayer.stop] deliberately invalidates its current native
@@ -126,7 +123,7 @@ final class AudioStreamTtsAudioSink implements TtsAudioSink {
 /// options and the generated Float32 PCM are transferred.
 final class IsolatedKokoroVoiceEngine
     with RuntimeEventEmitter
-    implements VoiceEngine {
+    implements VoiceEngine, ReadAloudVoiceEngine, ReadAloudResumeTarget, VoiceRecognitionMemoryReclaimer, LiveSpeechSequenceEngine {
   IsolatedKokoroVoiceEngine({
     required VoiceEngine delegate,
     String Function()? languageCode,
@@ -138,7 +135,10 @@ final class IsolatedKokoroVoiceEngine
         _generationRunner =
             generationRunner,
         _assetsProvider = assetsProvider ?? KokoroAssets.verifiedPaths,
-        _audioSink = audioSink ?? AudioStreamTtsAudioSink();
+        _audioSink = audioSink ??
+            (!kIsWeb && defaultTargetPlatform == TargetPlatform.android
+                ? AndroidPcmTtsAudioSink()
+                : AudioStreamTtsAudioSink());
 
   static const String _tag = 'VOICE_ENGINE';
 
@@ -153,12 +153,107 @@ final class IsolatedKokoroVoiceEngine
   int _lifecycleGeneration = 0;
   bool _disposed = false;
   bool _requestBusy = false;
+  int _activeRequestGeneration = -1;
+  Completer<void>? _requestFinished;
+  int _queuedRequestSequence = 0;
+  bool _liveSequenceActive = false;
+  bool _liveTimelinePrepared = false;
+  bool _androidSpeaking = false;
+  bool _usingSystemTts = false;
+
+  @override
+  void beginLiveSpeechSequence() {
+    if (_disposed || _liveSequenceActive) {
+      throw StateError('Live PCM sequence is unavailable or already active.');
+    }
+    _liveSequenceActive = true;
+    _liveTimelinePrepared = false;
+    logEvent(_tag, '[LIVE_PCM_SEQUENCE_BEGIN]');
+  }
+
+  @override
+  Future<void> endLiveSpeechSequence({required bool completed}) async {
+    if (!_liveSequenceActive) return;
+    _liveSequenceActive = false;
+    final prepared = _liveTimelinePrepared;
+    _liveTimelinePrepared = false;
+    if (!prepared) return;
+    if (completed && !_disposed) {
+      await _readAloudSink?.finishReadAloud();
+      logEvent(_tag, '[LIVE_PCM_SEQUENCE_COMPLETE]');
+    } else {
+      final sink = _readAloudSink;
+      if (sink != null) {
+        await sink.stopReadAloud();
+      } else {
+        _audioSink.stop();
+      }
+      logEvent(_tag, '[LIVE_PCM_SEQUENCE_ABORT]');
+    }
+  }
+
+
+  /// Only forwards an explicit post-dictation handoff. Kokoro output and
+  /// its worker remain untouched while the Sherpa ASR model is released.
+  @override
+  Future<bool> releaseRecognitionMemoryForInference() async {
+    final delegate = _delegate;
+    if (delegate is! VoiceRecognitionMemoryReclaimer) return false;
+    return (delegate as VoiceRecognitionMemoryReclaimer)
+        .releaseRecognitionMemoryForInference();
+  }
 
   @override
   bool get isListening => _delegate.isListening;
 
   @override
-  bool get isSpeaking => _audioSink.isPlaying;
+  bool get isSpeaking => _androidSpeaking || _audioSink.isPlaying;
+
+  ReadAloudSink? get _readAloudSink {
+    final sink = _audioSink;
+    return sink is ReadAloudSink ? sink as ReadAloudSink : null;
+  }
+
+  @override
+  bool get supportsRealReadAloudControls => _readAloudSink != null && !_usingSystemTts;
+
+  @override
+  void setNextReadAloudPosition(Duration position) {
+    final sink = _audioSink;
+    if (sink is ReadAloudResumeTarget) {
+      (sink as ReadAloudResumeTarget).setNextReadAloudPosition(position);
+    }
+  }
+
+  @override
+  ReadAloudSnapshot get readAloudSnapshot => _usingSystemTts
+      ? const ReadAloudSnapshot()
+      : _readAloudSink?.snapshot ?? const ReadAloudSnapshot();
+
+  @override
+  Future<void> pauseReadAloud() async {
+    await _readAloudSink?.pauseReadAloud();
+  }
+
+  @override
+  Future<void> resumeReadAloud() async {
+    await _readAloudSink?.resumeReadAloud();
+  }
+
+  @override
+  Future<void> seekReadAloud(Duration position) async {
+    await _readAloudSink?.seekReadAloud(position);
+  }
+
+  @override
+  Future<void> skipReadAloud(Duration offset) async {
+    await _readAloudSink?.skipReadAloud(offset);
+  }
+
+  @override
+  Future<ReadAloudSnapshot> refreshReadAloud() async =>
+      await _readAloudSink?.refreshReadAloud() ?? const ReadAloudSnapshot();
+
 
   @override
   Future<VoiceEngineStatus> inspect() async {
@@ -166,7 +261,9 @@ final class IsolatedKokoroVoiceEngine
     if (_disposed) return base;
 
     final assets = await _assetsProvider();
-    return _withTtsAvailability(base, assets != null);
+    final androidSelected = await VoiceTtsPreference.read() == TtsBackend.androidSystem;
+    final androidReady = androidSelected && await VoiceTtsPreference.hasOfflineVoice();
+    return _withTtsAvailability(base, assets != null || androidReady);
   }
 
   @override
@@ -204,22 +301,88 @@ final class IsolatedKokoroVoiceEngine
 
   @override
   Future<void> speak(String text) async {
-    if (_disposed || text.trim().isEmpty) return;
+    final sanitized = text.trim();
+    if (_disposed || sanitized.isEmpty) return;
+
     if (_requestBusy) {
-      logEvent(_tag, '[TTS_WORKER_BUSY] generation=$_lifecycleGeneration');
-      return;
+      if (_activeRequestGeneration == _lifecycleGeneration) {
+        // Repeated taps without an intervening Stop still do not launch
+        // overlapping native Kokoro generation.
+        logEvent(_tag, '[TTS_WORKER_BUSY] generation=$_lifecycleGeneration');
+        return;
+      }
+
+      // A real Stop invalidated the older request, but its worker may still
+      // be finishing a phrase. Never silently drop the next user-started
+      // reading. Wait for that worker to drain before starting fresh PCM.
+      final previous = _requestFinished;
+      final generationAtTap = _lifecycleGeneration;
+      final sequence = ++_queuedRequestSequence;
+      if (previous != null) await previous.future;
+      // If the user stopped again or tapped a newer message, this queued
+      // request is obsolete. Only the latest queued request is admitted.
+      if (_disposed ||
+          generationAtTap != _lifecycleGeneration ||
+          sequence != _queuedRequestSequence) {
+        return;
+      }
+      if (_requestBusy) return;
     }
+
     // Acquire before the first await, including asset and delegate inspection.
     _requestBusy = true;
     final generation = _lifecycleGeneration;
+    _activeRequestGeneration = generation;
+    final finished = Completer<void>();
+    _requestFinished = finished;
     try {
-      await _speakRequest(text.trim(), generation);
+      // Claim the request before any asynchronous preference/platform access.
+      // Both TTS backends share the same no-overlap and Stop/Replay contract.
+      final backend = await VoiceTtsPreference.read();
+      if (_disposed || generation != _lifecycleGeneration) return;
+      _usingSystemTts = backend == TtsBackend.androidSystem;
+      if (_usingSystemTts) {
+        _androidSpeaking = true;
+        try {
+          final language = detectTtsLanguage(sanitized, _languageCode());
+          final completed = await VoiceTtsPreference.channel.invokeMethod<bool>(
+            'speak', <String, Object>{'text': sanitized, 'language': language},
+          );
+          if (completed != true && !_disposed &&
+              generation == _lifecycleGeneration) {
+            logEvent(_tag, '[TTS_FAIL] reason=android_system_not_completed');
+          }
+        } on PlatformException catch (error) {
+          logEvent(_tag, '[TTS_FAIL] reason=android_system_${error.code}');
+          rethrow;
+        } finally {
+          _androidSpeaking = false;
+        }
+      } else {
+        await _speakRequest(sanitized, generation);
+      }
     } finally {
       _requestBusy = false;
+      _activeRequestGeneration = -1;
+      if (identical(_requestFinished, finished)) _requestFinished = null;
+      finished.complete();
     }
   }
 
   Future<void> _speakRequest(String sanitized, int generation) async {
+    // A normal tap gets a fresh timeline; all Live chunks for the SAME
+    // assistant response share one timeline until the manager calls end.
+    final readAloud = _readAloudSink;
+    final liveChunk = _liveSequenceActive;
+    var completed = false;
+    try {
+    // Native prepare may throw after creating a partial playback service.
+    // It must run INSIDE the cleanup guard even on the very first chunk.
+    if (!liveChunk || !_liveTimelinePrepared) {
+      await readAloud?.beginReadAloud();
+      if (_disposed || generation != _lifecycleGeneration) return;
+      if (liveChunk && _liveSequenceActive) _liveTimelinePrepared = true;
+    }
     final preparation = Stopwatch()..start();
     final assets = await _assetsProvider();
     logEvent(_tag, '[TTS_PREPARE_TIMING] asset_ms=${preparation.elapsedMilliseconds}');
@@ -248,6 +411,27 @@ final class IsolatedKokoroVoiceEngine
       if (_disposed || generation != _lifecycleGeneration) return;
       await _speakPhrase(phrases[index], assets, speed,
           detectTtsLanguage(phrases[index], defaultLang), generation, index);
+    }
+    if (!_disposed && generation == _lifecycleGeneration) {
+      // The Live manager finishes the native PCM timeline ONLY after all
+      // streamed chunks have been appended, never after an individual chunk.
+      if (!liveChunk) await readAloud?.finishReadAloud();
+      completed = true;
+    }
+    } finally {
+      // If assets are missing or a later phrase fails, never leave a
+      // user-started Android mediaPlayback foreground service orphaned.
+      // When another request stopped us, its stopReadAloud owns cleanup.
+      if (!completed && !_disposed && generation == _lifecycleGeneration) {
+        // A failed chunk invalidates the whole Live sequence.
+        _liveSequenceActive = false;
+        _liveTimelinePrepared = false;
+        try {
+          await readAloud?.stopReadAloud();
+        } catch (error) {
+          logEvent(_tag, '[TTS_STOP_WARN] background_audio_cleanup_failed');
+        }
+      }
     }
   }
 
@@ -338,9 +522,24 @@ final class IsolatedKokoroVoiceEngine
   @override
   Future<void> stopSpeaking() async {
     _lifecycleGeneration++;
+    _liveSequenceActive = false;
+    _liveTimelinePrepared = false;
+    if (_usingSystemTts && !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await VoiceTtsPreference.channel.invokeMethod<bool>('stop');
+      } on PlatformException { /* Optional Android system voice. */ }
+      on MissingPluginException { /* Unsupported older engine. */ }
+      _androidSpeaking = false;
+    }
 
     try {
-      _audioSink.stop();
+      final readAloud = _readAloudSink;
+      if (readAloud != null) {
+        await readAloud.stopReadAloud();
+      } else {
+        _audioSink.stop();
+      }
     } on Object {
       logEvent(_tag, '[TTS_STOP_WARN] isolated_audio_sink_failed');
     }
@@ -352,6 +551,8 @@ final class IsolatedKokoroVoiceEngine
 
     _disposed = true;
     _lifecycleGeneration++;
+    _liveSequenceActive = false;
+    _liveTimelinePrepared = false;
     _worker?.close();
     _worker = null;
 

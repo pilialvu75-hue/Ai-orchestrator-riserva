@@ -3,6 +3,10 @@ import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_credential_store.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_provider_catalog.dart';
+import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_assistant_runtime_bundle.dart';
+import 'package:ai_orchestrator/features/settings/presentation/pages/modules/hybrid_cloud_consent_settings_page.dart';
+import 'package:ai_orchestrator/injection_container.dart' as di;
+import 'package:ai_orchestrator/core/runtime/inference/nvidia_nim_large_models.dart';
 import 'package:ai_orchestrator/features/settings/presentation/cloud_provider_access_summary.dart';
 import 'package:ai_orchestrator/features/settings/presentation/widgets/cloud_provider_access_card.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/custom_cloud_providers_page.dart';
@@ -23,6 +27,7 @@ class _AiModePageState extends State<AiModePage> {
   late final AiRuntimeSettingsService _settingsService;
   final CloudCredentialStore _credentialStore = CloudCredentialStore.instance;
   final TextEditingController _apiKeyController = TextEditingController();
+  final TextEditingController _consentAccountController = TextEditingController();
   final TextEditingController _modelController = TextEditingController();
   final TextEditingController _budgetController = TextEditingController();
 
@@ -32,6 +37,7 @@ class _AiModePageState extends State<AiModePage> {
   bool _loading = true;
   bool _saving = false;
   bool _obscureSecret = true;
+  bool _automaticPublicWeb = false;
 
   @override
   void initState() {
@@ -43,6 +49,7 @@ class _AiModePageState extends State<AiModePage> {
   @override
   void dispose() {
     _apiKeyController.dispose();
+    _consentAccountController.dispose();
     _modelController.dispose();
     _budgetController.dispose();
     super.dispose();
@@ -55,7 +62,10 @@ class _AiModePageState extends State<AiModePage> {
     if (!mounted) return;
     setState(() {
       _runtimeMode = _settingsService.runtimeMode;
+      _automaticPublicWeb = _settingsService.automaticPublicWeb;
       _provider = provider;
+      _consentAccountController.text =
+          _credentialStore.snapshotFor(provider).accountId ?? '';
       _spendingMode = _settingsService.cloudSpendingMode;
       _modelController.text = _settingsService.cloudModelFor(provider);
       _budgetController.text = budget?.toString() ?? '';
@@ -67,6 +77,8 @@ class _AiModePageState extends State<AiModePage> {
     setState(() {
       _provider = provider;
       _apiKeyController.clear();
+      _consentAccountController.text =
+          _credentialStore.snapshotFor(provider).accountId ?? '';
       _modelController.text = _settingsService.cloudModelFor(provider);
       _obscureSecret = true;
     });
@@ -110,6 +122,7 @@ class _AiModePageState extends State<AiModePage> {
 
     try {
       await _settingsService.setRuntimeMode(_runtimeMode);
+      await _settingsService.setAutomaticPublicWeb(_automaticPublicWeb);
       await _settingsService.setActiveProvider(_provider);
       await _settingsService.setCloudModel(
         _provider,
@@ -124,7 +137,15 @@ class _AiModePageState extends State<AiModePage> {
 
       final secret = _apiKeyController.text.trim();
       if (secret.isNotEmpty) {
-        await _credentialStore.setApiKey(_provider, secret);
+        // Bind the optional human-entered label to this exact key generation.
+        // A later replacement rotates the protected consent epoch.
+        await _credentialStore.setApiKey(
+          _provider,
+          secret,
+          accountId: _consentAccountController.text.trim().isEmpty
+              ? null
+              : _consentAccountController.text.trim(),
+        );
         _apiKeyController.clear();
       }
 
@@ -140,6 +161,43 @@ class _AiModePageState extends State<AiModePage> {
       );
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _openCloudConsentSettings() async {
+    final bundle = di.sl.isRegistered<HybridCloudAssistantRuntimeBundle>()
+        ? di.sl<HybridCloudAssistantRuntimeBundle>()
+        : null;
+    if (bundle == null) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => const HybridCloudConsentSettingsPage(),
+        ),
+      );
+      return;
+    }
+    try {
+      final principal = await bundle.identity.openSession();
+      if (!await bundle.identity
+          .isAuthorized(principal.ownerId, principal.sessionId)) {
+        throw StateError('Protected local session cannot be verified');
+      }
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => HybridCloudConsentSettingsPage(
+            manager: bundle.consent,
+            ownerId: principal.ownerId,
+            sessionId: principal.sessionId,
+            credentials: _credentialStore,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.t('cloud_permission_failed'))),
+      );
     }
   }
 
@@ -213,6 +271,12 @@ class _AiModePageState extends State<AiModePage> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final webLabels = switch (Localizations.localeOf(context).languageCode) {
+      'it' => ('Ricerca pubblica automatica', 'Consenti l’invio automatico a DuckDuckGo di domande pubbliche brevi. Non invia cronologia, memoria o documenti. Le domande dubbie restano escluse. Nessun popup per le ricerche ammesse.'),
+      'fr' => ('Recherche publique automatique', 'Autorise l’envoi automatique de courtes questions publiques à DuckDuckGo. Historique, mémoire et documents exclus. Les questions douteuses restent exclues.'),
+      'es' => ('Búsqueda pública automática', 'Permite enviar automáticamente preguntas públicas breves a DuckDuckGo. Excluye historial, memoria y documentos. Las consultas dudosas se excluyen.'),
+      _ => ('Automatic public search', 'Allow short public questions to be sent automatically to DuckDuckGo. History, memory and documents are excluded. Ambiguous queries remain excluded.'),
+    };
     return Scaffold(
       backgroundColor: const Color(0xFF0D0D0D),
       appBar: AppBar(
@@ -262,6 +326,25 @@ class _AiModePageState extends State<AiModePage> {
                           setState(() => _runtimeMode = AiRuntimeMode.hybrid),
                     ),
                   ],
+                ),
+                const SizedBox(height: 24),
+                ListTile(
+                  key: const Key('cloud-consents-entry'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.shield_outlined),
+                  title: Text(l10n.t('cloud_permission_title')),
+                  subtitle: Text(l10n.t('cloud_permission_local_note')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _openCloudConsentSettings,
+                ),
+                SwitchListTile.adaptive(
+                  key: const Key('automatic-public-web'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(webLabels.$1, style: const TextStyle(color: Colors.white)),
+                  subtitle: Text(webLabels.$2, style: const TextStyle(color: Colors.white70)),
+                  value: _automaticPublicWeb,
+                  onChanged: _saving ? null : (value) =>
+                      setState(() => _automaticPublicWeb = value),
                 ),
                 const SizedBox(height: 28),
                 const _SectionTitle('Cloud providers'),
@@ -339,6 +422,25 @@ class _AiModePageState extends State<AiModePage> {
                   ),
                 ],
                 const SizedBox(height: 12),
+                if (_provider == 'openAi' || _provider == 'gemini') ...[
+                  TextField(
+                    key: const Key('cloud-consent-account-label'),
+                    controller: _consentAccountController,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Account label for Cloud consent',
+                      helperText: 'For internal HYBRID QA: save this label together '
+                          'with a new API key. A label is not provider login proof.',
+                      helperMaxLines: 3,
+                      helperStyle: TextStyle(color: Colors.white54),
+                      labelStyle: TextStyle(color: Colors.white70),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 TextField(
                   controller: _apiKeyController,
                   obscureText: _obscureSecret,
@@ -375,6 +477,46 @@ class _AiModePageState extends State<AiModePage> {
                   ),
                 ],
                 const SizedBox(height: 12),
+                if (_provider == 'nvidiaNim') ...<Widget>[
+                  const Text(
+                    'NVIDIA NIM · prototipi Cloud avanzati',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final model in NvidiaNimLargeModels.prototypeOptions)
+                    RadioListTile<String>(
+                      dense: true,
+                      title: Text(
+                        NvidiaNimLargeModels.labels[model] ?? model,
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      subtitle: Text(
+                        model,
+                        style: const TextStyle(color: Colors.white54),
+                      ),
+                      value: model,
+                      groupValue: NvidiaNimLargeModels.isKnownPrototype(
+                        _modelController.text,
+                      )
+                          ? _modelController.text
+                          : null,
+                      onChanged: _saving
+                          ? null
+                          : (selected) {
+                              if (selected == null) return;
+                              setState(() => _modelController.text = selected);
+                            },
+                    ),
+                  const Text(
+                    'Questi modelli condividono la credenziale NVIDIA NIM. '
+                    'Sono disponibili per test/prototipazione, non '
+                    'automaticamente gratuiti per uso commerciale. '
+                    'In Hybrid valgono i consensi Cloud, le autorizzazioni '
+                    'di spesa e la scelta esplicita del provider.',
+                    style: TextStyle(color: Colors.white54, height: 1.3),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 TextField(
                   controller: _modelController,
                   autocorrect: false,

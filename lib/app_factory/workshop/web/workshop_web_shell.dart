@@ -1,6 +1,7 @@
 import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.dart';
-import 'package:ai_orchestrator/app_factory/workshop/workshop_contract.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_self_test.dart' as cloud_test;
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
 
 enum WorkshopWebCapabilityState {
@@ -55,10 +56,12 @@ class WorkshopWebShell extends StatelessWidget {
     super.key,
     required this.checkpointStore,
     required this.cloudHealth,
+    this.selfTestClient,
   });
 
   final Future<WorkshopCheckpointStore> checkpointStore;
   final Future<WorkshopWebCloudBrokerHealth> cloudHealth;
+  final cloud_test.WorkshopWebCloudSelfTestClient? selfTestClient;
 
   @override
   Widget build(BuildContext context) {
@@ -79,17 +82,16 @@ class WorkshopWebShell extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Cantiere Web',
-                  style: TextStyle(
+                Text(
+                  WorkshopWebLanguageScope.tr(context, 'Cantiere Web'),
+                  style: const TextStyle(
                     fontSize: 34,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'Browser startup ready • shared Workshop contract '
-                      'stage=${WorkshopStage.requested.name}',
+                  WorkshopWebLanguageScope.tr(context, 'Browser startup ready'),
                   style: const TextStyle(
                     color: Colors.white70,
                     height: 1.4,
@@ -107,6 +109,7 @@ class WorkshopWebShell extends StatelessWidget {
                 ),
                 _CloudAutoCard(
                   cloudHealth: cloudHealth,
+                  selfTestClient: selfTestClient,
                 ),
                 const _CapabilityCard(
                   title: 'Module Library + Researcher',
@@ -123,20 +126,19 @@ class WorkshopWebShell extends StatelessWidget {
                 const _CapabilityCard(
                   title: 'Native local inference',
                   subtitle:
-                      'Explicitly unavailable in W1; no llama.cpp/FFI fallback is attempted.',
+                      'Local inference requires the desktop app. Cloud inference is available in the browser.',
                   state: WorkshopWebCapabilityState.unavailable,
                 ),
                 const _CapabilityCard(
                   title: 'Native process execution',
                   subtitle:
-                      'Explicitly unavailable in the browser.',
+                      'Native execution requires the desktop app. Studio verifies Web apps on a server runner.',
                   state: WorkshopWebCapabilityState.unavailable,
                 ),
                 const SizedBox(height: 20),
-                const Text(
-                  'PWA/installable/offline-first browser work is intentionally '
-                  'not enabled in this release ring.',
-                  style: TextStyle(
+                Text(
+                  WorkshopWebLanguageScope.tr(context, 'PWA and offline installation are unavailable.'),
+                  style: const TextStyle(
                     color: Colors.white54,
                     fontSize: 12,
                     height: 1.4,
@@ -154,9 +156,11 @@ class WorkshopWebShell extends StatelessWidget {
 class _CloudAutoCard extends StatefulWidget {
   const _CloudAutoCard({
     required this.cloudHealth,
+    this.selfTestClient,
   });
 
   final Future<WorkshopWebCloudBrokerHealth> cloudHealth;
+  final cloud_test.WorkshopWebCloudSelfTestClient? selfTestClient;
 
   @override
   State<_CloudAutoCard> createState() => _CloudAutoCardState();
@@ -164,43 +168,134 @@ class _CloudAutoCard extends StatefulWidget {
 
 class _CloudAutoCardState extends State<_CloudAutoCard> {
   late final Future<WorkshopWebCloudBrokerHealth> _health;
+  late final cloud_test.WorkshopWebCloudSelfTestClient _selfTestClient;
+  bool _selfTestRunning = false;
+  cloud_test.WorkshopWebCloudSelfTestResult? _selfTestResult;
 
   @override
   void initState() {
     super.initState();
     _health = widget.cloudHealth;
+    _selfTestClient = widget.selfTestClient ?? cloud_test.WorkshopWebCloudSelfTestClient();
+  }
+
+  Future<void> _runSelfTest() async {
+    if (_selfTestRunning) return;
+    setState(() {
+      _selfTestRunning = true;
+      _selfTestResult = null;
+    });
+    try {
+      final result = await _selfTestClient.run();
+      if (mounted) setState(() => _selfTestResult = result);
+    } finally {
+      if (mounted) setState(() => _selfTestRunning = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<WorkshopWebCloudBrokerHealth>(
-      future: _health,
-      builder: (context, snapshot) {
-        final health = snapshot.data;
-        if (snapshot.hasError || (health != null && !health.isReady)) {
-          return _CapabilityCard(
-            title: 'Cloud / AUTO execution',
-            subtitle: health?.errorCode == null
-                ? 'Server-side broker is reachable but one or more Cantiere capabilities are not configured.'
-                : 'Server-side broker unavailable: ${health!.errorCode}.',
-            state: WorkshopWebCapabilityState.unavailable,
-          );
-        }
-        if (health == null) {
-          return const _CapabilityCard(
-            title: 'Cloud / AUTO execution',
-            subtitle:
-                'Checking the server-side capability broker. No provider secret is stored in the browser.',
-            state: WorkshopWebCapabilityState.planned,
-          );
-        }
-        return const _CapabilityCard(
-          title: 'Cloud / AUTO execution',
-          subtitle:
-              'Server-side AUTO routing ready for Orchestrator, Architect, Engineer and Reviewer.',
-          state: WorkshopWebCapabilityState.available,
-        );
-      },
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        FutureBuilder<WorkshopWebCloudBrokerHealth>(
+          future: _health,
+          builder: (context, snapshot) {
+            final health = snapshot.data;
+            if (snapshot.hasError || (health != null && !health.isReady)) {
+              return _CapabilityCard(
+                title: 'Cloud / AUTO execution',
+                subtitle: health?.errorCode == null
+                    ? 'Server-side broker is reachable but one or more Cantiere capabilities are not configured.'
+                    : 'Cloud broker unavailable',
+                detail: health?.errorCode,
+                state: WorkshopWebCapabilityState.unavailable,
+              );
+            }
+            if (health == null) {
+              return const _CapabilityCard(
+                title: 'Cloud / AUTO execution',
+                subtitle:
+                    'Checking the server-side capability broker. No provider secret is stored in the browser.',
+                state: WorkshopWebCapabilityState.planned,
+              );
+            }
+            return const _CapabilityCard(
+              title: 'Cloud / AUTO execution',
+              subtitle:
+                  'Server-side AUTO routing ready for Orchestrator, Architect, Engineer and Reviewer.',
+              state: WorkshopWebCapabilityState.available,
+            );
+          },
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+          child: OutlinedButton.icon(
+            onPressed: _selfTestRunning ? null : _runSelfTest,
+            icon: _selfTestRunning
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.science_outlined),
+            label: Text(
+              WorkshopWebLanguageScope.tr(context, _selfTestRunning ? 'Self-Test in corso…' : 'Esegui Self-Test Cloud'),
+            ),
+          ),
+        ),
+        if (_selfTestResult case final result?)
+          Card(
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        result.passed
+                            ? Icons.check_circle_outline
+                            : Icons.error_outline,
+                        color: result.passed ? Colors.greenAccent : Colors.amber,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        WorkshopWebLanguageScope.tr(context,
+                          result.errorCode == 'self_test_not_configured'
+                              ? 'Self-Test non configurato'
+                              : result.passed
+                                  ? 'Cloud Self-Test Passed'
+                                  : 'Cloud Self-Test Not Passed'),
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(WorkshopWebLanguageScope.tr(context, result.detail)),
+                  const SizedBox(height: 8),
+                  Text(
+                    'HTTP: ${result.statusCode?.toString() ?? '—'}'
+                    ' · Tempo: ${result.elapsed.inMilliseconds} ms',
+                  ),
+                  if (result.provider != null)
+                    Text('Provider (endpoint): ${result.provider}'),
+                  if (result.configuredModel != null)
+                    Text('Modello configurato: ${result.configuredModel}'),
+                  if (result.reportedModel != null)
+                    Text('Modello dichiarato dal provider: ${result.reportedModel}'),
+                  if (result.routeId != null)
+                    Text('Rotta: ${result.routeId}'),
+                  if (result.tokensGenerated != null)
+                    Text('Token generati: ${result.tokensGenerated}'),
+                  if (result.passed)
+                    const Text('Testo generato: AIVEXUS_WEB_SELF_TEST_OK'),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -250,8 +345,8 @@ class _DurableStorageCardState extends State<_DurableStorageCard> {
         return _CapabilityCard(
           title: 'Durable browser storage',
           subtitle:
-              'Existing WorkshopCheckpointStore active • '
-              '${checkpoints.length} saved checkpoint(s).',
+              'Browser checkpoints saved',
+          detail: checkpoints.length.toString(),
           state: WorkshopWebCapabilityState.available,
         );
       },
@@ -264,11 +359,13 @@ class _CapabilityCard extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.state,
+    this.detail,
   });
 
   final String title;
   final String subtitle;
   final WorkshopWebCapabilityState state;
+  final String? detail;
 
   @override
   Widget build(BuildContext context) {
@@ -295,12 +392,15 @@ class _CapabilityCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    title,
+                    WorkshopWebLanguageScope.tr(context, title),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    subtitle,
+                    [
+                      WorkshopWebLanguageScope.tr(context, subtitle),
+                      if (detail != null) detail!,
+                    ].join(' · '),
                     style: const TextStyle(
                       color: Colors.white60,
                       height: 1.35,
@@ -311,7 +411,7 @@ class _CapabilityCard extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Text(
-              label,
+              WorkshopWebLanguageScope.tr(context, label),
               style: const TextStyle(
                 fontSize: 11,
                 color: Colors.white60,

@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:ai_orchestrator/core/database/database_helper.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory.dart';
+import 'package:ai_orchestrator/core/memory/assistant_natural_memory_candidate_extractor.dart';
+import 'package:ai_orchestrator/core/memory/assistant_manual_entity_reference_candidate.dart';
+import 'package:ai_orchestrator/core/memory/assistant_named_relation_correction_candidate.dart';
+import 'package:ai_orchestrator/core/memory/assistant_confirmed_memory_conflict_resolver.dart';
 
 abstract class AssistantDurableMemoryPersistence {
   Future<String?> read(String key);
@@ -187,7 +191,15 @@ class AssistantDurableMemoryStore {
     if (reviewed.scope != AssistantMemoryScope.user ||
         reviewed.status != AssistantMemoryStatus.candidate ||
         reviewed.source != AssistantMemorySource.userStatement ||
-        reviewed.kind != AssistantMemoryKind.preference ||
+        !(reviewed.kind == AssistantMemoryKind.preference ||
+            (reviewed.kind == AssistantMemoryKind.fact &&
+             (reviewed.recordKey == AssistantNaturalNameCandidate.recordKey ||
+              reviewed.recordKey == AssistantNaturalCarColorCandidate.recordKey ||
+              (reviewed.reason == 'manual_entity_reference:it' &&
+               reviewed.recordKey ==
+                   AssistantManualEntityReferenceCandidate.recordKeyFor(
+                     reviewed.content,
+                   ))))) ||
         reviewedAt < 0 ||
         (approve && (approvedContent == null ||
             approvedContent.trim().isEmpty))) {
@@ -211,9 +223,11 @@ class AssistantDurableMemoryStore {
       final current = records[index];
       if (current.status != AssistantMemoryStatus.candidate ||
           current.source != AssistantMemorySource.userStatement ||
-          current.kind != AssistantMemoryKind.preference ||
+          current.kind != reviewed.kind ||
+          current.recordKey != reviewed.recordKey ||
           current.updatedAt != reviewed.updatedAt ||
           current.content != reviewed.content ||
+          current.reason != reviewed.reason ||
           reviewedAt < current.updatedAt) {
         return false;
       }
@@ -231,6 +245,199 @@ class AssistantDurableMemoryStore {
       }
       next.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       await _write(reviewed.scope, scopeId, next);
+      return true;
+    });
+  }
+
+  /// Apply an owner's reviewed car-color change under the USER scope lock.
+  ///
+  /// The pending proposal references the exact confirmed source snapshot.
+  /// If the original fact was edited/forgotten since staging, approval fails,
+  /// preventing a stale callback or old device draft from resurrecting it.
+  Future<bool> resolveReviewedCarColorCorrection({
+    required AssistantDurableMemoryRecord reviewed,
+    required bool approve,
+    required int reviewedAt,
+    String? correctedContent,
+  }) async {
+    if (reviewed.recordKey !=
+            AssistantNaturalCarColorCorrectionCandidate.recordKey ||
+        reviewed.scope != AssistantMemoryScope.user ||
+        reviewed.scopeId.trim().isEmpty ||
+        reviewed.source != AssistantMemorySource.userStatement ||
+        reviewed.status != AssistantMemoryStatus.candidate ||
+        reviewed.kind != AssistantMemoryKind.fact ||
+        reviewed.before == null ||
+        reviewed.after == null ||
+        reviewedAt < reviewed.updatedAt ||
+        (!approve && correctedContent != null)) {
+      return false;
+    }
+    final original = AssistantNaturalMemoryCandidateExtractor
+        .extractDirectUserCarColorCorrection(reviewed.content);
+    if (original == null ||
+        reviewed.reason !=
+            'natural_direct_car_color_update:${original.language}' ||
+        int.tryParse(reviewed.after!) == null) {
+      return false;
+    }
+    final newDeclaration = approve
+        ? AssistantNaturalMemoryCandidateExtractor
+            .extractDirectUserCarColorCorrection(
+                correctedContent ?? reviewed.content)
+        : null;
+    if (approve && newDeclaration == null) return false;
+
+    final owner = reviewed.scopeId.trim();
+    return _withScopeWriteLock(AssistantMemoryScope.user, owner, () async {
+      final records = await load(
+        scope: AssistantMemoryScope.user,
+        scopeId: owner,
+        confirmedOnly: false,
+      );
+      final pendingIndex = records.indexWhere((item) =>
+          item.recordKey ==
+          AssistantNaturalCarColorCorrectionCandidate.recordKey);
+      if (pendingIndex < 0) return false;
+      final current = records[pendingIndex];
+      if (current.source != AssistantMemorySource.userStatement ||
+          current.status != AssistantMemoryStatus.candidate ||
+          current.kind != AssistantMemoryKind.fact ||
+          current.updatedAt != reviewed.updatedAt ||
+          current.content != reviewed.content ||
+          current.before != reviewed.before ||
+          current.after != reviewed.after ||
+          current.reason != reviewed.reason ||
+          current.scopeId != reviewed.scopeId) {
+        return false;
+      }
+
+      final next = records.toList(growable: true)..removeAt(pendingIndex);
+      if (approve) {
+        final oldIndex = next.indexWhere((record) =>
+            record.recordKey == AssistantNaturalCarColorCandidate.recordKey);
+        if (oldIndex < 0) return false;
+        final accepted = next[oldIndex];
+        if (accepted.status != AssistantMemoryStatus.confirmed ||
+            accepted.source != AssistantMemorySource.userExplicit ||
+            accepted.scope != AssistantMemoryScope.user ||
+            accepted.kind != AssistantMemoryKind.fact ||
+            accepted.content != reviewed.before ||
+            accepted.updatedAt.toString() != reviewed.after) {
+          return false;
+        }
+        // Only one fact is authoritative. Old color is not carried into
+        // current context or the new record's before/after text fields.
+        next[oldIndex] = _validateAndNormalize(AssistantDurableMemoryRecord(
+          recordKey: AssistantNaturalCarColorCandidate.recordKey,
+          scope: AssistantMemoryScope.user,
+          scopeId: owner,
+          kind: AssistantMemoryKind.fact,
+          content: newDeclaration!.correctedFact,
+          source: AssistantMemorySource.userExplicit,
+          status: AssistantMemoryStatus.confirmed,
+          updatedAt: reviewedAt,
+          reason: 'owner_reviewed_natural_car_color_correction',
+        ));
+      }
+      next.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      await _write(AssistantMemoryScope.user, owner, next);
+      return true;
+    });
+  }
+
+  /// Atomic owner review of one explicit third-party correction.
+  ///
+  /// The existing accepted statement is never removed from SQLite; a new
+  /// confirmed, version-checked correction is appended. The canonical reader
+  /// hides the obsolete assertion for inference. Approval fails if the source
+  /// changed, was forgotten, is ambiguous, or was already corrected.
+  Future<bool> resolveReviewedNamedRelationCorrection({
+    required AssistantDurableMemoryRecord reviewed,
+    required bool approve,
+    required int reviewedAt,
+  }) async {
+    final draft =
+        AssistantNamedRelationCorrectionCandidate.parse(reviewed.content);
+    if (draft == null ||
+        reviewed.scope != AssistantMemoryScope.user ||
+        reviewed.scopeId.trim().isEmpty ||
+        reviewed.recordKey != draft.recordKey ||
+        reviewed.status != AssistantMemoryStatus.candidate ||
+        reviewed.source != AssistantMemorySource.userStatement ||
+        reviewed.kind != AssistantMemoryKind.fact ||
+        reviewed.reason !=
+            AssistantNamedRelationCorrectionCandidate.pendingReason ||
+        reviewed.before != draft.beforeFact ||
+        reviewed.after == null ||
+        int.tryParse(reviewed.after!) == null ||
+        reviewedAt < reviewed.updatedAt) {
+      return false;
+    }
+
+    final scopeId = reviewed.scopeId.trim();
+    return _withScopeWriteLock(AssistantMemoryScope.user, scopeId, () async {
+      final records = await load(
+        scope: AssistantMemoryScope.user,
+        scopeId: scopeId,
+        confirmedOnly: false,
+      );
+      final index =
+          records.indexWhere((item) => item.recordKey == reviewed.recordKey);
+      if (index < 0) return false;
+      final current = records[index];
+      if (current.status != AssistantMemoryStatus.candidate ||
+          current.source != AssistantMemorySource.userStatement ||
+          current.scope != reviewed.scope ||
+          current.scopeId != reviewed.scopeId ||
+          current.kind != reviewed.kind ||
+          current.recordKey != reviewed.recordKey ||
+          current.updatedAt != reviewed.updatedAt ||
+          current.content != reviewed.content ||
+          current.before != reviewed.before ||
+          current.after != reviewed.after ||
+          current.reason != reviewed.reason) {
+        return false;
+      }
+
+      final next = records.toList(growable: true)..removeAt(index);
+      if (approve) {
+        final sourceMatches = next.where((item) =>
+            item.status == AssistantMemoryStatus.confirmed &&
+            item.source == AssistantMemorySource.userExplicit &&
+            item.kind == AssistantMemoryKind.fact &&
+            item.scope == AssistantMemoryScope.user &&
+            item.scopeId == scopeId &&
+            item.content == draft.beforeFact &&
+            item.updatedAt.toString() == reviewed.after).toList();
+        if (sourceMatches.length != 1) return false;
+
+        // An older assertion may no longer be current if it was already
+        // replaced by another confirmed correction. Do not fork the truth.
+        final replacedAlready = next.any((item) =>
+            AssistantConfirmedMemoryConflictResolver
+                .isReviewedNamedCorrection(item) &&
+            item.before == draft.beforeFact &&
+            item.updatedAt > sourceMatches.single.updatedAt);
+        if (replacedAlready) return false;
+
+        next.add(_validateAndNormalize(AssistantDurableMemoryRecord(
+          recordKey: reviewed.recordKey,
+          scope: AssistantMemoryScope.user,
+          scopeId: scopeId,
+          kind: AssistantMemoryKind.fact,
+          content: draft.afterFact,
+          source: AssistantMemorySource.userExplicit,
+          status: AssistantMemoryStatus.confirmed,
+          updatedAt: reviewedAt,
+          before: draft.beforeFact,
+          after: draft.afterFact,
+          reason:
+              AssistantConfirmedMemoryConflictResolver.reviewedCorrectionReason,
+        )));
+      }
+      next.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      await _write(AssistantMemoryScope.user, scopeId, next);
       return true;
     });
   }
@@ -308,6 +515,35 @@ class AssistantDurableMemoryStore {
         return false;
       }
       final next = records.toList(growable: true)..removeAt(index);
+      if (AssistantConfirmedMemoryConflictResolver
+          .isReviewedNamedCorrection(current)) {
+        // A correction can itself be the source of another correction.
+        // Forgetting only its immediate predecessor could resurrect an
+        // even older claim that the user already corrected. Traverse the
+        // entire uniquely linked history inside this *same* scope lock.
+        // Never merge equal names across different identities or scopes.
+        var cursor = current;
+        for (var depth = 0; depth < records.length; depth++) {
+          if (!AssistantConfirmedMemoryConflictResolver
+              .isReviewedNamedCorrection(cursor)) {
+            break;
+          }
+          final older = next.where((r) =>
+              r.status == AssistantMemoryStatus.confirmed &&
+              r.source == AssistantMemorySource.userExplicit &&
+              r.kind == AssistantMemoryKind.fact &&
+              r.scope == cursor.scope &&
+              r.scopeId == cursor.scopeId &&
+              r.updatedAt < cursor.updatedAt &&
+              r.content == cursor.before).toList(growable: false);
+          // The write below is all-or-nothing: ambiguous history must not
+          // trigger a partial delete or silently reinstate an old person.
+          if (older.length > 1) return false;
+          if (older.isEmpty) break;
+          cursor = older.single;
+          next.remove(cursor);
+        }
+      }
       await _write(reviewed.scope, reviewed.scopeId.trim(), next);
       return true;
     });
@@ -330,6 +566,53 @@ class AssistantDurableMemoryStore {
       if (next.length == records.length) return false;
       await _write(scope, normalizedScopeId, next);
       return true;
+    });
+  }
+
+  /// Forget only explicit local-user facts whose canonical subject contains
+  /// the complete requested topic. Does not wipe project, session, imported
+  /// or independently verified knowledge.
+  ///
+  /// Requires explicit confirmation at the capture layer and uses the same
+  /// scope write lock as single-key updates.
+  Future<int> removeExplicitUserFactsForTopic({
+    required String scopeId,
+    required String topic,
+  }) async {
+    final owner = scopeId.trim();
+    final needle = topic
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9à-öø-ÿ]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    if (owner.isEmpty || needle.length < 6 || needle.length > 100) {
+      return 0;
+    }
+
+    return _withScopeWriteLock(AssistantMemoryScope.user, owner, () async {
+      final records = await load(
+        scope: AssistantMemoryScope.user,
+        scopeId: owner,
+        confirmedOnly: false,
+      );
+      bool matches(AssistantDurableMemoryRecord record) {
+        if (record.scope != AssistantMemoryScope.user ||
+            record.source != AssistantMemorySource.userExplicit ||
+            !record.recordKey.startsWith('explicit.')) {
+          return false;
+        }
+        final key = record.recordKey.substring('explicit.'.length);
+        // Whole tokens: "prova Aivexus" must not match "prova Aivexus2".
+        return key == needle ||
+            key.startsWith('${needle}_') ||
+            key.endsWith('_$needle') ||
+            key.contains('_${needle}_');
+      }
+
+      final next = records.where((record) => !matches(record)).toList();
+      final removed = records.length - next.length;
+      if (removed == 0) return 0;
+      await _write(AssistantMemoryScope.user, owner, next);
+      return removed;
     });
   }
 

@@ -6,9 +6,13 @@ on:
     branches: [main]
     paths:
       - 'lib/core/**'
+      - 'lib/app/runtime_bootstrap.dart'
+      - 'lib/features/chat/**'
+      - 'lib/features/settings/presentation/**'
       - 'lib/native/**'
       - 'native/android/**'
       - 'android/**'
+      - 'scripts/check_android_read_aloud_service.py'
       - 'test/**'
       - 'pubspec.*'
       - '.github/workflows/assistant-android-source-validation.yml'
@@ -20,8 +24,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   android-source:
+    # Only internal same-repo feat/hybrid-* PRs enable the consent gate in QA.
+    # Forks, unrelated PRs and main pushes always compile with the flag OFF.
+    # Ordinary app/CI/release builds remain OFF; no APK is published here.
+    env:
+      HYBRID_QA_OPT_IN: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'feat/hybrid-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+
     defaults:
       run:
         shell: bash
@@ -31,6 +41,34 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+
+      # GitHub's hosted runner can be nearly full after SDK/Flutter setup.
+      # Reclaim only SDKs irrelevant to this Android native validation.
+      # Keep Flutter, Java, Android SDK platforms/tools, NDK, Gradle and caches.
+      - name: Reclaim unused hosted SDK disk before Android native validation
+        run: |
+          set -euo pipefail
+          echo 'Disk space before targeted SDK cleanup:'
+          df -h /
+
+          for unused_sdk in \
+            /usr/share/dotnet \
+            /usr/local/share/powershell \
+            /opt/ghc \
+            "${ANDROID_SDK_ROOT}/system-images"; do
+            if [ -d "$unused_sdk" ]; then
+              echo "Removing unused hosted SDK: $unused_sdk"
+              sudo rm -rf -- "$unused_sdk"
+            fi
+          done
+
+          echo 'Disk space after targeted SDK cleanup:'
+          df -h /
+          available_mb="$(df -Pm / | awk 'NR == 2 {print $4}')"
+          echo "android_validation_disk_available_mb=$available_mb"
+          if [ "$available_mb" -lt 6144 ]; then
+            echo "::warning::Less than 6 GiB free before Vulkan native validation."
+          fi
 
       - name: Ensure llama.cpp submodule
         run: |
@@ -102,10 +140,35 @@ jobs:
           ccache --version
 
 
+      - name: Verify Android 17 background audio service contract
+        run: python3 scripts/check_android_read_aloud_service.py
       - name: Resolve locked dependencies
         run: flutter pub get --enforce-lockfile
       - name: Test Assistant resource policy and runtime
         run: flutter test test/core/runtime/inference test/core/orchestrator/assistant_web_aware_orchestrator_test.dart
+      - name: Verify HYBRID consent gate for actual Android QA branch
+        run: |
+          set -euo pipefail
+          [[ "$HYBRID_QA_OPT_IN" == "true" || "$HYBRID_QA_OPT_IN" == "false" ]]
+          flutter test \
+            --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA="$HYBRID_QA_OPT_IN" \
+            --dart-define=AIVEXUS_EXPECT_HYBRID_QA_ENABLED="$HYBRID_QA_OPT_IN" \
+            test/app/runtime_bootstrap_cloud_consent_flag_test.dart \
+            test/core/runtime/inference/hybrid_cloud_assistant_runtime_bundle_test.dart \
+            test/core/runtime/inference/hybrid_cloud_network_recovery_next_turn_test.dart \
+            test/core/runtime/inference/hybrid_progress_checkpoint_journal_test.dart \
+            test/core/runtime/inference/hybrid_semantic_step_evidence_store_test.dart \
+            test/core/runtime/inference/hybrid_immutable_step_plan_store_test.dart \
+            test/core/runtime/inference/hybrid_resume_preflight_test.dart \
+            test/core/runtime/inference/hybrid_h49_integrated_checkpoint_test.dart \
+            test/core/runtime/inference/hybrid_protected_resume_adapter_test.dart \
+            test/core/runtime/inference/hybrid_local_step_coordinator_test.dart \
+            test/core/runtime/inference/hybrid_local_runtime_step_bridge_test.dart \
+            test/core/runtime/inference/hybrid_local_continuation_service_test.dart \
+            test/core/runtime/inference/hybrid_switch_decision_policy_test.dart \
+            test/features/chat/data/repositories/chat_repository_gated_cloud_integration_test.dart \
+            test/features/chat/presentation/hybrid_cloud_chat_consent_gateway_test.dart \
+            test/features/settings/presentation/hybrid_cloud_consent_settings_page_test.dart
       - name: Create ephemeral debug signing identity for CI only
         run: |
           set -euo pipefail
@@ -114,7 +177,7 @@ jobs:
             keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
       - name: Compile ARM64 debug APK for validation only
-        run: flutter build apk --debug --target-platform android-arm64
+        run: flutter build apk --debug --target-platform android-arm64 --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA="$HYBRID_QA_OPT_IN"
       - name: Verify packaged ARM64 bridge exports
         run: |
           set -euo pipefail
@@ -125,3 +188,5 @@ jobs:
             grep -Fxq "$symbol" /tmp/assistant-source-exports.txt || { echo "::error::Missing bridge export $symbol"; exit 1; }
           done
           sha256sum build/app/outputs/flutter-apk/app-debug.apk
+          echo "Android SOURCE CI smoke: HYBRID consent enabled=$HYBRID_QA_OPT_IN (not a release; no OTA)"
+

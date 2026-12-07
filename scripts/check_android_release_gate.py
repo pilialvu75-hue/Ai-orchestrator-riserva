@@ -72,10 +72,70 @@ def validate_desktop_publisher(source: str, platform: str) -> list[str]:
         problems.append(f"{platform}: must recognize manually published stable tag")
     if platform == "windows" and '"$base+$build"' not in source:
         problems.append("windows: must recognize manually published stable tag")
+    if platform in ("windows", "macos", "linux"):
+        # Manual recovery must be bound to the same already-published manual run
+        # as the normal workflow_run trigger; never accept arbitrary refs or tags.
+        if ("  workflow_dispatch:" not in source or "android_run_id:" not in source):
+            problems.append(f"{platform}: authorized manual replay input is missing")
+        if ("github.ref == 'refs/heads/main'" not in source or
+                "steps.android_source.outputs.source_sha" not in source or
+                "steps.android_source.outputs.run_number" not in source):
+            problems.append(f"{platform}: manual replay must bind main to verified run provenance")
+        if ("source_sha=" not in source or "run_number=" not in source or
+                "git/ref/tags/" not in source or
+                "Not an authorized" not in source and
+                "not a completed, successful, authorized" not in source):
+            problems.append(f"{platform}: manual replay must reject non-authorized run or release")
     if "steps.version.outputs.tag" in source:
         problems.append(f"{platform}: publisher may not upload to an unsuffixed tag")
-    if platform == "macos" and 'version_code="$((100000 +' not in source:
+    if platform == "windows":
+        # Owner policy: every modern coordinated Windows channel must compile
+        # and package CUDA/Vulkan/CPU, never silently ship the CLI-only payload.
+        for marker in (
+            "--dart-define=AIVEXUS_WINDOWS_CUDA_QA=true",
+            "Bundle and validate Windows release resident runtimes",
+            "bundle_windows_modern_runtime.ps1",
+            "bundle_windows_cuda_runtime.ps1",
+            "test_windows_cuda_bundle.ps1",
+        ):
+            if marker not in source:
+                problems.append(f"windows: missing mandatory resident release component: {marker}")
+        block = re.search(
+            r"(?ms)^      - name: Bundle and validate Windows release resident runtimes\n(.*?)(?=^      - name:|\Z)",
+            source,
+        )
+        if not block or re.search(r"(?m)^\s+if:", block.group(1)):
+            problems.append("windows: resident release bundle must not be channel-conditional")
+    if platform == "macos" and 'version_code="$((500000 +' not in source:
         problems.append("macOS must use the same build-code namespace as Android")
+    if platform == "macos":
+        # Regression guard: no paid Apple account is required to publish
+        # owner-device development updates, but all existing release-integrity
+        # and optional notarized-production checks must remain in place.
+        required_internal = (
+            "steps.signing.outputs.production == 'false'",
+            "id: dev_dmg",
+            "codesign --force --sign - --timestamp=none",
+            "bash native/macos/package_dmg.sh",
+            "if [[ \"$dmg_sha256\" != \"$expected_sha256\" ]]",
+        )
+        for marker in required_internal:
+            if marker not in source:
+                problems.append(f"macOS: missing free verified development publisher: {marker}")
+        required_production = (
+            "steps.signing.outputs.production == 'true'",
+            "native/macos/sign_notarize_release.sh",
+        )
+        for marker in required_production:
+            if marker not in source:
+                problems.append(f"macOS: optional Developer ID path regressed: {marker}")
+        for field in ("dmg_path", "hash_path", "dmg_sha256"):
+            selector = (
+                f"steps.dmg.outputs.{field} || "
+                f"steps.dev_dmg.outputs.{field}"
+            )
+            if selector not in source:
+                problems.append(f"macOS: published asset must select both signing modes: {field}")
     return problems
 
 

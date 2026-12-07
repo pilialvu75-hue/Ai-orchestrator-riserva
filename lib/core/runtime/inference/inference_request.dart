@@ -1,4 +1,6 @@
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
+import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
 
 /// Optional caller directive for the runtime boundary.
 ///
@@ -28,6 +30,7 @@ class InferenceRequest {
     this.isOffline = false,
     this.allowWebSearchTool = true,
     this.trustedDocumentWebQuery,
+    this.trustedCloudSourceEvidence,
     this.maxTokens = defaultMaxTokens,
     this.temperature = defaultTemperature,
     this.preserveMaxTokens = false,
@@ -46,6 +49,7 @@ class InferenceRequest {
     this.cloudProviderId,
     this.allowCloudProviderFailover = true,
     this.firstTokenTimeoutOverride,
+    this.callerCancellationToken,
   });
 
   final String sessionId;
@@ -59,6 +63,10 @@ class InferenceRequest {
   final bool allowWebSearchTool;
   /// Trusted original user request for optional public lookup, not PDF data.
   final String? trustedDocumentWebQuery;
+  /// In-memory, first-party provenance created when Chat assembles the turn.
+  /// Never serialize this into provider metadata or diagnostics. Without it
+  /// consent-gated Cloud requests must fail closed.
+  final HybridCloudRuntimeSourceEvidence? trustedCloudSourceEvidence;
   final int maxTokens;
   final double temperature;
 
@@ -107,6 +115,10 @@ class InferenceRequest {
   /// first-token watchdog may ignore it. Android clamps the value to the
   /// canonical lifecycle bounds, so callers cannot disable the watchdog.
   final Duration? firstTokenTimeoutOverride;
+
+  /// In-process caller cancellation. Consumed at the inference-service
+  /// boundary; never forwarded to native workers or cloud payloads.
+  final CancellationToken? callerCancellationToken;
 
   static int maxTokensForModel(String? modelId) {
     final id = (modelId ?? '').toLowerCase();
@@ -201,6 +213,12 @@ class InferenceRequest {
     bool? isOffline,
     bool? allowWebSearchTool,
     String? trustedDocumentWebQuery,
+    HybridCloudRuntimeSourceEvidence? trustedCloudSourceEvidence,
+    bool discardTrustedCloudSourceEvidence = false,
+    bool discardCloudProviderId = false,
+    bool discardModelPath = false,
+    CancellationToken? callerCancellationToken,
+    bool discardCallerCancellationToken = false,
     int? maxTokens,
     double? temperature,
     bool? preserveMaxTokens,
@@ -228,6 +246,9 @@ class InferenceRequest {
       isOffline: isOffline ?? this.isOffline,
       allowWebSearchTool: allowWebSearchTool ?? this.allowWebSearchTool,
       trustedDocumentWebQuery: trustedDocumentWebQuery ?? this.trustedDocumentWebQuery,
+      trustedCloudSourceEvidence: discardTrustedCloudSourceEvidence
+          ? null
+          : trustedCloudSourceEvidence ?? this.trustedCloudSourceEvidence,
       maxTokens: maxTokens ?? this.maxTokens,
       temperature: temperature ?? this.temperature,
       preserveMaxTokens: preserveMaxTokens ?? this.preserveMaxTokens,
@@ -235,7 +256,10 @@ class InferenceRequest {
       topP: topP ?? this.topP,
       repeatPenalty: repeatPenalty ?? this.repeatPenalty,
       modelId: modelId ?? this.modelId,
-      modelPath: modelPath ?? this.modelPath,
+      modelPath: discardModelPath ? null : modelPath ?? this.modelPath,
+      callerCancellationToken: discardCallerCancellationToken
+          ? null
+          : callerCancellationToken ?? this.callerCancellationToken,
       requestId: requestId ?? this.requestId,
       projectId: projectId ?? this.projectId,
       taskId: taskId ?? this.taskId,
@@ -243,7 +267,9 @@ class InferenceRequest {
       attemptId: attemptId ?? this.attemptId,
       checkpointId: checkpointId ?? this.checkpointId,
       routeDirective: routeDirective ?? this.routeDirective,
-      cloudProviderId: cloudProviderId ?? this.cloudProviderId,
+      cloudProviderId: discardCloudProviderId
+          ? null
+          : cloudProviderId ?? this.cloudProviderId,
       allowCloudProviderFailover:
           allowCloudProviderFailover ?? this.allowCloudProviderFailover,
       firstTokenTimeoutOverride:

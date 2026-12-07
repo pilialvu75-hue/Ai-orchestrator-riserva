@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'package:ai_orchestrator/features/module_library/presentation/delta_codec_demo_page.dart';
 import 'dart:io';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_library_github_auth.dart';
 import 'package:ai_orchestrator/features/module_library/data/module_curator_github_actions_source.dart';
 import 'package:ai_orchestrator/features/module_library/data/module_library_github_config.dart';
+import 'package:ai_orchestrator/features/module_library/data/module_library_development_source.dart';
+import 'package:ai_orchestrator/features/module_library/data/module_library_intake_source.dart';
 import 'package:ai_orchestrator/features/module_library/data/module_lab_github_actions_source.dart';
 import 'package:ai_orchestrator/features/module_library/data/module_library_status_repository.dart';
 import 'package:ai_orchestrator/features/module_library/domain/module_capability_status.dart';
@@ -13,6 +16,7 @@ import 'package:ai_orchestrator/features/module_library/presentation/module_lab_
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:ai_orchestrator/features/module_library/presentation/development_module_detail_page.dart';
 
 typedef ModuleCuratorRunner = Future<ModuleCuratorResult> Function({
   required ModuleCuratorTask task,
@@ -58,6 +62,10 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
   bool _labLoading = false;
   String? _labError;
   List<ModuleCapabilityStatus> _items = const <ModuleCapabilityStatus>[];
+  List<ModuleLibraryIntakeEntry> _intake = const <ModuleLibraryIntakeEntry>[];
+  List<ModuleDevelopmentEntry> _development = const <ModuleDevelopmentEntry>[];
+  String? _developmentError;
+  String? _intakeError;
   DateTime? _lastUpdatedAt;
 
   @override
@@ -154,6 +162,30 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
         _connected = true;
         _loading = false;
       });
+      try {
+        final development = await _repository.loadDevelopment();
+        if (mounted) {
+          setState(() {
+            _development = development;
+            _developmentError = null;
+          });
+        }
+      } catch (error) {
+        if (mounted) {
+          setState(() {
+            _development = const <ModuleDevelopmentEntry>[];
+            _developmentError = error.toString();
+          });
+        }
+      }
+      // Prefer the small source-bound development index over an expensive
+      // sequential GitHub tree+manifest walk for every historical intake item.
+      try {
+        final intake = await _repository.loadIntake();
+        if (mounted) setState(() { _intake = intake; _intakeError = null; });
+      } catch (error) {
+        if (mounted) setState(() { _intake = const []; _intakeError = error.toString(); });
+      }
       unawaited(_refreshLab());
     } catch (error) {
       if (!mounted) return;
@@ -457,6 +489,10 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
     setState(() {
       _connected = false;
       _items = const <ModuleCapabilityStatus>[];
+      _intake = const <ModuleLibraryIntakeEntry>[];
+      _intakeError = null;
+      _development = const <ModuleDevelopmentEntry>[];
+      _developmentError = null;
       _lastUpdatedAt = null;
       _curatorLoading.clear();
       _healthLoading = false;
@@ -471,6 +507,13 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
       appBar: AppBar(
         title: const Text('Moduli'),
         actions: [
+          IconButton(
+            tooltip: 'Prova modulo Delta Codec (offline)',
+            icon: const Icon(Icons.functions),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const DeltaCodecDemoPage()),
+            ),
+          ),
           if (_connected && !_externalRepository)
             IconButton(
               tooltip: 'Lab moduli',
@@ -517,7 +560,23 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
             ),
         ],
       ),
-      body: _loading
+      body: Column(
+        children: [
+          Card(
+            margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: ListTile(
+              leading: const _AvailabilityDot(available: true),
+              title: const Text('Delta Codec'),
+              subtitle: const Text('Codifica e decodifica numerica'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const DeltaCodecDemoPage(),
+                ),
+              ),
+            ),
+          ),
+          Expanded(child: _loading
           ? const Center(child: CircularProgressIndicator())
           : !_connected
               ? _ConnectionView(
@@ -538,11 +597,27 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
                       onRunResearcher: _runResearcherNow,
                       onRefreshLab: _refreshLab,
                       items: _items,
+                      intake: _intake,
+                      intakeError: _intakeError,
+                      development: _development,
+                      developmentError: _developmentError,
+                      onOpenDevelopment: (entry) {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => DevelopmentModuleDetailPage(
+                              repository: _repository,
+                              entry: entry,
+                            ),
+                          ),
+                        );
+                      },
                       updatedAt: _lastUpdatedAt,
                       onRefresh: _refresh,
                       curatorLoading: _curatorLoading,
                       onCurator: _runCuratorForCapability,
-                    ),
+                    )),
+        ],
+      ),
     );
   }
 }
@@ -555,6 +630,11 @@ class _ModuleIndexView extends StatelessWidget {
     required this.onRunResearcher,
     required this.onRefreshLab,
     required this.items,
+    required this.intake,
+    required this.intakeError,
+    required this.development,
+    required this.developmentError,
+    required this.onOpenDevelopment,
     required this.updatedAt,
     required this.onRefresh,
     required this.curatorLoading,
@@ -567,6 +647,11 @@ class _ModuleIndexView extends StatelessWidget {
   final Future<void> Function() onRunResearcher;
   final Future<void> Function() onRefreshLab;
   final List<ModuleCapabilityStatus> items;
+  final List<ModuleLibraryIntakeEntry> intake;
+  final String? intakeError;
+  final List<ModuleDevelopmentEntry> development;
+  final String? developmentError;
+  final void Function(ModuleDevelopmentEntry) onOpenDevelopment;
   final DateTime? updatedAt;
   final Future<void> Function() onRefresh;
   final Set<String> curatorLoading;
@@ -582,37 +667,107 @@ class _ModuleIndexView extends StatelessWidget {
         return left.title.toLowerCase().compareTo(right.title.toLowerCase());
       });
 
+    final available = sorted.where((item) => item.canReuse);
+    final unavailable = sorted.where((item) => !item.canReuse);
+    final candidates = List<ModuleLibraryIntakeEntry>.of(intake)
+      ..sort((a, b) => _intakeName(a).compareTo(_intakeName(b)));
+    Widget capabilityTile(ModuleCapabilityStatus status) => ListTile(
+      leading: _AvailabilityDot(available: status.canReuse),
+      title: Text(status.title),
+      subtitle: Text(_briefFunction(status)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => _ModuleCapabilityDetailPage(
+          status: status,
+          curatorLoading: curatorLoading.contains(status.capabilityId),
+          onCurator: () => unawaited(onCurator(status)),
+        ),
+      )),
+    );
     return RefreshIndicator(
       onRefresh: onRefresh,
-      child: ListView.separated(
+      child: ListView(
         padding: const EdgeInsets.all(16),
         physics: const AlwaysScrollableScrollPhysics(),
-        itemCount: sorted.length + 2,
-        separatorBuilder: (_, __) => const Divider(height: 1),
-        itemBuilder: (context, index) {
-          if (index == 0) return _LastUpdatedBanner(updatedAt: updatedAt);
-          if (index == 1) return _ModuleLabCard(run: labRun, loading: labLoading, error: labError, onRun: onRunResearcher, onRefresh: onRefreshLab);
-          final status = sorted[index - 2];
-          return ListTile(
-            contentPadding: const EdgeInsets.symmetric(vertical: 6),
-            title: Text('${status.title} (${status.progressLabel})'),
-            subtitle: Text('Funzione: ${_briefFunction(status)}'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => _ModuleCapabilityDetailPage(
-                    status: status,
-                    curatorLoading: curatorLoading.contains(status.capabilityId),
-                    onCurator: () => unawaited(onCurator(status)),
-                  ),
+        children: [
+          for (final status in available) capabilityTile(status),
+          Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Moduli disponibili per prove nel Cantiere: ${development.length}',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-              );
-            },
-          );
-        },
+                const SizedBox(height: 6),
+                const Text(
+                  'Sviluppo interno: codice Dart verificato da consumer indipendente. '
+                  'Non installato sul telefono; finora testato su Linux, '
+                  'non certificato per Android o produzione.',
+                ),
+                if (developmentError != null)
+                  Text('Sincronizzazione sviluppo: $developmentError'),
+                if (developmentError == null && development.isEmpty)
+                  const Text('Nessun modulo di sviluppo disponibile nella Libreria.'),
+                for (final entry in development)
+                  ListTile(
+                    key: ValueKey<String>('dev-module-${entry.pin}'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.science_outlined),
+                    title: Text(entry.shortName.replaceAll('_', ' ')),
+                    subtitle: Text(
+                      'QUALIFICATO SVILUPPO · ${entry.targets.join(', ')} · '
+                      'run ${entry.consumerRunId}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => onOpenDevelopment(entry),
+                  ),
+              ],
+            ),
+          for (final entry in candidates) ListTile(
+            leading: const _AvailabilityDot(available: false),
+            title: Text(_intakeName(entry)),
+            subtitle: Text(_intakeFunction(entry)),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: Text(_intakeName(entry)),
+                content: SingleChildScrollView(child: Text(
+                  'Funzione: ${_intakeFunction(entry)}\n'
+                  'ID: ${entry.id}\n'
+                  'Versione: ${entry.version}\n'
+                  'Stato: ${entry.status.toUpperCase()}\n'
+                  'Certificazione: non certificato\n'
+                  'Riutilizzo automatico nel Cantiere: no',
+                )),
+                actions: [TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Chiudi'),
+                )],
+              ),
+            ),
+          ),
+          for (final status in unavailable) capabilityTile(status),
+          const Divider(),
+          _LastUpdatedBanner(updatedAt: updatedAt),
+          _ModuleLabCard(run: labRun, loading: labLoading, error: labError,
+            onRun: onRunResearcher, onRefresh: onRefreshLab),
+          if (intakeError != null) Text('Intake non disponibile: $intakeError'),
+        ],
       ),
     );
+  }
+
+  String _intakeName(ModuleLibraryIntakeEntry entry) {
+    if (entry.id.startsWith('voice.stt.firstparty.mia')) return 'Mia Voice STT';
+    if (entry.id.startsWith('voice.tts.firstparty.mia')) return 'Mia Voice TTS';
+    return entry.name;
+  }
+
+  String _intakeFunction(ModuleLibraryIntakeEntry entry) {
+    if (entry.id.startsWith('voice.stt.')) return 'Converte la voce in testo.';
+    if (entry.id.startsWith('voice.tts.')) return 'Converte il testo in voce.';
+    return entry.description.isEmpty ? 'Funzione da documentare.' : entry.description;
   }
 
   String _briefFunction(ModuleCapabilityStatus status) {
@@ -630,6 +785,18 @@ class _ModuleIndexView extends StatelessWidget {
     return descriptions[status.capabilityId] ??
         'Fornisce la capacità ${status.title.toLowerCase()}.';
   }
+}
+
+class _AvailabilityDot extends StatelessWidget {
+  const _AvailabilityDot({required this.available});
+  final bool available;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: available ? 'Disponibile' : 'Non disponibile',
+    child: Icon(Icons.circle, size: 14,
+      color: available ? Colors.green : Theme.of(context).colorScheme.error),
+  );
 }
 
 class _ModuleCapabilityDetailPage extends StatelessWidget {
@@ -958,7 +1125,7 @@ class _ModuleLabCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = run;
     final running = current?.running ?? false;
-    final state = current == null ? 'Nessun run disponibile' : running ? 'Researcher in esecuzione' : 'Ultimo run: ${current!.conclusion ?? current.status}';
+    final state = current == null ? 'Nessun run disponibile' : running ? 'Researcher in esecuzione' : 'Ultimo run: ${current.conclusion ?? current.status}';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),

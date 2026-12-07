@@ -84,6 +84,7 @@ final class WorkshopWebCloudBrokerClient {
             capabilitiesEndpoint,
             headers: const <String, String>{
               'Accept': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
             },
           )
           .timeout(timeout);
@@ -137,19 +138,22 @@ final class WorkshopWebCloudBrokerClient {
 /// Browser-safe RuntimeInferenceProvider that delegates one Cantiere
 /// capability to the same-origin server-side broker.
 ///
-/// The browser never selects an upstream endpoint, provider API key or concrete
-/// model. AUTO routing is owned by the server configuration.
+/// The browser never chooses an upstream endpoint, key or arbitrary model.
+/// An optional opaque route alias can constrain orchestration to one
+/// server-approved zero-cost route; all validation remains server-side.
 final class WorkshopWebCloudRuntimeProvider
     implements RuntimeInferenceProvider {
   WorkshopWebCloudRuntimeProvider({
     required this.capability,
     http.Client? client,
     Uri? baseUri,
+    this.selectedRouteId,
     this.timeout = const Duration(seconds: 90),
   })  : _client = client ?? http.Client(),
         _baseUri = baseUri ?? Uri.base;
 
   final WorkshopWebCloudCapability capability;
+  final String? Function()? selectedRouteId;
   final http.Client _client;
   final Uri _baseUri;
   final Duration timeout;
@@ -183,6 +187,10 @@ final class WorkshopWebCloudRuntimeProvider
     final payload = <String, Object?>{
       'version': 1,
       'capability': capability.id,
+      if (capability == WorkshopWebCloudCapability.orchestration &&
+          selectedRouteId != null &&
+          selectedRouteId!() != null)
+        'routeId': selectedRouteId!(),
       'messages': _messagesFor(request),
       'maxTokens': request.maxTokens,
       'temperature': request.temperature,
@@ -209,6 +217,7 @@ final class WorkshopWebCloudRuntimeProvider
             headers: const <String, String>{
               'Accept': 'application/json',
               'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
             },
             body: jsonEncode(payload),
           )
@@ -237,6 +246,14 @@ final class WorkshopWebCloudRuntimeProvider
       return;
     }
 
+    if (response.statusCode == 401) {
+      yield InferenceResponse.error(
+        'Sessione Cloudflare Access scaduta: effettuare nuovamente il login.',
+        providerId: 'web_auto',
+      );
+      return;
+    }
+
     if (response.statusCode != 200) {
       yield InferenceResponse.error(
         'Cantiere Web Cloud broker failed (HTTP ${response.statusCode}).',
@@ -249,8 +266,13 @@ final class WorkshopWebCloudRuntimeProvider
     try {
       decoded = jsonDecode(response.body);
     } on FormatException {
+      final html = (response.headers['content-type'] ?? '')
+          .toLowerCase()
+          .contains('text/html');
       yield InferenceResponse.error(
-        'Cantiere Web Cloud broker returned invalid JSON.',
+        html
+            ? 'Cloudflare Access potrebbe richiedere un nuovo login (HTML anziché JSON).'
+            : 'Cantiere Web Cloud broker returned invalid JSON.',
         providerId: 'web_auto',
       );
       return;

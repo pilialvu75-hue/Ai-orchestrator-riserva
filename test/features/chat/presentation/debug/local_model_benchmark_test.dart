@@ -1,3 +1,5 @@
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
@@ -5,6 +7,184 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/local_model_ben
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('sampled high pressure remains visible after RAM recovers', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({'availableBytes': 4 << 30,
+      'thresholdBytes': 400 << 20}));
+    expect(observation.worstObservedPressure, 'normal');
+    observation.observe(ResourceSample({'trimLevel': 10}));
+    observation.observe(ResourceSample({'availableBytes': 4 << 30,
+      'thresholdBytes': 400 << 20}));
+    expect(observation.worstObservedPressure, 'high');
+    expect(observation.requireSafeMemory, returnsNormally);
+  });
+
+  test('Windows commit exhaustion invalidates a benchmark despite free RAM', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'availableBytes': 8 << 30,
+      'totalBytes': 16 << 30, 'windowsCommitAvailableBytes': 0,
+    }));
+    expect(observation.worstObservedPressure, 'critical');
+    expect(observation.requireSafeMemory,
+        throwsA(isA<LocalModelBenchmarkCriticalResourceException>()));
+  });
+
+
+  test('Windows benchmark separates engine RSS, app RSS and commit headroom', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'rssBytes': 100, 'engineRssBytes': 9999,
+      'windowsCommitAvailableBytes': 5000,
+    }));
+    expect(observation.maxEngineRssBytes, isNull);
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'rssBytes': 120, 'enginePid': 123,
+      'engineGeneration': 1, 'engineRssBytes': 700,
+      'windowsCommitAvailableBytes': 0,
+    }));
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'rssBytes': 110, 'enginePid': 123,
+      'engineGeneration': 2, 'engineRssBytes': 300,
+      'windowsCommitAvailableBytes': 4000,
+    }));
+    expect(observation.maxAppRssBytes, 120);
+    expect(observation.maxEngineRssBytes, 700);
+    expect(observation.minWindowsCommitAvailableBytes, 0);
+    expect(observation.sampleCount, 3);
+  });
+
+  test('non-Windows samples cannot supply desktop engine or commit metrics', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({
+      'enginePid': 123, 'engineGeneration': 1, 'engineRssBytes': 500,
+      'windowsCommitAvailableBytes': 10,
+    }));
+    expect(observation.sampleCount, 0);
+    expect(observation.maxEngineRssBytes, isNull);
+    expect(observation.minWindowsCommitAvailableBytes, isNull);
+  });
+
+
+  test('transient critical RAM stops the benchmark even after recovery', () async {
+    Map<Object?, Object?> data = {'availableBytes': 3000};
+    final monitor = ResourceMonitor(
+      sampler: () async => data,
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final observation = LocalBenchmarkMemoryObservation();
+    final token = CancellationToken();
+    await expectLater(observation.track<void>(monitor, () async {
+      await monitor.sample();
+      data = {'lowMemory': true};
+      await monitor.sample();
+      expect(token.isCancelled, isTrue);
+      data = {'availableBytes': 3000};
+      await monitor.sample();
+      throw StateError('cancelled stream');
+    }, cancellationToken: token),
+        throwsA(isA<LocalModelBenchmarkCriticalResourceException>()));
+    expect(observation.sawCritical, isTrue);
+  });
+
+  test('critical trim without byte readings remains a safety signal', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({'trimLevel': 15}));
+    observation.observe(ResourceSample({'availableBytes': 3000}));
+    expect(observation.sampleCount, 1);
+    expect(observation.sawCritical, isTrue);
+    expect(observation.requireSafeMemory,
+        throwsA(isA<LocalModelBenchmarkCriticalResourceException>()));
+  });
+
+
+  test('benchmark accepts only a successful terminal response', () {
+    final success = InferenceResponse.finalChunk(text: '408', tokensGenerated: 1);
+    expect(() => LocalModelBenchmarkRunner.requireSuccessfulBenchmarkTerminal(success),
+        returnsNormally);
+    for (final terminal in <InferenceResponse?>[
+      null,
+      InferenceResponse.token(text: '408'),
+      InferenceResponse.error('timeout', state: InferenceTerminalState.timeout),
+      InferenceResponse.error('cancelled', state: InferenceTerminalState.cancelled),
+      InferenceResponse(text: '408', timestamp: 0, isFinal: true),
+      InferenceResponse(text: '408', timestamp: 0, isFinal: true,
+          terminalState: InferenceTerminalState.failed),
+    ]) {
+      expect(() => LocalModelBenchmarkRunner.requireSuccessfulBenchmarkTerminal(terminal),
+          throwsStateError);
+    }
+  });
+
+
+  test('benchmark memory lease tracks samples and releases on failure', () async {
+    var available = 3000;
+    final monitor = ResourceMonitor(
+      sampler: () async => {'availableBytes': available},
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final observation = LocalBenchmarkMemoryObservation();
+    await expectLater(observation.track<void>(monitor, () async {
+      await monitor.sample();
+      available = 1000;
+      await monitor.sample();
+      throw StateError('inference failed');
+    }), throwsStateError);
+    expect(observation.minAvailableBytes, 1000);
+    expect(observation.sampleCount, 2);
+    available = 500;
+    await monitor.sample();
+    expect(observation.minAvailableBytes, 1000);
+    expect(observation.sampleCount, 2);
+  });
+
+  test('benchmark memory lease returns successful result and detaches', () async {
+    final monitor = ResourceMonitor(
+      sampler: () async => {'availableBytes': 1234},
+      logger: (_) {},
+    );
+    addTearDown(monitor.dispose);
+    final observation = LocalBenchmarkMemoryObservation();
+    final value = await observation.track<int>(monitor, () async {
+      await monitor.sample();
+      return 42;
+    });
+    expect(value, 42);
+    expect(observation.sampleCount, 1);
+    await monitor.sample();
+    expect(observation.sampleCount, 1);
+  });
+
+
+  test('memory observation preserves transient extrema and ignores missing samples', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(null);
+    observation.observe(ResourceSample({}));
+    expect(observation.sampleCount, 0);
+    expect(observation.minAvailableBytes, isNull);
+    expect(observation.maxAppRssBytes, isNull);
+    final first = ResourceSample({'availableBytes': 3000, 'rssBytes': 100});
+    observation.observe(first);
+    observation.observe(first);
+    observation.observe(ResourceSample({'availableBytes': 1000, 'rssBytes': 700}));
+    observation.observe(ResourceSample({'availableBytes': 2800, 'rssBytes': 120}));
+    expect(observation.sampleCount, 3);
+    expect(observation.minAvailableBytes, 1000);
+    expect(observation.maxAppRssBytes, 700);
+  });
+
+  test('memory observations never substitute system RAM for process RSS', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({'availableBytes': 0}));
+    expect(observation.minAvailableBytes, 0);
+    expect(observation.maxAppRssBytes, isNull);
+    observation.observe(ResourceSample({'rssBytes': 200}));
+    expect(observation.maxAppRssBytes, 200);
+    expect(observation.sampleCount, 2);
+  });
+
   test('partner guard failure is attributed without running return probe', () async {
     var returned = false;
     final probe = await LocalModelSwitchProbeResult.run(
@@ -427,6 +607,7 @@ void main() {
       required int ctx,
       required int score,
       String pressure = 'normal',
+      String observedPressure = 'unknown',
     }) =>
         LocalModelBenchmarkCaseResult(
           caseId: id,
@@ -444,6 +625,7 @@ void main() {
           observedContext: ctx,
           startPressure: pressure,
           endPressure: pressure,
+          worstObservedPressure: observedPressure,
           startAvailableBytes: 2000,
           endAvailableBytes: 1500,
           startBatteryTemperatureDeciC: 320,
@@ -467,7 +649,7 @@ void main() {
           levelId: 'l2',
           targetCharacters: 3600,
           recovery: false,
-          result: sample(id: 'l2', ctx: 2048, score: 1, pressure: 'high'),
+          result: sample(id: 'l2', ctx: 2048, score: 1, observedPressure: 'high'),
         ),
         LocalModelMemoryContextSample(
           levelId: 'recovery',
@@ -763,6 +945,12 @@ void main() {
       endPressure: 'high',
       startAvailableBytes: 1000,
       endAvailableBytes: 500,
+      minObservedAvailableBytes: 200,
+      maxObservedAppRssBytes: 800,
+      maxObservedEngineRssBytes: 1500,
+      minObservedWindowsCommitAvailableBytes: 250,
+      memorySampleCount: 4,
+      worstObservedPressure: 'high',
       startBatteryTemperatureDeciC: 350,
       endBatteryTemperatureDeciC: 365,
       sessionStart: 'warm',
@@ -784,6 +972,13 @@ void main() {
     expect(diagnosticsText, contains('prefill=75ms'));
     expect(diagnosticsText, contains('battery_temp_c=35.0->36.5'));
     expect(diagnosticsText, contains('session=warm->released'));
+    expect(diagnosticsText, contains('memory_samples=4'));
+    expect(diagnosticsText, contains('min_observed_available_bytes=200'));
+    expect(diagnosticsText, contains('max_observed_app_rss_bytes=800'));
+    expect(diagnosticsText, contains('max_observed_engine_rss_bytes=1500'));
+    expect(diagnosticsText,
+        contains('min_observed_windows_commit_available_bytes=250'));
+    expect(diagnosticsText, contains('worst_observed_pressure=high'));
     expect(diagnosticsText, isNot(contains('private response text')));
   });
 }

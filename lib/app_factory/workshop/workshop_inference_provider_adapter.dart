@@ -4,6 +4,7 @@ import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
+import 'package:ai_orchestrator/core/runtime/inference/nvidia_nim_large_models.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_inference_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 
@@ -105,6 +106,18 @@ final class WorkshopInferenceProviderAdapter
       );
     }
 
+    // LOCAL / explicitly network-free Workshop execution is authoritative.
+    // A previously selected remote role model must never silently override it.
+    if (request.isOffline && descriptor.source == AiModelSource.cloud) {
+      return Stream<InferenceResponse>.error(
+        StateError(
+          'Workshop LOCAL request cannot route role "${_role.id}" '
+          'to cloud model "$workshopModelId". Select an installed local '
+          'model for this role.',
+        ),
+      );
+    }
+
     if (descriptor.source == AiModelSource.cloud) {
       final providerId = descriptor.cloudProviderId?.trim();
       if (providerId == null || providerId.isEmpty) {
@@ -115,8 +128,23 @@ final class WorkshopInferenceProviderAdapter
         );
       }
 
+      // Reasoning-heavy hosted coding models need room for reasoning and
+      // the final structured proposal. The historical local budget is not
+      // sufficient for this class of model. Keep the larger allowance remote
+      // and bounded; do not alter local memory geometry or cloud authorization.
+      final hostedEngineerBudget = _role == AppAiRole.engineer &&
+              providerId == 'nvidiaNim' &&
+              NvidiaNimLargeModels.isKnownPrototype(workshopModelId) &&
+              request.preserveMaxTokens &&
+              request.maxTokens >= 512 &&
+              request.maxTokens < 4096
+          ? 4096
+          : request.maxTokens;
       final workshopRequest = request.copyWith(
+        maxTokens: hostedEngineerBudget,
         modelId: workshopModelId,
+        discardModelPath: true,
+        callerCancellationToken: cancellationToken,
         routeDirective: InferenceRouteDirective.cloudOnly,
         cloudProviderId: providerId,
         // A role assignment is an explicit Cantiere decision. Do not silently
@@ -130,6 +158,9 @@ final class WorkshopInferenceProviderAdapter
 
     final workshopRequest = request.copyWith(
       modelId: workshopModelId,
+      // A path for another model must not override the role assignment.
+      discardModelPath: request.modelId?.trim() != workshopModelId,
+      callerCancellationToken: cancellationToken,
     );
 
     return _inferenceService.stream(

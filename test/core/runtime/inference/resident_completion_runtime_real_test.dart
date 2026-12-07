@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -22,7 +23,8 @@ class _CompletedRuntime extends ResidentCompletionRuntime {
     required String sessionId, required String prompt, required int maxTokens,
     required double temperature, required double topP,
     required double repeatPenalty, required int threads,
-    int? batchSize, String? device, required CancellationToken cancellation,
+    int? batchSize, int? ubatchSize, bool flashAttention = false,
+    String? device, int? gpuLayers, required CancellationToken cancellation,
     void Function(int cached, int evaluated)? onPromptUsage,
     bool rejectTokenLimit = false,
   }) async* {
@@ -44,6 +46,28 @@ void main() {
   final model = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_MODEL'];
   final server = helper == null ? null : p.join(p.dirname(helper), 'runtime-modern', 'llama-server.exe');
   final skip = !Platform.isWindows || server == null || model == null || !File(server).existsSync();
+
+  test('shutdown waits for confirmed forced exit and reports unconfirmed exit', () async {
+    final exit = Completer<int>();
+    final signals = <bool>[];
+    final shutdown = ResidentCompletionRuntime.confirmExit(
+      exitCode: exit.future, timeout: const Duration(milliseconds: 10),
+      terminate: (force) {
+        signals.add(force);
+        if (force) exit.complete(0);
+      },
+    );
+    await shutdown;
+    expect(signals, [false, true]);
+    final stuck = Completer<int>();
+    final stuckSignals = <bool>[];
+    await expectLater(ResidentCompletionRuntime.confirmExit(
+      exitCode: stuck.future, terminate: stuckSignals.add,
+      timeout: const Duration(milliseconds: 10)),
+      throwsA(isA<ResidentRuntimeShutdownPending>()));
+    expect(stuckSignals, [false, true]);
+    stuck.complete(0);
+  });
 
   test('closing the Windows lifetime lease terminates only its child process', () async {
     final child = await Process.start('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 60']);
@@ -76,14 +100,43 @@ void main() {
       final first = await generate('one', 'Once upon a time');
       expect(runtime.processId, preparedProcess, reason: 'The first real request must reuse the prepared engine.');
       expect(first.trim(), isNotEmpty);
+      final firstMetrics = runtime.lastGenerationMetrics;
+      expect(firstMetrics, isNotNull);
+      expect(firstMetrics!.generatedTokens, greaterThan(0));
+      expect(firstMetrics.generatedTokens, lessThanOrEqualTo(8));
+      expect(firstMetrics.decodeMilliseconds, greaterThan(0));
+      expect(firstMetrics.tokensPerSecond, greaterThan(0));
       expect(cached.first, 0, reason: 'Preparation must not add synthetic conversation tokens.');
       print('Resident cache check: warm request');
       final second = await generate('one', 'Once upon a time$first');
       expect(second.trim(), isNotEmpty);
+      expect(runtime.lastGenerationMetrics, isNotNull);
+      expect(identical(runtime.lastGenerationMetrics, firstMetrics), isFalse);
       expect(cached[1], greaterThan(0));
       print('Resident cache check: new conversation');
+      // Explicitly exercise coalesced shutdown before loading a new model.
+      final firstClose = runtime.releaseForAdmission();
+      await Future.wait([firstClose, runtime.close()]);
+      expect(runtime.processId, isNull);
       await generate('two', 'Once upon a time');
       expect(cached[2], 0, reason: 'A different conversation must not inherit KV state.');
+      final cancelled = CancellationToken()..cancel();
+      await expectLater(runtime.generate(
+        executable: server!, modelPath: model!, sessionId: 'two',
+        prompt: 'Once upon a time', maxTokens: 8, temperature: 0,
+        topP: 0.9, repeatPenalty: 1.1, threads: 2,
+        cancellation: cancelled,
+      ).join(), throwsStateError);
+      expect(runtime.lastGenerationMetrics, isNull);
+      await generate('two', 'Once upon a time');
+      expect(runtime.lastGenerationMetrics, isNotNull);
+      await expectLater(runtime.generate(
+        executable: server!, modelPath: model!, sessionId: 'two',
+        prompt: 'Once upon a time', maxTokens: 8, temperature: 0,
+        topP: 0.9, repeatPenalty: 1.1, threads: 2, batchSize: 0,
+        cancellation: CancellationToken(),
+      ).join(), throwsArgumentError);
+      expect(runtime.lastGenerationMetrics, isNull);
     } finally { await runtime.close(); }
   }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
 
@@ -133,6 +186,7 @@ void main() {
         rejectTokenLimit: true, cancellation: CancellationToken(),
       ).join(), throwsA(isA<ResidentGenerationLimitReached>()));
       expect(runtime.processId, process);
+      expect(runtime.lastGenerationMetrics, isNull);
       final following = await runtime.generate(
         executable: server!, modelPath: model!, sessionId: 'limit',
         prompt: 'Once upon a time', maxTokens: 8, temperature: 0,
@@ -144,6 +198,38 @@ void main() {
     } finally { await runtime.close(); }
   }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('real resident consumer cancellation drains before next generation', () async {
+    final runtime = ResidentCompletionRuntime();
+    final token = CancellationToken();
+    final stream = runtime.generate(
+      executable: server!, modelPath: model!, sessionId: 'consumer-cancel',
+      prompt: 'Once upon a time', maxTokens: 1000, temperature: 0,
+      topP: 0.9, repeatPenalty: 1.1, threads: 2, cancellation: token,
+    );
+    final iterator = StreamIterator<String>(stream);
+    try {
+      expect(await iterator.moveNext(), isTrue);
+      expect(runtime.processId, isNotNull);
+      await iterator.cancel();
+      // No explicit token cancellation: stopping the consumer alone must
+      // close the incomplete native generation before admitting another.
+      expect(token.isCancelled, isFalse);
+      expect(runtime.processId, isNull);
+      expect(runtime.lastGenerationMetrics, isNull);
+      final following = await runtime.generate(
+        executable: server!, modelPath: model!, sessionId: 'consumer-cancel',
+        prompt: 'Once upon a time', maxTokens: 8, temperature: 0,
+        topP: 0.9, repeatPenalty: 1.1, threads: 2,
+        cancellation: CancellationToken(),
+      ).join();
+      expect(following.trim(), isNotEmpty);
+      expect(runtime.lastGenerationMetrics, isNotNull);
+    } finally {
+      await iterator.cancel();
+      await runtime.close();
+    }
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
   test('real resident request cancellation closes the active generation', () async {
     final runtime = ResidentCompletionRuntime();
     final token = CancellationToken();
@@ -153,6 +239,7 @@ void main() {
         topP: 0.9, repeatPenalty: 1.1, threads: 2, cancellation: token);
       await expectLater(stream.map((value) { token.cancel(); return value; }).toList(), throwsA(anything));
       expect(token.isCancelled, isTrue);
+      expect(runtime.lastGenerationMetrics, isNull);
     } finally { await runtime.close(); }
   }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
 }

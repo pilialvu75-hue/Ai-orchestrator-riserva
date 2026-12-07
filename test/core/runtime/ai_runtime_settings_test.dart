@@ -31,6 +31,20 @@ void main() {
       expect(hybridService.runtimeMode, AiRuntimeMode.hybrid);
     });
 
+    test('automatic public Web permission is opt-in, persistent and revocable',
+        () async {
+      final service = await createService();
+      expect(service.automaticPublicWeb, isFalse);
+      await service.setAutomaticPublicWeb(true);
+      final preferences = await SharedPreferences.getInstance();
+      final reopened = AiRuntimeSettingsService(
+        configRepository: ConfigRepository(PreferencesService(preferences)),
+      );
+      expect(reopened.automaticPublicWeb, isTrue);
+      await reopened.setAutomaticPublicWeb(false);
+      expect(service.automaticPublicWeb, isFalse);
+    });
+
     test('persists runtime mode and provider using normalized values', () async {
       final service = await createService();
 
@@ -39,6 +53,20 @@ void main() {
 
       expect(service.runtimeMode, AiRuntimeMode.cloud);
       expect(service.activeProvider, 'gemini');
+    });
+
+    test('LOCAL defaults to manual and persists automatic independently of Cloud',
+        () async {
+      final service = await createService();
+      expect(service.localModelSelectionMode, LocalModelSelectionMode.manual);
+
+      await service.setLocalModelSelectionMode(LocalModelSelectionMode.automatic);
+      expect(service.localModelSelectionMode, LocalModelSelectionMode.automatic);
+      expect(await service.loadLocalModelSelectionMode(),
+          LocalModelSelectionMode.automatic);
+
+      await service.setLocalModelSelectionMode(LocalModelSelectionMode.manual);
+      expect(service.localModelSelectionMode, LocalModelSelectionMode.manual);
     });
 
     test('persists manual Cloud provider and clears back to automatic',

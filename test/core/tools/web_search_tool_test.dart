@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:ai_orchestrator/core/tools/search/search_cache.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,7 +56,159 @@ class _ThrowingSearchProvider implements SearchProvider {
   }
 }
 
+class _RecordingPublicReader implements AssistantPublicWebReader {
+  final urls = <String>[];
+  final bool unavailable;
+
+  final Set<String> unavailableHosts;
+  final void Function()? onRead;
+
+  _RecordingPublicReader({this.unavailable = false,
+    this.unavailableHosts = const {}, this.onRead});
+
+  @override
+  Future<AssistantPublicWebExcerpt?> read(AssistantPublicWebLink link) async {
+    urls.add(link.url.toString());
+    onRead?.call();
+    if (unavailable || unavailableHosts.contains(link.url.host)) return null;
+    return AssistantPublicWebExcerpt(
+      host: link.url.host,
+      text: 'Synthetic dated evidence from ${link.url.host}.',
+    );
+  }
+}
+
 void main() {
+  test('expired approved Web lease prevents even the search provider call',
+      () async {
+    final provider = _FakeSearchProvider(const [
+      SearchResult(title: 'Example', url: 'https://example.com/article',
+        snippet: 'Generic snippet'),
+    ]);
+    final reader = _RecordingPublicReader();
+    final tool = WebSearchTool(searchProvider: provider, publicSourceReader: reader);
+    final result = await tool.executeApprovedQuery(
+      query: 'Public query', isRequestActive: () => false,
+    );
+    expect(result.success, isFalse);
+    expect(result.metadata['failure_reason'], 'cancelled');
+    expect(provider.calls, 0);
+    expect(reader.urls, isEmpty);
+  });
+
+  test('Assistant opens ranked public pages rather than only returning links', () async {
+    final provider = _FakeSearchProvider(const [
+      SearchResult(title: 'Generic calendar', url: 'https://example.com/calendar',
+        snippet: 'Generic calendar with no date'),
+      SearchResult(title: 'Same publisher', url: 'https://www.example.com/other',
+        snippet: 'Duplicate host'),
+      SearchResult(title: 'Tracking URL', url: 'https://example.net/?token=private',
+        snippet: 'Must not open'),
+      SearchResult(title: 'Local endpoint', url: 'https://localhost/status',
+        snippet: 'Must not open'),
+      SearchResult(title: 'Independent page', url: 'https://example.org/article',
+        snippet: 'Generic article'),
+      SearchResult(title: 'Third source', url: 'https://example.edu/news',
+        snippet: 'Beyond read budget'),
+    ]);
+    final reader = _RecordingPublicReader();
+    final tool = WebSearchTool(searchProvider: provider, publicSourceReader: reader);
+    final result = await tool.execute({'query': 'current public fact', 'limit': 6});
+    expect(result.success, isTrue);
+    expect(reader.urls, [
+      'https://example.com/calendar', 'https://example.org/article',
+    ]);
+    expect(result.metadata['source_pages_read'], 2);
+    expect(result.output, contains('Synthetic dated evidence from example.org'));
+    expect(result.output, contains('retrieval alone does not establish accuracy'));
+    expect(result.output, contains('Generic calendar with no date'));
+  });
+
+  const alternateSources = [
+    SearchResult(title: 'First', url: 'https://example.com/a', snippet: 'First'),
+    SearchResult(title: 'Second', url: 'https://example.org/b', snippet: 'Second'),
+    SearchResult(title: 'Third', url: 'https://example.net/c', snippet: 'Third'),
+    SearchResult(title: 'Fourth', url: 'https://example.edu/d', snippet: 'Fourth'),
+    SearchResult(title: 'Fifth', url: 'https://example.info/e', snippet: 'Fifth'),
+  ];
+
+  test('failed initial reads recover from two alternate public hosts only', () async {
+    final reader = _RecordingPublicReader(
+      unavailableHosts: {'example.com', 'example.org'},
+    );
+    final tool = WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    );
+    final result = await tool.execute({'query': 'current public fact'});
+    expect(reader.urls, alternateSources.take(4).map((source) => source.url).toList());
+    expect(result.metadata['source_pages_read'], 2);
+    expect(result.output, contains('Synthetic dated evidence from example.net'));
+    expect(result.output, contains('Synthetic dated evidence from example.edu'));
+  });
+
+  test('all failed sources never exceed four attempts', () async {
+    final reader = _RecordingPublicReader(unavailable: true);
+    final result = await WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    ).execute({'query': 'public question'});
+    expect(reader.urls.length, 4);
+    expect(result.metadata['source_pages_read'], 0);
+  });
+
+  test('one successful initial source avoids unnecessary extra requests', () async {
+    final reader = _RecordingPublicReader(unavailableHosts: {'example.com'});
+    final result = await WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    ).execute({'query': 'public question'});
+    expect(reader.urls.length, 2);
+    expect(result.metadata['source_pages_read'], 1);
+  });
+
+  test('revocation during initial read prevents alternate source dispatch', () async {
+    var active = true;
+    final reader = _RecordingPublicReader(unavailable: true, onRead: () {
+      active = false;
+    });
+    final result = await WebSearchTool(
+      searchProvider: _FakeSearchProvider(alternateSources),
+      publicSourceReader: reader,
+    ).executeApprovedQuery(query: 'public question', isRequestActive: () => active);
+    expect(reader.urls.length, 1);
+    expect(result.success, isFalse);
+    expect(result.metadata['failure_reason'], 'cancelled');
+  });
+
+  test('failed page reading is distinguished from successful search discovery', () async {
+    final provider = _FakeSearchProvider(const [
+      SearchResult(title: 'Calendar', url: 'https://example.com/calendar',
+        snippet: 'No specific date'),
+    ]);
+    final reader = _RecordingPublicReader(unavailable: true);
+    final result = await WebSearchTool(searchProvider: provider,
+      publicSourceReader: reader).execute({'query': 'current public fact'});
+    expect(result.success, isTrue);
+    expect(result.metadata['source_pages_read'], 0);
+    expect(result.output, contains('0 page excerpt(s) retrieved'));
+    expect(result.output, contains('No specific date'));
+  });
+
+  test('automatic source admission rejects unsafe or query-bearing destinations', () {
+    for (final url in [
+      'http://example.org/article', 'https://localhost/status',
+      'https://user:pass@example.org/article',
+      'https://example.org:8443/article',
+      'https://example.org/?private=1',
+      'https://example.org/a https://example.net/b',
+    ]) {
+      expect(AssistantPublicWebLink.fromSearchResult(url), isNull, reason: url);
+    }
+    expect(AssistantPublicWebLink.fromSearchResult('https://example.org/article'),
+      isNotNull);
+  });
+
   test('returns compact search context from DuckDuckGo JSON', () async {
     RuntimeEventLog.instance.clear();
     final client = _FakeClient((request) async {
@@ -91,6 +244,23 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('empty discovery is never cached and a subsequent search can recover', () async {
+    final results = <SearchResult>[];
+    final provider = _FakeSearchProvider(results);
+    final cache = InMemorySearchCache();
+    final tool = WebSearchTool(searchProvider: provider, searchCache: cache);
+    final first = await tool.execute({'query': 'public fact'});
+    expect(first.success, isFalse);
+    expect(cache.get('public fact'), isNull);
+    // Also ignore empty entries left by older callers.
+    cache.put('public fact', const <SearchResult>[]);
+    results.add(const SearchResult(title: 'Recovered', url: 'https://example.com/article', snippet: 'Recovered evidence'));
+    final second = await tool.execute({'query': 'public fact'});
+    expect(second.success, isTrue);
+    expect(provider.calls, 2);
+    expect(cache.get('public fact'), hasLength(1));
   });
 
   test('reuses cached search results', () async {

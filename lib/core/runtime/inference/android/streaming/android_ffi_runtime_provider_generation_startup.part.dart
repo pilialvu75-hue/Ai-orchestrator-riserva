@@ -301,9 +301,12 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     final budgetGenerationReserve = budgetRequestedMaxTokens
         .clamp(1, minResourceGenerationLimit(actualContext))
         .toInt();
-    String composePromptForBudget(List<ChatTurn> contextTurns) {
+    var effectiveRequest = request;
+    String composePromptForBudget(List<ChatTurn> contextTurns, {
+      InferenceRequest? candidateRequest,
+    }) {
       final composed = _composePrompt(
-        request,
+        candidateRequest ?? effectiveRequest,
         modelId: modelId,
         bypassNonessentialLayers: isForensicSelfTest,
         contextOverride: contextTurns,
@@ -313,6 +316,33 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       return SamplingMetadata.fromPrompt(composed).stripFrom(composed);
     }
 
+    final systemPrompt = request.systemPrompt;
+    if (!isForensicSelfTest && systemPrompt != null &&
+        systemPrompt.contains('[WEB SEARCH RESULTS]\n')) {
+      // Preserve a useful reply budget without increasing native context or
+      // GPU memory. Fit the evidence against the actual loaded context.
+      final minimumReply = budgetGenerationReserve.clamp(1, 256).toInt();
+      final maxEvidencePrompt = actualContext - minimumReply -
+          LlamaNativeDefaults.promptTokenSafetyMargin;
+      final compacted = NativeWebEvidenceBudget.fit(
+        systemPrompt: systemPrompt,
+        maxPromptTokens: maxEvidencePrompt,
+        countTokens: (candidate) => bindings.countTokens(
+          nativeSessionId,
+          composePromptForBudget(const <ChatTurn>[],
+            candidateRequest: request.copyWith(systemPrompt: candidate)),
+        ),
+      );
+      if (compacted != systemPrompt) {
+        effectiveRequest = request.copyWith(systemPrompt: compacted);
+        AndroidFfiRuntimeProvider._log(
+          '[WEB_EVIDENCE_BUDGET] session=$sessionId action=compact'
+          ' original_chars=${systemPrompt.length}'
+          ' selected_chars=${compacted.length}'
+          ' max_prompt_tokens=$maxEvidencePrompt',
+        );
+      }
+    }
     final basePromptTokens = bindings.countTokens(
       nativeSessionId, composePromptForBudget(const <ChatTurn>[]));
     final effectiveGenerationReserve = NativeGenerationBudget.generationReserve(
@@ -379,7 +409,7 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       return null;
     }
     final composedPrompt = _composePrompt(
-      request,
+      effectiveRequest,
       modelId: modelId,
       bypassNonessentialLayers: isForensicSelfTest,
       contextOverride: tokenBudget.contextTurns,
@@ -422,7 +452,15 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     AndroidFfiRuntimeProvider._log('[KV_CACHE] layer=native status=managed_by_llama_bridge');
     AndroidFfiRuntimeProvider._log( '[PROMPT_EVAL] stage=start prompt_chars=${prompt.length} prompt_word_estimate=$promptWordEstimate', );
     final requestedMaxTokens = budgetRequestedMaxTokens;
-    final maxTokens = effectiveGenerationReserve;
+    // The half-context target protects history during fitting; it is not a
+    // hard output cap. Reuse remaining capacity without enlarging the KV cache
+    // or discarding additional history. The native context guard stays active.
+    final maxTokens = NativeGenerationBudget.generationReserve(
+      context: actualContext,
+      promptTokens: tokenBudget.promptTokens,
+      requested: budgetRequestedMaxTokens.clamp(1, AndroidFfiRuntimeProvider._safeMaxTokens).toInt(),
+      safetyMargin: LlamaNativeDefaults.promptTokenSafetyMargin,
+    );
     final effectiveTemperature = isForensicSelfTest
         ? 0.1
         : (samplingMetadata.temperature ?? request.temperature);

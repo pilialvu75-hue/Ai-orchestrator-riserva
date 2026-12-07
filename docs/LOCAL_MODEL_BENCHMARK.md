@@ -52,3 +52,17 @@ must stop.
 When post-generation RAM remains under pressure, the Android runtime is allowed
 to release the resident native model session. This makes the benchmark reflect
 a sustainable phone configuration rather than an unsafe warm-session peak.
+
+## Research: sampled memory extrema
+
+Inspired by the public LiteRT-LM benchmarking interface (https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/getting-started/build-and-run.md), the existing debug runner observes the already available resource samples during inference and reports the lowest observed system available RAM, highest observed app RSS, and sample count. The debug case retains and releases the existing shared two-second sampler while inference runs, including when no other consumer holds a lease; it creates no second timer, model, or dependency. These are sampled extrema, not OS high-water marks; short-lived peaks can be missed. App RSS does not include a separate desktop engine process and is not GPU VRAM. Unknown values stay unknown. The existing public log schema and benchmark scoring are unchanged.
+
+Benchmark scoring also requires a successful terminal inference response. An interrupted or incomplete stream cannot earn a quality score simply because its partial text matches the expected answer.
+
+A critical memory signal observed during a debug case remains latched even if RAM recovers before the final sample. The benchmark requests cancellation through its existing token and rejects the run, including critical trim events without byte counts. This does not change ordinary chat admission or routing.
+
+Windows additionally reports the largest observed RSS of a tracked engine process with a validated PID generation and the minimum observed system commit headroom. These values remain separate from app RSS, physical RAM and VRAM. A measured zero commit headroom is preserved; unavailable metrics remain unknown.
+
+Worst observed pressure also includes intermediate high-pressure samples, rather than only the endpoints. Windows zero commit headroom invalidates the debug benchmark even when physical RAM is still available, in line with the existing WindowsMemoryGuard's allocation safety rule.
+
+The focused `Local Benchmark Regression` workflow runs the debug benchmark, shared resource monitor and diagnostic privacy tests without model downloads, native compilation or any release permission. It supplements (does not replace) the canonical beta checks and physical-device validation.

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,7 +18,8 @@ final class WorkshopLocalBuildConfiguration {
     this.dartExecutable,
     this.environment = const <String, String>{},
     this.timeout = const Duration(minutes: 30),
-  });
+    this.maxOutputCharacters = 200000,
+  }) : assert(maxOutputCharacters >= 256);
 
   /// Percorso assoluto dell'eseguibile Flutter.
   ///
@@ -41,6 +43,9 @@ final class WorkshopLocalBuildConfiguration {
   final Map<String, String> environment;
 
   final Duration timeout;
+
+  /// Per-stream capture budget across all stages, not per output chunk.
+  final int maxOutputCharacters;
 }
 
 /// Provider di build Flutter locale/offline.
@@ -114,16 +119,15 @@ final class WorkshopLocalBuildProvider
     }
 
     try {
-      final result = await Process.run(
-        executable.path,
-        const <String>[
-          '--version',
-          '--machine',
-        ],
+      final result = await _capture(
+        executable: executable.path,
+        arguments: const ['--version', '--machine'],
         environment: _configuration.environment,
-        runInShell: Platform.isWindows,
-      ).timeout(_configuration.timeout);
+      );
 
+      if (result.failureCode == 'local_process_timeout') {
+        throw TimeoutException('Flutter toolchain inspection timed out.');
+      }
       if (result.exitCode != 0) {
         return WorkshopToolchainInfo(
           target: target,
@@ -171,7 +175,15 @@ final class WorkshopLocalBuildProvider
   }
 
   @override
-  Future<WorkshopBuildResult> build(
+  Future<WorkshopBuildResult> build(WorkshopBuildRequest request) async {
+    try {
+      return await _build(request);
+    } finally {
+      _cancelledRequests.remove(request.id);
+    }
+  }
+
+  Future<WorkshopBuildResult> _build(
     WorkshopBuildRequest request,
   ) async {
     final startedAt = DateTime.now();
@@ -276,8 +288,8 @@ final class WorkshopLocalBuildProvider
       ),
     ];
 
-    final stdoutBuffer = StringBuffer();
-    final stderrBuffer = StringBuffer();
+    final stdoutBuffer = _BoundedOutput(_configuration.maxOutputCharacters);
+    final stderrBuffer = _BoundedOutput(_configuration.maxOutputCharacters);
 
     bool? formatPassed;
     bool? analysisPassed;
@@ -329,6 +341,22 @@ final class WorkshopLocalBuildProvider
         testsPassed = result.exitCode == 0;
       }
 
+      if (_cancelledRequests.contains(request.id)) {
+        return WorkshopBuildResult(
+          requestId: request.id,
+          target: request.target,
+          status: WorkshopBuildStatus.cancelled,
+          startedAt: startedAt,
+          finishedAt: DateTime.now(),
+          stdout: stdoutBuffer.toString(),
+          stderr: stderrBuffer.toString(),
+          message: 'Local build was cancelled.',
+          formatPassed: formatPassed,
+          analysisPassed: analysisPassed,
+          testsPassed: testsPassed,
+        );
+      }
+
       if (result.exitCode != 0) {
         return WorkshopBuildResult(
           requestId: request.id,
@@ -342,7 +370,7 @@ final class WorkshopLocalBuildProvider
           message:
               'Local ${step.name} step failed.',
           errors: <String>[
-            'local_${step.name}_failed',
+            result.failureCode ?? 'local_${step.name}_failed',
           ],
           formatPassed: formatPassed,
           analysisPassed: analysisPassed,
@@ -394,13 +422,7 @@ final class WorkshopLocalBuildProvider
       return;
     }
 
-    try {
-      process.kill(
-        ProcessSignal.sigterm,
-      );
-    } catch (_) {
-      process.kill();
-    }
+    _terminate(process);
   }
 
   Future<_ProcessResult> _runStep({
@@ -417,66 +439,94 @@ final class WorkshopLocalBuildProvider
         ? _resolveDartExecutable()
         : _configuration.flutterExecutable;
 
-    final process = await Process.start(
-      executable,
-      step.arguments,
+    return _capture(
+      executable: executable,
+      arguments: step.arguments,
       workingDirectory: request.projectPath,
       environment: environment,
-      runInShell: Platform.isWindows,
+      requestId: request.id,
     );
+  }
 
-    _runningProcesses[request.id] = process;
-
-    final stdoutBuffer = StringBuffer();
-    final stderrBuffer = StringBuffer();
-
-    final stdoutSubscription = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(stdoutBuffer.write);
-    final stderrSubscription = process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(stderrBuffer.write);
-
-    // Register stream completion futures immediately. Waiting until after
-    // process.exitCode can miss an already-delivered onDone event for very
-    // short commands, leaving build() suspended with no live event source.
-    final stdoutDone = stdoutSubscription.asFuture<void>();
-    final stderrDone = stderrSubscription.asFuture<void>();
-
+  /// Bound capture while bytes arrive, and enforce one deadline for exit AND
+  /// pipe EOF. A descendant holding a pipe open must not hang the build.
+  Future<_ProcessResult> _capture({
+    required String executable,
+    required List<String> arguments,
+    required Map<String, String> environment,
+    String? workingDirectory,
+    String? requestId,
+  }) async {
+    final stdoutBuffer = _BoundedOutput(_configuration.maxOutputCharacters);
+    final stderrBuffer = _BoundedOutput(_configuration.maxOutputCharacters);
+    Process? process;
+    StreamSubscription<String>? stdoutSubscription;
+    StreamSubscription<String>? stderrSubscription;
     try {
-      final exitCode =
-          await process.exitCode.timeout(
-        _configuration.timeout,
-        onTimeout: () {
-          process.kill();
-          throw TimeoutException(
-            'Local ${step.name} step timed out.',
-          );
-        },
+      final child = await Process.start(
+        executable,
+        arguments,
+        workingDirectory: workingDirectory,
+        environment: environment,
+        runInShell: Platform.isWindows,
       );
-
-      await Future.wait<void>(<Future<void>>[
-        stdoutDone,
-        stderrDone,
-      ]);
-
+      process = child;
+      if (requestId != null) {
+        _runningProcesses[requestId] = child;
+      }
+      final out = child.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(stdoutBuffer.write);
+      stdoutSubscription = out;
+      final err = child.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(stderrBuffer.write);
+      stderrSubscription = err;
+      var exitCode = -1;
+      final completed = Future.wait<void>([
+        out.asFuture<void>(),
+        err.asFuture<void>(),
+        child.exitCode.then<void>((code) { exitCode = code; }),
+      ], eagerError: true);
+      if (requestId != null && _cancelledRequests.contains(requestId)) {
+        _terminate(child);
+      }
+      await completed.timeout(_configuration.timeout);
       return _ProcessResult(
         exitCode: exitCode,
         stdout: stdoutBuffer.toString(),
         stderr: stderrBuffer.toString(),
       );
-    } catch (error) {
+    } on TimeoutException {
+      if (process != null) _terminate(process);
+      stderrBuffer.writeln('Local process timed out.');
       return _ProcessResult(
         exitCode: -1,
         stdout: stdoutBuffer.toString(),
-        stderr:
-            '${stderrBuffer.toString()}\n$error',
+        stderr: stderrBuffer.toString(),
+        failureCode: 'local_process_timeout',
+      );
+    } catch (error) {
+      if (process != null) _terminate(process);
+      stderrBuffer.writeln(error.toString());
+      return _ProcessResult(
+        exitCode: -1,
+        stdout: stdoutBuffer.toString(),
+        stderr: stderrBuffer.toString(),
+        failureCode: 'local_process_execution_failed',
       );
     } finally {
-      await stdoutSubscription.cancel();
-      await stderrSubscription.cancel();
+      await stdoutSubscription?.cancel();
+      await stderrSubscription?.cancel();
+      if (requestId != null) _runningProcesses.remove(requestId);
+    }
+  }
 
-      _runningProcesses.remove(request.id);
+  void _terminate(Process process) {
+    try {
+      process.kill(Platform.isWindows ? ProcessSignal.sigterm : ProcessSignal.sigkill);
+    } catch (_) {
+      // The direct child might already have exited.
     }
   }
 
@@ -684,9 +734,58 @@ final class _ProcessResult {
     required this.exitCode,
     required this.stdout,
     required this.stderr,
+    this.failureCode,
   });
 
+  final String? failureCode;
   final int exitCode;
   final String stdout;
   final String stderr;
+}
+
+/// Keeps initial context and the most recent diagnostics with bounded storage.
+/// FIFO chunks avoid rebuilding a full log for every incoming line.
+final class _BoundedOutput {
+  _BoundedOutput(this.limit);
+
+  final int limit;
+  final StringBuffer _head = StringBuffer();
+  final Queue<String> _tail = Queue<String>();
+  int _tailLength = 0;
+  int _omitted = 0;
+
+  void writeln(String value) => write('$value\n');
+
+  void write(String value) {
+    if (value.isEmpty) return;
+    final headSpace = limit ~/ 4 - _head.length;
+    if (headSpace > 0) {
+      final take = value.length < headSpace ? value.length : headSpace;
+      _head.write(value.substring(0, take));
+      value = value.substring(take);
+    }
+    if (value.isEmpty) return;
+    final tailLimit = limit - limit ~/ 4;
+    if (value.length >= tailLimit) {
+      _omitted += _tailLength + value.length - tailLimit;
+      _tail.clear();
+      _tail.add(value.substring(value.length - tailLimit));
+      _tailLength = tailLimit;
+      return;
+    }
+    _tail.add(value);
+    _tailLength += value.length;
+    while (_tailLength > tailLimit) {
+      final first = _tail.removeFirst();
+      final excess = _tailLength - tailLimit;
+      final drop = first.length < excess ? first.length : excess;
+      _tailLength -= drop;
+      _omitted += drop;
+      if (drop < first.length) _tail.addFirst(first.substring(drop));
+    }
+  }
+
+  @override
+  String toString() =>
+      '${_head.toString()}${_omitted == 0 ? '' : '\n[... $_omitted output characters omitted ...]\n'}${_tail.join()}';
 }

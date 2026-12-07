@@ -12,10 +12,13 @@ import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/config/storage/preferences_service.dart';
 import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_diagnostics_service.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/android_ffi_runtime_provider.dart';
 import 'package:ai_orchestrator/core/system/update/update_manager.dart';
 import 'package:ai_orchestrator/core/system/update/update_manifest.dart';
 import 'package:ai_orchestrator/core/system/update/update_state.dart';
 import 'package:ai_orchestrator/features/chat/presentation/pages/chat_page.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_page.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_bloc.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/settings_page.dart';
 import 'package:ai_orchestrator/app/desktop/desktop_workspace_scope.dart';
@@ -106,6 +109,18 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (Platform.isAndroid && di.sl.isRegistered<LocalRuntimeProvider>()) {
+      final provider = di.sl<LocalRuntimeProvider>();
+      if (provider is AndroidFfiRuntimeProvider) {
+        if (state == AppLifecycleState.resumed) {
+          unawaited(provider.setAppBackgrounded(false));
+        } else if (state == AppLifecycleState.hidden ||
+            state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached) {
+          unawaited(provider.setAppBackgrounded(true));
+        }
+      }
+    }
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached ||
@@ -241,6 +256,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       checkpointStore: PersistentWorkshopCheckpointStore(
         preferences: di.sl<PreferencesService>(),
       ),
+      modelAssignmentsProvider: () => workshopAssignments,
     );
 
     try {
@@ -443,6 +459,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               },
               icon: const Icon(Icons.chat_bubble_outline),
               label: const Text('Apri Assistente'),
+            ),
+            const SizedBox(height: 24),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const ImageStudioPage()),
+              ),
+              icon: const Icon(Icons.image_outlined),
+              label: const Text('AIVEXUS Image Studio'),
             ),
             const SizedBox(height: 24),
             Text('Cantiere', style: Theme.of(context).textTheme.headlineSmall),

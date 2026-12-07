@@ -1,5 +1,31 @@
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_natural_memory_candidate_extractor.dart';
+import 'package:ai_orchestrator/core/memory/assistant_manual_entity_reference_candidate.dart';
+import 'package:ai_orchestrator/core/memory/assistant_entity_reference_analyzer.dart';
+import 'package:ai_orchestrator/core/memory/assistant_confirmed_memory_conflict_resolver.dart';
+
+/// Immutable evidence produced by the confirmed-only SQLite memory reader.
+///
+/// The words of memory records are never reclassified as application
+/// instructions, even when a stored record contains an instruction-like line.
+enum AssistantMemoryContextPartKind { applicationHeader, confirmedRecord }
+
+final class AssistantMemoryContextPart {
+  const AssistantMemoryContextPart._(this.text, this.kind);
+
+  final String text;
+  final AssistantMemoryContextPartKind kind;
+}
+
+final class AssistantConfirmedMemoryContext {
+  AssistantConfirmedMemoryContext._(List<AssistantMemoryContextPart> items)
+      : parts = List<AssistantMemoryContextPart>.unmodifiable(items),
+        text = items.map((item) => item.text).join();
+
+  final String text;
+  final List<AssistantMemoryContextPart> parts;
+}
 
 /// Builds a small, deterministic, confirmed-only memory context for ordinary
 /// Assistant chat. This service is retrieval-only: it never creates, confirms
@@ -38,7 +64,21 @@ class AssistantDurableMemoryContextService {
     }
   }
 
+  /// Existing Local caller receives the exact same text as before.
   Future<String?> buildConfirmedContext({
+    required String sessionId,
+    required String userPrompt,
+  }) async {
+    final data = await buildConfirmedContextWithProvenance(
+      sessionId: sessionId,
+      userPrompt: userPrompt,
+    );
+    return data?.text;
+  }
+
+  /// Source-backed retrieval for future consent-controlled Cloud requests.
+  /// Only confirmed records from the real memory service can enter its parts.
+  Future<AssistantConfirmedMemoryContext?> buildConfirmedContextWithProvenance({
     required String sessionId,
     required String userPrompt,
   }) async {
@@ -61,12 +101,25 @@ class AssistantDurableMemoryContextService {
       ],
     );
 
-    final conversationRecords = loaded[0];
-    final userRecords = loaded[1];
-    if (conversationRecords.isEmpty && userRecords.isEmpty) return null;
+    // Both Local and consent-gated Cloud consume this same confirmed-only,
+    // read-only current view. Reviewed corrections shadow obsolete assertions
+    // without mutating SQLite or promoting a model-generated candidate.
+    final canonical = AssistantConfirmedMemoryConflictResolver.currentView(
+      conversationRecords: loaded[0],
+      userRecords: loaded[1],
+    );
+    final conversationRecords = canonical
+        .where((record) => record.scope == AssistantMemoryScope.conversation)
+        .toList(growable: false);
+    final userRecords = canonical
+        .where((record) => record.scope == AssistantMemoryScope.user)
+        .toList(growable: false);
+    if (canonical.isEmpty) return null;
 
     final queryTerms = _terms(query);
     final broadMemoryRequest = _isBroadMemoryRequest(query);
+    final firstPersonNameRequest = _isDirectUserNameRequest(query);
+    final firstPersonCarColorRequest = _isDirectUserCarColorRequest(query);
     final historicalReference = _hasHistoricalReference(query);
     final ranked = <_RankedMemory>[];
 
@@ -79,7 +132,56 @@ class AssistantDurableMemoryContextService {
     }
 
     for (final record in userRecords) {
+      // A reviewed correction involving two named people is still a
+      // third-party assertion. Even after confirmation, an ordinary question
+      // about the user (or a generic property) must not retrieve it.
+      if (record.recordKey.startsWith(
+          AssistantConfirmedMemoryConflictResolver.correctionKeyPrefix)) {
+        final names =
+            AssistantConfirmedMemoryConflictResolver.namedReferencesForCorrection(
+          record,
+        );
+        if (names.isEmpty ||
+            !names.any((name) {
+              final terms = _terms(name);
+              return terms.isNotEmpty && terms.every(queryTerms.contains);
+            })) {
+          continue;
+        }
+      }
+      // A reviewed third-party assertion is only relevant when the query
+      // explicitly mentions its written name. Shared attributes such as
+      // "alto" must never retrieve facts about a different colleague, and
+      // autobiographical "cosa sai di me" must not enumerate third parties.
+      if (record.recordKey
+          .startsWith(AssistantManualEntityReferenceCandidate.keyPrefix)) {
+        final claim = AssistantEntityReferenceAnalyzer.parseDirectUserStatement(
+          record.content,
+        );
+        final name = claim?.namedReference;
+        final nameTerms = name == null ? const <String>{} : _terms(name);
+        // Short aliases (e.g. "Li") have no indexed >=3-character token.
+        // An empty match set must never authorize recall of a third party.
+        if (nameTerms.isEmpty || !nameTerms.every(queryTerms.contains)) {
+          continue;
+        }
+      }
+      // Never answer questions about someone else's vehicle with a
+      // confirmed autobiographical car-color record.
+      if (record.recordKey == AssistantNaturalCarColorCandidate.recordKey &&
+          !firstPersonCarColorRequest && !broadMemoryRequest) {
+        continue;
+      }
       var score = _relevanceScore(record, queryTerms);
+      if (record.recordKey == AssistantNaturalNameCandidate.recordKey &&
+          firstPersonNameRequest &&
+          score < 40) {
+        score = 40;
+      }
+      if (record.recordKey == AssistantNaturalCarColorCandidate.recordKey &&
+          firstPersonCarColorRequest && score < 40) {
+        score = 40;
+      }
       if (score == 0 && broadMemoryRequest) score = 2;
       if (score > 0) ranked.add(_RankedMemory(record: record, score: score));
     }
@@ -116,8 +218,12 @@ class AssistantDurableMemoryContextService {
     var score = overlap * 10;
     if (record.kind == AssistantMemoryKind.decision ||
         record.kind == AssistantMemoryKind.unresolvedTask ||
-        record.kind == AssistantMemoryKind.procedure) score += 2;
-    if (record.kind == AssistantMemoryKind.preference) score += 1;
+        record.kind == AssistantMemoryKind.procedure) {
+      score += 2;
+    }
+    if (record.kind == AssistantMemoryKind.preference) {
+      score += 1;
+    }
     return score;
   }
 
@@ -140,6 +246,58 @@ class AssistantDurableMemoryContextService {
       terms.add(match.group(0)!.toLowerCase());
     }
     return terms;
+  }
+
+  /// Cross-language access to one explicitly approved color of *my* car.
+  /// Never match questions about another person's car or model-generated text.
+  bool _isDirectUserCarColorRequest(String value) {
+    final normalized = value.toLowerCase().replaceAll('’', "'");
+    return _containsAny(normalized, const <String>[
+      'che colore è la mia auto',
+      'di che colore è la mia auto',
+      'di che colore è la mia macchina',
+      'colore della mia auto',
+      'colore della mia macchina',
+      'what color is my car',
+      'what colour is my car',
+      "my car's color",
+      "my car's colour",
+      'color of my car',
+      'colour of my car',
+      'de quelle couleur est ma voiture',
+      'quelle est la couleur de ma voiture',
+      'couleur de ma voiture',
+      'de qué color es mi coche',
+      'de que color es mi coche',
+      'de qué color es mi carro',
+      'de que color es mi carro',
+      'color de mi coche',
+      'color de mi carro',
+    ]);
+  }
+
+  bool _isDirectUserNameRequest(String value) {
+    final normalized = value.toLowerCase().replaceAll('’', "'");
+    return _containsAny(normalized, const <String>[
+      'come mi chiamo',
+      'qual è il mio nome',
+      'qual e il mio nome',
+      'qual è il mio primo nome',
+      'il mio nome',
+      'what is my name',
+      "what's my name",
+      'what is my first name',
+      'my first name',
+      "comment je m'appelle",
+      'quel est mon prénom',
+      'quel est mon nom',
+      'mon prénom',
+      'como me llamo',
+      'cómo me llamo',
+      'cual es mi nombre',
+      'cuál es mi nombre',
+      'mi nombre',
+    ]);
   }
 
   bool _isBroadMemoryRequest(String value) {
@@ -191,7 +349,7 @@ class AssistantDurableMemoryContextService {
     return false;
   }
 
-  String _render(List<_RankedMemory> selected) {
+  AssistantConfirmedMemoryContext? _render(List<_RankedMemory> selected) {
     const header =
         'CONFIRMED DURABLE MEMORY\n'
         'The entries below are confirmed Aivexus memories (origin labeled); '
@@ -199,6 +357,11 @@ class AssistantDurableMemoryContextService {
         'relevant. The latest user message overrides older memory. Do not '
         'invent details that are not present.';
     final buffer = StringBuffer(header);
+    final items = <AssistantMemoryContextPart>[
+      const AssistantMemoryContextPart._(
+        header, AssistantMemoryContextPartKind.applicationHeader,
+      ),
+    ];
     var renderedRecords = 0;
 
     for (final item in selected) {
@@ -207,28 +370,51 @@ class AssistantDurableMemoryContextService {
       if (remaining <= 4) break;
       if (candidate.length <= remaining) {
         buffer.write(candidate);
+        items.add(AssistantMemoryContextPart._(
+          candidate, AssistantMemoryContextPartKind.confirmedRecord,
+        ));
         renderedRecords++;
       } else {
         final shortened = _truncate(candidate, remaining);
         if (shortened.trim().length > 3) {
           buffer.write(shortened);
+          items.add(AssistantMemoryContextPart._(
+            shortened, AssistantMemoryContextPartKind.confirmedRecord,
+          ));
           renderedRecords++;
         }
         break;
       }
     }
 
-    return renderedRecords == 0 ? '' : buffer.toString();
+    if (renderedRecords == 0) return null;
+    final provenance = AssistantConfirmedMemoryContext._(items);
+    if (provenance.text != buffer.toString()) {
+      throw StateError('Confirmed memory provenance differs from local context');
+    }
+    return provenance;
   }
 
   String _renderRecord(AssistantDurableMemoryRecord record) {
     final content = _singleLine(record.content);
     final details = <String>[];
-    if (record.before != null && record.after != null) {
-      details.add('${_singleLine(record.before!)} -> ${_singleLine(record.after!)}');
-    }
-    if (record.reason != null) {
-      details.add('reason: ${_singleLine(record.reason!)}');
+    if (AssistantConfirmedMemoryConflictResolver
+        .isReviewedNamedCorrection(record)) {
+      // Both claims are shown with explicit validity labels. A different
+      // LLM must not interpret the old statement as another current fact.
+      details.add(
+        'superseded (NOT CURRENT): ${_singleLine(record.before!)}; '
+        'confirmed current: ${_singleLine(record.after!)}',
+      );
+    } else {
+      if (record.before != null && record.after != null) {
+        details.add(
+          '${_singleLine(record.before!)} -> ${_singleLine(record.after!)}',
+        );
+      }
+      if (record.reason != null) {
+        details.add('reason: ${_singleLine(record.reason!)}');
+      }
     }
     final suffix = details.isEmpty ? '' : ' (${details.join('; ')})';
     return _truncate(

@@ -13,6 +13,70 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('one New Project chooser exposes App, 3D, Game, Images and Comics',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final storage = await WorkshopWebProjectStorage.open();
+    final provider = _CountingProvider();
+    final controller = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: WorkshopWebProjectsPage(
+        controller: controller, storage: storage,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    // Creative tools are no longer detached buttons above project history.
+    expect(find.text('Fumetti • Beta privata'), findsNothing);
+    expect(find.text('Image Studio'), findsNothing);
+
+    await tester.tap(find.text('Nuovo progetto'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('web_all_project_types')), findsOneWidget);
+    expect(find.text('App'), findsOneWidget);
+    expect(find.text('3D'), findsOneWidget);
+    expect(find.text('Game'), findsOneWidget);
+    expect(find.text('Immagini'), findsOneWidget);
+    expect(find.text('Fumetti'), findsOneWidget);
+    // Creative workflows navigate to their existing editor, without
+    // inserting a fake project or charging an inference quota.
+    await tester.ensureVisible(find.byKey(const Key('web_project_type_comics')));
+    await tester.tap(find.byKey(const Key('web_project_type_comics')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('AIVEXUS Fumetti'), findsOneWidget);
+    expect((await storage.loadAll()), isEmpty);
+    expect(provider.calls, 0);
+  });
+
+  testWidgets('one menu command opens New Project without resetting storage',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final storage = await WorkshopWebProjectStorage.open();
+    final provider = _CountingProvider();
+    final controller = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(controller.dispose);
+
+    Widget page(int request) => MaterialApp(
+      home: Scaffold(body: WorkshopWebProjectsPage(
+        controller: controller, storage: storage,
+        newProjectRequest: request,
+      )),
+    );
+    await tester.pumpWidget(page(0));
+    await tester.pumpAndSettle();
+    expect(find.text('Tipo progetto'), findsNothing);
+    await tester.pumpWidget(page(1));
+    await tester.pumpAndSettle();
+    expect(find.text('Tipo progetto'), findsOneWidget);
+    expect(find.byKey(const Key('web_all_project_types')), findsOneWidget);
+    expect(provider.calls, 0);
+  });
+
   for (final testCase in <({
     String selector,
     String goalLabel,
@@ -27,7 +91,7 @@ void main() {
       goalLabel: 'Descrivi il modello 3D',
       button: 'Crea bozza Stampa 3D',
       title: 'Supporto telefono',
-      detailLabel: 'Stampa 3D · bozza salvata',
+      detailLabel: 'Apri Studio Stampa 3D',
       kind: AivexusProjectKind.cad,
       platforms: const <String>[],
     ),
@@ -36,7 +100,7 @@ void main() {
       goalLabel: 'Descrivi il gioco',
       button: 'Crea bozza Videogioco',
       title: 'Raccogli stelle',
-      detailLabel: 'Videogiochi · bozza salvata',
+      detailLabel: 'Apri AIVEXUS Studio',
       kind: AivexusProjectKind.game,
       platforms: const <String>['Web'],
     ),
@@ -51,6 +115,7 @@ void main() {
           inferenceGateway: WorkshopInferenceGateway(provider: provider),
         );
         addTearDown(controller.dispose);
+        String? studioBrief;
 
         await tester.pumpWidget(
           MaterialApp(
@@ -58,6 +123,7 @@ void main() {
               body: WorkshopWebProjectsPage(
                 controller: controller,
                 storage: storage,
+                onOpenWebStudio: (projectId, brief) => studioBrief = brief,
               ),
             ),
           ),
@@ -90,11 +156,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(provider.calls, 0);
-        expect(find.text(testCase.detailLabel), findsOneWidget);
-        expect(
-          find.textContaining('runner specializzato non è ancora collegato'),
-          findsOneWidget,
-        );
+        final studioButton = find.widgetWithText(FilledButton, testCase.detailLabel);
+        expect(find.text(testCase.detailLabel), findsWidgets);
 
         final reopened = await WorkshopWebProjectStorage.open();
         final projects = await reopened.loadAll();
@@ -107,12 +170,19 @@ void main() {
         await tester.tap(find.byIcon(Icons.arrow_back).first);
         await tester.pumpAndSettle();
         expect(find.text(testCase.title), findsOneWidget);
-        expect(find.textContaining(testCase.detailLabel.split(' · ').first),
+        expect(find.textContaining(testCase.kind == AivexusProjectKind.cad
+            ? 'Stampa 3D'
+            : 'Videogiochi'),
             findsWidgets);
 
         await tester.tap(find.text(testCase.title));
         await tester.pumpAndSettle();
-        expect(find.text(testCase.detailLabel), findsOneWidget);
+        expect(find.text(testCase.detailLabel), findsWidgets);
+        if (testCase.kind == AivexusProjectKind.game) {
+          await tester.tap(studioButton);
+          expect(studioBrief, startsWith('Crea un gioco 2D'));
+          expect(studioBrief, endsWith('Descrizione dominio persistente'));
+        }
         expect(provider.calls, 0);
         expect(tester.takeException(), isNull);
       },

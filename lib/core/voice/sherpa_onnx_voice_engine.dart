@@ -14,7 +14,18 @@ import 'package:ai_orchestrator/core/storage/runtime_model_path_resolver.dart';
 import 'package:ai_orchestrator/core/voice/audio_stream_player.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 
-class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine {
+/// Request Android capture-side echo/noise processing without assuming it is
+/// enabled or effective. This does NOT authorize barge-in until verified AEC
+/// and VAD have been independently integrated and tested on device.
+RecordConfig liveAsrRecordConfig({required bool isAndroid}) => RecordConfig(
+  encoder: AudioEncoder.pcm16bits,
+  sampleRate: 16000,
+  numChannels: 1,
+  echoCancel: isAndroid,
+  noiseSuppress: isAndroid,
+);
+
+class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, VoiceRecognitionMemoryReclaimer {
   SherpaOnnxVoiceEngine({
     VoiceModelPaths? modelPaths,
     String Function()? languageCode,
@@ -26,7 +37,6 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine {
   static const String _tag = 'VOICE_ENGINE';
 
   static const int _sampleRate = 16000;
-  static const int _channels = 1;
 
   static const int _minSttEncoderBytes = 600 * 1024 * 1024;
   static const int _minSttDecoderBytes = 10 * 1024 * 1024;
@@ -642,12 +652,11 @@ logEvent(
         '[ASR_BEFORE_START_STREAM]',
       );
 
+      // record 5.x supports best-effort AEC/NS on Android PCM streams.
+      // Availability is NOT proof that the platform has attached the effect;
+      // automatic barge-in remains disabled until verified separately.
       final audioStream = await _recorder.startStream(
-        const RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: _sampleRate,
-          numChannels: _channels,
-        ),
+        liveAsrRecordConfig(isAndroid: Platform.isAndroid),
       );
 
       if (_disposed) {
@@ -762,6 +771,37 @@ logEvent(
 
     await _closeMicSafely();
     await _closeAsrStreamSafely();
+  }
+
+  /// Android short-dictation handoff: unload the large native ASR model
+  /// only AFTER the recorder, PCM subscription and OnlineStream are closed.
+  /// The next explicit dictation calls initialize() and creates it anew.
+  /// This does not run for continuous Live or change isolated Kokoro TTS.
+  @override
+  Future<bool> releaseRecognitionMemoryForInference() async {
+    if (_disposed || _isListening || _initializing) return false;
+    await _closeMicSafely();
+    await _closeAsrStreamSafely();
+    if (_disposed || _isListening || _initializing) return false;
+
+    final recognizer = _recognizer;
+    if (recognizer == null) return false;
+    _recognizer = null;
+    _initialized = false;
+    _status = _status.copyWith(
+      initialized: false,
+      offlineAsrAvailable: false,
+    );
+    try {
+      recognizer.free();
+      logEvent(_tag, '[ASR_NATIVE_MEMORY_RELEASED] reason=dictation_inference_handoff');
+      return true;
+    } on Object catch (error) {
+      // A native free may partially complete. Never reuse an uncertain
+      // handle; the next dictation must create a fresh recognizer.
+      logEvent(_tag, '[ASR_NATIVE_MEMORY_RELEASE_WARN] type=' + error.runtimeType.toString());
+      return false;
+    }
   }
 
   Future<void> _closeMicSafely() async {

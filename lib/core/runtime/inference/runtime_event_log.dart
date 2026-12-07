@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBindingObserver;
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_crash_log_sink.dart';
 
@@ -51,11 +54,10 @@ class RuntimeEventEntry {
 /// The in-memory buffer is capped at [maxEntries] to avoid unbounded
 /// memory growth. When the cap is reached the oldest entry is discarded.
 ///
-/// Every entry is also appended, synchronously and with an immediate
-/// flush, to a persistent on-disk file via [RuntimeCrashLogSink]. This
-/// is what lets a crash investigation see the last events even when a
-/// native crash kills the process before any Dart exception handler can
-/// run — the in-memory buffer alone does not survive that, the file does.
+/// Entries also reach [RuntimeCrashLogSink]. Critical/unknown markers are
+/// synchronously flushed before broadcast; routine nonterminal stream
+/// progress alone is batched. A native crash can lose the last pending
+/// progress burst, but not already flushed markers.
 class RuntimeEventLog {
   RuntimeEventLog._();
 
@@ -65,7 +67,18 @@ class RuntimeEventLog {
   /// Maximum number of entries retained in memory.
   static const int maxEntries = 600;
 
-  final List<RuntimeEventEntry> _entries = [];
+  final Queue<RuntimeEventEntry> _entries = Queue<RuntimeEventEntry>();
+  int _revision = 0;
+
+  /// Changes on every emit and clear, even after the ring reaches capacity.
+  int get revision => _revision;
+
+  /// A bounded snapshot for consumers that need only recent telemetry.
+  List<RuntimeEventEntry> recentEntries(int limit) {
+    if (limit <= 0) return const [];
+    final skip = _entries.length > limit ? _entries.length - limit : 0;
+    return List.unmodifiable(_entries.skip(skip));
+  }
   final StreamController<RuntimeEventEntry> _controller =
       StreamController<RuntimeEventEntry>.broadcast();
 
@@ -97,7 +110,7 @@ class RuntimeEventLog {
   /// The category and tag are inferred automatically from the first
   /// `[TAG]` token in [message]. Sensitive legacy Web-search query fields are
   /// redacted here, before they can reach memory, listeners or disk.
-  void emit(String message) {
+  void emit(String message, {bool routineTokenTelemetry = false}) {
     final safeMessage = redactSensitiveFields(message);
     final tag = _extractTag(safeMessage);
     final category = _categoryFor(tag);
@@ -108,13 +121,23 @@ class RuntimeEventLog {
       message: safeMessage,
     );
 
-    if (_entries.length >= maxEntries) _entries.removeAt(0);
-    _entries.add(entry);
+    if (_entries.length >= maxEntries) _entries.removeFirst();
+    _entries.addLast(entry);
+    _revision++;
 
-    // Persisted before the broadcast below: if a listener reacting to
-    // this event were to trigger a native call that crashes the
-    // process, the line must already be safely on disk.
-    RuntimeCrashLogSink.instance.append(entry.toString());
+    // Fail closed: known chunk flags, exact numeric timing, and explicitly
+    // marked Android token telemetry only. All other events flush the queue.
+    final routineProgress =
+        ((tag == 'TOKEN_STREAM' || tag == 'FINAL_RESPONSE') &&
+            _ordinaryChunkFlags.hasMatch(safeMessage) &&
+            !_unsafeChunkFlags.hasMatch(safeMessage)) ||
+        _ordinaryTokenEval.hasMatch(safeMessage) ||
+        (routineTokenTelemetry && _isExplicitTokenProgress(tag, safeMessage) &&
+            !_unsafeChunkFlags.hasMatch(safeMessage));
+    RuntimeCrashLogSink.instance.append(
+      entry.toString(),
+      routineProgress: routineProgress,
+    );
 
     if (!_controller.isClosed) {
       _controller.add(entry);
@@ -127,11 +150,15 @@ class RuntimeEventLog {
   /// explicitly.
   void clear() {
     _entries.clear();
+    _revision++;
 
     if (!_clearController.isClosed) {
       _clearController.add(null);
     }
   }
+
+  /// Drain pending progress without exporting or clearing the log.
+  void flushPending() => RuntimeCrashLogSink.instance.flushPending();
 
   /// Reads the full persisted on-disk log as text, including entries
   /// from previous app runs (e.g. before a crash).
@@ -147,6 +174,31 @@ class RuntimeEventLog {
 
   // ── Private helpers ──────────────────────────────────────────────────────────
 
+  // Exact numeric Android per-token telemetry; no user/model text and no
+  // error, terminal, or native boundary markers may enter this batch path.
+  static const _explicitTokenTags = <String>{
+    'DART_TOKEN_RECEIVED', 'FFI_TOKEN', 'TOKEN_STREAM', 'TOKEN_EVAL',
+    'TOKEN_DECODE', 'TOKEN_EMIT',
+  };
+
+  static bool _isExplicitTokenProgress(String tag, String message) {
+    if (_explicitTokenTags.contains(tag)) return true;
+    if (tag == 'STREAM_ADD' || tag == 'STREAM_FLUSH') {
+      return message.startsWith('[$tag] event=token ');
+    }
+    if (tag == 'DART_STREAM_RECEIVE' || tag == 'DART_STREAM_RENDER') {
+      return message.endsWith(' subscription_alive=true');
+    }
+    if (tag == 'FFI_CALLBACK_PAYLOAD') {
+      return message.endsWith(' status=1') || message.endsWith(' status=0');
+    }
+    return tag == 'FFI_CALLBACK_ENTER';
+  }
+  static final _ordinaryTokenEval =
+      RegExp(r'^\[TOKEN_EVAL\] token_index=\d+ elapsed_ms=\d+$');
+  static final _ordinaryChunkFlags =
+      RegExp(r'\bisFinal=false\s+isError=false(?:\s|$)');
+  static final _unsafeChunkFlags = RegExp(r'\b(?:isFinal|isError)=true\b');
   static final _tagRegExp = RegExp(r'^\[([A-Z0-9_]+)\]');
   static final _legacyQuotedQueryRegExp = RegExp(r'\bquery\s*=\s*"');
 
@@ -349,6 +401,29 @@ class RuntimeEventLog {
     'MODEL_SIZE',
     'MODEL_READABLE',
   };
+}
+
+/// Best-effort lifecycle boundary for buffered diagnostics. Android may kill
+/// the process without notification; critical/native markers remain immediate.
+final class RuntimeEventLogLifecycleObserver with WidgetsBindingObserver {
+  RuntimeEventLogLifecycleObserver(this._log);
+
+  final RuntimeEventLog _log;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _log.flushPending();
+    }
+  }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    _log.flushPending();
+    return AppExitResponse.exit;
+  }
 }
 
 /// Mixin that wires a class's private `_log` calls to [RuntimeEventLog].

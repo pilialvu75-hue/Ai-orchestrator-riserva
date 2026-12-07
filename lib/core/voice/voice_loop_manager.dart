@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
+
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/ai/providers/local_ai_repository.dart';
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
@@ -8,6 +10,12 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
+import 'package:ai_orchestrator/core/voice/live_voice_latency.dart';
+import 'package:ai_orchestrator/core/voice/live_voice_phase.dart';
+import 'package:ai_orchestrator/core/voice/live_playback_drain.dart';
+import 'package:ai_orchestrator/core/voice/live_speech_sequence.dart';
+import 'package:ai_orchestrator/core/voice/live_response_text_assembler.dart';
+import 'package:ai_orchestrator/core/voice/read_aloud_transport.dart';
 
 /// Manages the closed-loop Voice-to-Voice pipeline.
 ///
@@ -30,6 +38,14 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
   static const String _tag = 'VOICE_LOOP';
 
+  // The current shipped Live recognizer uses it-IT by default. Live bypasses
+  // ChatRepository, so it must explicitly provide the assistant's language
+  // instruction. An explicit systemPrompt still takes precedence.
+  static const String _defaultLiveItalianSystemPrompt =
+      'Sei AIVEXUS in conversazione vocale. Rispondi in italiano '
+      'con frasi brevi e naturali. Non cambiare lingua a meno che '
+      "l'utente non lo chieda esplicitamente. Non ripetere la risposta.";
+
   static const Duration _sttTimeout =
       Duration(seconds: 30);
 
@@ -42,6 +58,9 @@ class VoiceLoopManager with RuntimeEventEmitter {
   bool _sessionActive = false;
   bool _disposed = false;
   bool _stopRequested = false;
+  LiveVoicePhase _phase = LiveVoicePhase.idle;
+
+  LiveVoicePhase get phase => _phase;
 
   CancellationToken? get activeCancellationToken =>
       _activeCancellation;
@@ -67,9 +86,12 @@ class VoiceLoopManager with RuntimeEventEmitter {
     String? modelPath,
     String? modelId,
     String? systemPrompt,
+    Future<void> Function(String text)? onUserTranscript,
+    Future<void> Function(String text)? onAssistantTranscript,
     void Function(String text, bool isFinal)?
         onSubtitle,
     void Function(String error)? onError,
+    void Function(LiveVoicePhase phase)? onPhase,
   }) async {
     if (_disposed) {
       return;
@@ -88,6 +110,26 @@ class VoiceLoopManager with RuntimeEventEmitter {
     _activeCancellation =
         cancellation;
 
+    final phaseTimeline = LiveVoicePhaseTimeline();
+    void notifyPhase(LiveVoicePhase next) {
+      final timing = phaseTimeline.transitionTo(next);
+      if (timing == null) return;
+      _phase = next;
+      logEvent(
+        _tag,
+        '[VOICE_PHASE] previous=${timing.previous.name} '
+        'current=${next.name} '
+        'stage_ms=${timing.stageMs} total_ms=${timing.totalMs}',
+      );
+      try {
+        onPhase?.call(next);
+      } catch (_) {
+        // A widget callback must never abort the native voice pipeline.
+      }
+    }
+
+    notifyPhase(LiveVoicePhase.preparing);
+
     logEvent(
       _tag,
       '[SESSION_START] '
@@ -100,8 +142,11 @@ class VoiceLoopManager with RuntimeEventEmitter {
         modelPath: modelPath,
         modelId: modelId,
         systemPrompt: systemPrompt,
+        onUserTranscript: onUserTranscript,
+        onAssistantTranscript: onAssistantTranscript,
         onSubtitle: onSubtitle,
         onError: onError,
+        notifyPhase: notifyPhase,
       );
     } catch (error) {
       if (!cancellation.isCancelled &&
@@ -117,6 +162,24 @@ class VoiceLoopManager with RuntimeEventEmitter {
         onError?.call(message);
       }
     } finally {
+      // A cancelled/empty Live turn may never reach the normal Android
+      // STT -> LLM handoff. Release its native recognizer on every exit,
+      // *after* the turn has unwound, before a typed chat request can start.
+      // A false result can mean ASR was already released during inference.
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        final recognizer = _engine;
+        if (recognizer is VoiceRecognitionMemoryReclaimer) {
+          try {
+            final freed = await (recognizer as VoiceRecognitionMemoryReclaimer)
+                .releaseRecognitionMemoryForInference();
+            logEvent(_tag, '[LIVE_END_ASR_RELEASE] released=$freed');
+          } catch (error) {
+            logEvent(_tag,
+                '[LIVE_END_ASR_RELEASE_WARN] type=${error.runtimeType}');
+          }
+        }
+      }
+
       if (identical(
         _activeCancellation,
         cancellation,
@@ -126,6 +189,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
       _sessionActive = false;
       _stopRequested = false;
+      notifyPhase(LiveVoicePhase.idle);
 
       logEvent(
         _tag,
@@ -150,8 +214,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
       await _engine.stopSpeaking();
     } catch (_) {}
 
-    _sessionActive = false;
-
+    // Session stays active until _runLoop completes; a new turn cannot race.
     logEvent(
       _tag,
       '[SESSION_STOP_REQUESTED]',
@@ -282,6 +345,8 @@ class VoiceLoopManager with RuntimeEventEmitter {
     required String? modelPath,
     required String? modelId,
     required String? systemPrompt,
+    required Future<void> Function(String text)? onUserTranscript,
+    required Future<void> Function(String text)? onAssistantTranscript,
     required void Function(
       String text,
       bool isFinal,
@@ -289,6 +354,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
     required void Function(
       String error,
     )? onError,
+    required void Function(LiveVoicePhase phase) notifyPhase,
   }) async {
     if (_disposed ||
         token.isCancelled) {
@@ -299,8 +365,25 @@ class VoiceLoopManager with RuntimeEventEmitter {
     // 1. STT
     // -----------------------------------------------------------------------
 
+    final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (android) {
+      // In Live, ASR is deliberately unloaded before local inference.
+      // Re-create it at the start of the next spoken turn, not while the
+      // previous local model or PCM output is still running.
+      final status = await _engine.initialize();
+      if (_disposed || token.isCancelled || _stopRequested) return;
+      if (!status.readyForInput) {
+        logEvent(_tag, '[LIVE_ASR_REINIT_FAIL] android=true');
+        onError?.call('Riconoscimento vocale non disponibile. Verifica i modelli vocali.');
+        return;
+      }
+    }
+
     final sttCompleter =
         Completer<String>();
+    token.onCancel(() {
+      if (!sttCompleter.isCompleted) sttCompleter.complete('');
+    });
 
     void completeStt(
       String text,
@@ -322,6 +405,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
     }
 
     try {
+      notifyPhase(LiveVoicePhase.listening);
       logEvent(
         _tag,
         '[STT_START] '
@@ -368,6 +452,12 @@ class VoiceLoopManager with RuntimeEventEmitter {
           }
         },
       );
+      if (!_engine.isListening && !token.isCancelled && !_stopRequested) {
+        const message = 'Microfono o riconoscimento vocale non disponibile.';
+        logEvent(_tag, '[STT_NOT_LISTENING]');
+        onError?.call(message);
+        return;
+      }
     } catch (error) {
       if (!token.isCancelled &&
           !_stopRequested) {
@@ -439,6 +529,45 @@ class VoiceLoopManager with RuntimeEventEmitter {
       'chars=${spokenText.length}',
     );
 
+    notifyPhase(LiveVoicePhase.resolvingModel);
+    if (android) {
+      // Do not run Android local LLM and the large native Sherpa recognizer
+      // together on low-RAM devices. Microphone and ASR stream are already
+      // stopped before native ASR ownership is released.
+      final recognizer = _engine;
+      if (recognizer is! VoiceRecognitionMemoryReclaimer) {
+        logEvent(_tag, '[LIVE_ASR_MEMORY_HANDOFF_UNAVAILABLE]');
+        onError?.call('Live Android: rilascio memoria vocale non disponibile.');
+        return;
+      }
+      final released = await (recognizer as VoiceRecognitionMemoryReclaimer)
+          .releaseRecognitionMemoryForInference();
+      if (_disposed || token.isCancelled || _stopRequested) return;
+      logEvent(_tag, '[LIVE_ASR_MEMORY_HANDOFF] requested=true released=$released');
+      if (!released) {
+        onError?.call('Memoria riconoscimento vocale non liberata. Live interrotto per sicurezza.');
+        return;
+      }
+    }
+
+    // Persist the recognized user turn in this same local chat before
+    // inference or Kokoro playback starts. No second LLM run occurs.
+    if (onUserTranscript != null) {
+      try {
+        await onUserTranscript(spokenText);
+        logEvent(_tag, '[LIVE_TRANSCRIPT_SAVED] role=user');
+      } catch (error) {
+        logEvent(_tag, '[LIVE_TRANSCRIPT_SAVE_FAILED] role=user');
+        onError?.call('Impossibile salvare la domanda Live nella chat.');
+        return;
+      }
+      if (_disposed || token.isCancelled || _stopRequested) return;
+    }
+
+    // Start after the user's speech is fully recognized. These metrics never
+    // contain the transcript, and TTS_REQUEST does not imply audible output.
+    final latency = LiveVoiceLatency();
+
     // -----------------------------------------------------------------------
     // 2. RESOLVE ACTIVE LOCAL MODEL
     // -----------------------------------------------------------------------
@@ -502,9 +631,13 @@ class VoiceLoopManager with RuntimeEventEmitter {
           'voice_loop_'
           '${DateTime.now().microsecondsSinceEpoch}',
       prompt: spokenText,
-      systemPrompt: systemPrompt,
+      systemPrompt: systemPrompt?.trim().isNotEmpty == true
+          ? systemPrompt
+          : _defaultLiveItalianSystemPrompt,
       isOffline: true,
-      maxTokens: 256,
+      // Constrain Android Live PCM and inference peak while the 8 GB
+      // device's native allocation pressure is being investigated.
+      maxTokens: android ? 128 : 256,
       temperature: 0.7,
       modelId: resolvedModelId,
       modelPath: resolvedModelPath,
@@ -514,6 +647,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
         inferenceStream;
 
     try {
+      notifyPhase(LiveVoicePhase.thinking);
       logEvent(
         _tag,
         '[INFERENCE_START] '
@@ -552,10 +686,104 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
     final tokenBuffer =
         StringBuffer();
+    final responseAssembler = LiveResponseTextAssembler();
+    var inferenceFailed = false;
 
     final sentenceBoundaryPattern =
         RegExp(r'[.!?\n]');
 
+    // Ordered playback continues independently of token ingestion.
+    // At most two queued speech operations are kept pending.
+    Future<void> playbackTail = Future<void>.value();
+    final pendingPlayback = <Future<void>>[];
+    bool playbackFailed = false;
+
+    Future<void> queueSpeech(String text) async {
+      if (pendingPlayback.length >= 2) {
+        await pendingPlayback.removeAt(0);
+      }
+      if (_disposed || token.isCancelled || _stopRequested ||
+          playbackFailed) {
+        return;
+      }
+      playbackTail = playbackTail.then((_) async {
+        if (_disposed || token.isCancelled || _stopRequested ||
+            playbackFailed) {
+          return;
+        }
+        try {
+          notifyPhase(LiveVoicePhase.synthesizing);
+          await _engine.speak(text);
+        } catch (error) {
+          playbackFailed = true;
+          if (!token.isCancelled && !_stopRequested && !_disposed) {
+            final message = 'Voice output failed: $error';
+            logEvent(_tag, '[TTS_ERROR] $message');
+            onError?.call(message);
+          }
+        }
+      });
+      pendingPlayback.add(playbackTail);
+    }
+
+
+    Future<void> awaitAudibleOutput() async {
+      notifyPhase(LiveVoicePhase.playing);
+      // speak() can finish while PCM is still playing through the native
+      // output sink. Opening ASR immediately then causes acoustic feedback.
+      final drained = await waitForLivePlaybackDrain(
+        isPlaying: () async {
+          final voice = _engine;
+          if (voice is ReadAloudVoiceEngine) {
+            try {
+              final status = await (voice as ReadAloudVoiceEngine)
+                  .refreshReadAloud();
+              // On desktop the shared engine implements ReadAloudVoiceEngine
+              // but has no Android read-aloud sink. Never ignore its actual
+              // PCM player queue in that case.
+              return status.playing || voice.isSpeaking;
+            } catch (_) {
+              // Native transport status is best-effort; keep a quiet tail.
+            }
+          }
+          return voice.isSpeaking;
+        },
+        isCancelled: () => _disposed || token.isCancelled || _stopRequested,
+      );
+      if (!drained && !_disposed && !token.isCancelled && !_stopRequested) {
+        logEvent(_tag, '[LIVE_OUTPUT_DRAIN_TIMEOUT]');
+        onError?.call('Riproduzione vocale ancora attiva. Riascolto sospeso per evitare eco.');
+      } else if (drained) {
+        logEvent(_tag, '[LIVE_OUTPUT_DRAINED]');
+      }
+    }
+
+    // Live streaming can call speak() for multiple punctuation chunks. Those
+    // chunks must share ONE native PCM timeline; repeated prepare() deletes
+    // the previous audio file and truncates audible speech on Android.
+    final speechSequence = _engine is LiveSpeechSequenceEngine
+        ? _engine as LiveSpeechSequenceEngine
+        : null;
+    speechSequence?.beginLiveSpeechSequence();
+    var speechSequenceOpen = speechSequence != null;
+
+    Future<void> closeSpeechSequence(bool completed) async {
+      if (!speechSequenceOpen) return;
+      speechSequenceOpen = false;
+      try {
+        await speechSequence!.endLiveSpeechSequence(completed: completed);
+      } catch (_) {
+        // A native finish error must not leave the playback service alive.
+        try {
+          await _engine.stopSpeaking();
+        } catch (_) {
+          logEvent(_tag, '[LIVE_PCM_SEQUENCE_STOP_WARN]');
+        }
+        rethrow;
+      }
+    }
+
+    try {
     await for (
       final response in inferenceStream
     ) {
@@ -566,6 +794,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
       }
 
       if (response.isError) {
+        inferenceFailed = true;
         final message =
             response.errorMessage ??
                 'Voice inference error';
@@ -581,17 +810,27 @@ class VoiceLoopManager with RuntimeEventEmitter {
         break;
       }
 
-      final chunk =
-          response.text;
-
+      // Final chunks contain the FULL canonical reply; all earlier token
+      // chunks are deltas. Forward only genuinely new text to chat and TTS.
+      final chunk = responseAssembler.add(
+        text: response.text,
+        isFinal: response.isFinal,
+      );
+      if (response.isFinal && responseAssembler.finalMismatch) {
+        logEvent(_tag, '[LIVE_FINAL_TEXT_MISMATCH] deduped=true');
+      }
       if (chunk.isEmpty) {
         continue;
+      }
+
+      final firstTokenMs = latency.recordFirstTokenMs();
+      if (firstTokenMs != null) {
+        logEvent(_tag, '[VOICE_LATENCY] first_token_ms=$firstTokenMs');
       }
 
       tokenBuffer.write(
         chunk,
       );
-
       final currentText =
           tokenBuffer.toString();
 
@@ -633,25 +872,28 @@ class VoiceLoopManager with RuntimeEventEmitter {
         'final=${response.isFinal}',
       );
 
+      final firstTtsMs = latency.recordFirstTtsRequestMs();
+      if (firstTtsMs != null) {
+        logEvent(_tag, '[VOICE_LATENCY] first_tts_request_ms=$firstTtsMs');
+      }
+
+      await queueSpeech(speakChunk);
+      if (playbackFailed) break;
+    }
+
+    // Persist completed output before waiting for native playback drain.
+    // A later PCM failure must not erase a successfully generated reply.
+    final completedResponseText = responseAssembler.text.trim();
+    if (!inferenceFailed &&
+        completedResponseText.isNotEmpty &&
+        onAssistantTranscript != null) {
       try {
-        await _engine.speak(
-          speakChunk,
-        );
-      } catch (error) {
-        if (!token.isCancelled &&
-            !_stopRequested) {
-          final message =
-              'Voice output failed: $error';
-
-          logEvent(
-            _tag,
-            '[TTS_ERROR] $message',
-          );
-
-          onError?.call(message);
-        }
-
-        break;
+        await onAssistantTranscript(completedResponseText);
+        logEvent(_tag, '[LIVE_TRANSCRIPT_SAVED] role=assistant');
+      } catch (_) {
+        logEvent(_tag, '[LIVE_TRANSCRIPT_SAVE_FAILED] role=assistant');
+        onError?.call('Impossibile salvare la risposta Live nella chat.');
+        return;
       }
     }
 
@@ -671,6 +913,12 @@ class VoiceLoopManager with RuntimeEventEmitter {
             .trim();
 
     if (trailing.isEmpty) {
+      await Future.wait(pendingPlayback);
+      if (!_disposed && !token.isCancelled && !_stopRequested &&
+          !playbackFailed && !inferenceFailed) {
+        await closeSpeechSequence(true);
+        await awaitAudibleOutput();
+      }
       return;
     }
 
@@ -680,23 +928,31 @@ class VoiceLoopManager with RuntimeEventEmitter {
       'chars=${trailing.length}',
     );
 
-    try {
-      await _engine.speak(
-        trailing,
-      );
-    } catch (error) {
-      if (!token.isCancelled &&
-          !_stopRequested) {
-        final message =
-            'Voice output failed: $error';
+    final firstTtsMs = latency.recordFirstTtsRequestMs();
+    if (firstTtsMs != null) {
+      logEvent(_tag, '[VOICE_LATENCY] first_tts_request_ms=$firstTtsMs');
+    }
 
-        logEvent(
-          _tag,
-          '[TTS_TRAILING_ERROR] '
-          '$message',
-        );
-
-        onError?.call(message);
+    await queueSpeech(trailing);
+    await Future.wait(pendingPlayback);
+    if (!_disposed && !token.isCancelled && !_stopRequested &&
+        !playbackFailed && !inferenceFailed) {
+      await closeSpeechSequence(true);
+      await awaitAudibleOutput();
+    }
+    } finally {
+      if (speechSequenceOpen) {
+        // Prevent queued speech callbacks from starting AFTER a failed turn
+        // has stopped the PCM sink, even if the inference stream failed.
+        playbackFailed = true;
+        // A failed, cancelled or interrupted response may still have an
+        // in-flight TTS worker. Invalidate it before stopping the PCM stream.
+        try {
+          await _engine.stopSpeaking();
+        } catch (_) {
+          logEvent(_tag, '[LIVE_PCM_SEQUENCE_STOP_WARN]');
+        }
+        await closeSpeechSequence(false);
       }
     }
   }

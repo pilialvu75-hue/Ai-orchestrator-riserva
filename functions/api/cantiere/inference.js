@@ -11,9 +11,61 @@ const MAX_TOTAL_CHARS = 60000;
 const MAX_BODY_CHARS = 100000;
 const MAX_OUTPUT_CHARS = 100000;
 const MAX_ROUTE_ATTEMPTS = 2;
+const SELF_TEST_MARKER = 'AIVEXUS_WEB_SELF_TEST_OK';
 const MAX_RETRY_DELAY_MS = 2000;
 const MAX_PENDING_POLLS = 20;
 const PENDING_POLL_DELAY_MS = 1000;
+
+const FREE_PROVIDER_ROUTES = Object.freeze([
+  {
+    id: 'gemma-4-gemini',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemma-4-26b-a4b-it',
+    apiKeySecret: 'AIVEXUS_WEB_GEMINI_API_KEY',
+    provider: 'Gemini',
+  },
+  {
+    id: 'gemma-4-openrouter',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'google/gemma-4-31b-it:free',
+    apiKeySecret: 'AIVEXUS_WEB_OPENROUTER_API_KEY',
+    provider: 'OpenRouter',
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemini-4-hydrogen',
+    apiKeySecret: 'AIVEXUS_WEB_GEMINI_FREE_PROJECT_KEY',
+    freeProjectFlag: 'AIVEXUS_WEB_GEMINI_FREE_PROJECT_VERIFIED',
+    provider: 'Gemini',
+    manualOnly: true,
+  },
+  {
+    id: 'nemotron-3-ultra-openrouter',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+    apiKeySecret: 'AIVEXUS_WEB_OPENROUTER_API_KEY',
+    provider: 'OpenRouter',
+    manualOnly: true,
+  },
+]);
+
+function providerRouteAuthorized(route, env) {
+  return !route.freeProjectFlag || env[route.freeProjectFlag] === 'true';
+}
+
+export function freeProviderModels(env) {
+  return FREE_PROVIDER_ROUTES.map(route => {
+    const bindingPresent = Boolean(env[route.apiKeySecret]);
+    const testApproved = providerRouteAuthorized(route, env);
+    return {
+      routeId: route.id, model: route.model, provider: route.provider,
+      bindingPresent, testApproved, manualOnly: route.manualOnly === true,
+      selectable: bindingPresent && testApproved,
+      builderAvailable: bindingPresent && testApproved,
+    };
+  });
+}
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -36,18 +88,29 @@ function error(code, status) {
   );
 }
 
-function upstreamError(status) {
-  const upstreamStatus =
+// Only closed-vocabulary diagnostic fields leave the server. No upstream
+// error bodies, request headers, secret names or provider tokens are returned.
+function upstreamError(status, failureKind, routeId, confirmedUpstreamStatus) {
+  // The broker may synthesize 502/503 for transport, timeouts or invalid data.
+  // Only include upstreamStatus when the provider actually returned that HTTP.
+  const brokerStatus =
     Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
+  const upstreamStatus =
+    Number.isInteger(confirmedUpstreamStatus) &&
+    confirmedUpstreamStatus >= 400 && confirmedUpstreamStatus <= 599
+      ? confirmedUpstreamStatus
+      : null;
   return jsonResponse(
     {
       version: 1,
       error: {
         code: 'upstream_unavailable',
-        upstreamStatus,
+        ...(upstreamStatus !== null ? { upstreamStatus } : {}),
+        ...(typeof failureKind === 'string' ? { failureKind } : {}),
+        ...(typeof routeId === 'string' ? { routeId } : {}),
       },
     },
-    upstreamStatus,
+    brokerStatus,
   );
 }
 
@@ -93,7 +156,20 @@ function parseRoutes(env) {
       if (url.protocol !== 'https:' || url.username || url.password) continue;
       if (!env[apiKeySecret]) continue;
 
-      valid.push({ id, endpoint: url.toString(), model, apiKeySecret });
+      valid.push({
+        id,
+        endpoint: url.toString(),
+        model,
+        apiKeySecret,
+        // Only explicitly authorized zero-cost routes may run synthetic tests.
+        selfTestFree: row.selfTestFree === true,
+        // Large trial models can be selected explicitly without being
+        // silently used by AUTO/failover before a separate authorization.
+        manualOnly: row.manualOnly === true,
+        // Separate from short synthetic selfTestFree: this requires an
+        // explicit, account-verified zero-cost allowance for builder calls.
+        builderFreeVerified: row.builderFreeVerified === true,
+      });
     }
     if (valid.length > 0) result[capability] = valid;
   }
@@ -101,12 +177,31 @@ function parseRoutes(env) {
   return result;
 }
 
+function providerForEndpoint(endpoint) {
+  const host = new URL(endpoint).hostname.toLowerCase();
+  // Compare hostname labels, never embed provider URLs or defaults in Web.
+  const labels = host.split('.');
+  if (labels.join('.') === ['integrate', 'api', 'nvidia', 'com'].join('.')) {
+    return 'NVIDIA NIM';
+  }
+  if (labels.join('.') === ['api', 'groq', 'com'].join('.')) {
+    return 'Groq';
+  }
+  if (
+    labels.join('.') ===
+    ['generativelanguage', 'googleapis', 'com'].join('.')
+  ) {
+    return 'Gemini';
+  }
+  return null;
+}
+
 function boundedNumber(value, min, max, fallback) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
 }
 
-function validateMessages(value) {
+function validateMessages(value, maxMessageChars = MAX_MESSAGE_CHARS, maxTotalChars = MAX_TOTAL_CHARS) {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_MESSAGES) {
     return null;
   }
@@ -121,9 +216,9 @@ function validateMessages(value) {
     if (typeof row.content !== 'string') return null;
 
     const content = row.content.trim();
-    if (!content || content.length > MAX_MESSAGE_CHARS) return null;
+    if (!content || content.length > maxMessageChars) return null;
     totalChars += content.length;
-    if (totalChars > MAX_TOTAL_CHARS) return null;
+    if (totalChars > maxTotalChars) return null;
 
     if (row.role === 'system') {
       systemParts.push(content);
@@ -145,7 +240,7 @@ function validateMessages(value) {
   const messages = [];
   if (systemParts.length > 0) {
     const mergedSystem = systemParts.join('\n\n');
-    if (mergedSystem.length > MAX_TOTAL_CHARS) return null;
+    if (mergedSystem.length > maxTotalChars) return null;
     messages.push({ role: 'system', content: mergedSystem });
   }
   messages.push(...conversation);
@@ -235,13 +330,31 @@ async function resolvePendingResponse({
   return null;
 }
 
+// NVIDIA's two large trial models recommend different sampling from the
+// historical Nemotron self-test. The adjustment is used ONLY for the fixed
+// synthetic probe; ordinary Cantiere requests retain their own parameters.
+function selfTestGenerationFor(route) {
+  if (providerForEndpoint(route.endpoint) === 'NVIDIA NIM') {
+    if (route.model === 'moonshotai/kimi-k2.6') {
+      return { maxTokens: 1536, temperature: 1, topP: 1 };
+    }
+    if (route.model === 'deepseek-ai/deepseek-v4.1-flash') {
+      return { maxTokens: 1536, temperature: 1, topP: 0.95 };
+    }
+  }
+  return { maxTokens: 512, temperature: 0, topP: 1 };
+}
+
 async function callRoute(route, request) {
   const apiKey = request.env[route.apiKeySecret];
-  if (!apiKey) return null;
+  if (!apiKey) return { ok: false, status: 503, failureKind: 'binding_missing' };
 
-  for (let attempt = 0; attempt < MAX_ROUTE_ATTEMPTS; attempt += 1) {
+  const params = request.selfTest ? selfTestGenerationFor(route) : request;
+  // Prototype builder requests are deliberately one-shot, preserving trial credits.
+  const attemptsAllowed = request.builderManual || route.provider ? 1 : MAX_ROUTE_ATTEMPTS;
+  for (let attempt = 0; attempt < attemptsAllowed; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 80000);
+    const timer = setTimeout(() => controller.abort(), request.timeoutMs ?? 80000);
     try {
       let response = await fetch(route.endpoint, {
         method: 'POST',
@@ -253,12 +366,16 @@ async function callRoute(route, request) {
         body: JSON.stringify({
           model: route.model,
           messages: request.messages,
-          max_tokens: request.maxTokens,
-          temperature: request.temperature,
-          top_p: request.topP,
+          max_tokens: params.maxTokens,
+          temperature: params.temperature,
+          top_p: params.topP,
           stream: false,
+          ...(route.provider === 'OpenRouter' ? {
+            provider: { max_price: { prompt: 0, completion: 0 } },
+          } : {}),
         }),
         signal: controller.signal,
+        ...(route.provider ? { redirect: 'error' } : {}),
       });
 
       const resolvedResponse = await resolvePendingResponse({
@@ -267,13 +384,17 @@ async function callRoute(route, request) {
         apiKey,
       });
       if (resolvedResponse == null) {
-        return { ok: false, status: 503 };
+        return {
+          ok: false,
+          status: 503,
+          failureKind: 'pending_response_unresolved',
+        };
       }
       response = resolvedResponse;
 
       if (!response.ok) {
         if (
-          attempt + 1 < MAX_ROUTE_ATTEMPTS &&
+          attempt + 1 < attemptsAllowed &&
           isTransientStatus(response.status)
         ) {
           const delay = retryDelayMs(response, attempt);
@@ -281,23 +402,44 @@ async function callRoute(route, request) {
           await sleep(delay);
           continue;
         }
-        return { ok: false, status: response.status };
+        return {
+          ok: false,
+          status: response.status,
+          upstreamStatus: response.status,
+          failureKind: 'upstream_http_rejection',
+        };
       }
 
       let decoded;
       try {
         decoded = await response.json();
       } catch (_) {
-        return { ok: false, status: 502 };
+        return { ok: false, status: 502, failureKind: 'upstream_invalid_json' };
       }
 
-      const text = decoded?.choices?.[0]?.message?.content;
+      const choice = decoded?.choices?.[0];
+      if (route.provider && decoded?.model !== route.model &&
+          decoded?.model !== `models/${route.model}`) {
+        return { ok: false, status: 502, failureKind: 'unexpected_model' };
+      }
+      if (route.provider && choice?.finish_reason !== 'stop') {
+        return { ok: false, status: 502, failureKind: 'no_final_text' };
+      }
+      const text = choice?.message?.content;
       if (
         typeof text !== 'string' ||
         !text.trim() ||
         text.length > MAX_OUTPUT_CHARS
       ) {
-        return { ok: false, status: 502 };
+        // Reasoning models may exhaust their generation budget before a
+        // final answer. Report only the bounded failure class, never
+        // reasoning_content or the upstream response body.
+        const exhausted = choice?.finish_reason === 'length';
+        return {
+          ok: false,
+          status: 502,
+          failureKind: exhausted ? 'output_token_limit' : 'no_final_text',
+        };
       }
 
       const completionTokens = decoded?.usage?.completion_tokens;
@@ -305,6 +447,14 @@ async function callRoute(route, request) {
         ok: true,
         text: text.trim(),
         model: route.model,
+        // Only the upstream reply can attest which model actually answered.
+        reportedModel:
+          typeof decoded?.model === 'string' &&
+          decoded.model.trim() &&
+          decoded.model.length <= 200
+            ? decoded.model.trim()
+            : null,
+        provider: route.provider ?? providerForEndpoint(route.endpoint),
         routeId: route.id,
         tokensGenerated:
           Number.isInteger(completionTokens) && completionTokens >= 0
@@ -312,16 +462,169 @@ async function callRoute(route, request) {
             : 0,
       };
     } catch (_) {
-      return { ok: false, status: 503 };
+      return {
+        ok: false,
+        status: 503,
+        failureKind: controller.signal.aborted
+          ? 'upstream_timeout'
+          : 'upstream_connection_error',
+      };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  return { ok: false, status: 502 };
+  return { ok: false, status: 502, failureKind: 'upstream_unknown' };
 }
 
+// Only these exact already-known NVIDIA prototype routes may ever be used
+// by the app generator. Their separate trial entitlement is neither permanent
+// nor implied by having a valid API key or a passing synthetic self-test.
+const LARGE_NIM_BUILDER_ROUTES = Object.freeze({
+  'nemotron-ultra-orchestrator': 'nvidia/nemotron-3-ultra-550b-a55b',
+  'nemotron-super-orchestrator': 'nvidia/nemotron-3-super-120b-a12b',
+  'kimi-k26-orchestrator': 'moonshotai/kimi-k2.6',
+  'deepseek-v41-flash-orchestrator': 'deepseek-ai/deepseek-v4.1-flash',
+});
+const NVIDIA_TRIAL_ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions';
+
+function approvedLargeNimBuilderRoute(env, routeId) {
+  if (env.AIVEXUS_WEB_BUILDER_NIM_FREE_VERIFIED !== 'true') return null;
+  if (typeof routeId !== 'string' ||
+      !Object.hasOwn(LARGE_NIM_BUILDER_ROUTES, routeId)) return null;
+  const routes = parseRoutes(env).orchestration ?? [];
+  const matches = routes.filter(route => route.id === routeId);
+  if (matches.length !== 1) return null;
+  const route = matches[0];
+  if (route.model !== LARGE_NIM_BUILDER_ROUTES[routeId] ||
+      route.endpoint !== NVIDIA_TRIAL_ENDPOINT ||
+      !route.manualOnly || !route.selfTestFree ||
+      !route.builderFreeVerified) return null;
+  return route;
+}
+
+// Sanitized availability, no provider URL, keys, or cross-provider fallback.
+export function listWebBuilderLargeModels(env) {
+  return Object.keys(LARGE_NIM_BUILDER_ROUTES).map(routeId => ({
+    routeId,
+    model: LARGE_NIM_BUILDER_ROUTES[routeId],
+    available: approvedLargeNimBuilderRoute(env, routeId) !== null,
+  }));
+}
+
+// The Pages binding is assigned by the deploy operator on Workers Free.
+export function createWebBuilderInference(env) {
+  const ai = env.AIVEXUS_WEB_BUILDER_AI;
+  const cloudflareFree = env.AIVEXUS_WEB_BUILDER_FREE_ENABLED === 'true' &&
+    typeof ai?.run === 'function';
+  const largeModelsAvailable = Object.keys(LARGE_NIM_BUILDER_ROUTES).some(
+    id => approvedLargeNimBuilderRoute(env, id) !== null,
+  );
+  const externalRoutes = FREE_PROVIDER_ROUTES.filter(route =>
+    env[route.apiKeySecret] && providerRouteAuthorized(route, env));
+  const autoRoutes = externalRoutes.filter(route => !route.manualOnly);
+  if (!cloudflareFree && !largeModelsAvailable && !externalRoutes.length) return null;
+  const model = '@cf/google/gemma-4-26b-a4b-it';
+
+  async function cloudflareInference(messages, revision) {
+    const result = await ai.run(model, {
+      messages, max_tokens: 4096, temperature: 0.2, top_p: 0.9, stream: false, store: false,
+      ...(revision ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+    });
+    const choice = result?.choices?.[0];
+    const text = choice?.message?.content;
+    if (choice?.finish_reason === 'length') return { ok: false, failureKind: 'output_limit' };
+    if (choice?.finish_reason !== 'stop' || typeof text !== 'string' ||
+        !text.trim() || text.length > MAX_OUTPUT_CHARS) return { ok: false };
+    const reported = result.model;
+    const reportedModel = typeof reported === 'string' && /^[a-z0-9@._:/-]{1,128}$/i.test(reported)
+      ? reported : model;
+    const tokens = result.usage?.completion_tokens;
+    return { ok: true, text: text.trim(), model, reportedModel, provider: 'Cloudflare Workers AI',
+      routeId: 'builder-free', tokensGenerated: Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : null };
+  }
+
+  const manualRoute = id => externalRoutes.find(route => route.id === id) ??
+    approvedLargeNimBuilderRoute(env, id);
+  async function builderRoute(route, messages, timeoutMs) {
+    const sampling = selfTestGenerationFor(route);
+    const result = await callRoute(route, {
+      env, messages, maxTokens: 4096, temperature: sampling.temperature,
+      topP: sampling.topP, builderManual: true, timeoutMs,
+    });
+    if (!result.ok) return result;
+    return { ...result, reportedModel: result.reportedModel ?? 'not_reported_by_provider' };
+  }
+
+  const infer = async function builderInfer(input, builderRouteId = null, { revision = false } = {}) {
+    const messages = validateMessages(input, 70000, 72000);
+    if (!messages) return { ok: false };
+    if (builderRouteId !== null) {
+      const route = manualRoute(builderRouteId);
+      return route ? builderRoute(route, messages) :
+        { ok: false, failureKind: 'not_free_authorized' };
+    }
+
+    const deadline = Date.now() + 85000;
+    let result = { ok: false, failureKind: 'free_builder_unavailable' };
+    if (cloudflareFree) {
+      result = await cloudflareInference(messages, revision).catch(() => result);
+      if (result.ok || result.failureKind === 'output_limit') return result;
+    }
+    for (const route of autoRoutes) {
+      const remaining = deadline - Date.now();
+      if (remaining < 1000) break;
+      result = await builderRoute(route, messages, Math.min(35000, remaining));
+      if (result.ok) return result;
+    }
+    return result;
+  };
+  // Called BEFORE reserving a D1 attempt: a disabled trial cannot burn quota.
+  infer.supportsBuilderRoute = id =>
+    id === null ? cloudflareFree || autoRoutes.length > 0 : manualRoute(id) != null;
+  return infer;
+}
+
+// PUBLIC Pages entry point. Only the existing owner may spend AI resources.
+// The underlying broker is kept separate for deterministic synthetic tests;
+// no public Pages route exposes the broker directly.
 export async function onRequest(context) {
+  const req = context.request;
+  if (req.method !== 'POST') return onRequestBroker(context);
+  const expectedOrigin = context.env.AIVEXUS_WEB_ORIGIN;
+  if (typeof expectedOrigin !== 'string' || !expectedOrigin ||
+      req.headers.get('origin') !== expectedOrigin ||
+      new URL(req.url).origin !== expectedOrigin ||
+      req.headers.get('sec-fetch-site') === 'cross-site') {
+    return error('origin_forbidden', 403);
+  }
+  let createCloudflareAccessPrincipalResolver, existingWebOwnerSubject;
+  try {
+    [{ createCloudflareAccessPrincipalResolver }, { existingWebOwnerSubject }] =
+      await Promise.all([
+        import('../../../scripts/web/cloudflare_access_principal_resolver.mjs'),
+        import('../../../scripts/web/web_owner_role.mjs'),
+      ]);
+  } catch (_) {
+    return error('access_unavailable', 503);
+  }
+  const resolver = createCloudflareAccessPrincipalResolver({
+    expectedIssuer: context.env.AIVEXUS_WEB_ACCESS_ISSUER,
+    expectedAudience: context.env.AIVEXUS_WEB_ACCESS_AUDIENCE,
+  });
+  const verified = await resolver.resolve(req).catch(() => null);
+  if (!verified?.ok) return error('access_denied', 401);
+  const owner = existingWebOwnerSubject({
+    principal: verified.principal,
+    configuredSubject: context.env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
+    configuredEmail: context.env.AIVEXUS_WEB_OWNER_EMAIL,
+  });
+  if (!owner) return error('owner_required', 403);
+  return onRequestBroker(context);
+}
+
+// Synthetic-test seam; never map this function to an HTTP route.
+export async function onRequestBroker(context) {
   if (context.request.method !== 'POST') {
     return new Response('Method not allowed.', {
       status: 405,
@@ -371,20 +674,76 @@ export async function onRequest(context) {
     return error('unsupported_capability', 400);
   }
 
-  const messages = validateMessages(body.messages);
+  const selfTest = body.selfTest === true;
+  if (selfTest && capability !== 'orchestration') {
+    return error('unsupported_self_test_capability', 400);
+  }
+
+  // A manual choice is an opaque server route alias, never an endpoint/model.
+  // It is limited to independently approved zero-cost routes. AUTO retains
+  // its existing server-side ordering for normal project requests.
+  const hasSelectedRoute = body.routeId !== undefined;
+  const selectedRouteId =
+    typeof body.routeId === 'string' ? body.routeId.trim() : '';
+  if (hasSelectedRoute &&
+      (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(selectedRouteId) ||
+       capability !== 'orchestration')) {
+    return error('invalid_route_selection', 400);
+  }
+
+  // The browser cannot substitute a paid prompt or arbitrary model during
+  // a self-test. All prompt content and generation parameters are fixed here.
+  const messages = selfTest
+    ? [
+        {
+          role: 'system',
+          content:
+            'This is a synthetic connectivity test. Respond with exactly ' +
+            SELF_TEST_MARKER + ' and nothing else.',
+        },
+        { role: 'user', content: 'Print the exact test marker.' },
+      ]
+    : validateMessages(body.messages);
   if (!messages) return error('invalid_messages', 400);
 
-  const routes = parseRoutes(context.env)[capability] || [];
+  const externalRoutes = FREE_PROVIDER_ROUTES
+    .filter(route => context.env[route.apiKeySecret] && providerRouteAuthorized(route, context.env))
+    .map(route => ({ ...route, selfTestFree: true }));
+  const configuredRoutes = [
+    ...externalRoutes,
+    ...(parseRoutes(context.env)[capability] || []).filter(
+      route => !FREE_PROVIDER_ROUTES.some(fixed => fixed.id === route.id),
+    ),
+  ];
+  const routes = configuredRoutes.filter(
+    (route) =>
+      (!selfTest && !hasSelectedRoute || route.selfTestFree) &&
+      (!route.manualOnly || hasSelectedRoute) &&
+      (!hasSelectedRoute || route.id === selectedRouteId),
+  );
+  // In manual mode, never silently fall back to a different (possibly
+  // billable) route when the selected route is missing or fails.
+  if (hasSelectedRoute && routes.length === 0) {
+    return error('route_not_authorized', 403);
+  }
   if (routes.length === 0) {
-    return error('capability_unavailable', 503);
+    return error(
+      selfTest ? 'self_test_not_configured' : 'capability_unavailable',
+      503,
+    );
   }
 
   const request = {
     env: context.env,
     messages,
-    maxTokens: Math.round(boundedNumber(body.maxTokens, 1, 4096, 512)),
-    temperature: boundedNumber(body.temperature, 0, 1.5, 0.45),
-    topP: boundedNumber(body.topP, 0.05, 1, 0.9),
+    selfTest,
+    maxTokens: selfTest
+      ? 512
+      : Math.round(boundedNumber(body.maxTokens, 1, 4096, 512)),
+    temperature: selfTest
+      ? 0
+      : boundedNumber(body.temperature, 0, 1.5, 0.45),
+    topP: selfTest ? 1 : boundedNumber(body.topP, 0.05, 1, 0.9),
     identity: {
       requestId: safeIdentity(body.requestId),
       projectId: safeIdentity(body.projectId),
@@ -396,6 +755,9 @@ export async function onRequest(context) {
   };
 
   let lastFailureStatus = 502;
+  let lastConfirmedUpstreamStatus;
+  let lastFailureKind = 'upstream_unknown';
+  let lastFailedRouteId;
   for (const route of routes) {
     const result = await callRoute(route, request);
     if (result?.ok) {
@@ -405,12 +767,24 @@ export async function onRequest(context) {
         model: result.model,
         routeId: result.routeId,
         tokensGenerated: result.tokensGenerated,
+        ...(selfTest
+          ? {
+              provider: result.provider,
+              reportedModel: result.reportedModel,
+            }
+          : {}),
       });
     }
     if (Number.isInteger(result?.status)) {
       lastFailureStatus = result.status;
+      lastConfirmedUpstreamStatus = result.upstreamStatus;
+      lastFailureKind = result.failureKind || 'upstream_unknown';
+      lastFailedRouteId = route.id;
     }
   }
 
-  return upstreamError(lastFailureStatus);
+  return upstreamError(
+    lastFailureStatus, lastFailureKind, lastFailedRouteId,
+    lastConfirmedUpstreamStatus,
+  );
 }

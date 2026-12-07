@@ -8,6 +8,8 @@ import 'package:ai_orchestrator/core/runtime/inference/local_runtime_diagnostics
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_self_test_service.dart';
 import 'package:ai_orchestrator/core/system/update/update_manager.dart';
+import 'package:ai_orchestrator/features/computer_use/computer_use_build_policy.dart';
+import 'package:ai_orchestrator/features/computer_use/presentation/computer_use_lab_page.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_bloc.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_state.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/ai_mode_page.dart';
@@ -16,6 +18,8 @@ import 'package:ai_orchestrator/features/settings/presentation/pages/modules/dia
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/danger_zone_page.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/assistant_memory_review_page.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_capture_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_natural_memory_consent_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_relational_memory_consent_service.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/language_page.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/model_management_page.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/models_page.dart';
@@ -23,6 +27,8 @@ import 'package:ai_orchestrator/features/settings/presentation/pages/modules/per
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/token_configurator_page.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/system_prompt_page.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/update_settings_page.dart';
+import 'package:ai_orchestrator/app/runtime_bootstrap.dart';
+import 'package:ai_orchestrator/features/settings/presentation/pages/modules/chatgpt_bridge_settings_page.dart';
 import 'package:ai_orchestrator/injection_container.dart' as di;
 
 class SettingsPage extends StatefulWidget {
@@ -243,6 +249,46 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
 
+                if (RuntimeBootstrap.localTestBridgeEnabled &&
+                    !kIsWeb &&
+                    defaultTargetPlatform == TargetPlatform.windows) ...[
+                  const SizedBox(height: 12),
+                  _ModuleCard(
+                    icon: Icons.link_outlined,
+                    title: 'Collegamento ChatGPT (test)',
+                    subtitle: 'Attiva, collega e revoca senza usare PowerShell',
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ChatGptBridgeSettingsPage(),
+                      ),
+                    ),
+                  ),
+                ],
+
+                if (ComputerUseLabBuildPolicy.enabled &&
+                    !kIsWeb &&
+                    (defaultTargetPlatform == TargetPlatform.windows ||
+                     defaultTargetPlatform == TargetPlatform.macOS ||
+                     defaultTargetPlatform == TargetPlatform.android)) ...[
+                  const SizedBox(height: 12),
+                  _ModuleCard(
+                    icon: defaultTargetPlatform == TargetPlatform.android
+                        ? Icons.smartphone_outlined
+                        : Icons.desktop_windows_outlined,
+                    title: 'Computer Use — Laboratorio',
+                    subtitle: defaultTargetPlatform == TargetPlatform.windows
+                        ? 'Collaudo locale: schermata e controllo Windows'
+                        : 'Sperimentale: sola osservazione, consenso esplicito',
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ComputerUseLabPage(),
+                      ),
+                    ),
+                  ),
+                ],
+
                 const SizedBox(height: 12),
 
                 _ModuleCard(
@@ -389,27 +435,29 @@ class _SettingsPageState extends State<SettingsPage> {
 
                 const SizedBox(height: 12),
 
-                // Explicit test-only page; not displayed to normal users.
-                // This does not turn on conversational memory extraction.
-                if (_developerMode) ...[
-                  _ModuleCard(
-                    icon: Icons.fact_check_outlined,
-                    title: l10n.t('memory_review_title'),
-                    subtitle: l10n.t('memory_review_subtitle'),
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => AssistantMemoryReviewPage(
-                            captureService:
-                                di.sl<AssistantDurableMemoryCaptureService>(),
-                          ),
+                // Accessible from normal Settings: the switch inside remains
+                // disabled by default and only stages reviewable candidates.
+                _ModuleCard(
+                  icon: Icons.fact_check_outlined,
+                  title: l10n.t('memory_review_title'),
+                  subtitle: l10n.t('memory_review_subtitle'),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => AssistantMemoryReviewPage(
+                          captureService:
+                              di.sl<AssistantDurableMemoryCaptureService>(),
+                          consentService:
+                              di.sl<AssistantNaturalMemoryConsentService>(),
+                          relationalConsentService:
+                              di.sl<AssistantRelationalMemoryConsentService>(),
                         ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                ],
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
 
                 // ── Developer Tools ────────────────────────────────────────────
                 _ModuleCard(

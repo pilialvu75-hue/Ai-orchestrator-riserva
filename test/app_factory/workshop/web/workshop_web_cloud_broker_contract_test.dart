@@ -21,7 +21,7 @@ void main() {
     expect(inference, contains("'orchestration'"));
     expect(inference, contains('MAX_MESSAGES = 32'));
     expect(inference, contains('MAX_TOTAL_CHARS = 60000'));
-    expect(inference, contains('max_tokens: request.maxTokens'));
+    expect(inference, contains('max_tokens: params.maxTokens'));
     expect(inference, contains('Authorization:'));
     expect(inference, contains(r'Bearer ${apiKey}'));
 
@@ -56,17 +56,40 @@ void main() {
     expect(inference, contains('/v1/status/'));
     expect(inference, contains('resolvePendingResponse'));
 
-    // When every route fails, only the bounded numeric upstream HTTP status is
-    // surfaced. This makes a physical Web test distinguish auth/rate/model
-    // failures without exposing the endpoint, model binding, key or body.
-    expect(inference, contains('function upstreamError(status)'));
-    expect(inference, contains('upstreamStatus'));
-    expect(inference, contains('return upstreamError(lastFailureStatus)'));
+    // A provider HTTP status must be reported only if an upstream HTTP
+    // response was actually received. Transport errors and broker timeouts
+    // retain failureKind without inventing an NVIDIA status.
+    expect(
+      inference,
+      contains(
+        'function upstreamError(status, failureKind, routeId, confirmedUpstreamStatus)',
+      ),
+    );
+    expect(inference, contains('confirmedUpstreamStatus >= 400'));
+    expect(inference, contains('confirmedUpstreamStatus <= 599'));
+    expect(
+      inference,
+      contains('upstreamStatus !== null ? { upstreamStatus } : {}'),
+    );
+    expect(inference, contains('lastConfirmedUpstreamStatus = result.upstreamStatus'));
+    expect(inference, contains('lastConfirmedUpstreamStatus,'));
+    expect(inference, contains("failureKind: 'upstream_http_rejection'"));
 
-    // No concrete provider endpoint, key or model is a browser/source default.
+    // The server pins OpenRouter to the free Gemma variant.
     expect(inference, isNot(contains('api.openai.com')));
-    expect(inference, isNot(contains('openrouter.ai')));
-    expect(inference, isNot(contains('integrate.api.nvidia.com')));
+    expect(inference, contains('google/gemma-4-31b-it:free'));
+    // The new builder has a *server-side* exact NVIDIA trial allowlist.
+    // The endpoint must never be supplied by the browser as a selectable
+    // upstream URL; explicit route ids are validated on this server.
+    expect(inference, contains('NVIDIA_TRIAL_ENDPOINT'));
+    expect(inference, contains('route.endpoint !== NVIDIA_TRIAL_ENDPOINT'));
+    final browser = File(
+      'lib/app_factory/workshop/web/workshop_web_generator_page.dart',
+    ).readAsStringSync();
+    expect(browser, isNot(contains('integrate.api.nvidia.com')));
+    expect(browser, isNot(contains('openrouter.ai')));
+    expect(browser, isNot(contains('generativelanguage.googleapis.com')));
+    expect(browser, isNot(contains('apiKeySecret')));
     expect(inference, isNot(contains('sk-')));
   });
 
@@ -75,7 +98,8 @@ void main() {
         File('functions/api/cantiere/capabilities.js').readAsStringSync();
 
     expect(capabilities, contains("mode: 'auto'"));
-    expect(capabilities, contains('capabilities: Object.keys(routes)'));
+    expect(capabilities, contains('Object.keys(routes)'));
+    expect(capabilities, contains('freeProviderModels(context.env)'));
     expect(capabilities, isNot(contains('apiKey:')));
     expect(capabilities, isNot(contains('endpoint:')));
   });

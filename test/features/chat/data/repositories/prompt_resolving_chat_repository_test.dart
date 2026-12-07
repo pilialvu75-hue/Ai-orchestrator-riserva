@@ -5,13 +5,17 @@ import 'package:ai_orchestrator/core/config/storage/config_repository.dart';
 import 'package:ai_orchestrator/core/config/storage/preferences_service.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_capture_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_natural_memory_consent_service.dart';
+import 'package:ai_orchestrator/core/memory/assistant_relational_memory_consent_service.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_context_service.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_service.dart';
 import 'package:ai_orchestrator/core/memory/assistant_durable_memory_store.dart';
+import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart';
 import 'package:ai_orchestrator/features/chat/data/repositories/prompt_resolving_chat_repository.dart';
 import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repository.dart';
+import 'package:ai_orchestrator/features/chat/domain/repositories/verified_memory_action_writer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -97,6 +101,7 @@ void main() {
       });
       final delegate = _RecordingChatRepository();
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: delegate,
         systemPromptService: fixture.service,
         durableMemoryContextService: _emptyMemoryContext(),
@@ -119,6 +124,7 @@ void main() {
       });
       final delegate = _RecordingChatRepository();
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: delegate,
         systemPromptService: fixture.service,
         durableMemoryContextService: _emptyMemoryContext(),
@@ -151,6 +157,7 @@ void main() {
       );
       final delegate = _RecordingChatRepository();
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: delegate,
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -169,6 +176,65 @@ void main() {
       expect(delegate.lastSystemPrompt, contains('La bici attuale è quella nuova.'));
     });
 
+    test('confirmed private memory is local-only without Cloud consent',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final persistence = _PromptMemoryPersistence();
+      final memoryService = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(persistence: persistence),
+      );
+      await memoryService.recordConfirmed(
+        recordKey: 'private.test.fact',
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+        kind: AssistantMemoryKind.fact,
+        content: 'Il codice personale di prova è 731.',
+        source: AssistantMemorySource.userExplicit,
+        updatedAt: 42,
+      );
+      var selectedMode = AiRuntimeMode.local;
+      final delegate = _RecordingChatRepository();
+      final repository = PromptResolvingChatRepository(
+        delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memoryService,
+        ),
+        runtimeMode: () => selectedMode,
+      );
+
+      await repository.sendMessage(
+        sessionId: 'local-conversation',
+        userPrompt: 'Qual è il codice personale di prova?',
+      );
+      expect(delegate.lastSystemPrompt, contains('codice personale di prova è 731'));
+
+      selectedMode = AiRuntimeMode.cloud;
+      await repository.sendMessage(
+        sessionId: 'cloud-conversation',
+        userPrompt: 'Qual è il codice personale di prova?',
+      );
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('CONFIRMED DURABLE MEMORY')));
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('codice personale di prova è 731')));
+
+      selectedMode = AiRuntimeMode.hybrid;
+      await repository.sendMessage(
+        sessionId: 'hybrid-conversation',
+        userPrompt: 'Qual è il codice personale di prova?',
+      );
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('CONFIRMED DURABLE MEMORY')));
+
+      selectedMode = AiRuntimeMode.local;
+      await repository.sendMessage(
+        sessionId: 'new-local-conversation',
+        userPrompt: 'Qual è il codice personale di prova?',
+      );
+      expect(delegate.lastSystemPrompt, contains('codice personale di prova è 731'));
+    });
+
     test('explicit memory is updated, recalled across chats and forgotten',
         () async {
       final fixture = await createService(const <String, Object>{});
@@ -178,6 +244,7 @@ void main() {
       );
       final delegate = _RecordingChatRepository();
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: delegate,
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -231,6 +298,7 @@ void main() {
       );
       final qwenRuntime = _RecordingChatRepository();
       final qwen = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: qwenRuntime,
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -246,7 +314,8 @@ void main() {
         sessionId: 'qwen-session',
         userPrompt: 'Ricorda che il numero di prova è 731',
       );
-      expect(qwenRuntime.lastSystemPrompt, contains('numero di prova è 731'));
+      expect(qwenRuntime.lastVerifiedAcknowledgement,
+          contains('Ho salvato il ricordo'));
 
       // A new repository, memory service and chat session simulate a model
       // switch or an app restart. Only storage is shared, not model state.
@@ -255,6 +324,7 @@ void main() {
       );
       final phiRuntime = _RecordingChatRepository();
       final phi = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: phiRuntime,
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -352,6 +422,7 @@ void main() {
 
       final phiRuntime = _RecordingChatRepository();
       final phi = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: phiRuntime,
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -410,6 +481,7 @@ void main() {
         now: () => 501,
       );
       final qwen = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: _RecordingChatRepository(),
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -419,6 +491,7 @@ void main() {
       );
       final phiRuntime = _RecordingChatRepository();
       final phi = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: phiRuntime,
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -444,6 +517,112 @@ void main() {
       expect(phiRuntime.lastSystemPrompt, contains('il budget è 420'));
     });
 
+    test('memory save/forget reports SQLite result without calling a model',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final disk = _PromptMemoryPersistence();
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(persistence: disk),
+      );
+      final runtime = _RecordingChatRepository();
+      final repo = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
+        delegate: runtime,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: AssistantDurableMemoryCaptureService(
+          memoryService: memory,
+          now: () => 100,
+        ),
+      );
+
+      final saved = await repo.sendMessage(
+        sessionId: 'original',
+        userPrompt: 'Ricorda che il colore della prova Aivexus è verde',
+      );
+      expect(saved.provider, 'local_memory');
+      expect(saved.content, contains('Ho salvato il ricordo'));
+      expect(runtime.modelCalls, 0);
+      expect(runtime.verifiedMemoryCalls, 1);
+
+      final forgotten = await repo.sendMessage(
+        sessionId: 'original',
+        userPrompt: 'Dimentica il colore della prova Aivexus',
+      );
+      expect(forgotten.provider, 'local_memory');
+      expect(forgotten.content, contains('Ho eliminato il ricordo'));
+      expect(runtime.modelCalls, 0);
+      expect(await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      ), isEmpty);
+
+      final notFound = await repo.sendMessage(
+        sessionId: 'original',
+        userPrompt: 'Dimentica il colore della prova Aivexus',
+      );
+      expect(notFound.content, contains('Non ho trovato ricordi'));
+      expect(runtime.modelCalls, 0);
+
+      await repo.sendMessage(
+        sessionId: 'other-chat',
+        userPrompt: 'Spiegami la fotosintesi.',
+      );
+      expect(runtime.modelCalls, 1);
+    });
+
+    test('broad forget asks confirmation and does not invoke AI',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final disk = _PromptMemoryPersistence();
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(persistence: disk),
+      );
+      final runtime = _RecordingChatRepository();
+      final repo = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
+        delegate: runtime,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: AssistantDurableMemoryCaptureService(
+          memoryService: memory,
+          now: () => 101,
+        ),
+      );
+      for (final prompt in <String>[
+        'Ricorda che il colore della prova Aivexus è verde',
+        'Ricorda che la data della prova Aivexus è domani',
+        'Ricorda che il colore del test separato è blu',
+      ]) {
+        await repo.sendMessage(sessionId: 'chat-a', userPrompt: prompt);
+      }
+      final request = await repo.sendMessage(
+        sessionId: 'chat-a',
+        userPrompt: 'Dimentica tutto sulla prova Aivexus',
+      );
+      expect(request.content, contains('Confermo: dimentica tutto su prova Aivexus'));
+      expect(await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      ), hasLength(3));
+      final confirmation = await repo.sendMessage(
+        sessionId: 'chat-a',
+        userPrompt: 'Confermo: dimentica tutto su prova Aivexus',
+      );
+      expect(confirmation.content, contains('2 ricordi espliciti'));
+      expect(runtime.modelCalls, 0);
+      final remaining = await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      );
+      expect(remaining, hasLength(1));
+      expect(remaining.single.content, contains('test separato'));
+    });
+
     test('specialized Assistant requests cannot create durable user facts',
         () async {
       final fixture = await createService(const <String, Object>{});
@@ -452,6 +631,7 @@ void main() {
         store: AssistantDurableMemoryStore(persistence: persistence),
       );
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: _RecordingChatRepository(),
         systemPromptService: fixture.service,
         durableMemoryContextService: AssistantDurableMemoryContextService(
@@ -481,6 +661,7 @@ void main() {
       final fixture = await createService(const <String, Object>{});
       final delegate = _RecordingChatRepository();
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: delegate,
         systemPromptService: fixture.service,
         durableMemoryContextService: _emptyMemoryContext(),
@@ -498,6 +679,567 @@ void main() {
       );
       expect(delegate.lastSystemPrompt, contains('write in Italian'));
       expect(delegate.lastSystemPrompt, isNot(contains('write in French')));
+      await repository.sendMessage(
+        sessionId: 'same-conversation',
+        userPrompt: 'Nino è alto.',
+      );
+      expect(delegate.lastSystemPrompt, contains('Rispondi interamente in italiano'));
+      expect(delegate.lastSystemPrompt, contains('Anche le conferme brevi'));
+      await repository.sendMessage(
+        sessionId: 'same-conversation',
+        userPrompt: "comment s'appelle mon pote?",
+      );
+      expect(delegate.lastSystemPrompt, contains('write in French'));
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('Rispondi interamente in italiano')));
+    });
+
+    test('natural first-name chat staging is default-off and revocable',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final preferences = await SharedPreferences.getInstance();
+      final consent = AssistantNaturalMemoryConsentService(
+        preferences: preferences,
+      );
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(
+          persistence: _PromptMemoryPersistence(),
+        ),
+      );
+      final capture = AssistantDurableMemoryCaptureService(
+        memoryService: memory,
+        now: () => 111,
+      );
+      final delegate = _RecordingChatRepository();
+      final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
+        delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: capture,
+        naturalMemoryConsentService: consent,
+      );
+      Future<List<AssistantDurableMemoryRecord>> pending() =>
+          capture.loadReviewableNaturalNameCandidates();
+
+      expect(consent.enabled, isFalse);
+      await repository.sendMessage(
+        sessionId: 'name-one',
+        userPrompt: 'Mi chiamo Paolo',
+      );
+      expect(delegate.modelCalls, 1);
+      expect(await pending(), isEmpty);
+
+      await consent.setEnabled(true);
+      expect(consent.enabled, isTrue);
+      await repository.sendMessage(
+        sessionId: 'name-one',
+        userPrompt: 'Mi chiamo Paolo',
+      );
+      expect(delegate.modelCalls, 2);
+      expect((await pending()).single.content, 'Mi chiamo Paolo');
+      expect(await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      ), isEmpty);
+      expect(delegate.lastSystemPrompt, isNot(contains('Mi chiamo Paolo')));
+
+      await consent.setEnabled(false);
+      final reconstructed = AssistantNaturalMemoryConsentService(
+        preferences: preferences,
+      );
+      expect(reconstructed.enabled, isFalse);
+      await repository.sendMessage(
+        sessionId: 'name-two',
+        userPrompt: 'Mi chiamo Davide',
+      );
+      expect(delegate.modelCalls, 3);
+      expect((await pending()).single.content, 'Mi chiamo Paolo');
+      // Disabling future capture does not silently destroy reviewable drafts.
+      expect(await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      ), isEmpty);
+    });
+
+    test('consented ordinary chat filters attachments and specialized workers',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final preferences = await SharedPreferences.getInstance();
+      final consent = AssistantNaturalMemoryConsentService(
+        preferences: preferences,
+      );
+      await consent.setEnabled(true);
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(
+          persistence: _PromptMemoryPersistence(),
+        ),
+      );
+      final capture = AssistantDurableMemoryCaptureService(
+        memoryService: memory,
+      );
+      final delegate = _RecordingChatRepository();
+      final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.cloud,
+        delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: capture,
+        naturalMemoryConsentService: consent,
+      );
+
+      await repository.sendMessage(
+        sessionId: 'worker',
+        userPrompt: 'Mi chiamo Paolo',
+        systemPrompt: 'Specialized system prompt.',
+      );
+      await repository.sendMessage(
+        sessionId: 'attachment',
+        userPrompt: 'Mi chiamo Paolo',
+        attachments: const <ChatAttachment>[
+          ChatAttachment(
+            id: 'a1', type: ChatAttachmentType.file,
+            path: 'local:/test.txt', name: 'test.txt',
+          ),
+        ],
+      );
+      await repository.sendMessage(
+        sessionId: 'quoted',
+        userPrompt: '"Mi chiamo Paolo"',
+      );
+      expect(await capture.loadReviewableNaturalNameCandidates(), isEmpty);
+
+      await repository.sendMessage(
+        sessionId: 'natural-cloud',
+        userPrompt: "Je m'appelle Annabelle",
+      );
+      final review = await capture.loadReviewableNaturalNameCandidates();
+      expect(review, hasLength(1));
+      expect(review.single.content, "Je m'appelle Annabelle");
+      // Both confirmed and pending local personal memories stay out of the
+      // Cloud system prompt (the user's own current message is unchanged).
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('CONFIRMED DURABLE MEMORY')));
+      expect(delegate.lastSystemPrompt,
+          isNot(contains("Je m'appelle Annabelle")));
+      expect(await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      ), isEmpty);
+    });
+
+    test('named colleagues from chat require separate opt-in and review',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final nameConsent = AssistantNaturalMemoryConsentService(
+        preferences: prefs,
+      );
+      final peopleConsent = AssistantRelationalMemoryConsentService(
+        preferences: prefs,
+      );
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(
+          persistence: _PromptMemoryPersistence(),
+        ),
+      );
+      final capture = AssistantDurableMemoryCaptureService(
+        memoryService: memory,
+        now: () => 331,
+      );
+      final delegate = _RecordingChatRepository();
+      final repo = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
+        delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: capture,
+        naturalMemoryConsentService: nameConsent,
+        relationalMemoryConsentService: peopleConsent,
+      );
+      Future<List<AssistantDurableMemoryRecord>> pending() =>
+          capture.loadReviewableManualEntityReferenceCandidates();
+
+      expect(peopleConsent.enabled, isFalse);
+      await nameConsent.setEnabled(true);
+      await repo.sendMessage(
+        sessionId: 'original',
+        userPrompt: 'Jerome è alto',
+      );
+      // Consent for first names and cars does NOT cover other people.
+      expect(await pending(), isEmpty);
+
+      await peopleConsent.setEnabled(true);
+      await repo.sendMessage(
+        sessionId: 'original',
+        userPrompt: 'Jerome è alto',
+      );
+      expect((await pending()).single.content, 'Jerome è alto');
+      expect(
+        await memory.loadConfirmed(
+          scope: AssistantMemoryScope.user,
+          scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+        ),
+        isEmpty,
+      );
+      final review = (await pending()).single;
+      expect(await capture.reviewManualEntityReferenceCandidate(
+        reviewed: review,
+        approve: true,
+        userConfirmed: true,
+      ), isTrue);
+      await repo.sendMessage(
+        sessionId: 'other-chat',
+        userPrompt: 'Jerome è alto?',
+      );
+      expect(delegate.lastSystemPrompt, contains('Jerome è alto'));
+      await repo.sendMessage(
+        sessionId: 'other-chat',
+        userPrompt: 'Kader è alto?',
+      );
+      expect(delegate.lastSystemPrompt, isNot(contains('Jerome è alto')));
+
+      await peopleConsent.setEnabled(false);
+      await repo.sendMessage(
+        sessionId: 'other-chat',
+        userPrompt: 'Kader è un mio collega',
+      );
+      expect(await pending(), isEmpty);
+    });
+
+    test('LOCAL chat stages reviewed named correction without auto-confirm',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final peopleConsent = AssistantRelationalMemoryConsentService(
+        preferences: prefs,
+      );
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(
+          persistence: _PromptMemoryPersistence(),
+        ),
+      );
+      var clock = 600;
+      final capture = AssistantDurableMemoryCaptureService(
+        memoryService: memory,
+        now: () => ++clock,
+      );
+      final context = AssistantDurableMemoryContextService(
+        memoryService: memory,
+      );
+      final delegate = _RecordingChatRepository();
+      final repo = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
+        delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: context,
+        durableMemoryCaptureService: capture,
+        relationalMemoryConsentService: peopleConsent,
+      );
+
+      expect(peopleConsent.enabled, isFalse);
+      await peopleConsent.setEnabled(true);
+      await repo.sendMessage(
+        sessionId: 'first',
+        userPrompt: 'Luca è alto.',
+      );
+      final oldCandidate =
+          (await capture.loadReviewableManualEntityReferenceCandidates())
+              .single;
+      expect(await capture.reviewManualEntityReferenceCandidate(
+        reviewed: oldCandidate,
+        approve: true,
+        userConfirmed: true,
+      ), isTrue);
+
+      await peopleConsent.setEnabled(false);
+      await repo.sendMessage(
+        sessionId: 'first',
+        userPrompt: 'Non Luca, Nino è alto.',
+      );
+      expect(await capture.loadReviewableNamedRelationCorrectionCandidates(),
+          isEmpty);
+
+      await peopleConsent.setEnabled(true);
+      await repo.sendMessage(
+        sessionId: 'specialized',
+        userPrompt: 'Non Luca, Nino è alto.',
+        systemPrompt: 'Specialized worker prompt.',
+      );
+      await repo.sendMessage(
+        sessionId: 'attachment',
+        userPrompt: 'Non Luca, Nino è alto.',
+        attachments: const <ChatAttachment>[
+          ChatAttachment(
+            id: 'file', type: ChatAttachmentType.file,
+            path: 'local:/test.txt', name: 'test.txt',
+          ),
+        ],
+      );
+      expect(await capture.loadReviewableNamedRelationCorrectionCandidates(),
+          isEmpty);
+
+      // A correction cannot create a new claim if no confirmed
+      // predecessor exists: it must remain uncommitted, not fall through
+      // to the ordinary named-person capture path.
+      await repo.sendMessage(
+        sessionId: 'first',
+        userPrompt: 'Non Edo, Tino è alto.',
+      );
+      expect(await capture.loadReviewableNamedRelationCorrectionCandidates(),
+          isEmpty);
+      expect(await capture.loadReviewableManualEntityReferenceCandidates(),
+          isEmpty);
+
+      await repo.sendMessage(
+        sessionId: 'first',
+        userPrompt: 'Non Luca, Nino è alto.',
+      );
+      final corrections =
+          await capture.loadReviewableNamedRelationCorrectionCandidates();
+      expect(corrections, hasLength(1));
+      expect(corrections.single.content, 'Non Luca, Nino è alto.');
+      expect(corrections.single.before, 'Luca è alto.');
+      expect(delegate.lastSystemPrompt, contains('write in Italian'));
+      expect(await context.buildConfirmedContext(
+        sessionId: 'other-chat',
+        userPrompt: 'Che cosa sai di Nino?',
+      ), isNot(contains('Nino è alto.')));
+
+      expect(await capture.reviewNamedRelationCorrectionCandidate(
+        reviewed: corrections.single,
+        approve: true,
+        userConfirmed: true,
+      ), isTrue);
+      expect(await capture.loadReviewableNamedRelationCorrectionCandidates(),
+          isEmpty);
+
+      final recalled = await context.buildConfirmedContext(
+        sessionId: 'other-chat',
+        userPrompt: 'Di Luca e Nino chi è alto?',
+      );
+      expect(recalled, contains('Nino è alto.'));
+      expect(recalled, contains('superseded (NOT CURRENT): Luca è alto.'));
+      expect(recalled, isNot(contains(
+          '\n- [fact; origin=userExplicit] Luca è alto.')));
+    });
+
+    test('named colleague staging rejects attachments and specialized workers',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+      final peopleConsent = AssistantRelationalMemoryConsentService(
+        preferences: prefs,
+      );
+      await peopleConsent.setEnabled(true);
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(
+          persistence: _PromptMemoryPersistence(),
+        ),
+      );
+      final capture = AssistantDurableMemoryCaptureService(
+        memoryService: memory,
+      );
+      final repo = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
+        delegate: _RecordingChatRepository(),
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: capture,
+        relationalMemoryConsentService: peopleConsent,
+      );
+      await repo.sendMessage(
+        sessionId: 'specialized',
+        userPrompt: 'Jerome è alto',
+        systemPrompt: 'Specialized worker prompt.',
+      );
+      await repo.sendMessage(
+        sessionId: 'attachment',
+        userPrompt: 'Jerome è alto',
+        attachments: const <ChatAttachment>[
+          ChatAttachment(id: 'file', type: ChatAttachmentType.file,
+              path: 'local:/test.txt', name: 'test.txt'),
+        ],
+      );
+      expect(await capture.loadReviewableManualEntityReferenceCandidates(),
+          isEmpty);
+    });
+
+    test('car-color fact from ordinary chat needs consent and owner review',
+        () async {
+      final fixture = await createService(const <String, Object>{});
+      final preferences = await SharedPreferences.getInstance();
+      final consent = AssistantNaturalMemoryConsentService(
+        preferences: preferences,
+      );
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(
+          persistence: _PromptMemoryPersistence(),
+        ),
+      );
+      final capture = AssistantDurableMemoryCaptureService(
+        memoryService: memory,
+        now: () => DateTime.now().millisecondsSinceEpoch,
+      );
+      final delegate = _RecordingChatRepository();
+      var mode = AiRuntimeMode.local;
+      final repository = PromptResolvingChatRepository(
+        runtimeMode: () => mode,
+        delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: capture,
+        naturalMemoryConsentService: consent,
+      );
+
+      await repository.sendMessage(
+        sessionId: 'car-first',
+        userPrompt: 'La mia auto è blu',
+      );
+      expect(await capture.loadReviewableNaturalCarColorCandidates(), isEmpty);
+
+      await consent.setEnabled(true);
+      mode = AiRuntimeMode.cloud;
+      await repository.sendMessage(
+        sessionId: 'car-first',
+        userPrompt: 'La mia auto è blu',
+      );
+      final staged =
+          (await capture.loadReviewableNaturalCarColorCandidates()).single;
+      expect(staged.content, 'La mia auto è blu');
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('CONFIRMED DURABLE MEMORY')));
+      expect(await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      ), isEmpty);
+
+      mode = AiRuntimeMode.local;
+      await repository.sendMessage(
+        sessionId: 'car-second',
+        userPrompt: 'What color is my car?',
+      );
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('La mia auto è blu')));
+      expect(await capture.reviewNaturalCarColorCandidate(
+        reviewed: staged,
+        approve: true,
+        userConfirmed: true,
+      ), isTrue);
+
+      await repository.sendMessage(
+        sessionId: 'car-third',
+        userPrompt: 'What color is my car?',
+      );
+      expect(delegate.lastSystemPrompt, contains('La mia auto è blu'));
+
+      await consent.setEnabled(false);
+      await repository.sendMessage(
+        sessionId: 'car-fourth',
+        userPrompt: 'La mia auto è rossa',
+      );
+      expect(await capture.loadReviewableNaturalCarColorCandidates(), isEmpty);
+      expect((await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: AssistantDurableMemoryContextService.localUserScopeId,
+      )).single.content, 'La mia auto è blu');
+    });
+
+    test('natural car-color changes stay candidates until approval', () async {
+      final fixture = await createService(const <String, Object>{});
+      final preferences = await SharedPreferences.getInstance();
+      final consent = AssistantNaturalMemoryConsentService(
+        preferences: preferences,
+      );
+      final memory = AssistantDurableMemoryService(
+        store: AssistantDurableMemoryStore(
+          persistence: _PromptMemoryPersistence(),
+        ),
+      );
+      const owner = AssistantDurableMemoryContextService.localUserScopeId;
+      await memory.recordConfirmed(
+        recordKey: 'natural.user.car_color',
+        scope: AssistantMemoryScope.user,
+        scopeId: owner,
+        kind: AssistantMemoryKind.fact,
+        content: 'La mia auto è blu',
+        source: AssistantMemorySource.userExplicit,
+        updatedAt: 100,
+      );
+      var tick = 200;
+      final capture = AssistantDurableMemoryCaptureService(
+        memoryService: memory,
+        now: () => ++tick,
+      );
+      final delegate = _RecordingChatRepository();
+      var mode = AiRuntimeMode.cloud;
+      final repository = PromptResolvingChatRepository(
+        runtimeMode: () => mode,
+        delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: AssistantDurableMemoryContextService(
+          memoryService: memory,
+        ),
+        durableMemoryCaptureService: capture,
+        naturalMemoryConsentService: consent,
+      );
+      await consent.setEnabled(true);
+      await repository.sendMessage(
+        sessionId: 'car-change',
+        userPrompt: 'Ho riverniciato la mia auto: ora è rossa',
+      );
+      expect(delegate.lastSystemPrompt,
+          isNot(contains('La mia auto è blu')));
+      final proposal =
+          (await capture.loadReviewableNaturalCarColorCorrectionCandidates())
+              .single;
+      expect(proposal.content, 'Ho riverniciato la mia auto: ora è rossa');
+      expect((await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: owner,
+      )).single.content, 'La mia auto è blu');
+
+      mode = AiRuntimeMode.local;
+      await repository.sendMessage(
+        sessionId: 'another-chat',
+        userPrompt: 'Che colore è la mia auto?',
+      );
+      expect(delegate.lastSystemPrompt, contains('La mia auto è blu'));
+      expect(delegate.lastSystemPrompt, isNot(contains('La mia auto è rossa')));
+
+      expect(await capture.reviewNaturalCarColorCorrectionCandidate(
+        reviewed: proposal,
+        approve: true,
+        userConfirmed: true,
+      ), isTrue);
+      await repository.sendMessage(
+        sessionId: 'third-chat',
+        userPrompt: 'Che colore è la mia auto?',
+      );
+      expect(delegate.lastSystemPrompt, contains('La mia auto è rossa'));
+      expect(delegate.lastSystemPrompt, isNot(contains('La mia auto è blu')));
+
+      await consent.setEnabled(false);
+      await repository.sendMessage(
+        sessionId: 'fourth-chat',
+        userPrompt: 'Ho riverniciato la mia auto: ora è nera',
+      );
+      expect(await capture.loadReviewableNaturalCarColorCorrectionCandidates(),
+          isEmpty);
+      expect((await memory.loadConfirmed(
+        scope: AssistantMemoryScope.user,
+        scopeId: owner,
+      )).single.content, 'La mia auto è rossa');
     });
 
     test('custom fixed-language prompt remains authoritative', () async {
@@ -507,6 +1249,7 @@ void main() {
       });
       final delegate = _RecordingChatRepository();
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: delegate,
         systemPromptService: fixture.service,
         durableMemoryContextService: _emptyMemoryContext(),
@@ -525,6 +1268,7 @@ void main() {
       });
       final delegate = _RecordingChatRepository();
       final repository = PromptResolvingChatRepository(
+        runtimeMode: () => AiRuntimeMode.local,
         delegate: delegate,
         systemPromptService: fixture.service,
         durableMemoryContextService: _emptyMemoryContext(),
@@ -542,8 +1286,31 @@ void main() {
   });
 }
 
-class _RecordingChatRepository implements ChatRepository {
+class _RecordingChatRepository implements ChatRepository, VerifiedMemoryActionWriter {
   String? lastSystemPrompt;
+  String? lastVerifiedAcknowledgement;
+  int modelCalls = 0;
+  int verifiedMemoryCalls = 0;
+
+  @override
+  Future<ChatMessage> persistVerifiedMemoryAction({
+    required String sessionId,
+    required String userPrompt,
+    required String acknowledgement,
+    void Function(String partialText)? onPartialResponse,
+  }) async {
+    verifiedMemoryCalls++;
+    lastVerifiedAcknowledgement = acknowledgement;
+    onPartialResponse?.call(acknowledgement);
+    return ChatMessage(
+      id: 'verified-$verifiedMemoryCalls',
+      sessionId: sessionId,
+      role: 'assistant',
+      content: acknowledgement,
+      timestamp: verifiedMemoryCalls,
+      provider: 'local_memory',
+    );
+  }
 
   @override
   Future<List<ChatMessage>> getMessages(String sessionId) async =>
@@ -558,6 +1325,7 @@ class _RecordingChatRepository implements ChatRepository {
     void Function(String partialText)? onPartialResponse,
     void Function(String notice)? onRuntimeNotice,
   }) async {
+    modelCalls++;
     lastSystemPrompt = systemPrompt;
     return ChatMessage(
       id: 'assistant-1',
