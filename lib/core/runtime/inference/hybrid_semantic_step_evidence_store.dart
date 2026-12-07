@@ -266,6 +266,26 @@ final class HybridSemanticStepEvidenceStore {
     );
   });
 
+  /// Delete every possible receipt for a fenced managed task, including
+  /// an orphan result beyond committed progress. No receipt is decoded or
+  /// disclosed. A failed deletion leaves the catalog entry for retry.
+  Future<void> purgeManagedReceipts({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+  }) => _serial(() async {
+    final task = await _journal.requireManagedDeletion(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId);
+    for (var step = 1; step <= task.totalSteps; step++) {
+      final key = _key(ownerId, sessionId, taskId, step);
+      if (await _storage.read(key) == null) continue;
+      await _storage.delete(key);
+      if (await _storage.read(key) != null) {
+        throw StateError('Protected checkpoint receipt deletion failed');
+      }
+    }
+  });
+
   /// A receipt never becomes visible unless H48 certifies that stage complete.
   Future<HybridVerifiedStepResult?> loadCompletedStep({
     required String ownerId,

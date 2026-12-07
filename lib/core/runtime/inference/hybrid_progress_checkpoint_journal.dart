@@ -47,6 +47,18 @@ final class HybridProgressCheckpoint {
       completedSteps < totalSteps;
 }
 
+/// Durable registration/cleanup metadata, never prompt or result content.
+enum HybridManagedTaskState { creating, ready, deleting }
+
+final class HybridManagedCheckpointTask {
+  const HybridManagedCheckpointTask({
+    required this.taskId, required this.totalSteps, required this.state,
+  });
+  final String taskId;
+  final int totalSteps;
+  final HybridManagedTaskState state;
+}
+
 /// OS-protected and authenticated, progress-only HYBRID checkpoint journal.
 ///
 /// Reads require a trusted owner/session authorization callback. All changes
@@ -66,6 +78,8 @@ final class HybridProgressCheckpointJournal {
   static const String _version = 'AIVEXUS_HYBRID_PROGRESS_V1';
   static const String _keyPrefix = 'aivexus.hybrid.progress.v1.';
   static const String _secretKey = 'aivexus.hybrid.progress.hmac.v1';
+  static const String _catalogPrefix = 'aivexus.hybrid.catalog.h59.';
+  static const int maxManagedTasksPerChat = 32;
   static final RegExp _identifier = RegExp(r'^[A-Za-z0-9_:.-]{1,128}$');
   static final _attemptFormat = RegExp(r'^[A-Za-z0-9_-]{22}$');
   static Future<void> _mutationTail = Future<void>.value();
@@ -74,6 +88,190 @@ final class HybridProgressCheckpointJournal {
   final Future<bool> Function(String ownerId, String sessionId)
       _authorizeOwnerSession;
   final DateTime Function() _now;
+
+  /// Only metadata for explicitly registered tasks. Legacy raw journal
+  /// records are not silently adopted. Invalid catalog data fails closed.
+  Future<List<HybridManagedCheckpointTask>> listManagedTasks({
+    required String ownerId,
+    required String sessionId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, 'catalog');
+    return List<HybridManagedCheckpointTask>.unmodifiable(
+      await _readCatalog(ownerId, sessionId));
+  });
+
+  /// Persist catalog membership BEFORE creating plan/progress payloads.
+  Future<void> registerManagedTask({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int totalSteps,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, taskId);
+    final tasks = await _readCatalog(ownerId, sessionId);
+    if (totalSteps < 1 || totalSteps > 1000 ||
+        tasks.length >= maxManagedTasksPerChat ||
+        tasks.any((task) => task.taskId == taskId) ||
+        await _storage.read(_recordKey(ownerId, sessionId, taskId)) != null) {
+      throw StateError('Invalid, duplicate or excessive managed checkpoint');
+    }
+    await _writeCatalog(ownerId, sessionId, [
+      ...tasks,
+      HybridManagedCheckpointTask(taskId: taskId, totalSteps: totalSteps,
+        state: HybridManagedTaskState.creating),
+    ]);
+  });
+
+  /// Caller first verifies the immutable plan. No inference is invoked.
+  Future<void> markManagedTaskReady({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, taskId);
+    final tasks = await _readCatalog(ownerId, sessionId);
+    final index = tasks.indexWhere((task) => task.taskId == taskId);
+    if (index < 0 || tasks[index].state != HybridManagedTaskState.creating) {
+      throw StateError('Managed checkpoint registration is not pending');
+    }
+    final progress = await _read(ownerId, sessionId, taskId);
+    if (progress == null || progress.totalSteps != tasks[index].totalSteps ||
+        progress.revision != 0 || progress.localAttemptId != null) {
+      throw StateError('Managed checkpoint registration is incomplete');
+    }
+    tasks[index] = HybridManagedCheckpointTask(
+      taskId: taskId, totalSteps: tasks[index].totalSteps,
+      state: HybridManagedTaskState.ready);
+    await _writeCatalog(ownerId, sessionId, tasks);
+  });
+
+  /// Persist deletion intent before removing any payload. Idempotent after
+  /// interruption. Caller must quiesce the actual inference runtime.
+  Future<HybridManagedCheckpointTask> markManagedTaskDeleting({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, taskId);
+    final tasks = await _readCatalog(ownerId, sessionId);
+    final index = tasks.indexWhere((task) => task.taskId == taskId);
+    if (index < 0) throw StateError('Unknown managed checkpoint');
+    final task = tasks[index];
+    if (task.state == HybridManagedTaskState.deleting) return task;
+    final deleting = HybridManagedCheckpointTask(taskId: taskId,
+      totalSteps: task.totalSteps, state: HybridManagedTaskState.deleting);
+    tasks[index] = deleting;
+    await _writeCatalog(ownerId, sessionId, tasks);
+    return deleting;
+  });
+
+  /// Cleanup-only storage fence. Receipts and plan are removed by their
+  /// owning stores; the catalog survives until both confirm deletion.
+  Future<HybridManagedCheckpointTask> requireManagedDeletion({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, taskId);
+    final tasks = await _readCatalog(ownerId, sessionId);
+    final task = tasks.where((task) => task.taskId == taskId).firstOrNull;
+    if (task == null || task.state != HybridManagedTaskState.deleting ||
+        await _storage.read(_recordKey(ownerId, sessionId, taskId)) != null) {
+      throw StateError('Managed checkpoint deletion is not fenced');
+    }
+    return task;
+  });
+
+  /// Caller must have confirmed plan and all possible receipt removals.
+  Future<void> finishManagedDeletion({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, taskId);
+    final tasks = await _readCatalog(ownerId, sessionId);
+    final index = tasks.indexWhere((task) => task.taskId == taskId);
+    if (index < 0 || tasks[index].state != HybridManagedTaskState.deleting ||
+        await _storage.read(_recordKey(ownerId, sessionId, taskId)) != null) {
+      throw StateError('Managed checkpoint deletion is incomplete');
+    }
+    tasks.removeAt(index);
+    await _writeCatalog(ownerId, sessionId, tasks);
+  });
+
+  String _catalogKey(String owner, String session) =>
+      _catalogPrefix + sha256.convert(utf8.encode(
+        jsonEncode(<String>[owner, session]))).toString();
+
+  Future<List<HybridManagedCheckpointTask>> _readCatalog(
+      String owner, String session) async {
+    final scope = _catalogKey(owner, session);
+    final raw = await _storage.read(scope);
+    if (raw == null) return <HybridManagedCheckpointTask>[];
+    try {
+      final envelope = jsonDecode(raw);
+      if (envelope is! Map<String, dynamic>) throw const FormatException();
+      final payload = envelope['payload'];
+      final signature = envelope['mac'];
+      final key = await _macKey(create: false);
+      if (payload is! String || payload.length > 32768 || signature is! String ||
+          key == null || !_sameMac(_mac(key, payload), signature)) {
+        throw const FormatException();
+      }
+      final data = jsonDecode(payload);
+      if (data is! Map<String, dynamic> || data['version'] != 1 ||
+          data['scope'] != scope || data['tasks'] is! List) {
+        throw const FormatException();
+      }
+      final items = data['tasks'] as List;
+      if (items.length > maxManagedTasksPerChat) throw const FormatException();
+      final tasks = <HybridManagedCheckpointTask>[];
+      final ids = <String>{};
+      for (final item in items) {
+        if (item is! Map<String, dynamic>) throw const FormatException();
+        final id = item['id'];
+        final total = item['total'];
+        final state = HybridManagedTaskState.values
+            .where((value) => value.name == item['state']).firstOrNull;
+        if (id is! String || !_identifier.hasMatch(id) || !ids.add(id) ||
+            total is! int || total < 1 || total > 1000 || state == null) {
+          throw const FormatException();
+        }
+        tasks.add(HybridManagedCheckpointTask(
+          taskId: id, totalSteps: total, state: state));
+      }
+      return tasks;
+    } catch (_) {
+      throw StateError('Protected checkpoint catalog missing integrity');
+    }
+  }
+
+  Future<void> _writeCatalog(String owner, String session,
+      List<HybridManagedCheckpointTask> tasks) async {
+    final scope = _catalogKey(owner, session);
+    if (tasks.isEmpty) {
+      await _storage.delete(scope);
+      if (await _storage.read(scope) != null) {
+        throw StateError('Protected checkpoint catalog deletion failed');
+      }
+      return;
+    }
+    final key = await _macKey(create: true);
+    if (key == null) throw StateError('Protected catalog integrity unavailable');
+    final payload = jsonEncode(<String, Object>{
+      'version': 1, 'scope': scope,
+      'tasks': tasks.map((task) => <String, Object>{
+        'id': task.taskId, 'total': task.totalSteps, 'state': task.state.name,
+      }).toList(growable: false),
+    });
+    final envelope = jsonEncode(<String, String>{
+      'payload': payload, 'mac': _mac(key, payload),
+    });
+    await _storage.write(scope, envelope);
+    if (await _storage.read(scope) != envelope) {
+      throw StateError('Protected checkpoint catalog readback failed');
+    }
+  }
 
   /// Starts with zero completed steps and PAUSED status, never running.
   Future<HybridProgressCheckpoint> begin({
