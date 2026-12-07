@@ -134,9 +134,9 @@ void main() {
       taskId: 'task1', step: 1), isNull);
   });
 
-  test('H50 simultaneous LOCAL attempts can commit only one first step',
+  test('H55 simultaneous LOCAL attempts dispatch and commit only one first step',
       () async {
-    final bothStarted = Completer<void>();
+    final started = Completer<void>();
     final release = Completer<void>();
     var starts = 0;
     Future<HybridVerifiedStepResult> attempted(
@@ -144,27 +144,32 @@ void main() {
       expect(instruction, 'first local');
       expect(previous, isEmpty);
       starts++;
-      if (starts == 2) bothStarted.complete();
+      if (!started.isCompleted) started.complete();
       await release.future;
-      return HybridVerifiedStepResult(
-        output: 'candidate-$starts', provenance: 'local-validated');
+      return const HybridVerifiedStepResult(
+        output: 'candidate-1', provenance: 'local-validated');
     }
 
-    final first = run(attempted)
-        .then((_) => true).catchError((Object _) => false);
-    final second = run(attempted)
-        .then((_) => true).catchError((Object _) => false);
-    await bothStarted.future;
-    release.complete();
-    final outcomes = await Future.wait(<Future<bool>>[first, second]);
-    expect(outcomes.where((ok) => ok), hasLength(1));
+    final first = run(attempted);
+    try {
+      await started.future;
+      await expectLater(run(attempted), throwsStateError);
+      expect(starts, 1);
+      expect((await journal.load(
+        ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'))!
+          .completedSteps, 0);
+    } finally {
+      release.complete();
+    }
+    expect((await first).completedSteps, 1);
     final progress = await journal.load(
       ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1');
     expect(progress!.completedSteps, 1);
     final result = await evidence.loadCompletedStep(
       ownerId: 'owner1', sessionId: 'chat1',
       taskId: 'task1', step: 1);
-    expect(result?.output, 'candidate-2');
+    expect(result?.output, 'candidate-1');
+    expect(starts, 1);
   });
 
   test('H50 owner revocation blocks even the LOCAL execution', () async {
