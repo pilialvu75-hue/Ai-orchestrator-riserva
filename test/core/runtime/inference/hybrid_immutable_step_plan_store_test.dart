@@ -8,11 +8,13 @@ import 'package:flutter_test/flutter_test.dart';
 final class _Backend implements HybridCloudConsentStorage {
   final entries = <String, String>{};
   bool failWrites = false;
+  bool dropPlanKeyWrite = false;
   @override
   Future<String?> read(String key) async => entries[key];
   @override
   Future<void> write(String key, String value) async {
     if (failWrites) throw StateError('Storage failed');
+    if (dropPlanKeyWrite && key == 'aivexus.hybrid.plan.h49b.mac') return;
     entries[key] = value;
   }
   @override
@@ -103,6 +105,17 @@ void main() {
     await expectLater(plans.load(
       ownerId: 'owner1', sessionId: 'chat2', taskId: 'task1'),
       throwsStateError);
+  });
+
+  test('H56 silent plan key failure leaves no unverified plan', () async {
+    backend.dropPlanKeyWrite = true;
+    await expectLater(save(['A', 'B', 'C']), throwsStateError);
+    expect(backend.entries.keys.where(
+      (key) => key.startsWith('aivexus.hybrid.plan.h49b.')), isEmpty);
+    expect(await load(), isNull);
+    backend.dropPlanKeyWrite = false;
+    await save(['A', 'B', 'C']);
+    expect((await load())?.steps, ['A', 'B', 'C']);
   });
 
   test('H49b rejects empty, oversized, or fabricated task plans', () async {
