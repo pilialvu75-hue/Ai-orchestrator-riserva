@@ -1113,6 +1113,22 @@ consenso esplicito.
 - Massimizzare completezza e accuratezza con verifica e fonti senza promettere
   risposte **esaustive al 100%**, impossibili da garantire.
 
+### HYBRID cognitivo — stato operativo e obiettivi (7 dicembre 2026)
+
+Tracciamento unico: [#973](https://github.com/pilialvu75-hue/Ai-orchestrator-riserva/issues/973) e [#1242](https://github.com/pilialvu75-hue/Ai-orchestrator-riserva/issues/1242). Questa sintesi aggiorna gli stati storici H10–H48 sopra, senza sostituire i ring del Cantiere, la memoria #899, il sync #911, la privacy #972 o le priorità degli altri cantieri.
+
+- **H0 — baseline/routing:** #977 (H46) integrata; #1368 copertura P0-A, #1366 contesto Web Android, #1328 gestione errori Cloud AUTO e #1269 H54 in main. I risultati CI sui rispettivi head sono positivi per #1328 (11 workflow) e #1269 (12 workflow); non equivalgono a collaudo fisico. #1365 integra l'identità esplicita dei modelli NVIDIA del Cantiere e il recupero bounded dell'output vuoto. Consent gate, policy di spesa e selettori esistenti non vengono rimossi.
+- **H1 — continuità semantica:** H48 registro protetto, H49 piano immutabile/ricevute verificate/preflight, H50–H52 ripresa LOCAL esplicita tramite l'InferenceService esistente, H53 decisione conservativa. Questi sono componenti integrati in sorgente: manca la reale azione Chat per un task persistito e la ripresa multipasso Cloud→LOCAL verificata su dispositivo. La storica PR #975 rimane riferimento sperimentale, non una seconda architettura da unire in blocco.
+- **H55 — annullamento e concorrenza:** PR #1409, separata e non ancora collaudata al momento di questa nota. Propaga il token del chiamante, impedisce due dispatch dello stesso passo per owner/session/task nello stesso isolate, esclude commit annullati prima dell'inizio della scrittura durevole. Non promette transazioni atomiche fra due chiavi di storage né coordinamento fra processi.
+- **H2 — collaborazione per capacità:** planner, policy bounded, parallelismo soltanto fra passi indipendenti, verifica finale. La rapidità e la qualità superiori sono ipotesi da misurare, non proprietà garantite; usare i benchmark già condivisi.
+- **H3 — memoria evolutiva:** unico core model-independent, fonti e risultati confermati, correzione/dimenticanza, isolamento personale/generale, retrieval multilingue. Riutilizzare #899/#911/#913, non duplicare writer o store.
+- **H4 — benchmark fisici:** accuratezza, fonti, continuità, TTFT, durata totale, RAM/VRAM, batteria e costo. S24 FE e ASUS prioritari, poi macOS/Linux e compatibilità Windows legacy; misurare senza inventare metriche né sacrificare qualità per piccoli guadagni di latenza.
+- **H5 — ricerca futura:** modelli API >=500B soltanto se disponibilità, qualità, costo e condizioni sono verificabili. Nessuna garanzia di gratuità; non è una dipendenza del P0.
+
+**Contratto di continuità:** non si può recuperare il ragionamento nascosto di un provider o output non restituiti. Salvare risultati intermedi espliciti, piano, dipendenze, evidenze, artefatti verificati, versioni e identità dell'esecuzione, costi e passi rimanenti. Un cambio executor appartiene alla medesima Execution, con Attempt distinto. Uno stream parziale non verificato resta provvisorio; non concatenare due risposte fingendo che siano un unico ragionamento.
+
+**Gate prima di dichiarare completato #973/#1242:** perdita rete prima/dopo risultati realmente persistiti, nessuna duplicazione di passi, ripresa dopo crash, doppio callback idempotente, autorizzazione owner/session/task, consenso nuovo per ogni invio Cloud non autorizzato in precedenza, nessun invio remoto offline. Nessun fallback Cloud implicito in LOCAL; la ricerca Web esplicita resta un servizio separato. Test fisici e unica beta coordinata via aggiornamento in-app #948 obbligatori. Non promuovere Stable sulla sola base della CI.
+
 ### Invarianti e prove
 
 - Nessun modello, plugin o servizio remoto diventa proprietario dei ricordi.
