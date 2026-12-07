@@ -116,6 +116,11 @@ void main() {
     for (final (question, answer) in [
       ('408 × 2', '816'), ('quanto fa 408 / 4?', '102'),
       ('what is -7 + 4?', '-3'),
+      ('Quanto fa 17 moltiplicato per 24? Rispondi solo con il numero.', '408'),
+      ('quanto fa 408 DIVISO PER 4?', '102'),
+      ('what is 17 multiplied by 24?', '408'),
+      ('combien fait 408 divisé par 4?', '102'),
+      ('cuánto es 17 multiplicado por 24?', '408'),
     ]) {
       final result = await AssistantParallelAnswerVerifier(search).verify(
         draft: draft(), question: question, systemPrompt: null,

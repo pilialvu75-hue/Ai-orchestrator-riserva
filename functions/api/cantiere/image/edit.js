@@ -3,7 +3,7 @@ import { createCloudflareAccessPrincipalResolver } from
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
-const MAX_INPUT_BYTES = 1_500_000;
+const MAX_INPUT_BYTES = 5_500_000;
 const MAX_OUTPUT_BASE64 = 4_000_000;
 
 function json(data, status = 200) {
@@ -34,30 +34,44 @@ async function boundedJson(request) {
 
 export async function editReferenceImage(ai, input) {
   const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
-  if (!prompt || prompt.length > 500 || typeof input?.reference !== 'string' ||
-      input.reference.length > MAX_INPUT_BYTES) return json({ error: 'invalid_image_request' }, 400);
-  let png;
-  try {
-    png = Uint8Array.from(atob(input.reference), ch => ch.charCodeAt(0));
-  } catch {
-    return json({ error: 'invalid_reference' }, 400);
+  const references = input?.references === undefined
+    ? [input?.reference] : input.references;
+  if (!prompt || prompt.length > 500 ||
+      !Array.isArray(references) ||
+      references.length < 1 || references.length > 4 ||
+      references.some(value => typeof value !== 'string' ||
+        value.length < 1 || value.length > MAX_INPUT_BYTES)) {
+    return json({ error: 'invalid_image_request' }, 400);
   }
   const header = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
-  if (png.length < 33 || !header.every((byte, index) => byte === png[index])) {
-    return json({ error: 'invalid_reference' }, 400);
-  }
-  const dimensions = new DataView(png.buffer);
-  const width = dimensions.getUint32(16);
-  const height = dimensions.getUint32(20);
-  if (width < 1 || height < 1 || width > 511 || height > 511) {
-    return json({ error: 'invalid_reference_dimensions' }, 400);
+  const images = [];
+  for (const reference of references) {
+    let png;
+    try {
+      png = Uint8Array.from(atob(reference), ch => ch.charCodeAt(0));
+    } catch {
+      return json({ error: 'invalid_reference' }, 400);
+    }
+    if (png.length < 33 || !header.every((byte, index) => byte === png[index])) {
+      return json({ error: 'invalid_reference' }, 400);
+    }
+    const dimensions = new DataView(png.buffer);
+    const width = dimensions.getUint32(16);
+    const height = dimensions.getUint32(20);
+    if (width < 1 || height < 1 || width > 511 || height > 511) {
+      return json({ error: 'invalid_reference_dimensions' }, 400);
+    }
+    images.push({ png, width, height });
   }
   const outputSide = side => Math.max(256, Math.ceil(side / 8) * 8);
   const form = new FormData();
   form.set('prompt', prompt);
-  form.set('width', String(outputSide(width)));
-  form.set('height', String(outputSide(height)));
-  form.set('input_image_0', new Blob([png], { type: 'image/png' }), 'reference.png');
+  form.set('width', String(outputSide(images[0].width)));
+  form.set('height', String(outputSide(images[0].height)));
+  images.forEach(({ png }, i) => {
+    form.set('input_image_' + i,
+      new Blob([png], { type: 'image/png' }), 'reference-' + i + '.png');
+  });
   const serialized = new Response(form);
   let image;
   try {
