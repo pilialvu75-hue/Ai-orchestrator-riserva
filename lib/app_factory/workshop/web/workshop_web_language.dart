@@ -100,6 +100,9 @@ const Map<String, Map<String, String>> _translations = {
     'Unavailable': 'Non disponibile',
     'Cloud Self-Test Passed': 'Self-test Cloud riuscito',
     'Cloud Self-Test Not Passed': 'Self-test Cloud non riuscito',
+    'Technical capabilities available in this browser.': 'Panoramica tecnica delle funzioni disponibili nel browser.',
+    'In development': 'In sviluppo',
+    'Desktop only': 'Solo desktop',
   },
   'fr': {
     'Operazione non completata. Controlla la sessione e riprova.': 'Opération non terminée. Vérifiez la session et réessayez.',
@@ -412,6 +415,9 @@ const Map<String, Map<String, String>> _translations = {
     'Attende approvazione del proprietario': "En attente de l'approbation du propriétaire",
     'Chiarimento richiesto': 'Précision nécessaire',
     'Inferenza Cloud / AUTO': 'Inférence Cloud / AUTO',
+    'Technical capabilities available in this browser.': 'Fonctions techniques disponibles dans ce navigateur.',
+    'In development': 'En développement',
+    'Desktop only': 'Uniquement sur ordinateur',
   },
   'en': {
     'Operazione non completata. Controlla la sessione e riprova.': 'Operation not completed. Check your session and try again.',
@@ -684,6 +690,9 @@ const Map<String, Map<String, String>> _translations = {
     'Attende approvazione del proprietario': 'Awaiting owner approval',
     'Chiarimento richiesto': 'Clarification required',
     'Inferenza Cloud / AUTO': 'Cloud / AUTO inference',
+    'Technical capabilities available in this browser.': 'Technical capabilities available in this browser.',
+    'In development': 'In development',
+    'Desktop only': 'Desktop only',
   },
   'es': {
     'Operazione non completata. Controlla la sessione e riprova.': 'Operación no completada. Comprueba la sesión y vuelve a intentarlo.',
@@ -956,5 +965,8 @@ const Map<String, Map<String, String>> _translations = {
     'Attende approvazione del proprietario': 'Pendiente de aprobación',
     'Chiarimento richiesto': 'Se necesita aclaración',
     'Inferenza Cloud / AUTO': 'Inferencia Cloud / AUTO',
+    'Technical capabilities available in this browser.': 'Capacidades técnicas disponibles en este navegador.',
+    'In development': 'En desarrollo',
+    'Desktop only': 'Solo escritorio',
   }
 };
