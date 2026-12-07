@@ -336,6 +336,35 @@ void main() {
     expect(recovered.completedSteps, 1);
   });
 
+  test('H58 receipt from an older attempt cannot advance a newer attempt',
+      () async {
+    await expectLater(run((_, __) async => verified, validate: (_) async {
+      storage.rejectProgressWrites = true;
+      return true;
+    }), throwsStateError);
+    storage.rejectProgressWrites = false;
+    final oldAttempt = (await load()).localAttemptId!;
+    final receiptKey = storage.values.keys.singleWhere((key) =>
+      key.startsWith('aivexus.hybrid.semantic.h49a.') &&
+      key != 'aivexus.hybrid.semantic.h49a.mac');
+    // Simulate an interrupted storage restore that temporarily lost the
+    // old receipt and later restores it while a different attempt exists.
+    final oldReceipt = storage.values.remove(receiptKey)!;
+    await reviewedRetry(oldAttempt);
+    await expectLater(run((_, __) async {
+      storage.values[receiptKey] = oldReceipt;
+      throw StateError('new execution interrupted');
+    }), throwsStateError);
+    reopen();
+    final pending = await load();
+    expect(pending.localAttemptId, isNotNull);
+    expect(pending.localAttemptId, isNot(oldAttempt));
+    await expectLater(reconcile(), throwsStateError);
+    await expectLater(reviewedRetry(pending.localAttemptId!), throwsStateError);
+    expect((await load()).completedSteps, 0);
+    expect(storage.values[receiptKey], oldReceipt);
+  });
+
   test('H58 damaged orphan receipt cannot be replayed or reconciled', () async {
     storage.rejectProgressWrites = true;
     await expectLater(evidence.completeVerifiedStep(

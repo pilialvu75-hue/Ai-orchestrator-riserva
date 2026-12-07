@@ -40,6 +40,7 @@ final class HybridSemanticStepEvidenceStore {
   static const _version = 1;
   static const _maxOutputBytes = 8192;
   static const _maxProvenanceBytes = 512;
+  static final _attemptFormat = RegExp(r'^[A-Za-z0-9_-]{22}$');
 
   static Future<void> _tail = Future<void>.value();
 
@@ -168,7 +169,7 @@ final class HybridSemanticStepEvidenceStore {
     final key = _key(ownerId, sessionId, taskId, step);
     final raw = await _storage.read(key);
     final receipt = await _decodeReceipt(key, step, raw);
-    if (receipt == null ||
+    if (receipt == null || receipt.attemptId != current.localAttemptId ||
         (current.localAttemptId != null &&
          receipt.executor != HybridCheckpointExecutor.local)) {
       throw StateError('Missing or damaged unreconciled step receipt');
@@ -229,6 +230,7 @@ final class HybridSemanticStepEvidenceStore {
       'step': step,
       'revision': expectedRevision + 1,
       'executor': executor.name,
+      if (expectedAttemptId != null) 'attemptId': expectedAttemptId,
       'output': result.output,
       'provenance': result.provenance,
     });
@@ -280,7 +282,8 @@ final class HybridSemanticStepEvidenceStore {
     return (await _decodeReceipt(key, step, await _storage.read(key)))?.result;
   }
 
-  Future<({HybridVerifiedStepResult result, HybridCheckpointExecutor executor})?>
+  Future<({HybridVerifiedStepResult result, HybridCheckpointExecutor executor,
+    String? attemptId})?>
       _decodeReceipt(String key, int step, String? record) async {
     if (record == null) return null;
     try {
@@ -301,6 +304,10 @@ final class HybridSemanticStepEvidenceStore {
           !<String>['local', 'cloud'].contains(data['executor']) ||
           data['output'] is! String ||
           data['provenance'] is! String) return null;
+      final attemptId = data['attemptId'];
+      if (data.containsKey('attemptId') &&
+          (attemptId is! String || !_attemptFormat.hasMatch(attemptId) ||
+           data['executor'] != 'local')) return null;
       final output = data['output'] as String;
       final provenance = data['provenance'] as String;
       if (output.isEmpty ||
@@ -309,6 +316,7 @@ final class HybridSemanticStepEvidenceStore {
           utf8.encode(provenance).length > _maxProvenanceBytes) return null;
       return (
         result: HybridVerifiedStepResult(output: output, provenance: provenance),
+        attemptId: attemptId as String?,
         executor: data['executor'] == 'local'
             ? HybridCheckpointExecutor.local : HybridCheckpointExecutor.cloud,
       );
