@@ -94,10 +94,40 @@ final class HybridProgressCheckpointJournal {
   Future<List<HybridManagedCheckpointTask>> listManagedTasks({
     required String ownerId,
     required String sessionId,
+    bool requireExisting = false,
   }) => _serialize(() async {
     await _requireAuthorized(ownerId, sessionId, 'catalog');
     return List<HybridManagedCheckpointTask>.unmodifiable(
-      await _readCatalog(ownerId, sessionId));
+      await _readCatalog(ownerId, sessionId, requireExisting: requireExisting));
+  });
+
+  /// Establish an authenticated empty catalog before the chat deletion
+  /// guard is set. Never replace an existing damaged catalog.
+  Future<void> ensureManagedCatalog({
+    required String ownerId,
+    required String sessionId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, 'catalog');
+    final tasks = await _readCatalog(ownerId, sessionId);
+    if (await _storage.read(_catalogKey(ownerId, sessionId)) == null) {
+      await _writeCatalog(ownerId, sessionId, tasks);
+    }
+  });
+
+  /// Remove only the authenticated empty catalog after payloads are purged.
+  /// The caller first releases the chat guard; no task data remains.
+  Future<void> removeEmptyManagedCatalog({
+    required String ownerId,
+    required String sessionId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, 'catalog');
+    final tasks = await _readCatalog(ownerId, sessionId);
+    if (tasks.isNotEmpty) throw StateError('Managed catalog is not empty');
+    final key = _catalogKey(ownerId, sessionId);
+    await _storage.delete(key);
+    if (await _storage.read(key) != null) {
+      throw StateError('Protected checkpoint catalog deletion failed');
+    }
   });
 
   /// Persist catalog membership BEFORE creating plan/progress payloads.
@@ -204,10 +234,15 @@ final class HybridProgressCheckpointJournal {
         jsonEncode(<String>[owner, session]))).toString();
 
   Future<List<HybridManagedCheckpointTask>> _readCatalog(
-      String owner, String session) async {
+      String owner, String session, {bool requireExisting = false}) async {
     final scope = _catalogKey(owner, session);
     final raw = await _storage.read(scope);
-    if (raw == null) return <HybridManagedCheckpointTask>[];
+    if (raw == null) {
+      if (requireExisting) {
+        throw StateError('Expected protected checkpoint catalog is missing');
+      }
+      return <HybridManagedCheckpointTask>[];
+    }
     try {
       final envelope = jsonDecode(raw);
       if (envelope is! Map<String, dynamic>) throw const FormatException();
@@ -249,13 +284,8 @@ final class HybridProgressCheckpointJournal {
   Future<void> _writeCatalog(String owner, String session,
       List<HybridManagedCheckpointTask> tasks) async {
     final scope = _catalogKey(owner, session);
-    if (tasks.isEmpty) {
-      await _storage.delete(scope);
-      if (await _storage.read(scope) != null) {
-        throw StateError('Protected checkpoint catalog deletion failed');
-      }
-      return;
-    }
+    // Keep an authenticated empty record until the chat guard is released.
+    // Missing storage must not masquerade as completed protected deletion.
     final key = await _macKey(create: true);
     if (key == null) throw StateError('Protected catalog integrity unavailable');
     final payload = jsonEncode(<String, Object>{

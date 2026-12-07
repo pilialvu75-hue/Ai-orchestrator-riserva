@@ -20,13 +20,16 @@ final class _ProtectedStorage implements HybridCloudConsentStorage {
   bool rejectProgressWrite = false;
   bool dropReceiptDelete = false;
   bool rejectCatalogWrite = false;
+  bool rejectNonemptyCatalogWrite = false;
   @override
   Future<String?> read(String key) async => values[key];
   @override
   Future<void> write(String key, String value) async {
     if ((rejectPlanWrite && key.startsWith('aivexus.hybrid.plan.h49b.')) ||
         (rejectProgressWrite && key.startsWith('aivexus.hybrid.progress.v1.')) ||
-        (rejectCatalogWrite && key.startsWith('aivexus.hybrid.catalog.h59.'))) {
+        (rejectCatalogWrite && key.startsWith('aivexus.hybrid.catalog.h59.')) ||
+        (rejectNonemptyCatalogWrite && key.startsWith('aivexus.hybrid.catalog.h59.') &&
+            value.contains('creating'))) {
       throw StateError('simulated protected write failure');
     }
     values[key] = value;
@@ -269,15 +272,50 @@ void main() {
   test('H59 catalog failure before payload creation leaves recoverable guard',
       () async {
     final current = await service('default', create: true);
-    storage.rejectCatalogWrite = true;
+    storage.rejectNonemptyCatalogWrite = true;
     await expectLater(register(current), throwsStateError);
-    storage.rejectCatalogWrite = false;
-    expect(storage.values.keys.where(isTaskPayload), isEmpty);
+    storage.rejectNonemptyCatalogWrite = false;
+    expect(await current.listTasks(), isEmpty);
+    expect(storage.values.keys.where(isTaskPayload).single,
+      startsWith('aivexus.hybrid.catalog.h59.'));
     await expectLater(DatabaseHelper.forTesting(db).deleteAllChatMessages(),
       throwsStateError);
     await purgeAll(await service('default'));
     await DatabaseHelper.forTesting(db).deleteAllChatMessages();
     expect(await db.query('chat_sessions'), isEmpty);
+  });
+
+  test('H59 initial empty catalog failure never creates a chat deletion guard',
+      () async {
+    final current = await service('default', create: true);
+    storage.rejectCatalogWrite = true;
+    await expectLater(register(current), throwsStateError);
+    storage.rejectCatalogWrite = false;
+    expect(storage.values.keys.where(isTaskPayload), isEmpty);
+    await DatabaseHelper.forTesting(db).deleteAllChatMessages();
+    expect(await db.query('chat_sessions'), isEmpty);
+  });
+
+  test('H59 missing required catalog never permits cleanup or silent recreation',
+      () async {
+    final current = await service('default', create: true);
+    final task = await register(current);
+    await continueStep(current, task);
+    final key = storage.values.keys.singleWhere(
+      (key) => key.startsWith('aivexus.hybrid.catalog.h59.'));
+    final saved = storage.values.remove(key)!;
+    final reopened = await service('default');
+    await expectLater(reopened.listTasks(), throwsStateError);
+    await expectLater(register(reopened), throwsStateError);
+    await expectLater(purgeAll(reopened), throwsStateError);
+    await expectLater(DatabaseHelper.forTesting(db).deleteAllChatMessages(),
+      throwsStateError);
+    expect(inference.requests, hasLength(1));
+    expect(storage.values.containsKey(key), isFalse);
+    storage.values[key] = saved;
+    await purgeAll(reopened);
+    expect(storage.values.keys.where(isTaskPayload), isEmpty);
+    await DatabaseHelper.forTesting(db).deleteAllChatMessages();
   });
 
   test('H59 trashed chat cleanup deletes orphan receipts and permits purge',

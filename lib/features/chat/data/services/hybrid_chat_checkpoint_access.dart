@@ -75,6 +75,14 @@ final class HybridChatCheckpointAccess {
   Future<bool> authorizeCleanup(String owner, String session) =>
       _authorize(owner, session, includeTrash: true);
 
+  Future<bool> hasDataPending() async {
+    if (!await authorizeCleanup(ownerId, scopeId)) {
+      throw StateError('Checkpoint chat authorization denied');
+    }
+    return _sessions.hasHybridCheckpointDataPending(
+      sessionId: chatSessionId, expectedScope: _nonce);
+  }
+
   Future<void> setDataPending(bool pending) async {
     final authorized = pending
         ? await authorizeOwnerSession(ownerId, scopeId)

@@ -91,15 +91,25 @@ final class HybridChatCheckpointService {
     }
   }
 
-  Future<List<HybridManagedCheckpointTask>> _list() =>
-      _cleanupJournal.listManagedTasks(ownerId: _owner, sessionId: _scope);
+  Future<List<HybridManagedCheckpointTask>> _list() async {
+    final pending = await _access.hasDataPending();
+    final tasks = await _cleanupJournal.listManagedTasks(
+      ownerId: _owner, sessionId: _scope, requireExisting: pending);
+    if (!pending && tasks.isNotEmpty) {
+      throw StateError('Managed checkpoint deletion guard is missing');
+    }
+    return tasks;
+  }
 
   /// Cleanup metadata only, including interrupted registrations/deletions.
   Future<List<HybridManagedCheckpointTask>> listTasks() => _exclusive(_list);
 
   Future<void> _requireReady(String taskId) async {
+    if (!await _access.hasDataPending()) {
+      throw StateError('Managed checkpoint deletion guard is missing');
+    }
     final tasks = await _journal.listManagedTasks(
-      ownerId: _owner, sessionId: _scope);
+      ownerId: _owner, sessionId: _scope, requireExisting: true);
     if (!tasks.any((task) => task.taskId == taskId &&
         task.state == HybridManagedTaskState.ready)) {
       throw StateError('HYBRID checkpoint is not ready for execution');
@@ -114,9 +124,18 @@ final class HybridChatCheckpointService {
     required bool reviewConfirmed,
   }) => _exclusive(() async {
     if (!reviewConfirmed) throw StateError('Plan review not confirmed');
-    // Check authorization and catalog before establishing the guard.
-    await _journal.listManagedTasks(ownerId: _owner, sessionId: _scope);
-    await _access.setDataPending(true);
+    // The guard always implies a signed catalog exists. Never recreate a
+    // missing catalog while a pending guard says task payloads may exist.
+    final pending = await _access.hasDataPending();
+    final tasks = await _journal.listManagedTasks(ownerId: _owner,
+      sessionId: _scope, requireExisting: pending);
+    if (!pending && tasks.isNotEmpty) {
+      throw StateError('Managed checkpoint deletion guard is missing');
+    }
+    if (!pending) {
+      await _journal.ensureManagedCatalog(ownerId: _owner, sessionId: _scope);
+      await _access.setDataPending(true);
+    }
     final taskId = const Uuid().v4();
     await _journal.registerManagedTask(ownerId: _owner, sessionId: _scope,
       taskId: taskId, totalSteps: plan.steps.length);
@@ -185,8 +204,9 @@ final class HybridChatCheckpointService {
     required bool runtimeTeardownConfirmed,
   }) => _exclusive(() async {
     _requirePurgeApproval(deletionConfirmed, runtimeTeardownConfirmed);
+    await _list();
     await _purgeTask(taskId);
-    if ((await _list()).isEmpty) await _access.setDataPending(false);
+    await _releaseGuardIfEmpty();
   });
 
   /// Explicit whole-chat checkpoint cleanup, not chat-message deletion.
@@ -199,11 +219,18 @@ final class HybridChatCheckpointService {
     for (final task in await _list()) {
       await _purgeTask(task.taskId);
     }
-    if ((await _list()).isNotEmpty) {
-      throw StateError('Checkpoint cleanup not complete');
-    }
-    await _access.setDataPending(false);
+    await _releaseGuardIfEmpty();
   });
+
+  Future<void> _releaseGuardIfEmpty() async {
+    if ((await _list()).isNotEmpty) return;
+    // The signed empty catalog proves all managed entries finished deletion.
+    // Release the guard before removing this content-free metadata record;
+    // an interruption here can leave only an empty catalog, never task data.
+    await _access.setDataPending(false);
+    await _cleanupJournal.removeEmptyManagedCatalog(
+      ownerId: _owner, sessionId: _scope);
+  }
 
   void _requirePurgeApproval(bool confirmed, bool stopped) {
     if (!confirmed || !stopped) {

@@ -161,6 +161,35 @@ class ChatSessionStore {
     });
   }
 
+  /// Read the exact cleanup guard without mutating the chat. The guard
+  /// requires a catalog to exist; missing/corrupt storage must fail closed.
+  Future<bool> hasHybridCheckpointDataPending({
+    required String sessionId,
+    required String expectedScope,
+  }) async {
+    if (!_validCheckpointChatId(sessionId) ||
+        !_checkpointNonceFormat.hasMatch(expectedScope)) {
+      throw ArgumentError('Invalid checkpoint chat binding');
+    }
+    final db = await _database;
+    return db.transaction<bool>((txn) async {
+      final rows = await _checkpointScopeRows(txn, sessionId,
+        includeTrashForCleanup: true);
+      if (rows.length != 1 || rows.single['scope_value'] != expectedScope) {
+        throw StateError('Checkpoint chat binding changed');
+      }
+      final flags = await txn.query(AppConstants.tableUserPreferences,
+        columns: <String>[AppConstants.colPrefValue],
+        where: '${AppConstants.colPrefKey} = ?',
+        whereArgs: ['$_checkpointPendingPrefix$sessionId'], limit: 1);
+      if (flags.isEmpty) return false;
+      if (flags.single[AppConstants.colPrefValue] != expectedScope) {
+        throw StateError('Invalid checkpoint cleanup marker');
+      }
+      return true;
+    });
+  }
+
   /// Preserve the chat incarnation until all managed protected data has
   /// actually been purged. Only explicit lifecycle operations set this flag.
   /// A trashed conversation can be cleaned up, never registered anew.
