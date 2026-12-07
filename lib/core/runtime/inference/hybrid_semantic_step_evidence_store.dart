@@ -75,7 +75,11 @@ final class HybridSemanticStepEvidenceStore {
     if (!create) throw StateError('Protected semantic integrity key missing');
     final random = Random.secure();
     final key = List<int>.generate(32, (_) => random.nextInt(256));
-    await _storage.write(_secret, base64.encode(key));
+    final encoded = base64.encode(key);
+    await _storage.write(_secret, encoded);
+    if (await _storage.read(_secret) != encoded) {
+      throw StateError('Protected semantic integrity key readback failed');
+    }
     return key;
   }
 
@@ -91,6 +95,93 @@ final class HybridSemanticStepEvidenceStore {
     return mismatch == 0;
   }
 
+  /// Reserve dispatch only if no earlier attempt or orphan receipt exists.
+  /// A corrupt receipt also blocks replay. Uses the existing H48 record,
+  /// rather than introducing a second progress journal.
+  Future<HybridProgressCheckpoint> reserveLocalAttempt({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int expectedRevision,
+    CancellationToken? cancellationToken,
+  }) => _serial(() async {
+    final current = await _journal.load(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId);
+    if (current == null || !current.canContinue ||
+        current.revision != expectedRevision || current.localAttemptId != null) {
+      throw StateError('Missing, stale or unresolved LOCAL checkpoint attempt');
+    }
+    if (await _storage.read(_key(ownerId, sessionId, taskId,
+        expectedRevision + 1)) != null) {
+      throw StateError('Unreconciled protected step receipt');
+    }
+    if (cancellationToken?.isCancelled ?? false) {
+      throw StateError('LOCAL checkpoint continuation cancelled');
+    }
+    return _journal.reserveLocalAttempt(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId,
+      expectedRevision: expectedRevision);
+  });
+
+  /// Clear only the exact attempt without a receipt. The coordinator must
+  /// know execution ended or require a reviewed retry after runtime teardown.
+  Future<HybridProgressCheckpoint> clearLocalAttempt({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int expectedRevision,
+    required String expectedAttemptId,
+  }) => _serial(() async {
+    final current = await _journal.load(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId);
+    if (current == null || !current.canContinue ||
+        current.revision != expectedRevision ||
+        current.localAttemptId != expectedAttemptId) {
+      throw StateError('Missing or stale LOCAL checkpoint attempt');
+    }
+    if (await _storage.read(_key(ownerId, sessionId, taskId,
+        expectedRevision + 1)) != null) {
+      throw StateError('Unreconciled protected step receipt');
+    }
+    return _journal.clearLocalAttempt(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId,
+      expectedRevision: expectedRevision, expectedAttemptId: expectedAttemptId);
+  });
+
+  /// Explicitly reconcile a previously verified, authenticated receipt.
+  /// Never accepts a replacement result and never invokes an executor.
+  /// A Cloud receipt only records past execution; it cannot grant consent.
+  Future<HybridProgressCheckpoint> reconcileStoredReceipt({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int expectedRevision,
+    CancellationToken? cancellationToken,
+  }) => _serial(() async {
+    final current = await _journal.load(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId);
+    if (current == null || !current.canContinue ||
+        current.revision != expectedRevision) {
+      throw StateError('Stale or missing H48 progress');
+    }
+    final step = expectedRevision + 1;
+    final key = _key(ownerId, sessionId, taskId, step);
+    final raw = await _storage.read(key);
+    final receipt = await _decodeReceipt(key, step, raw);
+    if (receipt == null ||
+        (current.localAttemptId != null &&
+         receipt.executor != HybridCheckpointExecutor.local)) {
+      throw StateError('Missing or damaged unreconciled step receipt');
+    }
+    if (cancellationToken?.isCancelled ?? false) {
+      throw StateError('HYBRID checkpoint reconciliation cancelled');
+    }
+    return _journal.completeStep(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId,
+      expectedRevision: expectedRevision, executor: receipt.executor,
+      expectedAttemptId: current.localAttemptId);
+  });
+
   /// Save a verified output and advance H48 once. No implicit provider call.
   /// Orphan receipts from interrupted writes fail closed on conflicting retry.
   Future<HybridProgressCheckpoint> completeVerifiedStep({
@@ -100,6 +191,7 @@ final class HybridSemanticStepEvidenceStore {
     required int expectedRevision,
     required HybridCheckpointExecutor executor,
     required HybridVerifiedStepResult result,
+    String? expectedAttemptId,
     CancellationToken? cancellationToken,
   }) => _serial(() async {
     void requireActive() {
@@ -122,7 +214,10 @@ final class HybridSemanticStepEvidenceStore {
     final current = await _journal.load(
       ownerId: ownerId, sessionId: sessionId, taskId: taskId);
     if (current == null || !current.canContinue ||
-        current.revision != expectedRevision) {
+        current.revision != expectedRevision ||
+        current.localAttemptId != expectedAttemptId ||
+        (current.localAttemptId != null &&
+         executor != HybridCheckpointExecutor.local)) {
       throw StateError('Stale or missing H48 progress');
     }
 
@@ -165,6 +260,7 @@ final class HybridSemanticStepEvidenceStore {
       taskId: taskId,
       expectedRevision: expectedRevision,
       executor: executor,
+      expectedAttemptId: expectedAttemptId,
     );
   });
 
@@ -181,7 +277,11 @@ final class HybridSemanticStepEvidenceStore {
       return null;
     }
     final key = _key(ownerId, sessionId, taskId, step);
-    final record = await _storage.read(key);
+    return (await _decodeReceipt(key, step, await _storage.read(key)))?.result;
+  }
+
+  Future<({HybridVerifiedStepResult result, HybridCheckpointExecutor executor})?>
+      _decodeReceipt(String key, int step, String? record) async {
     if (record == null) return null;
     try {
       final decoded = jsonDecode(record);
@@ -207,8 +307,11 @@ final class HybridSemanticStepEvidenceStore {
           utf8.encode(output).length > _maxOutputBytes ||
           provenance.isEmpty ||
           utf8.encode(provenance).length > _maxProvenanceBytes) return null;
-      return HybridVerifiedStepResult(
-        output: output, provenance: provenance);
+      return (
+        result: HybridVerifiedStepResult(output: output, provenance: provenance),
+        executor: data['executor'] == 'local'
+            ? HybridCheckpointExecutor.local : HybridCheckpointExecutor.cloud,
+      );
     } catch (_) {
       return null;
     }

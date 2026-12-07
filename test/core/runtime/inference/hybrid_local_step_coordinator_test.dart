@@ -10,10 +10,18 @@ import 'package:flutter_test/flutter_test.dart';
 
 final class _Store implements HybridCloudConsentStorage {
   final values = <String, String>{};
+  bool rejectProgressWrites = false;
+  bool dropProgressWrites = false;
   @override
   Future<String?> read(String key) async => values[key];
   @override
-  Future<void> write(String key, String value) async { values[key] = value; }
+  Future<void> write(String key, String value) async {
+    if (key.startsWith('aivexus.hybrid.progress.v1.')) {
+      if (rejectProgressWrites) throw StateError('simulated interrupted commit');
+      if (dropProgressWrites) return;
+    }
+    values[key] = value;
+  }
   @override
   Future<void> delete(String key) async { values.remove(key); }
 }
@@ -24,6 +32,21 @@ void main() {
   late HybridSemanticStepEvidenceStore evidence;
   late HybridLocalStepCoordinator coordinator;
   var access = true;
+
+  void reopen() {
+    journal = HybridProgressCheckpointJournal(
+      storage: storage,
+      authorizeOwnerSession: (o, s) async =>
+          access && o == 'owner1' && s == 'chat1',
+    );
+    final plans = HybridImmutableStepPlanStore(storage: storage, journal: journal);
+    evidence = HybridSemanticStepEvidenceStore(storage: storage, journal: journal);
+    coordinator = HybridLocalStepCoordinator(
+      resume: HybridProtectedResumeAdapter(
+        journal: journal, plans: plans, evidence: evidence),
+      journal: journal, evidence: evidence,
+    );
+  }
 
   setUp(() async {
     access = true;
@@ -101,22 +124,29 @@ void main() {
       taskId: 'task1'))!.completedSteps, 0);
   });
 
-  test('H50 concurrent progress change fences stale LOCAL output', () async {
-    await expectLater(run((_, __) async {
-      await evidence.completeVerifiedStep(
+  test('H58 unbound competing completion cannot replace reserved LOCAL result',
+      () async {
+    final finished = await run((_, __) async {
+      await expectLater(evidence.completeVerifiedStep(
         ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
         expectedRevision: 0, executor: HybridCheckpointExecutor.local,
         result: const HybridVerifiedStepResult(
-          output: 'other winner', provenance: 'local-validated'));
+          output: 'other candidate', provenance: 'local-validated')),
+        throwsStateError);
+      await expectLater(journal.completeStep(
+        ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
+        expectedRevision: 0, executor: HybridCheckpointExecutor.cloud),
+        throwsStateError);
       return const HybridVerifiedStepResult(
-        output: 'late result', provenance: 'local-validated');
-    }), throwsStateError);
+        output: 'reserved result', provenance: 'local-validated');
+    });
+    expect(finished.completedSteps, 1);
+    expect(finished.localAttemptId, isNull);
     final result = await evidence.loadCompletedStep(
       ownerId: 'owner1', sessionId: 'chat1',
       taskId: 'task1', step: 1);
-    expect(result?.output, 'other winner');
+    expect(result?.output, 'reserved result');
   });
-
 
   test('H50 owner revoked while LOCAL runs prevents committing output',
       () async {
@@ -170,6 +200,163 @@ void main() {
       taskId: 'task1', step: 1);
     expect(result?.output, 'candidate-1');
     expect(starts, 1);
+  });
+
+  Future<HybridProgressCheckpoint> load() async => (await journal.load(
+    ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'))!;
+
+  Future<HybridProgressCheckpoint> reconcile({int revision = 0}) =>
+    coordinator.reconcileStoredReceipt(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
+      expectedRevision: revision);
+
+  Future<HybridProgressCheckpoint> reviewedRetry(String attempt,
+      {bool stopped = true}) => coordinator.authorizeRetryAfterReview(
+    ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
+    expectedRevision: 0, expectedAttemptId: attempt,
+    runtimeTeardownConfirmed: stopped);
+
+  const verified = HybridVerifiedStepResult(
+    output: 'confirmed result', provenance: 'local-validated');
+
+  test('H58 failed durable reservation prevents even one runtime dispatch',
+      () async {
+    storage.dropProgressWrites = true;
+    var dispatched = false;
+    await expectLater(run((_, __) async {
+      dispatched = true;
+      return verified;
+    }), throwsStateError);
+    expect(dispatched, isFalse);
+    expect((await load()).localAttemptId, isNull);
+    storage.dropProgressWrites = false;
+    expect((await run((_, __) async => verified)).completedSteps, 1);
+  });
+
+  test('H58 uncertain LOCAL dispatch survives recreation and blocks replay',
+      () async {
+    String? attempt;
+    var calls = 0;
+    await expectLater(run((_, __) async {
+      calls++;
+      final pending = await load();
+      attempt = pending.localAttemptId;
+      expect(attempt, isNotNull);
+      expect(pending.completedSteps, 0);
+      throw StateError('runtime interrupted with unknown teardown');
+    }), throwsStateError);
+    reopen();
+    expect((await load()).localAttemptId, attempt);
+    await expectLater(run((_, __) async {
+      calls++;
+      return verified;
+    }), throwsStateError);
+    expect(calls, 1);
+    await expectLater(reconcile(), throwsStateError);
+    await expectLater(reviewedRetry(attempt!, stopped: false), throwsStateError);
+    final cleared = await reviewedRetry(attempt!);
+    expect(cleared.localAttemptId, isNull);
+    expect(cleared.revision, 0);
+    // A delayed acknowledgement of the old attempt cannot clear the new one.
+    await expectLater(run((_, __) async {
+      calls++;
+      throw StateError('second uncertain runtime exit');
+    }), throwsStateError);
+    final second = (await load()).localAttemptId!;
+    expect(second, isNot(attempt));
+    await expectLater(reviewedRetry(attempt!), throwsStateError);
+    expect((await load()).localAttemptId, second);
+    await reviewedRetry(second);
+    expect((await run((_, __) async {
+      calls++;
+      return verified;
+    })).completedSteps, 1);
+    expect(calls, 3);
+  });
+
+  test('H58 verified orphan LOCAL receipt reconciles without re-inference',
+      () async {
+    var calls = 0;
+    await expectLater(run((_, __) async {
+      calls++;
+      return verified;
+    }, validate: (_) async {
+      // Reservation already persisted, fail only the final journal write.
+      storage.rejectProgressWrites = true;
+      return true;
+    }), throwsStateError);
+    storage.rejectProgressWrites = false;
+    reopen();
+    final pending = await load();
+    expect(pending.revision, 0);
+    expect(pending.localAttemptId, isNotNull);
+    expect(await evidence.loadCompletedStep(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1', step: 1), isNull);
+    await expectLater(run((_, __) async {
+      calls++;
+      return verified;
+    }), throwsStateError);
+    await expectLater(reviewedRetry(pending.localAttemptId!), throwsStateError);
+    final recovered = await reconcile();
+    expect(recovered.completedSteps, 1);
+    expect(recovered.localAttemptId, isNull);
+    expect(recovered.lastExecutor, HybridCheckpointExecutor.local);
+    expect(calls, 1);
+    expect((await evidence.loadCompletedStep(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1', step: 1))?.output,
+      verified.output);
+    await expectLater(reconcile(), throwsStateError);
+    expect((await run((instruction, previous) async {
+      expect(instruction, 'second local');
+      expect(previous, [verified.output]);
+      calls++;
+      return verified;
+    })).completedSteps, 2);
+    expect(calls, 2);
+  });
+
+  test('H58 legacy Cloud receipt recovery does not launch a LOCAL model',
+      () async {
+    storage.rejectProgressWrites = true;
+    await expectLater(evidence.completeVerifiedStep(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
+      expectedRevision: 0, executor: HybridCheckpointExecutor.cloud,
+      result: verified), throwsStateError);
+    storage.rejectProgressWrites = false;
+    reopen();
+    expect((await load()).localAttemptId, isNull);
+    var dispatched = false;
+    await expectLater(run((_, __) async {
+      dispatched = true;
+      return verified;
+    }), throwsStateError);
+    expect(dispatched, isFalse);
+    final recovered = await reconcile();
+    expect(recovered.lastExecutor, HybridCheckpointExecutor.cloud);
+    expect(recovered.completedSteps, 1);
+  });
+
+  test('H58 damaged orphan receipt cannot be replayed or reconciled', () async {
+    storage.rejectProgressWrites = true;
+    await expectLater(evidence.completeVerifiedStep(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1',
+      expectedRevision: 0, executor: HybridCheckpointExecutor.cloud,
+      result: verified), throwsStateError);
+    storage.rejectProgressWrites = false;
+    final receiptKey = storage.values.keys.singleWhere((key) =>
+      key.startsWith('aivexus.hybrid.semantic.h49a.') &&
+      key != 'aivexus.hybrid.semantic.h49a.mac');
+    storage.values[receiptKey] = 'damaged';
+    reopen();
+    var dispatched = false;
+    await expectLater(run((_, __) async {
+      dispatched = true;
+      return verified;
+    }), throwsStateError);
+    await expectLater(reconcile(), throwsStateError);
+    expect(dispatched, isFalse);
+    expect((await load()).completedSteps, 0);
+    expect(storage.values[receiptKey], 'damaged');
   });
 
   test('H50 owner revocation blocks even the LOCAL execution', () async {
