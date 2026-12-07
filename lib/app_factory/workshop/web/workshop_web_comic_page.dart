@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
+import 'workshop_web_language.dart';
 
 enum ComicInputMode { photo, description, automatic }
 
@@ -35,6 +36,8 @@ class WorkshopWebComicPage extends StatefulWidget {
 }
 
 class _ComicState extends State<WorkshopWebComicPage> {
+  String _tr(String source) => WorkshopWebLanguageScope.tr(context, source);
+
   static const styles = <String, String>{
     'chibi': 'Chibi',
     'storybook_doll': 'Bambola fiabesca (tipo Gorjuss)',
@@ -359,34 +362,31 @@ class _ComicState extends State<WorkshopWebComicPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('AIVEXUS Fumetti • Beta')),
+    appBar: AppBar(title: Text(_tr('AIVEXUS Fumetti • Beta'))),
     body: LayoutBuilder(builder: (context, constraints) {
       final wide = constraints.maxWidth >= 1000;
       final width = math.min(wide ? (constraints.maxWidth - 68) / 2 :
         constraints.maxWidth - 32, 690.0);
       return ListView(padding: const EdgeInsets.all(16), children: [
-        const Text('Scegli i personaggi, racconta dove e cosa succede. '
-          'L’IA crea storyboard e vignette.', style: TextStyle(fontSize: 17)),
+        Text(_tr('Scegli i personaggi, racconta dove e cosa succede. L’IA crea storyboard e vignette.'), style: const TextStyle(fontSize: 17)),
         const SizedBox(height: 8),
-        const Text('Beta privata: nessuna foto viene pubblicata. Quando avvii '
-          'una generazione, una copia ridotta è inviata a Cloudflare Workers AI. '
-          'Le foto e le vignette restano in memoria finché la pagina è aperta.'),
+        Text(_tr('Beta privata: nessuna foto viene pubblicata. Quando avvii una generazione, una copia ridotta è inviata a Cloudflare Workers AI. Le foto e le vignette restano in memoria finché la pagina è aperta.')),
         const SizedBox(height: 16),
         Wrap(spacing: 16, runSpacing: 16, children: [
           SizedBox(width: width, child: Card(child: Padding(
             padding: const EdgeInsets.all(16), child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Text('1. Personaggi', style: Theme.of(context).textTheme.titleLarge),
+                Text(_tr('1. Personaggi'), style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 8),
                 SegmentedButton<ComicInputMode>(
                   key: const Key('comic_character_mode'),
-                  segments: const [
+                  segments: [
                     ButtonSegment(value: ComicInputMode.photo,
-                      icon: Icon(Icons.photo), label: Text('Da foto')),
+                      icon: const Icon(Icons.photo), label: Text(_tr('Da foto'))),
                     ButtonSegment(value: ComicInputMode.description,
-                      icon: Icon(Icons.edit), label: Text('Da zero')),
+                      icon: const Icon(Icons.edit), label: Text(_tr('Da zero'))),
                     ButtonSegment(value: ComicInputMode.automatic,
-                      icon: Icon(Icons.auto_awesome), label: Text('Automatico')),
+                      icon: const Icon(Icons.auto_awesome), label: Text(_tr('Automatico'))),
                   ],
                   selected: {_mode}, onSelectionChanged: _busy ? null :
                     (values) => setState(() => _mode = values.first),
@@ -394,41 +394,40 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   key: const Key('comic_style_picker'), initialValue: _style,
-                  decoration: const InputDecoration(labelText: 'Stile'),
+                  decoration: InputDecoration(labelText: _tr('Stile')),
                   items: styles.entries.map((entry) => DropdownMenuItem(
-                    value: entry.key, child: Text(entry.value))).toList(),
+                    value: entry.key, child: Text(_tr(entry.value)))).toList(),
                   onChanged: _busy ? null : (value) {
                     if (value != null) setState(() => _style = value);
                   },
                 ),
                 const SizedBox(height: 8),
                 TextField(controller: _name, maxLength: 50,
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(), labelText: 'Nome (facoltativo)')),
+                  decoration: InputDecoration(
+                    border: const OutlineInputBorder(), labelText: _tr('Nome (facoltativo)'))),
                 if (_mode == ComicInputMode.photo) ...[
                   OutlinedButton.icon(onPressed: _busy ? null : _pickPhoto,
                     icon: const Icon(Icons.upload_file),
-                    label: Text(_uploaded == null ? 'Carica fotografia' :
-                      'Cambia fotografia')),
+                    label: Text(_tr(_uploaded == null ? 'Carica fotografia' :
+                      'Cambia fotografia'))),
                   if (_uploaded != null) Image.memory(_uploaded!,
                     height: 170, fit: BoxFit.contain),
                 ],
                 if (_mode == ComicInputMode.description)
                   TextField(controller: _description, maxLines: 3,
-                    decoration: const InputDecoration(
-                      border: OutlineInputBorder(),
-                      labelText: 'Aspetto del personaggio',
-                      hintText: 'Capelli, abiti, carattere…')),
+                    decoration: InputDecoration(
+                      border: const OutlineInputBorder(),
+                      labelText: _tr('Aspetto del personaggio'),
+                      hintText: _tr('Capelli, abiti, carattere…'))),
                 if (_mode == ComicInputMode.automatic)
-                  const Text('Nessuna descrizione: AIVEXUS inventa '
-                    'un personaggio originale.'),
+                  Text(_tr('Nessuna descrizione: AIVEXUS inventa un personaggio originale.')),
                 const SizedBox(height: 10),
                 FilledButton.icon(key: const Key('comic_create_character'),
                   onPressed: _busy || _characters.length >= 4 ? null : _createCharacter,
                   icon: const Icon(Icons.person_add_alt_1),
-                  label: Text(_busy ? 'Creazione in corso…' :
+                  label: Text(_tr(_busy ? 'Creazione in corso…' :
                     _mode == ComicInputMode.photo ? 'Trasforma e aggiungi' :
-                    'Crea personaggio'),
+                    'Crea personaggio')),
                 ),
               ],
             ),
@@ -436,44 +435,44 @@ class _ComicState extends State<WorkshopWebComicPage> {
           SizedBox(width: width, child: Card(child: Padding(
             padding: const EdgeInsets.all(16), child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Text('2. Scelta personaggi', style: Theme.of(context).textTheme.titleLarge),
+                Text(_tr('2. Scelta personaggi'), style: Theme.of(context).textTheme.titleLarge),
                 if (_characters.isEmpty)
-                  const Text('Aggiungi almeno un personaggio (massimo 4).'),
+                  Text(_tr('Aggiungi almeno un personaggio (massimo 4).')),
                 for (var i = 0; i < _characters.length; i++)
                   Card(child: ListTile(
                     leading: Image.memory(_characters[i].image,
                       width: 52, height: 52, fit: BoxFit.cover),
                     title: Text(_characters[i].name),
-                    subtitle: Text(styles[_characters[i].style]!),
+                    subtitle: Text(_tr(styles[_characters[i].style]!)),
                     trailing: IconButton(
-                      tooltip: 'Rimuovi',
+                      tooltip: _tr('Rimuovi'),
                       onPressed: _busy ? null : () => setState(() {
                         _characters.removeAt(i); _scenes.clear();
                       }), icon: const Icon(Icons.delete_outline)),
                   )),
                 const SizedBox(height: 16),
-                Text('3. Descrivi la scena',
+                Text(_tr('3. Descrivi la scena'),
                   style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 10),
                 TextField(key: const Key('comic_where'), controller: _where,
-                  maxLength: 180, decoration: const InputDecoration(
-                    border: OutlineInputBorder(), labelText: 'Dove si svolge?',
-                    hintText: 'In un giardino incantato…')),
+                  maxLength: 180, decoration: InputDecoration(
+                    border: const OutlineInputBorder(), labelText: _tr('Dove si svolge?'),
+                    hintText: _tr('In un giardino incantato…'))),
                 const SizedBox(height: 10),
                 TextField(key: const Key('comic_event'), controller: _event,
-                  maxLines: 4, maxLength: 600, decoration: const InputDecoration(
-                    border: OutlineInputBorder(), labelText: 'Cosa succede?',
-                    hintText: 'Trovano un misterioso pacco…')),
+                  maxLines: 4, maxLength: 600, decoration: InputDecoration(
+                    border: const OutlineInputBorder(), labelText: _tr('Cosa succede?'),
+                    hintText: _tr('Trovano un misterioso pacco…'))),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   key: const Key('comic_panel_count'),
                   initialValue: _panelCount,
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
-                    labelText: 'Numero di vignette',
+                  decoration: InputDecoration(
+                    border: const OutlineInputBorder(),
+                    labelText: _tr('Numero di vignette'),
                   ),
                   items: [3, 4, 5, 6].map((n) => DropdownMenuItem(
-                    value: n, child: Text('$n vignette'),
+                    value: n, child: Text('$n ${_tr('vignette')}'),
                   )).toList(),
                   onChanged: _busy ? null : (value) {
                     if (value != null) setState(() {
@@ -486,37 +485,37 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 FilledButton.icon(key: const Key('comic_generate_story'),
                   onPressed: _busy ? null : _createStory,
                   icon: const Icon(Icons.auto_stories),
-                  label: Text(_busy ? 'L’IA lavora…' : 'Crea fumetto ($_panelCount vignette)'),
+                  label: Text(_busy ? _tr('L’IA lavora…') :
+                    '${_tr('Crea fumetto')} ($_panelCount ${_tr('vignette')})'),
                 ),
                 const SizedBox(height: 6),
-                Text('Un solo clic: 1 richiesta per la storia e '
-                  'fino a $_panelCount per le illustrazioni. '
-                  'Nessuna generazione in automatico.'),
+                Text('${_tr('Una richiesta per la storia, fino a')} '
+                  '$_panelCount ${_tr('per le illustrazioni. Nessuna generazione automatica.')}'),
               ],
             ),
           ))),
         ]),
         if (_busy) const LinearProgressIndicator(),
         if (_error != null) Padding(padding: const EdgeInsets.all(12),
-          child: Text(_error!, style: const TextStyle(color: Colors.orangeAccent))),
+          child: Text(_tr(_error!), style: const TextStyle(color: Colors.orangeAccent))),
         if (_notice != null) Padding(padding: const EdgeInsets.all(12),
-          child: Text(_notice!)),
+          child: Text(_tr(_notice!))),
         if (_scenes.isNotEmpty) ...[
           const SizedBox(height: 22),
-          Text('4. Il fumetto', style: Theme.of(context).textTheme.headlineSmall),
+          Text(_tr('4. Il fumetto'), style: Theme.of(context).textTheme.headlineSmall),
           Wrap(spacing: 12, runSpacing: 12, children: [
             for (var i = 0; i < _scenes.length; i++)
               SizedBox(width: math.min(380.0, constraints.maxWidth - 32),
                 child: Card(child: Padding(padding: const EdgeInsets.all(12),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('Vignetta ' + (i + 1).toString(),
+                      Text('${_tr('Vignetta')} ${i + 1}',
                         style: Theme.of(context).textTheme.titleMedium),
                       if (_scenes[i].image != null)
                         Image.memory(_scenes[i].image!, height: 240,
                           fit: BoxFit.contain)
-                      else const SizedBox(height: 120,
-                        child: Center(child: Text('Immagine non generata'))),
+                      else SizedBox(height: 120,
+                        child: Center(child: Text(_tr('Immagine non generata')))),
                       Text(_scenes[i].caption),
                       Text(_scenes[i].dialogue),
                     ],
@@ -527,7 +526,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
           FilledButton.icon(key: const Key('comic_export_png'),
             onPressed: !_busy && _scenes.every((s) => s.image != null)
               ? _exportPng : null,
-            icon: const Icon(Icons.download), label: const Text('Scarica PNG')),
+            icon: const Icon(Icons.download), label: Text(_tr('Scarica PNG'))),
         ],
       ]);
     }),
