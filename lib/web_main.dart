@@ -202,6 +202,12 @@ class WorkshopWebApp extends StatelessWidget {
     return AnimatedBuilder(
       animation: selectedLanguage,
       builder: (context, _) => MaterialApp(
+      // The global scope must wrap Navigator, not just its home route:
+      // Account, Fumetti and other pushed pages otherwise stay in Italian.
+      builder: (context, child) => WorkshopWebLanguageScope(
+        language: selectedLanguage,
+        child: child ?? const SizedBox.shrink(),
+      ),
       title: 'Aivexus — Cantiere Web',
       debugShowCheckedModeBanner: false,
       locale: selectedLanguage.locale,

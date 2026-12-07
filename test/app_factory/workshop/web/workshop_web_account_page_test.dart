@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_account_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -31,4 +32,37 @@ void main() {
       expect(find.text(label), findsOneWidget);
     });
   }
+  testWidgets('Account follows IT FR EN ES after switching locale, including dialog',
+      (tester) async {
+    final language = WorkshopWebLanguage(initialCode: 'it');
+    final client = MockClient((request) async => http.Response(jsonEncode({
+      'ok': true, 'role': 'owner', 'canUseStudio': true,
+    }), 200));
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebLanguageScope(
+        language: language, child: WorkshopWebAccountPage(client: client),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Amministratore'), findsOneWidget);
+    for (final (code, role, logout, title, cancel) in [
+      ('fr', 'Administrateur', 'Se déconnecter', 'Se déconnecter ?', 'Annuler'),
+      ('en', 'Administrator', 'Sign out', 'Sign out?', 'Cancel'),
+      ('es', 'Administrador', 'Cerrar sesión', '¿Cerrar sesión?', 'Cancelar'),
+    ]) {
+      await language.select(code);
+      await tester.pumpAndSettle();
+      expect(find.text(role), findsOneWidget);
+      await tester.tap(find.text(logout));
+      await tester.pumpAndSettle();
+      expect(find.text(title), findsOneWidget);
+      await tester.tap(find.text(cancel));
+      await tester.pumpAndSettle();
+      expect(find.text(role), findsOneWidget);
+      expect(find.text('Disconnetti'), findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    language.dispose();
+  });
+
 }
