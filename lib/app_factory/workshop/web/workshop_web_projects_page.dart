@@ -593,21 +593,21 @@ proposta breve, concreta e approvabile.
               if (_editingProject != null)
                 // Project kinds on existing drafts are immutable.
                 SegmentedButton<AivexusProjectKind>(
-                  segments: const <ButtonSegment<AivexusProjectKind>>[
+                  segments: <ButtonSegment<AivexusProjectKind>>[
                     ButtonSegment<AivexusProjectKind>(
                       value: AivexusProjectKind.software,
                       icon: Icon(Icons.apps_outlined),
-                      label: Text('App'),
+                      label: Text(_tr('App')),
                     ),
                     ButtonSegment<AivexusProjectKind>(
                       value: AivexusProjectKind.cad,
                       icon: Icon(Icons.view_in_ar_outlined),
-                      label: Text('3D'),
+                      label: Text(_tr('3D')),
                     ),
                     ButtonSegment<AivexusProjectKind>(
                       value: AivexusProjectKind.game,
                       icon: Icon(Icons.sports_esports_outlined),
-                      label: Text('Game'),
+                      label: Text(_tr('Game')),
                     ),
                   ],
                   selected: <AivexusProjectKind>{_newProjectKind},
@@ -630,7 +630,7 @@ proposta breve, concreta e approvabile.
                       ChoiceChip(
                         key: Key('web_project_type_${option.kind.name}'),
                         avatar: Icon(option.icon, size: 19),
-                        label: Text(option.title),
+                        label: Text(_tr(option.title)),
                         selected: _newProjectKind == option.kind,
                         onSelected: _busy
                             ? null
