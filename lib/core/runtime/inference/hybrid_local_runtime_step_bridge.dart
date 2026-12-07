@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'cancellation_token.dart';
 import 'hybrid_local_step_coordinator.dart';
 import 'hybrid_semantic_step_evidence_store.dart';
 import 'inference_request.dart';
@@ -15,12 +16,20 @@ final class HybridLocalRuntimeStepBridge {
     required String sessionId,
     required String taskId,
     this.maxTokens = 512,
+    this.cancellationToken,
   }) : _stream = stream, _sessionId = sessionId, _taskId = taskId;
 
   final TokenStream Function(InferenceRequest request) _stream;
   final String _sessionId;
   final String _taskId;
   final int maxTokens;
+  final CancellationToken? cancellationToken;
+
+  void _requireActive() {
+    if (cancellationToken?.isCancelled ?? false) {
+      throw StateError('LOCAL checkpoint continuation cancelled');
+    }
+  }
 
   static const int maxContextBytes = 16384;
   static const int maxResultBytes = 8192;
@@ -33,6 +42,7 @@ final class HybridLocalRuntimeStepBridge {
     String instruction,
     List<String> verifiedPreviousResults,
   ) async {
+    _requireActive();
     if (_sessionId.trim().isEmpty || _taskId.trim().isEmpty ||
         instruction.trim().isEmpty || maxTokens < 1 || maxTokens > 2048 ||
         utf8.encode(instruction).length > 2048) {
@@ -63,18 +73,22 @@ final class HybridLocalRuntimeStepBridge {
       allowCloudProviderFailover: false,
       maxTokens: maxTokens,
       preserveMaxTokens: true,
+      callerCancellationToken: cancellationToken,
     );
     var completed = false;
     var text = '';
     String? model;
+    _requireActive();
     await for (final chunk in _stream(request)) {
+      _requireActive();
       if (chunk.isError || chunk.terminalState == InferenceTerminalState.failed ||
           chunk.terminalState == InferenceTerminalState.timeout ||
           chunk.terminalState == InferenceTerminalState.cancelled ||
           chunk.terminalState == InferenceTerminalState.modelUnavailable) {
         throw StateError('LOCAL inference did not complete successfully');
       }
-      if (chunk.providerId != null && chunk.providerId!.isNotEmpty) {
+      if (chunk.providerId != null && chunk.providerId!.isNotEmpty &&
+          chunk.providerId != 'local') {
         // LOCAL output must not be tagged as belonging to a Cloud provider.
         throw StateError('Unexpected provider in LOCAL inference');
       }
@@ -97,6 +111,7 @@ final class HybridLocalRuntimeStepBridge {
         throw StateError('LOCAL stream emitted content after completion');
       }
     }
+    _requireActive();
     if (!completed || text.trim().isEmpty) {
       throw StateError('Partial or empty LOCAL stream cannot advance checkpoint');
     }

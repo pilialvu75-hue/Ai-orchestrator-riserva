@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'cancellation_token.dart';
 import 'hybrid_cloud_disclosure_consent.dart';
 import 'hybrid_progress_checkpoint_journal.dart';
 
@@ -99,7 +100,14 @@ final class HybridSemanticStepEvidenceStore {
     required int expectedRevision,
     required HybridCheckpointExecutor executor,
     required HybridVerifiedStepResult result,
+    CancellationToken? cancellationToken,
   }) => _serial(() async {
+    void requireActive() {
+      if (cancellationToken?.isCancelled ?? false) {
+        throw StateError('HYBRID checkpoint commit cancelled');
+      }
+    }
+    requireActive();
     if (executor == HybridCheckpointExecutor.none) {
       throw ArgumentError.value(executor, 'executor');
     }
@@ -129,6 +137,7 @@ final class HybridSemanticStepEvidenceStore {
       'output': result.output,
       'provenance': result.provenance,
     });
+    requireActive();
     final macKey = await _signingKey(create: true);
     final envelope = jsonEncode(<String, String>{
       'payload': payload,
@@ -139,6 +148,10 @@ final class HybridSemanticStepEvidenceStore {
     if (existing != null && existing != envelope) {
       throw StateError('Conflicting or corrupt existing step receipt');
     }
+    // Last cancellation boundary: once the durable receipt write begins,
+    // finish the journal transition attempt instead of creating an orphan
+    // merely because cancellation arrived during a storage await.
+    requireActive();
     if (existing == null) await _storage.write(key, envelope);
     // Verify storage acknowledgement before advancing the authoritative H48
     // revision. Durable recovery is still subject to the storage backend.

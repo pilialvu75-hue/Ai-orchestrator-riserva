@@ -1,3 +1,4 @@
+import 'cancellation_token.dart';
 import 'hybrid_local_runtime_step_bridge.dart';
 import 'hybrid_local_step_coordinator.dart';
 import 'hybrid_progress_checkpoint_journal.dart';
@@ -26,12 +27,14 @@ final class HybridLocalContinuationService {
     required Future<bool> Function(HybridVerifiedStepResult result)
         validateResult,
     int maxTokens = 512,
+    CancellationToken? cancellationToken,
   }) {
     final bridge = HybridLocalRuntimeStepBridge(
       stream: _inference.stream,
       sessionId: sessionId,
       taskId: taskId,
       maxTokens: maxTokens,
+      cancellationToken: cancellationToken,
     );
     return _coordinator.executeOneLocal(
       ownerId: ownerId,
@@ -39,6 +42,7 @@ final class HybridLocalContinuationService {
       taskId: taskId,
       executeLocal: bridge.executeLocal,
       validateResult: validateResult,
+      cancellationToken: cancellationToken,
     );
   }
 }

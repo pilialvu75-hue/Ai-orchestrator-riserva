@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_disclosure_consent.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_immutable_step_plan_store.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_local_continuation_service.dart';
@@ -80,9 +83,11 @@ void main() {
 
   Future<HybridProgressCheckpoint> run({
     Future<bool> Function(HybridVerifiedStepResult)? validate,
+    CancellationToken? token,
   }) => service.continueOneLocal(
     ownerId: 'owner', sessionId: 'chat', taskId: 'task',
     validateResult: validate ?? (_) async => true,
+    cancellationToken: token,
   );
 
   test('H52 commits one verified step using real Chat inference contract', () async {
@@ -115,6 +120,47 @@ void main() {
     await expectLater(run(validate: (_) async => false), throwsStateError);
     expect((await journal.load(
         ownerId: 'owner', sessionId: 'chat', taskId: 'task'))!.completedSteps, 0);
+  });
+
+  test('H52 pre-cancelled continuation never opens the runtime', () async {
+    final token = CancellationToken()..cancel();
+    await expectLater(run(token: token), throwsStateError);
+    expect(inference.requests, isEmpty);
+    expect((await journal.load(
+      ownerId: 'owner', sessionId: 'chat', taskId: 'task'))!.completedSteps, 0);
+  });
+
+  test('H52 cancellation during independent validation does not commit', () async {
+    final token = CancellationToken();
+    await expectLater(run(token: token, validate: (_) async {
+      token.cancel();
+      return true;
+    }), throwsStateError);
+    expect(inference.requests.single.callerCancellationToken, same(token));
+    expect((await journal.load(
+      ownerId: 'owner', sessionId: 'chat', taskId: 'task'))!.completedSteps, 0);
+    expect(await evidence.loadCompletedStep(
+      ownerId: 'owner', sessionId: 'chat', taskId: 'task', step: 1), isNull);
+    expect((await run()).completedSteps, 1);
+  });
+
+  test('H52 concurrent resume of same task cannot dispatch a second inference',
+      () async {
+    final entered = Completer<void>();
+    final release = Completer<bool>();
+    final first = run(validate: (_) {
+      entered.complete();
+      return release.future;
+    });
+    try {
+      await entered.future;
+      await expectLater(run(), throwsStateError);
+      expect(inference.requests, hasLength(1));
+    } finally {
+      release.complete(true);
+    }
+    expect((await first).completedSteps, 1);
+    expect((await run()).completedSteps, 2);
   });
 
   test('H52 denies unauthorized owner before starting inference', () async {

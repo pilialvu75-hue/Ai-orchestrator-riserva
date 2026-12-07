@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
+
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_disclosure_consent.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_progress_checkpoint_journal.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_semantic_step_evidence_store.dart';
@@ -9,9 +11,18 @@ final class _ProtectedStorage implements HybridCloudConsentStorage {
   final entries = <String, String>{};
   bool rejectWrites = false;
   bool rejectNextProgressUpdate = false;
+  void Function()? beforeReceiptRead;
+  void Function()? afterReceiptWrite;
+
+  bool isReceipt(String key) =>
+      key.startsWith('aivexus.hybrid.semantic.h49a.') &&
+      key != 'aivexus.hybrid.semantic.h49a.mac';
 
   @override
-  Future<String?> read(String key) async => entries[key];
+  Future<String?> read(String key) async {
+    if (isReceipt(key)) beforeReceiptRead?.call();
+    return entries[key];
+  }
 
   @override
   Future<void> write(String key, String value) async {
@@ -22,6 +33,7 @@ final class _ProtectedStorage implements HybridCloudConsentStorage {
       throw StateError('simulated crash between receipt and H48 update');
     }
     entries[key] = value;
+    if (isReceipt(key)) afterReceiptWrite?.call();
   }
 
   @override
@@ -51,13 +63,15 @@ void main() {
   });
 
   Future<HybridProgressCheckpoint> step(int revision,
-      HybridCheckpointExecutor executor, String value) =>
+      HybridCheckpointExecutor executor, String value,
+      {CancellationToken? token}) =>
       evidence.completeVerifiedStep(
         ownerId: 'owner1',
         sessionId: 'chat1',
         taskId: 'task1',
         expectedRevision: revision,
         executor: executor,
+        cancellationToken: token,
         result: HybridVerifiedStepResult(
           output: value,
           provenance: 'synthetic verified stage $revision',
@@ -93,6 +107,33 @@ void main() {
     await expectLater(
       step(3, HybridCheckpointExecutor.cloud, 'duplicate'),
       throwsStateError);
+  });
+
+  test('H55 cancellation immediately before receipt write prevents commit',
+      () async {
+    final token = CancellationToken();
+    storage.beforeReceiptRead = token.cancel;
+    await expectLater(
+      step(0, HybridCheckpointExecutor.local, 'cancelled', token: token),
+      throwsStateError,
+    );
+    storage.beforeReceiptRead = null;
+    expect(storage.entries.keys.where(storage.isReceipt), isEmpty);
+    expect((await journal.load(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'))!.revision, 0);
+    expect((await step(0, HybridCheckpointExecutor.local, 'retry'))
+        .completedSteps, 1);
+  });
+
+  test('H55 cancellation after durable receipt starts finishes journal attempt',
+      () async {
+    final token = CancellationToken();
+    storage.afterReceiptWrite = token.cancel;
+    final committed = await step(0, HybridCheckpointExecutor.local,
+      'validated', token: token);
+    expect(token.isCancelled, isTrue);
+    expect(committed.completedSteps, 1);
+    expect((await read(1))?.output, 'validated');
   });
 
   test('H49a failed protected write cannot advance H48 counter', () async {
