@@ -63,8 +63,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Aivexus'), findsOneWidget);
-    expect(find.text('Cantiere Web'), findsOneWidget);
-    expect(find.textContaining('Browser startup ready'), findsOneWidget);
+    expect(find.text('Stato servizi'), findsOneWidget);
+    expect(find.textContaining('Technical capabilities available in this browser.'), findsOneWidget);
     expect(find.text('Durable browser storage'), findsOneWidget);
     expect(find.text('Browser checkpoints saved · 0'), findsOneWidget);
     expect(find.text('Cloud / AUTO execution'), findsOneWidget);
@@ -99,12 +99,13 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('Cantiere pronto nel browser'), findsOneWidget);
+    expect(find.text('Panoramica tecnica delle funzioni disponibili nel browser.'), findsOneWidget);
     expect(find.text('Punti di ripristino salvati · 0'), findsOneWidget);
     expect(find.text('Available'), findsNothing);
     await tester.drag(find.byType(ListView), const Offset(0, -700));
     await tester.pumpAndSettle();
     expect(find.text('Inferenza locale nativa'), findsOneWidget);
+    expect(find.text('Solo desktop'), findsWidgets);
     expect(find.textContaining('runner server'), findsOneWidget);
   });
 
