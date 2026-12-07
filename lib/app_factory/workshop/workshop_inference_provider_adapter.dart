@@ -4,6 +4,7 @@ import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
+import 'package:ai_orchestrator/core/runtime/inference/nvidia_nim_large_models.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_inference_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 
@@ -127,7 +128,20 @@ final class WorkshopInferenceProviderAdapter
         );
       }
 
+      // Reasoning-heavy hosted coding models need room for reasoning and
+      // the final structured proposal. The historical local budget is not
+      // sufficient for this class of model. Keep the larger allowance remote
+      // and bounded; do not alter local memory geometry or cloud authorization.
+      final hostedEngineerBudget = _role == AppAiRole.engineer &&
+              providerId == 'nvidiaNim' &&
+              NvidiaNimLargeModels.isKnownPrototype(workshopModelId) &&
+              request.preserveMaxTokens &&
+              request.maxTokens >= 512 &&
+              request.maxTokens < 4096
+          ? 4096
+          : request.maxTokens;
       final workshopRequest = request.copyWith(
+        maxTokens: hostedEngineerBudget,
         modelId: workshopModelId,
         discardModelPath: true,
         callerCancellationToken: cancellationToken,

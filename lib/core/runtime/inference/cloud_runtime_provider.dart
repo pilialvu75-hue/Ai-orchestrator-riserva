@@ -10,6 +10,7 @@ import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_preferences
 import 'package:ai_orchestrator/core/runtime/inference/cloud_task_class.dart';
 import 'package:ai_orchestrator/core/runtime/inference/conversation_context_limits.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/nvidia_nim_large_models.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_consent_denied.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_transport_unavailable.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_native_request_projection.dart';
@@ -338,7 +339,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       final stopwatch = Stopwatch()..start();
       var dispatched = false;
       try {
-        final selectedModel = _selectedModel(provider);
+        final selectedModel = _requestModel(provider, optimized);
         final nativeSource = AiRequest(
             prompt: optimized.prompt.trim(),
             systemPrompt: optimized.systemPrompt,
@@ -761,6 +762,22 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         'Check provider status in Settings > AI mode.';
   }
 
+  // Explicit NVIDIA prototype assignments belong to the requesting role,
+  // not the global Assistant provider preference. Keep all other routes
+  // unchanged and never forward an arbitrary model to another provider.
+  String _requestModel(String provider, InferenceRequest request) {
+    final model = request.modelId?.trim();
+    if (provider == 'nvidiaNim' &&
+        request.cloudProviderId == provider &&
+        request.routeDirective == InferenceRouteDirective.cloudOnly &&
+        !request.allowCloudProviderFailover &&
+        model != null &&
+        NvidiaNimLargeModels.isKnownPrototype(model)) {
+      return model;
+    }
+    return _selectedModel(provider);
+  }
+
   String _selectedModel(String provider) {
     final override = _modelForProvider(provider)?.trim();
     if (override != null && override.isNotEmpty) {
@@ -990,7 +1007,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       ),
     );
     final modelsHash = Object.hashAll(
-      providerOrder.map((provider) => _selectedModel(provider)),
+      providerOrder.map((provider) => _requestModel(provider, request)),
     );
     final contentHash = Object.hash(
       request.systemPrompt ?? '',

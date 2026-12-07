@@ -10,6 +10,8 @@ on:
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
+      - 'test/app_factory/workshop/workshop_large_nvidia_dispatch_test.dart'
+      - 'test/app_factory/workshop/workshop_proposal_implementation_runner_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'test/app_factory/workshop/workshop_craft_comparison_test.dart'
       - 'test/app_factory/workshop/workshop_craft_native_acceptance_test.dart'
@@ -30,6 +32,8 @@ on:
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
+      - 'test/app_factory/workshop/workshop_large_nvidia_dispatch_test.dart'
+      - 'test/app_factory/workshop/workshop_proposal_implementation_runner_test.dart'
       - 'test/app_factory/workshop/workshop_craft_audit_page_test.dart'
       - 'test/app_factory/workshop/workshop_craft_comparison_test.dart'
       - 'test/app_factory/workshop/workshop_craft_native_acceptance_test.dart'
@@ -101,6 +105,7 @@ jobs:
             test/app_factory/workshop/workshop_dynamic_project_planner_test.dart \
             test/app_factory/workshop/workshop_build_repair_test.dart \
             test/app_factory/workshop/workshop_production_task_handle_test.dart \
+            test/app_factory/workshop/workshop_large_nvidia_dispatch_test.dart \
             test/app_factory/workshop/workshop_proposal_implementation_runner_test.dart \
             test/app_factory/workshop/workshop_proposal_implementation_resume_test.dart \
             test/app_factory/workshop/workshop_proposal_review_runner_test.dart \
