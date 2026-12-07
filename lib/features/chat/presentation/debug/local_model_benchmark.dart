@@ -89,6 +89,107 @@ class LocalModelBenchmarkCase {
   }
 }
 
+/// Observed extrema from existing resource samples, not OS high-water marks.
+class LocalBenchmarkMemoryObservation {
+  ResourceSample? _last;
+  int sampleCount = 0;
+  int? minAvailableBytes;
+  int? maxAppRssBytes;
+  int? maxEngineRssBytes;
+  int? minWindowsCommitAvailableBytes;
+  bool sawCritical = false;
+  String worstObservedPressure = 'unknown';
+
+  void requireSafeMemory() {
+    if (sawCritical) {
+      throw const LocalModelBenchmarkCriticalResourceException(
+        'Benchmark stopped: critical memory observed during inference.',
+      );
+    }
+  }
+
+  /// Own a lease on the shared sampler even when the Debug Lab is the
+  /// only consumer. Always release it after success, cancellation or error.
+  Future<T> track<T>(
+    ResourceMonitor monitor,
+    Future<T> Function() work, {
+    CancellationToken? cancellationToken,
+  }) async {
+    void listener() {
+      observe(monitor.latest);
+      if (sawCritical && cancellationToken != null &&
+          !cancellationToken.isCancelled) {
+        try {
+          cancellationToken.cancel();
+        } catch (_) {
+          // CancellationToken has notified all its listeners. Preserve the
+          // critical-memory outcome rather than scoring a partial response.
+        }
+      }
+    }
+
+    monitor.addListener(listener);
+    try {
+      monitor.retain();
+      requireSafeMemory();
+      final result = await work();
+      requireSafeMemory();
+      return result;
+    } catch (_) {
+      requireSafeMemory();
+      rethrow;
+    } finally {
+      monitor.removeListener(listener);
+      monitor.release();
+    }
+  }
+
+  void observe(ResourceSample? sample) {
+    if (sample == null || identical(sample, _last)) return;
+    _last = sample;
+    sawCritical = sawCritical || sample.critical ||
+        sample.windowsCommitExhausted;
+    if (sawCritical) {
+      worstObservedPressure = 'critical';
+    } else if (sample.pressured) {
+      worstObservedPressure = 'high';
+    } else if (worstObservedPressure == 'unknown' &&
+        sample.pressure == 'normal') {
+      worstObservedPressure = 'normal';
+    }
+    final available = sample.availableBytes;
+    final rss = sample.rssBytes;
+    // The Windows sampler strips engine fields if the PID lease changed
+    // while sampling. Require its validated generation, never sum RSS values.
+    final engineRss = sample.windowsSample &&
+            sample.enginePid != null && sample.engineGeneration != null
+        ? sample.engineRssBytes
+        : null;
+    final commitAvailable = sample.windowsSample
+        ? sample.windowsCommitAvailableBytes
+        : null;
+    if (available == null && rss == null &&
+        engineRss == null && commitAvailable == null) return;
+    sampleCount++;
+    if (available != null &&
+        (minAvailableBytes == null || available < minAvailableBytes!)) {
+      minAvailableBytes = available;
+    }
+    if (rss != null && (maxAppRssBytes == null || rss > maxAppRssBytes!)) {
+      maxAppRssBytes = rss;
+    }
+    if (engineRss != null &&
+        (maxEngineRssBytes == null || engineRss > maxEngineRssBytes!)) {
+      maxEngineRssBytes = engineRss;
+    }
+    if (commitAvailable != null &&
+        (minWindowsCommitAvailableBytes == null ||
+            commitAvailable < minWindowsCommitAvailableBytes!)) {
+      minWindowsCommitAvailableBytes = commitAvailable;
+    }
+  }
+}
+
 class LocalModelBenchmarkCaseResult {
   const LocalModelBenchmarkCaseResult({
     required this.caseId,
@@ -108,6 +209,12 @@ class LocalModelBenchmarkCaseResult {
     required this.endPressure,
     required this.startAvailableBytes,
     required this.endAvailableBytes,
+    this.minObservedAvailableBytes,
+    this.maxObservedAppRssBytes,
+    this.maxObservedEngineRssBytes,
+    this.minObservedWindowsCommitAvailableBytes,
+    this.memorySampleCount = 0,
+    this.worstObservedPressure = 'unknown',
     required this.startBatteryTemperatureDeciC,
     required this.endBatteryTemperatureDeciC,
     required this.sessionStart,
@@ -131,6 +238,10 @@ class LocalModelBenchmarkCaseResult {
   final String endPressure;
   final int? startAvailableBytes;
   final int? endAvailableBytes;
+  final int? minObservedAvailableBytes, maxObservedAppRssBytes;
+  final int? maxObservedEngineRssBytes, minObservedWindowsCommitAvailableBytes;
+  final int memorySampleCount;
+  final String worstObservedPressure;
   final int? startBatteryTemperatureDeciC;
   final int? endBatteryTemperatureDeciC;
   final String sessionStart;
@@ -342,6 +453,16 @@ class LocalModelBenchmarkReport {
           '${item.endBatteryTemperatureDeciC == null ? 'n/a' : (item.endBatteryTemperatureDeciC! / 10).toStringAsFixed(1)} '
           'session=${item.sessionStart}->${item.sessionEnd}',
         );
+        if (item.memorySampleCount > 0) {
+          buffer.writeln(
+            '  memory_samples=${item.memorySampleCount} '
+            'min_observed_available_bytes=${item.minObservedAvailableBytes ?? 'n/a'} '
+            'max_observed_app_rss_bytes=${item.maxObservedAppRssBytes ?? 'n/a'} '
+            'max_observed_engine_rss_bytes=${item.maxObservedEngineRssBytes ?? 'n/a'} '
+            'min_observed_windows_commit_available_bytes=${item.minObservedWindowsCommitAvailableBytes ?? 'n/a'} '
+            'worst_observed_pressure=${item.worstObservedPressure}',
+          );
+        }
         if (includeResponses) {
           buffer.writeln('  response=${item.response.replaceAll('\n', ' ')}');
         }
@@ -474,6 +595,7 @@ class LocalModelStabilityModelResult {
       for (final pressure in <String>[
         sample.startPressure,
         sample.endPressure,
+        sample.worstObservedPressure,
       ]) {
         if (pressure == 'critical') return 'critical';
         if (pressure == 'high') {
@@ -749,6 +871,7 @@ class LocalModelMemoryContextModelResult {
       for (final pressure in <String>[
         sample.result.startPressure,
         sample.result.endPressure,
+        sample.result.worstObservedPressure,
       ]) {
         if (pressure == 'critical') return 'critical';
         if (pressure == 'high') {
@@ -2896,6 +3019,19 @@ class LocalModelBenchmarkRunner {
     return cancellationIssued && cancellationConfirmed;
   }
 
+  /// A partial stream must not be scored as a completed model response.
+  static void requireSuccessfulBenchmarkTerminal(InferenceResponse? terminal) {
+    if (terminal == null ||
+        !terminal.isFinal ||
+        terminal.isError ||
+        terminal.terminalState != InferenceTerminalState.success) {
+      throw StateError(
+        'Benchmark inference did not complete successfully: '
+        '${terminal?.terminalState?.name ?? 'missing_terminal'}',
+      );
+    }
+  }
+
   Future<LocalModelBenchmarkCaseResult> _runCase({
     required AiModel model,
     required LocalModelBenchmarkCase benchmarkCase,
@@ -2937,6 +3073,7 @@ class LocalModelBenchmarkRunner {
     final streamedText = StringBuffer();
 
     String? finalText;
+    InferenceResponse? terminal;
     var reportedTokens = 0;
     var firstContentMs = -1;
     var observedPrefillMs = -1;
@@ -2954,71 +3091,76 @@ class LocalModelBenchmarkRunner {
       reasoningAware: reasoningAware,
     );
 
-    await for (final chunk in _runtimeProvider.streamInference(
-      request: InferenceRequest(
-        sessionId: sessionId,
-        prompt: benchmarkCase.prompt,
-        context: benchmarkCase.context,
-        modelId: model.effectiveRuntimeModelId,
-        modelPath: model.localPath,
-        maxTokens: maxTokens,
-        temperature: temperature ?? _temperature,
-        topP: 0.9,
-        repeatPenalty: 1.1,
-        isOffline: true,
-      ),
-      cancellationToken: cancellationToken,
-    )) {
-      final native = androidRuntime != null && modelPath != null
-          ? androidRuntime.nativeSessionMetricsForModelPath(modelPath) ??
-              _resourceMonitor.native
-          : _resourceMonitor.native;
-      final prefillMs = native['prefill_ms'] ?? -1;
-      final gpuLayers = native['gpu_layers'] ?? 0;
-      final batch = native['batch'] ?? 0;
-      final microBatch = native['micro_batch'] ?? 0;
-      final context = native['context'] ?? 0;
-      if (prefillMs >= 0) {
-        observedPrefillMs = prefillMs;
-      }
-      if (gpuLayers > observedGpuLayers) {
-        observedGpuLayers = gpuLayers;
-      }
-      if (batch > observedBatch) {
-        observedBatch = batch;
-      }
-      if (microBatch > observedMicroBatch) {
-        observedMicroBatch = microBatch;
-      }
-      if (context > observedContext) {
-        observedContext = context;
-      }
-
-      if (chunk.runtimeNotice != null) {
-        continue;
-      }
-      if (chunk.isError) {
-        throw StateError(
-          chunk.errorMessage ?? 'Benchmark inference failed.',
-        );
-      }
-
-      if (!chunk.isFinal && chunk.text.isNotEmpty) {
-        if (firstContentMs < 0) {
-          firstContentMs = stopwatch.elapsedMilliseconds;
+    final memory = LocalBenchmarkMemoryObservation()..observe(startSample);
+    await memory.track<void>(_resourceMonitor, () async {
+      await for (final chunk in _runtimeProvider.streamInference(
+        request: InferenceRequest(
+          sessionId: sessionId,
+          prompt: benchmarkCase.prompt,
+          context: benchmarkCase.context,
+          modelId: model.effectiveRuntimeModelId,
+          modelPath: model.localPath,
+          maxTokens: maxTokens,
+          temperature: temperature ?? _temperature,
+          topP: 0.9,
+          repeatPenalty: 1.1,
+          isOffline: true,
+        ),
+        cancellationToken: cancellationToken,
+      )) {
+        final native = androidRuntime != null && modelPath != null
+            ? androidRuntime.nativeSessionMetricsForModelPath(modelPath) ??
+                _resourceMonitor.native
+            : _resourceMonitor.native;
+        final prefillMs = native['prefill_ms'] ?? -1;
+        final gpuLayers = native['gpu_layers'] ?? 0;
+        final batch = native['batch'] ?? 0;
+        final microBatch = native['micro_batch'] ?? 0;
+        final context = native['context'] ?? 0;
+        if (prefillMs >= 0) {
+          observedPrefillMs = prefillMs;
         }
-        streamedText.write(chunk.text);
-      }
-
-      if (chunk.isFinal) {
-        if (chunk.text.trim().isNotEmpty) {
-          finalText = chunk.text.trim();
+        if (gpuLayers > observedGpuLayers) {
+          observedGpuLayers = gpuLayers;
         }
-        reportedTokens = chunk.tokensGenerated;
+        if (batch > observedBatch) {
+          observedBatch = batch;
+        }
+        if (microBatch > observedMicroBatch) {
+          observedMicroBatch = microBatch;
+        }
+        if (context > observedContext) {
+          observedContext = context;
+        }
+  
+        if (chunk.runtimeNotice != null) {
+          continue;
+        }
+        if (chunk.isError) {
+          throw StateError(
+            chunk.errorMessage ?? 'Benchmark inference failed.',
+          );
+        }
+  
+        if (!chunk.isFinal && chunk.text.isNotEmpty) {
+          if (firstContentMs < 0) {
+            firstContentMs = stopwatch.elapsedMilliseconds;
+          }
+          streamedText.write(chunk.text);
+        }
+  
+        if (chunk.isFinal) {
+          terminal = chunk;
+          if (chunk.text.trim().isNotEmpty) {
+            finalText = chunk.text.trim();
+          }
+          reportedTokens = chunk.tokensGenerated;
+        }
       }
-    }
+    }, cancellationToken: cancellationToken);
 
     stopwatch.stop();
+    requireSuccessfulBenchmarkTerminal(terminal);
 
     final response =
         (finalText?.trim().isNotEmpty ?? false)
@@ -3067,6 +3209,8 @@ class LocalModelBenchmarkRunner {
     }
 
     final endSample = await _resourceMonitor.sample();
+    memory.observe(endSample);
+    memory.requireSafeMemory();
     final hasSessionAfter = androidRuntime != null &&
         modelPath != null &&
         androidRuntime.hasActiveNativeSessionForModelPath(modelPath);
@@ -3103,6 +3247,12 @@ class LocalModelBenchmarkRunner {
       endPressure: endSample?.pressure ?? 'unknown',
       startAvailableBytes: startSample?.availableBytes,
       endAvailableBytes: endSample?.availableBytes,
+      minObservedAvailableBytes: memory.minAvailableBytes,
+      maxObservedAppRssBytes: memory.maxAppRssBytes,
+      maxObservedEngineRssBytes: memory.maxEngineRssBytes,
+      minObservedWindowsCommitAvailableBytes: memory.minWindowsCommitAvailableBytes,
+      memorySampleCount: memory.sampleCount,
+      worstObservedPressure: memory.worstObservedPressure,
       startBatteryTemperatureDeciC: startSample?.batteryTemperatureDeciC,
       endBatteryTemperatureDeciC: endSample?.batteryTemperatureDeciC,
       sessionStart: sessionStart,

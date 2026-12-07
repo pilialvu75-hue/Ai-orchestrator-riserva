@@ -1,0 +1,57 @@
+name: Local Benchmark Regression
+
+# Small, focused test gate. No packaging, release, signing or model downloads.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lib/features/chat/presentation/debug/**'
+      - 'test/features/chat/presentation/debug/**'
+      - 'lib/core/runtime/inference/resource_monitor.dart'
+      - 'lib/core/runtime/inference/cancellation_token.dart'
+      - 'test/core/runtime/inference/resource_monitor_test.dart'
+      - 'lib/core/diagnostics/local_model_benchmark_public_projection.dart'
+      - 'test/core/diagnostics/local_model_benchmark_projection_test.dart'
+      - 'pubspec.*'
+      - '.github/workflows/local-benchmark-regression.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'lib/features/chat/presentation/debug/**'
+      - 'test/features/chat/presentation/debug/**'
+      - 'lib/core/runtime/inference/resource_monitor.dart'
+      - 'lib/core/runtime/inference/cancellation_token.dart'
+      - 'test/core/runtime/inference/resource_monitor_test.dart'
+      - 'lib/core/diagnostics/local_model_benchmark_public_projection.dart'
+      - 'test/core/diagnostics/local_model_benchmark_projection_test.dart'
+      - 'pubspec.*'
+      - '.github/workflows/local-benchmark-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-benchmark-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Run benchmark, sampling and privacy regression tests
+        run: >-
+          flutter test
+          test/features/chat/presentation/debug/local_model_benchmark_test.dart
+          test/core/runtime/inference/resource_monitor_test.dart
+          test/core/diagnostics/local_model_benchmark_projection_test.dart
