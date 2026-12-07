@@ -60,3 +60,5 @@ Inspired by the public LiteRT-LM benchmarking interface (https://github.com/goog
 Benchmark scoring also requires a successful terminal inference response. An interrupted or incomplete stream cannot earn a quality score simply because its partial text matches the expected answer.
 
 A critical memory signal observed during a debug case remains latched even if RAM recovers before the final sample. The benchmark requests cancellation through its existing token and rejects the run, including critical trim events without byte counts. This does not change ordinary chat admission or routing.
+
+Windows additionally reports the largest observed RSS of a tracked engine process with a validated PID generation and the minimum observed system commit headroom. These values remain separate from app RSS, physical RAM and VRAM. A measured zero commit headroom is preserved; unavailable metrics remain unknown.

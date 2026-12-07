@@ -95,6 +95,8 @@ class LocalBenchmarkMemoryObservation {
   int sampleCount = 0;
   int? minAvailableBytes;
   int? maxAppRssBytes;
+  int? maxEngineRssBytes;
+  int? minWindowsCommitAvailableBytes;
   bool sawCritical = false;
 
   void requireSafeMemory() {
@@ -147,7 +149,17 @@ class LocalBenchmarkMemoryObservation {
     sawCritical = sawCritical || sample.critical;
     final available = sample.availableBytes;
     final rss = sample.rssBytes;
-    if (available == null && rss == null) return;
+    // The Windows sampler strips engine fields if the PID lease changed
+    // while sampling. Require its validated generation, never sum RSS values.
+    final engineRss = sample.windowsSample &&
+            sample.enginePid != null && sample.engineGeneration != null
+        ? sample.engineRssBytes
+        : null;
+    final commitAvailable = sample.windowsSample
+        ? sample.windowsCommitAvailableBytes
+        : null;
+    if (available == null && rss == null &&
+        engineRss == null && commitAvailable == null) return;
     sampleCount++;
     if (available != null &&
         (minAvailableBytes == null || available < minAvailableBytes!)) {
@@ -155,6 +167,15 @@ class LocalBenchmarkMemoryObservation {
     }
     if (rss != null && (maxAppRssBytes == null || rss > maxAppRssBytes!)) {
       maxAppRssBytes = rss;
+    }
+    if (engineRss != null &&
+        (maxEngineRssBytes == null || engineRss > maxEngineRssBytes!)) {
+      maxEngineRssBytes = engineRss;
+    }
+    if (commitAvailable != null &&
+        (minWindowsCommitAvailableBytes == null ||
+            commitAvailable < minWindowsCommitAvailableBytes!)) {
+      minWindowsCommitAvailableBytes = commitAvailable;
     }
   }
 }
@@ -180,6 +201,8 @@ class LocalModelBenchmarkCaseResult {
     required this.endAvailableBytes,
     this.minObservedAvailableBytes,
     this.maxObservedAppRssBytes,
+    this.maxObservedEngineRssBytes,
+    this.minObservedWindowsCommitAvailableBytes,
     this.memorySampleCount = 0,
     required this.startBatteryTemperatureDeciC,
     required this.endBatteryTemperatureDeciC,
@@ -205,6 +228,7 @@ class LocalModelBenchmarkCaseResult {
   final int? startAvailableBytes;
   final int? endAvailableBytes;
   final int? minObservedAvailableBytes, maxObservedAppRssBytes;
+  final int? maxObservedEngineRssBytes, minObservedWindowsCommitAvailableBytes;
   final int memorySampleCount;
   final int? startBatteryTemperatureDeciC;
   final int? endBatteryTemperatureDeciC;
@@ -421,7 +445,9 @@ class LocalModelBenchmarkReport {
           buffer.writeln(
             '  memory_samples=${item.memorySampleCount} '
             'min_observed_available_bytes=${item.minObservedAvailableBytes ?? 'n/a'} '
-            'max_observed_app_rss_bytes=${item.maxObservedAppRssBytes ?? 'n/a'}',
+            'max_observed_app_rss_bytes=${item.maxObservedAppRssBytes ?? 'n/a'} '
+            'max_observed_engine_rss_bytes=${item.maxObservedEngineRssBytes ?? 'n/a'} '
+            'min_observed_windows_commit_available_bytes=${item.minObservedWindowsCommitAvailableBytes ?? 'n/a'}',
           );
         }
         if (includeResponses) {
@@ -3208,6 +3234,8 @@ class LocalModelBenchmarkRunner {
       endAvailableBytes: endSample?.availableBytes,
       minObservedAvailableBytes: memory.minAvailableBytes,
       maxObservedAppRssBytes: memory.maxAppRssBytes,
+      maxObservedEngineRssBytes: memory.maxEngineRssBytes,
+      minObservedWindowsCommitAvailableBytes: memory.minWindowsCommitAvailableBytes,
       memorySampleCount: memory.sampleCount,
       startBatteryTemperatureDeciC: startSample?.batteryTemperatureDeciC,
       endBatteryTemperatureDeciC: endSample?.batteryTemperatureDeciC,

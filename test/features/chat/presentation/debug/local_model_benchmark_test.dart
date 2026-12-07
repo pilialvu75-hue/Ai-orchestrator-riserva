@@ -7,6 +7,41 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/local_model_ben
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Windows benchmark separates engine RSS, app RSS and commit headroom', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'rssBytes': 100, 'engineRssBytes': 9999,
+      'windowsCommitAvailableBytes': 5000,
+    }));
+    expect(observation.maxEngineRssBytes, isNull);
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'rssBytes': 120, 'enginePid': 123,
+      'engineGeneration': 1, 'engineRssBytes': 700,
+      'windowsCommitAvailableBytes': 0,
+    }));
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'rssBytes': 110, 'enginePid': 123,
+      'engineGeneration': 2, 'engineRssBytes': 300,
+      'windowsCommitAvailableBytes': 4000,
+    }));
+    expect(observation.maxAppRssBytes, 120);
+    expect(observation.maxEngineRssBytes, 700);
+    expect(observation.minWindowsCommitAvailableBytes, 0);
+    expect(observation.sampleCount, 3);
+  });
+
+  test('non-Windows samples cannot supply desktop engine or commit metrics', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({
+      'enginePid': 123, 'engineGeneration': 1, 'engineRssBytes': 500,
+      'windowsCommitAvailableBytes': 10,
+    }));
+    expect(observation.sampleCount, 0);
+    expect(observation.maxEngineRssBytes, isNull);
+    expect(observation.minWindowsCommitAvailableBytes, isNull);
+  });
+
+
   test('transient critical RAM stops the benchmark even after recovery', () async {
     Map<Object?, Object?> data = {'availableBytes': 3000};
     final monitor = ResourceMonitor(
