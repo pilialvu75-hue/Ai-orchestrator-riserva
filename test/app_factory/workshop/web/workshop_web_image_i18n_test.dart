@@ -46,4 +46,26 @@ void main() {
       }
     }
   });
+  test('Primary drawer and native runner notice have FR EN ES translations', () {
+    const labels = [
+      'I miei progetti',
+      'Nuovo progetto',
+      'Stato servizi',
+      'Genera applicazione',
+      'Contatore Web',
+      'Self-Test Cloud',
+      'Scelta modello',
+      'Diagnostica',
+      'Gestione accessi',
+      'Studio genera app Web. Per un eseguibile nativo serve un runner dedicato.',
+    ];
+    for (final code in ['fr', 'en', 'es']) {
+      final language = WorkshopWebLanguage(initialCode: code);
+      for (final label in labels) {
+        expect(language.text(label), isNot(label),
+          reason: '$code missing menu translation: $label');
+      }
+    }
+  });
+
 }
