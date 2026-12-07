@@ -68,4 +68,13 @@ void main() {
     }
   });
 
+  test('App and Game project labels adapt to French and Spanish', () {
+    final fr = WorkshopWebLanguage(initialCode: 'fr');
+    final es = WorkshopWebLanguage(initialCode: 'es');
+    expect(fr.text('App'), 'Appli');
+    expect(fr.text('Game'), 'Jeu');
+    expect(es.text('App'), 'Aplicación');
+    expect(es.text('Game'), 'Juego');
+  });
+
 }
