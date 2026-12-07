@@ -83,7 +83,7 @@ class WorkshopWebShell extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  WorkshopWebLanguageScope.tr(context, 'Cantiere Web'),
+                  WorkshopWebLanguageScope.tr(context, 'Stato servizi'),
                   style: const TextStyle(
                     fontSize: 34,
                     fontWeight: FontWeight.w700,
@@ -91,7 +91,7 @@ class WorkshopWebShell extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  WorkshopWebLanguageScope.tr(context, 'Browser startup ready'),
+                  WorkshopWebLanguageScope.tr(context, 'Technical capabilities available in this browser.'),
                   style: const TextStyle(
                     color: Colors.white70,
                     height: 1.4,
@@ -116,24 +116,28 @@ class WorkshopWebShell extends StatelessWidget {
                   subtitle:
                       'Shared contracts remain the target; browser adapter comes later.',
                   state: WorkshopWebCapabilityState.planned,
+                  statusLabel: 'In development',
                 ),
                 const _CapabilityCard(
                   title: 'Diagnostics',
                   subtitle:
                       'Browser-safe queue/transport is planned; public privacy projection stays shared.',
                   state: WorkshopWebCapabilityState.planned,
+                  statusLabel: 'In development',
                 ),
                 const _CapabilityCard(
                   title: 'Native local inference',
                   subtitle:
                       'Local inference requires the desktop app. Cloud inference is available in the browser.',
                   state: WorkshopWebCapabilityState.unavailable,
+                  statusLabel: 'Desktop only',
                 ),
                 const _CapabilityCard(
                   title: 'Native process execution',
                   subtitle:
                       'Native execution requires the desktop app. Studio verifies Web apps on a server runner.',
                   state: WorkshopWebCapabilityState.unavailable,
+                  statusLabel: 'Desktop only',
                 ),
                 const SizedBox(height: 20),
                 Text(
@@ -360,12 +364,14 @@ class _CapabilityCard extends StatelessWidget {
     required this.subtitle,
     required this.state,
     this.detail,
+    this.statusLabel,
   });
 
   final String title;
   final String subtitle;
   final WorkshopWebCapabilityState state;
   final String? detail;
+  final String? statusLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -411,7 +417,7 @@ class _CapabilityCard extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Text(
-              WorkshopWebLanguageScope.tr(context, label),
+              WorkshopWebLanguageScope.tr(context, statusLabel ?? label),
               style: const TextStyle(
                 fontSize: 11,
                 color: Colors.white60,
