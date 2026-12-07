@@ -22,8 +22,12 @@ on:
       - 'lib/features/code_context/**'
       - 'lib/features/document_intelligence/**'
       - 'lib/features/chat/data/services/chat_file_context_service.dart'
+      - 'lib/features/chat/data/services/chat_session_store.dart'
+      - 'lib/features/chat/data/services/hybrid_chat_checkpoint_access.dart'
       - 'test/features/document_intelligence/**'
       - 'test/features/chat/data/services/chat_file_context_service_test.dart'
+      - 'test/features/chat/data/services/chat_session_store_test.dart'
+      - 'test/features/chat/data/services/hybrid_chat_checkpoint_access_test.dart'
       - 'test/features/semantic_index/**'
       - 'test/features/chat_memory/**'
       - 'test/presentation/chat/**'
@@ -136,6 +140,8 @@ jobs:
           test/core/runtime/inference/runtime_crash_log_batching_test.dart
           test/presentation/chat/controllers/execution_hardware_controller_test.dart
           test/features/chat/data/services/chat_file_context_service_test.dart
+          test/features/chat/data/services/chat_session_store_test.dart
+          test/features/chat/data/services/hybrid_chat_checkpoint_access_test.dart
           test/features/document_intelligence/local_rag_sqlite_reset_integration_test.dart
           test/core/memory/assistant_memory_preference_candidate_test.dart
           test/core/memory/assistant_memory_selective_forget_test.dart

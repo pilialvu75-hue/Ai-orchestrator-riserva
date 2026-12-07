@@ -33,6 +33,9 @@ class ChatSessionStore {
   static const String activeSessionPreference = 'assistant.chat.active_session';
   static const String _titlePreferencePrefix = 'assistant.chat.title.';
   static const String _trashPreferencePrefix = 'assistant.chat.trash.';
+  static const String _checkpointScopePrefix = 'assistant.chat.hybrid.checkpoint.scope.';
+  static final _checkpointNonceFormat = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
   final DatabaseHelper? _databaseHelper;
   final Database? _testDatabase;
 
@@ -107,6 +110,74 @@ class ChatSessionStore {
       whereArgs: <Object>[sessionId],
     );
   }
+
+  /// Read the existing checkpoint incarnation of a live conversation.
+  /// Never creates a chat, activates it, or repairs a missing/damaged marker.
+  Future<String?> readHybridCheckpointScope(String sessionId) async {
+    if (!_validCheckpointChatId(sessionId)) return null;
+    final db = await _database;
+    final rows = await _checkpointScopeRows(db, sessionId);
+    if (rows.isEmpty) return null;
+    final marker = rows.single['scope_value'];
+    return marker is String && _checkpointNonceFormat.hasMatch(marker)
+        ? marker : null;
+  }
+
+  /// Explicit checkpoint registration boundary. Ordinary Chat never calls
+  /// this. A fresh opaque incarnation prevents reuse of an old checkpoint
+  /// when a deleted chat ID (e.g. "default") is created again.
+  Future<String> ensureHybridCheckpointScope(String sessionId) async {
+    if (!_validCheckpointChatId(sessionId)) {
+      throw ArgumentError('Invalid checkpoint chat ID');
+    }
+    final db = await _database;
+    return db.transaction<String>((txn) async {
+      final rows = await _checkpointScopeRows(txn, sessionId);
+      if (rows.isEmpty) throw StateError('Checkpoint chat is unavailable');
+      final marker = rows.single['scope_value'];
+      if (marker != null) {
+        if (marker is! String || !_checkpointNonceFormat.hasMatch(marker)) {
+          throw StateError('Invalid existing checkpoint chat scope');
+        }
+        return marker;
+      }
+      final nonce = const Uuid().v4();
+      await txn.insert(
+        AppConstants.tableUserPreferences,
+        <String, Object>{
+          AppConstants.colPrefKey: '$_checkpointScopePrefix$sessionId',
+          AppConstants.colPrefValue: nonce,
+        },
+        conflictAlgorithm: ConflictAlgorithm.abort,
+      );
+      final confirmed = await _checkpointScopeRows(txn, sessionId);
+      if (confirmed.length != 1 || confirmed.single['scope_value'] != nonce) {
+        throw StateError('Checkpoint chat scope readback failed');
+      }
+      return nonce;
+    });
+  }
+
+  bool _validCheckpointChatId(String id) =>
+      id.isNotEmpty && id == id.trim() && id.length <= 128;
+
+  // One bounded indexed lookup, no chat content, no session creation.
+  Future<List<Map<String, Object?>>> _checkpointScopeRows(
+      DatabaseExecutor db, String sessionId) => db.rawQuery('''
+    SELECT p.${AppConstants.colPrefValue} AS scope_value
+    FROM ${AppConstants.tableChatSessions} AS s
+    LEFT JOIN ${AppConstants.tableUserPreferences} AS p
+      ON p.${AppConstants.colPrefKey} = ?
+    WHERE s.id = ?
+      AND NOT EXISTS (
+        SELECT 1 FROM ${AppConstants.tableUserPreferences} AS t
+        WHERE t.${AppConstants.colPrefKey} = ?
+      )
+    LIMIT 1
+  ''', <String>[
+    '$_checkpointScopePrefix$sessionId', sessionId,
+    '$_trashPreferencePrefix$sessionId',
+  ]);
 
   /// Persist a user-provided title without changing the original message.
   /// Existing SQLite databases already contain user_preferences: no migration.
@@ -224,11 +295,12 @@ class ChatSessionStore {
           '${AssistantMemoryScope.conversation.name}:${Uri.encodeComponent(id)}';
       await txn.delete(
         AppConstants.tableUserPreferences,
-        where: '${AppConstants.colPrefKey} IN (?, ?, ?)',
+        where: '${AppConstants.colPrefKey} IN (?, ?, ?, ?)',
         whereArgs: <String>[
           '$_titlePreferencePrefix$id',
           trashKey,
           privateMemoryKey,
+          '$_checkpointScopePrefix$id',
         ],
       );
       await txn.delete(

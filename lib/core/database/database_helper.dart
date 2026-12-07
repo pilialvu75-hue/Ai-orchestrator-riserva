@@ -364,6 +364,13 @@ class DatabaseHelper {
         where: '${AppConstants.colPrefKey} LIKE ?',
         whereArgs: const <String>['assistant.chat.trash.%'],
       );
+      // Invalidate only the deleted conversations' checkpoint bindings.
+      // A new default chat must never inherit an old protected task scope.
+      await txn.delete(
+        AppConstants.tableUserPreferences,
+        where: '${AppConstants.colPrefKey} LIKE ?',
+        whereArgs: const <String>['assistant.chat.hybrid.checkpoint.scope.%'],
+      );
       return removed;
     });
   }
