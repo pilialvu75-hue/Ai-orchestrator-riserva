@@ -34,6 +34,7 @@ class ChatSessionStore {
   static const String _titlePreferencePrefix = 'assistant.chat.title.';
   static const String _trashPreferencePrefix = 'assistant.chat.trash.';
   static const String _checkpointScopePrefix = 'assistant.chat.hybrid.checkpoint.scope.';
+  static const String _checkpointPendingPrefix = 'assistant.chat.hybrid.checkpoint.pending.';
   static final _checkpointNonceFormat = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
   final DatabaseHelper? _databaseHelper;
@@ -113,10 +114,12 @@ class ChatSessionStore {
 
   /// Read the existing checkpoint incarnation of a live conversation.
   /// Never creates a chat, activates it, or repairs a missing/damaged marker.
-  Future<String?> readHybridCheckpointScope(String sessionId) async {
+  Future<String?> readHybridCheckpointScope(String sessionId,
+      {bool includeTrashForCleanup = false}) async {
     if (!_validCheckpointChatId(sessionId)) return null;
     final db = await _database;
-    final rows = await _checkpointScopeRows(db, sessionId);
+    final rows = await _checkpointScopeRows(db, sessionId,
+      includeTrashForCleanup: includeTrashForCleanup);
     if (rows.isEmpty) return null;
     final marker = rows.single['scope_value'];
     return marker is String && _checkpointNonceFormat.hasMatch(marker)
@@ -158,25 +161,66 @@ class ChatSessionStore {
     });
   }
 
+  /// Preserve the chat incarnation until all managed protected data has
+  /// actually been purged. Only explicit lifecycle operations set this flag.
+  /// A trashed conversation can be cleaned up, never registered anew.
+  Future<void> setHybridCheckpointDataPending({
+    required String sessionId,
+    required String expectedScope,
+    required bool pending,
+  }) async {
+    if (!_validCheckpointChatId(sessionId) ||
+        !_checkpointNonceFormat.hasMatch(expectedScope)) {
+      throw ArgumentError('Invalid checkpoint chat binding');
+    }
+    final db = await _database;
+    await db.transaction((txn) async {
+      final rows = await _checkpointScopeRows(txn, sessionId,
+        includeTrashForCleanup: !pending);
+      if (rows.length != 1 || rows.single['scope_value'] != expectedScope) {
+        throw StateError('Checkpoint chat binding changed');
+      }
+      final key = '$_checkpointPendingPrefix$sessionId';
+      final flags = await txn.query(AppConstants.tableUserPreferences,
+        columns: <String>[AppConstants.colPrefValue],
+        where: '${AppConstants.colPrefKey} = ?', whereArgs: [key], limit: 1);
+      if (flags.isNotEmpty &&
+          flags.single[AppConstants.colPrefValue] != expectedScope) {
+        throw StateError('Invalid checkpoint cleanup marker');
+      }
+      if (pending && flags.isEmpty) {
+        await txn.insert(AppConstants.tableUserPreferences,
+          <String, Object>{
+            AppConstants.colPrefKey: key,
+            AppConstants.colPrefValue: expectedScope,
+          }, conflictAlgorithm: ConflictAlgorithm.abort);
+      } else if (!pending && flags.isNotEmpty) {
+        await txn.delete(AppConstants.tableUserPreferences,
+          where: '${AppConstants.colPrefKey} = ?', whereArgs: [key]);
+      }
+    });
+  }
+
   bool _validCheckpointChatId(String id) =>
       id.isNotEmpty && id == id.trim() && id.length <= 128;
 
   // One bounded indexed lookup, no chat content, no session creation.
   Future<List<Map<String, Object?>>> _checkpointScopeRows(
-      DatabaseExecutor db, String sessionId) => db.rawQuery('''
+      DatabaseExecutor db, String sessionId,
+      {bool includeTrashForCleanup = false}) => db.rawQuery('''
     SELECT p.${AppConstants.colPrefValue} AS scope_value
     FROM ${AppConstants.tableChatSessions} AS s
     LEFT JOIN ${AppConstants.tableUserPreferences} AS p
       ON p.${AppConstants.colPrefKey} = ?
     WHERE s.id = ?
-      AND NOT EXISTS (
+      AND (? = 1 OR NOT EXISTS (
         SELECT 1 FROM ${AppConstants.tableUserPreferences} AS t
         WHERE t.${AppConstants.colPrefKey} = ?
-      )
+      ))
     LIMIT 1
-  ''', <String>[
+  ''', <Object>[
     '$_checkpointScopePrefix$sessionId', sessionId,
-    '$_trashPreferencePrefix$sessionId',
+    includeTrashForCleanup ? 1 : 0, '$_trashPreferencePrefix$sessionId',
   ]);
 
   /// Persist a user-provided title without changing the original message.
@@ -275,6 +319,17 @@ class ChatSessionStore {
       );
       if (trashed.isEmpty) {
         throw StateError('Move the chat to trash before permanent deletion');
+      }
+
+      final pendingCheckpoints = await txn.query(
+        AppConstants.tableUserPreferences,
+        columns: <String>[AppConstants.colPrefKey],
+        where: '${AppConstants.colPrefKey} = ?',
+        whereArgs: <String>['$_checkpointPendingPrefix$id'],
+        limit: 1,
+      );
+      if (pendingCheckpoints.isNotEmpty) {
+        throw StateError('Purge managed HYBRID checkpoints before deleting chat');
       }
 
       await txn.delete(

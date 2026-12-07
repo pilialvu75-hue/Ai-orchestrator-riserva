@@ -342,6 +342,19 @@ class DatabaseHelper {
   Future<int> deleteAllChatMessages() async {
     final db = await database;
     return db.transaction<int>((txn) async {
+      // Preserve the only binding to protected task payloads until the
+      // explicit cleanup operation confirms their deletion. Normal chats
+      // never have this marker and retain their existing wipe behavior.
+      final pendingCheckpoints = await txn.query(
+        AppConstants.tableUserPreferences,
+        columns: <String>[AppConstants.colPrefKey],
+        where: '${AppConstants.colPrefKey} LIKE ?',
+        whereArgs: const <String>['assistant.chat.hybrid.checkpoint.pending.%'],
+        limit: 1,
+      );
+      if (pendingCheckpoints.isNotEmpty) {
+        throw StateError('Purge managed HYBRID checkpoints before clearing chats');
+      }
       final removed = await txn.delete(AppConstants.tableChatHistory);
       await txn.delete(AppConstants.tableChatSessions);
       await txn.delete(

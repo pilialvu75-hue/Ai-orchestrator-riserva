@@ -52,10 +52,13 @@ final class HybridLocalContinuationService {
         validateResult,
     int maxTokens = 512,
     CancellationToken? cancellationToken,
+    // Checkpoint authorization uses an opaque incarnation; actual Chat
+    // inference keeps the existing real conversation identifier.
+    String? runtimeSessionId,
   }) {
     final bridge = HybridLocalRuntimeStepBridge(
       stream: _inference.stream,
-      sessionId: sessionId,
+      sessionId: runtimeSessionId ?? sessionId,
       taskId: taskId,
       maxTokens: maxTokens,
       cancellationToken: cancellationToken,
