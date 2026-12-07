@@ -61,6 +61,7 @@ void main() {
       expect(find.text(role), findsOneWidget);
       expect(find.text('Disconnetti'), findsNothing);
     }
+    await tester.pumpWidget(const SizedBox.shrink());
     language.dispose();
   });
 
