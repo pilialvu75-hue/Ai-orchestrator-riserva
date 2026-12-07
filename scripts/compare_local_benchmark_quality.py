@@ -111,8 +111,11 @@ def read_run(lines):
 def compare(baseline, candidate):
     old_header, old = baseline
     new_header, new = candidate
-    if old_header != new_header or old.keys() != new.keys():
-        raise InvalidBenchmark("different model order, configuration or case set")
+    if old_header != new_header or tuple(old) != tuple(new):
+        raise InvalidBenchmark("different model or case order, configuration or case set")
+    scored = sum(1 for value in old.values() if value[1] > 0)
+    if scored == 0:
+        raise InvalidBenchmark("no scored quality cases")
     regressions = []
     for key in sorted(old):
         a, b = old[key], new[key]
@@ -126,7 +129,8 @@ def compare(baseline, candidate):
                 "candidate_forbidden": b[2],
             })
     return {"status": "regression" if regressions else "pass",
-            "compared_cases": len(old), "regressions": regressions}
+            "compared_cases": len(old), "scored_cases": scored,
+            "regressions": regressions}
 
 
 def main():
