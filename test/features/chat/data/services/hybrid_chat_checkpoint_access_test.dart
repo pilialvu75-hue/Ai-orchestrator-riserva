@@ -364,6 +364,27 @@ void main() {
     expect(inference.requests, hasLength(1));
   });
 
+  test('H59 generic preference reset and direct chat clear cannot orphan tasks',
+      () async {
+    final current = await service('default', create: true);
+    final task = await register(current);
+    await continueStep(current, task);
+    final helper = DatabaseHelper.forTesting(db);
+    await expectLater(helper.deleteChatSession('default'), throwsStateError);
+    await expectLater(helper.deletePreferencesWithPrefix('assistant.chat.'),
+      throwsStateError);
+    await expectLater(helper.setPreference(
+      'assistant.chat.hybrid.checkpoint.pending.default', 'forged'),
+      throwsArgumentError);
+    await helper.setPreference('user.theme', 'dark');
+    expect(await helper.deletePreferencesWithPrefix('user.theme'), 1);
+    expect(await helper.deleteChatSession('other'), 0);
+    expect((await current.inspect(task)).verifiedResults, ['verified']);
+    await purgeAll(current);
+    expect(await helper.deleteChatSession('default'), 0);
+    expect(storage.values.keys.where(isTaskPayload), isEmpty);
+  });
+
   test('H59 deleting one task preserves another task and unrelated chat',
       () async {
     final a = await service('default', create: true);

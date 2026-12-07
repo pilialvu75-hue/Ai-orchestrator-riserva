@@ -514,6 +514,16 @@ class DatabaseHelper {
     // Transazione atomica per eliminare sia i vettori matematici
     // sia la cronologia messaggi.
     return await db.transaction<int>((txn) async {
+      final pendingCheckpoints = await txn.query(
+        AppConstants.tableUserPreferences,
+        columns: <String>[AppConstants.colPrefKey],
+        where: '${AppConstants.colPrefKey} = ?',
+        whereArgs: ['assistant.chat.hybrid.checkpoint.pending.$sessionId'],
+        limit: 1,
+      );
+      if (pendingCheckpoints.isNotEmpty) {
+        throw StateError('Purge managed HYBRID checkpoints before clearing chat');
+      }
       // 1. Rimuove i vettori associati a questa sessione specifica
       //    da document_chunks.
       await txn.delete(
@@ -710,6 +720,11 @@ class DatabaseHelper {
   // ── user_preferences CRUD ───────────────────────────────────────────────────
 
   Future<void> setPreference(String key, String value) async {
+    // These local lifecycle bindings are transaction-owned by ChatSessionStore,
+    // not generic user settings or sync-import data.
+    if (key.startsWith('assistant.chat.hybrid.checkpoint.')) {
+      throw ArgumentError('Protected checkpoint binding is not a user preference');
+    }
     final db = await database;
     await db.insert(
       AppConstants.tableUserPreferences,
@@ -759,11 +774,28 @@ class DatabaseHelper {
     }
 
     final db = await database;
-    return db.delete(
-      AppConstants.tableUserPreferences,
-      where: '${AppConstants.colPrefKey} LIKE ?',
-      whereArgs: <Object?>['$normalized%'],
-    );
+    return db.transaction<int>((txn) async {
+      // Preserve checkpoint scope/cleanup markers from generic settings resets.
+      // The dedicated lifecycle removes them only after protected cleanup.
+      final bindings = await txn.query(
+        AppConstants.tableUserPreferences,
+        columns: <String>[AppConstants.colPrefKey],
+        where: '${AppConstants.colPrefKey} LIKE ? AND '
+            '${AppConstants.colPrefKey} GLOB ?',
+        whereArgs: <Object?>[
+          '$normalized%', 'assistant.chat.hybrid.checkpoint.*',
+        ],
+        limit: 1,
+      );
+      if (bindings.isNotEmpty) {
+        throw StateError('Use managed HYBRID checkpoint cleanup for bindings');
+      }
+      return txn.delete(
+        AppConstants.tableUserPreferences,
+        where: '${AppConstants.colPrefKey} LIKE ?',
+        whereArgs: <Object?>['$normalized%'],
+      );
+    });
   }
 
   // ── sync_changes CRUD ───────────────────────────────────────────────────────
