@@ -416,7 +416,9 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
         ),
       ),
       appBar: AppBar(
-        title: const Text('Aivexus Web'),
+        title: Text('Aivexus Web · ${widget.language.text(
+          _selectedIndex == 1 ? 'I miei progetti' : 'Stato servizi'
+        )}'),
         actions: <Widget>[
           PopupMenuButton<String>(
             key: const Key('web_profile_menu'),
@@ -471,7 +473,51 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
           ),
         ],
       ),
-      body: IndexedStack(
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isDesktop = constraints.maxWidth >= 1080;
+          return Row(
+            children: [
+              if (isDesktop)
+                NavigationRail(
+                  key: const Key('web_desktop_navigation'),
+                  minWidth: 92,
+                  labelType: NavigationRailLabelType.all,
+                  selectedIndex: _selectedIndex == 1 ? 0 : 1,
+                  onDestinationSelected: (index) {
+                    setState(() => _selectedIndex = index == 0 ? 1 : 0);
+                  },
+                  leading: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: IconButton(
+                      key: const Key('web_desktop_new_project'),
+                      tooltip: widget.language.text('Nuovo progetto'),
+                      icon: const Icon(Icons.add_circle_outline),
+                      onPressed: () {
+                        setState(() {
+                          _selectedIndex = 1;
+                          _newProjectRequest++;
+                        });
+                      },
+                    ),
+                  ),
+                  destinations: [
+                    NavigationRailDestination(
+                      icon: const Icon(Icons.folder_open_outlined),
+                      selectedIcon: const Icon(Icons.folder_open),
+                      label: Text(widget.language.text('I miei progetti')),
+                    ),
+                    NavigationRailDestination(
+                      icon: const Icon(Icons.monitor_heart_outlined),
+                      selectedIcon: const Icon(Icons.monitor_heart),
+                      label: Text(widget.language.text('Stato servizi')),
+                    ),
+                  ],
+                ),
+              if (isDesktop) const VerticalDivider(width: 1, thickness: 1),
+              Expanded(
+                key: const ValueKey('web_main_workspace'),
+                child: IndexedStack(
         index: _selectedIndex,
         children: <Widget>[
           WorkshopWebShell(
@@ -497,6 +543,11 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
             ),
           ),
         ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
