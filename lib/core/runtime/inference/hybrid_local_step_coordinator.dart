@@ -140,7 +140,15 @@ final class HybridLocalStepCoordinator {
     // teardown; a failed commit may have written a receipt. Preserve intent.
     var canClear = true;
     try {
+      // Reservation itself awaited protected storage. Recheck live owner
+      // authorization and exact intent immediately before model dispatch.
+      final confirmed = await _journal.load(
+        ownerId: ownerId, sessionId: sessionId, taskId: taskId);
       _requireActive(cancellationToken);
+      if (confirmed == null || confirmed.revision != preview.revision ||
+          confirmed.localAttemptId != attemptId) {
+        throw StateError('LOCAL checkpoint reservation no longer authorized');
+      }
       canClear = false;
       final candidate = await executeLocal(
         instruction,

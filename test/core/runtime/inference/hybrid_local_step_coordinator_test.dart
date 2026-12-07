@@ -12,6 +12,7 @@ final class _Store implements HybridCloudConsentStorage {
   final values = <String, String>{};
   bool rejectProgressWrites = false;
   bool dropProgressWrites = false;
+  void Function()? afterProgressWrite;
   @override
   Future<String?> read(String key) async => values[key];
   @override
@@ -21,6 +22,7 @@ final class _Store implements HybridCloudConsentStorage {
       if (dropProgressWrites) return;
     }
     values[key] = value;
+    if (key.startsWith('aivexus.hybrid.progress.v1.')) afterProgressWrite?.call();
   }
   @override
   Future<void> delete(String key) async { values.remove(key); }
@@ -230,6 +232,26 @@ void main() {
     expect(dispatched, isFalse);
     expect((await load()).localAttemptId, isNull);
     storage.dropProgressWrites = false;
+    expect((await run((_, __) async => verified)).completedSteps, 1);
+  });
+
+  test('H58 authorization revoked during reservation prevents runtime dispatch',
+      () async {
+    storage.afterProgressWrite = () => access = false;
+    var dispatched = false;
+    await expectLater(run((_, __) async {
+      dispatched = true;
+      return verified;
+    }), throwsStateError);
+    expect(dispatched, isFalse);
+    storage.afterProgressWrite = null;
+    access = true;
+    final pending = await load();
+    expect(pending.localAttemptId, isNotNull);
+    expect(pending.completedSteps, 0);
+    // Revocation blocked the cleanup too; an explicit reviewed retry is
+    // required, so a failed authorization never silently removes the fence.
+    await reviewedRetry(pending.localAttemptId!);
     expect((await run((_, __) async => verified)).completedSteps, 1);
   });
 
