@@ -102,6 +102,8 @@ const Map<String, Map<String, String>> _translations = {
     'Cloud Self-Test Not Passed': 'Self-test Cloud non riuscito',
   },
   'fr': {
+    'App': 'Appli',
+    'Game': 'Jeu',
     'Genera applicazione': 'Générer une application',
     'Contatore Web': 'Compteur Web',
     'Gestione accessi': 'Gestion des accès',
@@ -401,6 +403,8 @@ const Map<String, Map<String, String>> _translations = {
     'Inferenza Cloud / AUTO': 'Inférence Cloud / AUTO',
   },
   'en': {
+    'App': 'App',
+    'Game': 'Game',
     'Genera applicazione': 'Generate application',
     'Contatore Web': 'Web counter',
     'Self-Test Cloud': 'Cloud self-test',
@@ -663,6 +667,8 @@ const Map<String, Map<String, String>> _translations = {
     'Inferenza Cloud / AUTO': 'Cloud / AUTO inference',
   },
   'es': {
+    'App': 'Aplicación',
+    'Game': 'Juego',
     'Genera applicazione': 'Generar aplicación',
     'Contatore Web': 'Contador web',
     'Self-Test Cloud': 'Autoprueba en la nube',
