@@ -64,3 +64,5 @@ A critical memory signal observed during a debug case remains latched even if RA
 Windows additionally reports the largest observed RSS of a tracked engine process with a validated PID generation and the minimum observed system commit headroom. These values remain separate from app RSS, physical RAM and VRAM. A measured zero commit headroom is preserved; unavailable metrics remain unknown.
 
 Worst observed pressure also includes intermediate high-pressure samples, rather than only the endpoints. Windows zero commit headroom invalidates the debug benchmark even when physical RAM is still available, in line with the existing WindowsMemoryGuard's allocation safety rule.
+
+The focused `Local Benchmark Regression` workflow runs the debug benchmark, shared resource monitor and diagnostic privacy tests without model downloads, native compilation or any release permission. It supplements (does not replace) the canonical beta checks and physical-device validation.
