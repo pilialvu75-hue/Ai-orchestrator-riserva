@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
+import 'workshop_web_language.dart';
 
 class WorkshopWebImagePage extends StatefulWidget {
   const WorkshopWebImagePage({super.key});
@@ -17,6 +18,8 @@ class WorkshopWebImagePage extends StatefulWidget {
 }
 
 class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
+  String _tr(String source) => WorkshopWebLanguageScope.tr(context, source);
+
   static const _commands = <String, ImageStudioRasterOperation>{
     'schiarisci la foto': ImageStudioRasterOperation.brighten,
     'scurisci la foto': ImageStudioRasterOperation.darken,
@@ -79,7 +82,17 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     if (_busy || source == null) return;
     final command =
         _prompt.text.toLowerCase().trim().replaceFirst(RegExp(r'[.!]$'), '');
-    final operation = _commands[command];
+    var operation = _commands[command];
+    if (operation == null) {
+      // Preserve stable, language-neutral raster operations while accepting
+      // typed commands in the selected Web UI language.
+      for (final entry in _commands.entries) {
+        if (_tr(entry.key).toLowerCase().trim() == command) {
+          operation = entry.value;
+          break;
+        }
+      }
+    }
     if (operation == null) {
       setState(() => _error = 'Scegli uno dei ritocchi disponibili.');
       return;
@@ -113,16 +126,16 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     final approved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Elaborare la foto con Cloudflare?'),
-        content: const Text(
-            'Il testo e una copia ridotta della foto saranno inviati a Workers AI.'),
+        title: Text(_tr('Elaborare la foto con Cloudflare?')),
+        content: Text(
+            _tr('Il testo e una copia ridotta della foto saranno inviati a Workers AI.')),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('Annulla')),
+              child: Text(_tr('Annulla'))),
           FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Invia e modifica')),
+              child: Text(_tr('Invia e modifica'))),
         ],
       ),
     );
@@ -193,18 +206,18 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   Widget build(BuildContext context) {
     final preview = _showOriginal ? _original : _revision ?? _original;
     return Scaffold(
-      appBar: AppBar(title: const Text('Image Studio')),
+      appBar: AppBar(title: Text(_tr('Image Studio'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           TextButton.icon(
             onPressed: _busy ? null : _pick,
             icon: const Icon(Icons.upload_file),
-            label: const Text('Carica fotografia'),
+            label: Text(_tr('Carica fotografia')),
           ),
           if (_original != null) ...[
             SwitchListTile(
-              title: const Text('Modifica generativa'),
+              title: Text(_tr('Modifica generativa')),
               value: _cloudEdit,
               onChanged: _busy
                   ? null
@@ -220,9 +233,9 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
               maxLength: _cloudEdit ? 500 : 100,
               onSubmitted: (_) => _cloudEdit ? _applyCloudEdit() : _apply(),
               decoration: InputDecoration(
-                labelText: _cloudEdit
+                labelText: _tr(_cloudEdit
                     ? 'Descrivi cosa cambiare nella foto'
-                    : 'Ritocco fotografico',
+                    : 'Ritocco fotografico'),
               ),
             ),
             if (!_cloudEdit)
@@ -231,7 +244,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
                 children: [
                   for (final command in _commands.keys)
                     ActionChip(
-                      label: Text(command),
+                      label: Text(_tr(command)),
                       onPressed: _busy ? null : () => _prompt.text = command,
                     ),
                 ],
@@ -239,22 +252,22 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             FilledButton(
                 onPressed:
                     _busy ? null : (_cloudEdit ? _applyCloudEdit : _apply),
-                child: const Text('Applica')),
+                child: Text(_tr('Applica'))),
           ],
           if (_busy)
-            const LinearProgressIndicator(
-                semanticsLabel: 'Elaborazione immagine'),
-          if (_error case final error?) Text(error),
+            LinearProgressIndicator(
+                semanticsLabel: _tr('Elaborazione immagine')),
+          if (_error case final error?) Text(_tr(error)),
           if (preview != null)
             Image.memory(preview,
                 height: 360,
                 fit: BoxFit.contain,
                 errorBuilder: (context, error, stackTrace) =>
-                    const Text('Anteprima non disponibile.')),
+                    Text(_tr('Anteprima non disponibile.'))),
           if (_revision case final revision?) ...[
-            const Text('Revisione esportabile'),
+            Text(_tr('Revisione esportabile')),
             SwitchListTile(
-              title: const Text('Mostra originale'),
+              title: Text(_tr('Mostra originale')),
               value: _showOriginal,
               onChanged: _busy
                   ? null
@@ -265,7 +278,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
                   ? null
                   : () => downloadWorkshopFile(
                       revision, 'foto-aivexus.png', 'image/png'),
-              child: const Text('Scarica PNG'),
+              child: Text(_tr('Scarica PNG')),
             ),
           ],
         ],
