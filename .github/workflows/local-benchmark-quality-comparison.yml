@@ -1,0 +1,29 @@
+name: Local Benchmark Quality Comparison
+on:
+  push:
+    branches: [main, research/quality-regression-comparator]
+    paths:
+      - 'scripts/compare_local_benchmark_quality.py'
+      - 'test/scripts/test_compare_local_benchmark_quality.py'
+      - '.github/workflows/local-benchmark-quality-comparison.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/compare_local_benchmark_quality.py'
+      - 'test/scripts/test_compare_local_benchmark_quality.py'
+      - '.github/workflows/local-benchmark-quality-comparison.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: benchmark-quality-comparison-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  deterministic-comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s test/scripts -p test_compare_local_benchmark_quality.py -v
