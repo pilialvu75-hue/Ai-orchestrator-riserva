@@ -2,6 +2,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.d
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_shell.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -67,4 +68,46 @@ void main() {
     expect(find.text('Taller Web'), findsOneWidget);
     expect(find.text('Inferencia Cloud / AUTO'), findsOneWidget);
   });
+  test('Image Studio image adjustments and failures are translated in all locales', () {
+    const commands = [
+      'schiarisci la foto', 'scurisci la foto', 'ruota a destra',
+      'ruota a sinistra', 'specchia orizzontalmente',
+      'ridimensiona a 1024 px',
+    ];
+    for (final code in ['fr', 'en', 'es']) {
+      final language = WorkshopWebLanguage(initialCode: code);
+      for (final command in commands) {
+        expect(language.text(command), isNot(command),
+          reason: '$code missing Image Studio command: $command');
+      }
+      expect(language.text('Elaborare la foto con Cloudflare?'),
+        isNot('Elaborare la foto con Cloudflare?'));
+      expect(language.text('La rotta gratuita per le immagini non è disponibile.'),
+        isNot('La rotta gratuita per le immagini non è disponibile.'));
+    }
+  });
+
+  testWidgets('Image Studio page changes language without reloading or uploading',
+      (tester) async {
+    final language = WorkshopWebLanguage(initialCode: 'fr');
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebLanguageScope(
+        language: language, child: const WorkshopWebImagePage(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Studio photo'), findsOneWidget);
+    expect(find.text('Importer une photo'), findsOneWidget);
+
+    await language.select('en');
+    await tester.pump();
+    expect(find.text('Image Studio'), findsOneWidget);
+    expect(find.text('Upload photo'), findsOneWidget);
+
+    await language.select('es');
+    await tester.pump();
+    expect(find.text('Estudio de imágenes'), findsOneWidget);
+    expect(find.text('Subir fotografía'), findsOneWidget);
+  });
+
 }
