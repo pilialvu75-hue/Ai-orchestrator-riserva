@@ -55,17 +55,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Cantiere Web'), findsOneWidget);
+    expect(find.text('Stato servizi'), findsOneWidget);
     expect(find.text('Esecuzione Cloud / AUTO'), findsOneWidget);
 
     await language.select('fr');
     await tester.pumpAndSettle();
-    expect(find.text('Atelier Web'), findsOneWidget);
+    expect(find.text('État des services'), findsOneWidget);
     expect(find.text('Exécution Cloud / AUTO'), findsOneWidget);
 
     await language.select('es');
     await tester.pumpAndSettle();
-    expect(find.text('Taller Web'), findsOneWidget);
+    expect(find.text('Estado de los servicios'), findsOneWidget);
     expect(find.text('Inferencia Cloud / AUTO'), findsOneWidget);
   });
   test('Image Studio image adjustments and failures are translated in all locales', () {
