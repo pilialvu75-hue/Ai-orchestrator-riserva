@@ -107,7 +107,7 @@ void main() {
     await language.select('es');
     await tester.pump();
     expect(find.text('Estudio de imágenes'), findsOneWidget);
-    expect(find.text('Subir fotografía'), findsOneWidget);
+    expect(find.text('Subir foto'), findsOneWidget);
   });
 
 }
