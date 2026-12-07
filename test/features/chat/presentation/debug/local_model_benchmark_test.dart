@@ -7,6 +7,30 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/local_model_ben
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('sampled high pressure remains visible after RAM recovers', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({'availableBytes': 4 << 30,
+      'thresholdBytes': 400 << 20}));
+    expect(observation.worstObservedPressure, 'normal');
+    observation.observe(ResourceSample({'trimLevel': 10}));
+    observation.observe(ResourceSample({'availableBytes': 4 << 30,
+      'thresholdBytes': 400 << 20}));
+    expect(observation.worstObservedPressure, 'high');
+    expect(observation.requireSafeMemory, returnsNormally);
+  });
+
+  test('Windows commit exhaustion invalidates a benchmark despite free RAM', () {
+    final observation = LocalBenchmarkMemoryObservation();
+    observation.observe(ResourceSample({
+      'windowsSample': true, 'availableBytes': 8 << 30,
+      'totalBytes': 16 << 30, 'windowsCommitAvailableBytes': 0,
+    }));
+    expect(observation.worstObservedPressure, 'critical');
+    expect(observation.requireSafeMemory,
+        throwsA(isA<LocalModelBenchmarkCriticalResourceException>()));
+  });
+
+
   test('Windows benchmark separates engine RSS, app RSS and commit headroom', () {
     final observation = LocalBenchmarkMemoryObservation();
     observation.observe(ResourceSample({

@@ -98,6 +98,7 @@ class LocalBenchmarkMemoryObservation {
   int? maxEngineRssBytes;
   int? minWindowsCommitAvailableBytes;
   bool sawCritical = false;
+  String worstObservedPressure = 'unknown';
 
   void requireSafeMemory() {
     if (sawCritical) {
@@ -146,7 +147,16 @@ class LocalBenchmarkMemoryObservation {
   void observe(ResourceSample? sample) {
     if (sample == null || identical(sample, _last)) return;
     _last = sample;
-    sawCritical = sawCritical || sample.critical;
+    sawCritical = sawCritical || sample.critical ||
+        sample.windowsCommitExhausted;
+    if (sawCritical) {
+      worstObservedPressure = 'critical';
+    } else if (sample.pressured) {
+      worstObservedPressure = 'high';
+    } else if (worstObservedPressure == 'unknown' &&
+        sample.pressure == 'normal') {
+      worstObservedPressure = 'normal';
+    }
     final available = sample.availableBytes;
     final rss = sample.rssBytes;
     // The Windows sampler strips engine fields if the PID lease changed
@@ -204,6 +214,7 @@ class LocalModelBenchmarkCaseResult {
     this.maxObservedEngineRssBytes,
     this.minObservedWindowsCommitAvailableBytes,
     this.memorySampleCount = 0,
+    this.worstObservedPressure = 'unknown',
     required this.startBatteryTemperatureDeciC,
     required this.endBatteryTemperatureDeciC,
     required this.sessionStart,
@@ -230,6 +241,7 @@ class LocalModelBenchmarkCaseResult {
   final int? minObservedAvailableBytes, maxObservedAppRssBytes;
   final int? maxObservedEngineRssBytes, minObservedWindowsCommitAvailableBytes;
   final int memorySampleCount;
+  final String worstObservedPressure;
   final int? startBatteryTemperatureDeciC;
   final int? endBatteryTemperatureDeciC;
   final String sessionStart;
@@ -447,7 +459,8 @@ class LocalModelBenchmarkReport {
             'min_observed_available_bytes=${item.minObservedAvailableBytes ?? 'n/a'} '
             'max_observed_app_rss_bytes=${item.maxObservedAppRssBytes ?? 'n/a'} '
             'max_observed_engine_rss_bytes=${item.maxObservedEngineRssBytes ?? 'n/a'} '
-            'min_observed_windows_commit_available_bytes=${item.minObservedWindowsCommitAvailableBytes ?? 'n/a'}',
+            'min_observed_windows_commit_available_bytes=${item.minObservedWindowsCommitAvailableBytes ?? 'n/a'} '
+            'worst_observed_pressure=${item.worstObservedPressure}',
           );
         }
         if (includeResponses) {
@@ -582,6 +595,7 @@ class LocalModelStabilityModelResult {
       for (final pressure in <String>[
         sample.startPressure,
         sample.endPressure,
+        sample.worstObservedPressure,
       ]) {
         if (pressure == 'critical') return 'critical';
         if (pressure == 'high') {
@@ -857,6 +871,7 @@ class LocalModelMemoryContextModelResult {
       for (final pressure in <String>[
         sample.result.startPressure,
         sample.result.endPressure,
+        sample.result.worstObservedPressure,
       ]) {
         if (pressure == 'critical') return 'critical';
         if (pressure == 'high') {
@@ -3237,6 +3252,7 @@ class LocalModelBenchmarkRunner {
       maxObservedEngineRssBytes: memory.maxEngineRssBytes,
       minObservedWindowsCommitAvailableBytes: memory.minWindowsCommitAvailableBytes,
       memorySampleCount: memory.sampleCount,
+      worstObservedPressure: memory.worstObservedPressure,
       startBatteryTemperatureDeciC: startSample?.batteryTemperatureDeciC,
       endBatteryTemperatureDeciC: endSample?.batteryTemperatureDeciC,
       sessionStart: sessionStart,

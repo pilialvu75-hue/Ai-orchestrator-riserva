@@ -62,3 +62,5 @@ Benchmark scoring also requires a successful terminal inference response. An int
 A critical memory signal observed during a debug case remains latched even if RAM recovers before the final sample. The benchmark requests cancellation through its existing token and rejects the run, including critical trim events without byte counts. This does not change ordinary chat admission or routing.
 
 Windows additionally reports the largest observed RSS of a tracked engine process with a validated PID generation and the minimum observed system commit headroom. These values remain separate from app RSS, physical RAM and VRAM. A measured zero commit headroom is preserved; unavailable metrics remain unknown.
+
+Worst observed pressure also includes intermediate high-pressure samples, rather than only the endpoints. Windows zero commit headroom invalidates the debug benchmark even when physical RAM is still available, in line with the existing WindowsMemoryGuard's allocation safety rule.
