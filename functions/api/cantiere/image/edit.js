@@ -2,6 +2,9 @@ import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
+import { authorizedStudioTester, reserveStudioImage, studioTesterSubject } from
+  '../../../../scripts/web/web_tester_studio_access.mjs';
+
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const MAX_INPUT_BYTES = 5_500_000;
 const MAX_OUTPUT_BASE64 = 4_000_000;
@@ -32,7 +35,7 @@ async function boundedJson(request) {
   }
 }
 
-export async function editReferenceImage(ai, input) {
+export async function editReferenceImage(ai, input, { reserve } = {}) {
   const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
   const references = input?.references === undefined
     ? [input?.reference] : input.references;
@@ -73,6 +76,11 @@ export async function editReferenceImage(ai, input) {
       new Blob([png], { type: 'image/png' }), 'reference-' + i + '.png');
   });
   const serialized = new Response(form);
+  if (reserve) {
+    try {
+      if (!await reserve()) return json({ error: 'studio_daily_quota_exceeded' }, 429);
+    } catch { return json({ error: 'storage_unavailable' }, 503); }
+  }
   let image;
   try {
     const result = await ai.run(MODEL, {
@@ -89,7 +97,16 @@ export async function editReferenceImage(ai, input) {
   return json({ image, model: MODEL });
 }
 
-export async function onRequest({ request, env }) {
+export async function onRequest(context) {
+  return handleImageRequest(context, false);
+}
+
+// Separate route for Image Studio only. Comic callers retain the owner-only route.
+export async function onStudioImageRequest(context) {
+  return handleImageRequest(context, true);
+}
+
+async function handleImageRequest({ request, env }, studioOnly) {
   if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
   const origin = env.AIVEXUS_WEB_ORIGIN;
   if (!origin || new URL(request.url).origin !== origin ||
@@ -103,11 +120,22 @@ export async function onRequest({ request, env }) {
   });
   const verified = await resolver.resolve(request).catch(() => null);
   if (!verified?.ok) return json({ error: 'access_denied' }, 401);
-  if (!existingWebOwnerSubject({
+  const owner = existingWebOwnerSubject({
     principal: verified.principal,
     configuredSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     configuredEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
-  })) return json({ error: 'owner_required' }, 403);
+  });
+  let reserve;
+  if (!owner) {
+    if (!studioOnly) return json({ error: 'owner_required' }, 403);
+    try {
+      if (!await authorizedStudioTester({
+        db: env.AIVEXUS_WEB_D1, principal: verified.principal,
+        configuredSubject: studioTesterSubject(env),
+      })) return json({ error: 'owner_required' }, 403);
+    } catch { return json({ error: 'storage_unavailable' }, 503); }
+    reserve = () => reserveStudioImage({ db: env.AIVEXUS_WEB_D1, subject: verified.principal.subject });
+  }
   const ai = env.AIVEXUS_WEB_BUILDER_AI;
   if (env.AIVEXUS_WEB_IMAGE_FREE_ENABLED !== 'true' || typeof ai?.run !== 'function') {
     return json({ error: 'free_image_route_disabled' }, 503);
@@ -118,5 +146,5 @@ export async function onRequest({ request, env }) {
   let input;
   try { input = await boundedJson(request); }
   catch { return json({ error: 'invalid_image_request' }, 400); }
-  return editReferenceImage(ai, input);
+  return editReferenceImage(ai, input, { reserve });
 }

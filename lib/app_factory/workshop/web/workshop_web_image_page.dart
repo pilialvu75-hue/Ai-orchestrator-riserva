@@ -150,7 +150,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       if (!mounted) return;
       errorMessage = 'Connessione a Image Studio interrotta. Verifica la sessione e riprova.';
       final request =
-          http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
+          http.Request('POST', Uri.base.resolve('/api/cantiere/image/studio'))
             ..followRedirects = false
             ..headers['Content-Type'] = 'application/json'
             ..body = jsonEncode(
@@ -164,7 +164,8 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             _error = switch (response.statusCode) {
               401 ||
               403 =>
-                'La modifica generativa richiede un account amministratore attivo.',
+                'La modifica generativa richiede un account autorizzato.',
+              429 => 'Quota immagini giornaliera esaurita. Riprova dopo mezzanotte.',
               503 => 'La rotta gratuita per le immagini non è disponibile.',
               _ => 'Cloudflare non ha completato la modifica.',
             };
