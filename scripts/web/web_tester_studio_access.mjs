@@ -21,11 +21,17 @@ export function studioQuotaDay(now = new Date()) {
 }
 // Atomic D1 statement; only a validated request may consume a slot.
 // Count all pilot subjects together to prevent a configuration change bypassing the daily cap.
-export async function reserveStudioImage({ db, subject, now = new Date() }) {
+export const validStudioImageRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{20,64}$/.test(id);
+
+export async function reserveStudioImage({ db, subject, requestId, now = new Date() }) {
+  if (!subject || !validStudioImageRequestId(requestId)) return 'invalid';
   const day = studioQuotaDay(now);
-  const row = await db.prepare(`INSERT INTO web_tester_image_usage (quota_day, used)
-    VALUES (?1, 1)
-    ON CONFLICT(quota_day) DO UPDATE SET used = used + 1 WHERE used < 10
-    RETURNING used`).bind(day).first();
-  return Number.isInteger(row?.used) && row.used >= 1 && row.used <= 10;
+  const row = await db.prepare(`INSERT INTO web_tester_image_usage (quota_day, subject, request_id)
+    SELECT ?1, ?2, ?3
+    WHERE (SELECT COUNT(*) FROM web_tester_image_usage WHERE quota_day = ?1) < 10
+    ON CONFLICT(subject, request_id) DO NOTHING RETURNING request_id`).bind(day, subject, requestId).first();
+  if (row?.request_id === requestId) return 'reserved';
+  const existing = await db.prepare('SELECT 1 AS seen FROM web_tester_image_usage WHERE subject = ?1 AND request_id = ?2')
+    .bind(subject, requestId).first();
+  return existing?.seen === 1 ? 'duplicate' : 'quota';
 }

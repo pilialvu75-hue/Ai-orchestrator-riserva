@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { listWebCadRevisions, readWebCadRevision, saveWebCadRevision, selectWebCadRevision } from '../../scripts/web/d1_web_cad_revisions.mjs';
 import { applyOpenBoxInstruction, parseOpenBoxDescription } from '../../scripts/web/studio_3d_box_parameters.mjs';
+import { studioQuotaDay } from '../../scripts/web/web_tester_studio_access.mjs';
 import { collectWebCadJob, findActiveWebCadJob, startWebCadJob } from '../../scripts/web/d1_web_cad_jobs.mjs';
 import { decodeWebAppJob, encodeRunnerBase64, encodeWebAppResult, importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
@@ -91,7 +92,7 @@ const realRunner = process.env.AIVEXUS_CAD_REAL_RUNNER === '1';
 test('reserves one CAD dispatch and imports its ticket-bound result into private history', async () => {
   const sqlite = new DatabaseSync(':memory:');
   try {
-    for (const migration of ['013_web_cad_revisions.sql', '014_web_cad_jobs.sql']) {
+    for (const migration of ['013_web_cad_revisions.sql', '014_web_cad_jobs.sql', '015_web_tester_studio_quota.sql']) {
       sqlite.exec(readFileSync(new URL('../../scripts/web/sql/' + migration, import.meta.url), 'utf8'));
     }
     const db = { prepare: query => ({ bind: (...args) => ({
@@ -191,6 +192,31 @@ test('reserves one CAD dispatch and imports its ticket-bound result into private
 
     assert.equal(applyOpenBoxInstruction(parameters, 'Porta il fondo a 3,5 mm').floor, 3.5);
     assert.throws(() => applyOpenBoxInstruction(parameters, 'Restringi la scatola di 79 mm'));
+
+    // Seed nine earlier pilot claims, then use the real start path for the tenth.
+    const day = studioQuotaDay();
+    const insert = sqlite.prepare(`INSERT INTO web_cad_jobs
+      (owner_subject, project_id, revision_id, head_sha, job_sha256, parameters_json, status, tester_quota_day)
+      VALUES (?, ?, ?, ?, ?, ?, 'failed', ?)`);
+    for (let i = 0; i < 9; i++) insert.run('tester', crypto.randomUUID(), crypto.randomUUID(),
+      runner.headSha, 'a'.repeat(64), JSON.stringify(parameters), day);
+    let pilotDispatches = 0;
+    const pilot = { ...options, ownerSubject: 'tester', testerQuota: true,
+      githubClient: () => ({ dispatch: async () => ++pilotDispatches + 200 }) };
+    const pilotRequest = { projectId: crypto.randomUUID(), revisionId: crypto.randomUUID(), parameters };
+    assert.equal((await startWebCadJob({ ...pilot, request: pilotRequest })).status, 'submitted');
+    assert.equal((await startWebCadJob({ ...pilot, request: pilotRequest })).status, 'submitted');
+    assert.equal(pilotDispatches, 1);
+    // End the active job to distinguish the daily cap from the one-active-job guard.
+    sqlite.prepare("UPDATE web_cad_jobs SET status='failed' WHERE owner_subject=? AND revision_id=?")
+      .run('tester', pilotRequest.revisionId);
+    const eleventh = { ...pilotRequest, projectId: crypto.randomUUID(), revisionId: crypto.randomUUID() };
+    assert.equal((await startWebCadJob({ ...pilot, request: eleventh })).reason, 'studio_daily_quota_exceeded');
+    assert.equal(pilotDispatches, 1);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS used FROM web_cad_jobs WHERE tester_quota_day=?").get(day).used, 10);
+    // Existing owner flow remains unrestricted by the tester cap.
+    assert.equal((await startWebCadJob({ ...pilot, ownerSubject: 'owner', testerQuota: false, request: eleventh })).status, 'submitted');
+    assert.equal(pilotDispatches, 2);
   } finally { sqlite.close(); }
 });
 

@@ -2,7 +2,7 @@ import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
-import { authorizedStudioTester, reserveStudioImage, studioTesterSubject } from
+import { authorizedStudioTester, reserveStudioImage, studioTesterSubject, validStudioImageRequestId } from
   '../../../../scripts/web/web_tester_studio_access.mjs';
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
@@ -78,7 +78,9 @@ export async function editReferenceImage(ai, input, { reserve } = {}) {
   const serialized = new Response(form);
   if (reserve) {
     try {
-      if (!await reserve()) return json({ error: 'studio_daily_quota_exceeded' }, 429);
+      const reservation = await reserve();
+      if (reservation === 'duplicate') return json({ error: 'studio_request_already_submitted' }, 409);
+      if (reservation !== 'reserved') return json({ error: 'studio_daily_quota_exceeded' }, 429);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
   }
   let image;
@@ -134,7 +136,9 @@ async function handleImageRequest({ request, env }, studioOnly) {
         configuredSubject: studioTesterSubject(env),
       })) return json({ error: 'owner_required' }, 403);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
-    reserve = () => reserveStudioImage({ db: env.AIVEXUS_WEB_D1, subject: verified.principal.subject });
+    const requestId = request.headers.get('x-aivexus-image-request-id');
+    if (!validStudioImageRequestId(requestId)) return json({ error: 'invalid_image_request' }, 400);
+    reserve = () => reserveStudioImage({ db: env.AIVEXUS_WEB_D1, subject: verified.principal.subject, requestId });
   }
   const ai = env.AIVEXUS_WEB_BUILDER_AI;
   if (env.AIVEXUS_WEB_IMAGE_FREE_ENABLED !== 'true' || typeof ai?.run !== 'function') {
@@ -146,5 +150,7 @@ async function handleImageRequest({ request, env }, studioOnly) {
   let input;
   try { input = await boundedJson(request); }
   catch { return json({ error: 'invalid_image_request' }, 400); }
+  // The pilot is limited to Image Studio's single-reference operation.
+  if (reserve && input?.references !== undefined) return json({ error: 'invalid_image_request' }, 400);
   return editReferenceImage(ai, input, { reserve });
 }

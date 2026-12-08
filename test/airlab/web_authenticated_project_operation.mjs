@@ -1426,3 +1426,37 @@ test('CAD artifacts require a signed owner and are served as private downloads',
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), Uint8Array.of(1, 2, 3));
 });
+
+test('CAD pilot grants only the configured signed subject and revocation immediately denies reads', async () => {
+  const signing = await signer();
+  const projectId = crypto.randomUUID();
+  const revisionId = crypto.randomUUID();
+  const path = '/api/cantiere/cad/revision?' + new URLSearchParams({ projectId, revisionId, file: 'stl' });
+  let active = true;
+  let reads = 0;
+  const f = { db: { prepare: sql => ({ bind: (...args) => ({
+    first: async () => {
+      if (sql.includes('web_client_invitations')) {
+        assert.deepEqual(args, ['pilot-subject', 'pilot@example.test']);
+        return active ? { permitted: 1 } : null;
+      }
+      reads++;
+      assert.deepEqual(args, ['pilot-subject', projectId, revisionId]);
+      return { revisionId, revisionNumber: 1, manifest: '{}', stl: [1, 2, 3] };
+    },
+  }) }) } };
+  const gate = setup(f, signing, 'cad_revision_read', { ownerOnly: true, ownerEmail: 'owner@example.test', cadTesterSubject: 'pilot-subject' });
+  const request = token => webRequest(token, null, { method: 'GET', path, requestOrigin: null });
+  const pilot = await signing.sign({ sub: 'pilot-subject', email: 'pilot@example.test' });
+  const stranger = await signing.sign({ sub: 'stranger', email: 'stranger@example.test' });
+  assert.equal((await gate.handler(request(stranger))).status, 403);
+  assert.equal(reads, 0);
+  assert.equal((await gate.handler(request(pilot))).status, 200);
+  assert.equal(reads, 1);
+  active = false;
+  assert.equal((await gate.handler(request(pilot))).status, 403);
+  assert.equal(reads, 1);
+  const disabled = setup(f, signing, 'cad_revision_read', { ownerOnly: true, ownerEmail: 'owner@example.test' });
+  assert.equal((await disabled.handler(request(pilot))).status, 403);
+  assert.equal(reads, 1);
+});

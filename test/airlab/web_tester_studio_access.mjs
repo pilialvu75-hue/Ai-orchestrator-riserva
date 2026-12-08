@@ -30,17 +30,23 @@ test('atomic image quota 10, reset and no provider call on invalid or denied inp
     sqlite.exec(readFileSync(new URL('../../scripts/web/sql/015_web_tester_studio_quota.sql', import.meta.url), 'utf8'));
     const db = { prepare: query => ({ bind: (...params) => ({ first: async () => sqlite.prepare(query).get(...params) }) }) };
     const now = new Date('2026-12-07T22:59:59Z');
-    const attempts = await Promise.all(Array.from({ length: 20 }, () => reserveStudioImage({ db, subject: 'tester', now })));
-    assert.equal(attempts.filter(Boolean).length, 10);
-    assert.equal(await reserveStudioImage({ db, subject: 'another', now }), false);
-    assert.equal(await reserveStudioImage({ db, subject: 'tester', now: new Date('2026-12-07T23:00:00Z') }), true);
+    const requestIds = Array.from({ length: 20 }, () => crypto.randomUUID());
+    const attempts = await Promise.all(requestIds.map(requestId => reserveStudioImage({ db, subject: 'tester', requestId, now })));
+    assert.equal(attempts.filter(x => x === 'reserved').length, 10);
+    assert.equal(attempts.filter(x => x === 'quota').length, 10);
+    assert.equal(await reserveStudioImage({ db, subject: 'another', requestId: crypto.randomUUID(), now }), 'quota');
+    const used = requestIds[attempts.indexOf('reserved')];
+    assert.equal(await reserveStudioImage({ db, subject: 'tester', requestId: used, now }), 'duplicate');
+    assert.equal(await reserveStudioImage({ db, subject: 'tester', requestId: crypto.randomUUID(), now: new Date('2026-12-07T23:00:00Z') }), 'reserved');
+    assert.equal(await reserveStudioImage({ db, subject: 'tester', requestId: used, now: new Date('2026-12-07T23:00:00Z') }), 'duplicate');
     const ai = { run: () => assert.fail('provider called') };
     let reservations = 0;
-    const reserve = async () => { reservations++; return false; };
+    const reserve = async () => { reservations++; return 'quota'; };
     assert.equal((await editReferenceImage(ai, {}, { reserve })).status, 400);
     assert.equal(reservations, 0);
     const reference = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
     assert.equal((await editReferenceImage(ai, { prompt: 'Edit', reference }, { reserve })).status, 429);
     assert.equal(reservations, 1);
+    assert.equal((await editReferenceImage(ai, { prompt: 'Edit', reference }, { reserve: async () => 'duplicate' })).status, 409);
   } finally { sqlite.close(); }
 });
