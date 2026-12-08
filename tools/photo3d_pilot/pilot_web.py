@@ -4,22 +4,44 @@ import json, pathlib, secrets, tempfile, subprocess, sys, threading, re, time
 from urllib.parse import urlparse
 ROOT=pathlib.Path(__file__).resolve().parent
 LIMIT=12*1024*1024
-FILES={"anteprima-ritaglio.png":"image/png","modello.stl":"model/stl","modello-colore.glb":"model/gltf-binary","risultato.json":"application/json"}
+FILES={"anteprima-ritaglio.png":"image/png","modello.stl":"model/stl","modello-colore.glb":"model/gltf-binary","risultato.json":"application/json","progetto-3d.zip":"application/zip"}
 WORK=tempfile.TemporaryDirectory(prefix="aivexus-foto3d-")
 JOBS={}; LOCK=threading.Lock()
 
 def run(token,photo,out,scale):
     args=[sys.executable,str(ROOT/"fit_photo.py"),str(photo),str(out)]
     if scale: args+=["--altezza-mm",str(scale)]
+    progress = {"scontorno", "motore", "ricostruzione", "verifica"}
+    error = None
+    fired = threading.Event()
     try:
-        p=subprocess.run(args,capture_output=True,encoding="utf-8",timeout=180,check=False)
-        if p.returncode:
-            error=next((x for x in p.stderr.splitlines() if x.startswith("Impossibile elaborare:")), "Il motore non ha completato il modello. Riprova con un’altra foto.")
-            data={"stato":"errore","errore":error}
+        # Send only known phase labels to the browser. Do not retain logs or paths.
+        with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                              text=True,encoding="utf-8",errors="replace") as p:
+            def cancel():
+                fired.set()
+                if p.poll() is None:
+                    p.kill()
+            with_timer=threading.Timer(180,cancel)
+            with_timer.daemon=True
+            with_timer.start()
+            try:
+                for line in p.stdout:
+                    phase=line.strip().removeprefix("fase:")
+                    if line.startswith("fase:") and phase in progress:
+                        with LOCK:JOBS[token]["risposta"]={"stato":"elaborazione","fase":phase}
+                    if line.startswith("Impossibile elaborare:"):
+                        error=line.strip()[:200]
+                code=p.wait()
+            finally:
+                with_timer.cancel()
+        if code:
+            if fired.is_set(): error="Il motore non ha completato il modello entro il limite."
+            data={"stato":"errore","errore":error or "Il motore non ha completato il modello. Riprova con un’altra foto."}
         else:
             data={"stato":"pronto","risultato":json.loads((out/"risultato.json").read_text(encoding="utf-8"))}
-    except (OSError,ValueError,subprocess.TimeoutExpired):
-        data={"stato":"errore","errore":"Il motore non ha completato il modello entro il limite."}
+    except (OSError,ValueError):
+        data={"stato":"errore","errore":"Il motore non è disponibile o non ha completato il modello."}
     finally:
         photo.unlink(missing_ok=True)
     with LOCK:JOBS[token]["risposta"]=data
@@ -51,15 +73,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not name:return self.send_bytes(row["risposta"])
                 if name in FILES and row["risposta"].get("stato")=="pronto":
                     return self.send_bytes((row["out"]/name).read_bytes(),mime=FILES[name],
-                                           download=name if name.endswith((".stl",".glb")) else None)
+                                           download=name if name.endswith((".stl",".glb",".zip")) else None)
         return self.send_bytes({"errore":"Risultato non trovato."},404)
     def do_POST(self):
         if not self.is_local() or self.headers.get("Origin")!=f"http://127.0.0.1:{self.server.server_port}":
             return self.send_bytes({"errore":"Origine non valida."},403)
         if self.path!="/api/foto3d":
             return self.send_bytes({"errore":"Percorso non trovato."},404)
-        if self.headers.get_content_type() not in ("image/jpeg","image/png","image/webp"):
-            return self.send_bytes({"errore":"Usa JPEG, PNG o WebP."},415)
+        if self.headers.get_content_type() not in ("image/jpeg","image/png","image/webp","image/heic","image/heif"):
+            return self.send_bytes({"errore":"Usa JPEG, PNG, WebP o HEIC."},415)
         try:
             n=int(self.headers.get("Content-Length","0"));scale=self.headers.get("X-Altezza-MM","")
             if scale and not 1<=float(scale)<=1000:raise ValueError()

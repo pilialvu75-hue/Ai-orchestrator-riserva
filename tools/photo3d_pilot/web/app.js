@@ -1,15 +1,28 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let cancelPreview=null,version=0;
+const phases = {scontorno:[0,"Rimozione dello sfondo"],motore:[1,"Caricamento del motore"],ricostruzione:[2,"Ricostruzione 3D"],verifica:[3,"Verifica ed esportazione del modello"]};
+function uploadMime(file){
+ const ext=file.name.toLowerCase().split(".").pop();
+ if(ext==="heic"||ext==="heif")return "image/"+ext;
+ return file.type || ({jpg:"image/jpeg",jpeg:"image/jpeg",png:"image/png",webp:"image/webp"}[ext]||"application/octet-stream");
+}
+let cancelPreview=null,version=0,selected=null;
+for(const id of ["source","camera"]) $(id).addEventListener("change",()=>{
+ const picked=$(id).files[0];
+ if(!picked)return;
+ selected=picked;
+ $(id==="source"?"camera":"source").value="";
+ $("selection").textContent="Foto selezionata: "+picked.name;
+});
 $("photo").addEventListener("submit",async e=>{
- e.preventDefault();const image=$("source").files[0];
- if(!image)return;
+ e.preventDefault();const image=selected;
+ if(!image){$("status").textContent="Scegli o scatta una foto prima di generare.";return;}
  if(image.size>12*1024*1024){$("status").textContent="La foto supera 12 MB.";return;}
  const id=++version;
- $("go").disabled=true;$("result").hidden=true;$("status").textContent="Elaborazione in corso…";
+ $("go").disabled=true;$("result").hidden=true;$("status").textContent="Foto in invio…";$("steps").value=0;$("steps").hidden=false;
  if(cancelPreview){cancelPreview();cancelPreview=null}
  try{
-   const r=await fetch("/api/foto3d",{method:"POST",headers:{"Content-Type":image.type,"X-Altezza-MM":$("mm").value},body:image});
+   const r=await fetch("/api/foto3d",{method:"POST",headers:{"Content-Type":uploadMime(image),"X-Altezza-MM":$("mm").value},body:image});
    const data=await r.json();if(!r.ok)throw Error(data.errore);
    const path="/api/foto3d/"+data.prova;
    const until=Date.now()+200000;
@@ -19,14 +32,22 @@ $("photo").addEventListener("submit",async e=>{
      out=await result.json();
      if(!result.ok||out.stato==="errore")throw Error(out.errore);
      if(out.stato==="pronto")break;
+     const phase=Object.hasOwn(phases,out.fase)?phases[out.fase]:null;
+     if(phase){
+       $("steps").value=phase[0];
+       const label=phase[1]+" ("+(phase[0]+1)+"/4)";
+       if($("status").textContent!==label)$("status").textContent=label;
+     }
      await new Promise(resolve=>setTimeout(resolve,1100));
    }
    if(out?.stato!=="pronto")throw Error("Non è arrivato un risultato dal motore.");
    const m=out.risultato;
+   $("steps").value=4;
    $("status").textContent="Modello pronto · "+m.triangoli.toLocaleString("it-IT")+" triangoli · "+(m.altezza_mm?m.altezza_mm+" mm di altezza":"scala non impostata");
    $("cropped").src=path+"/anteprima-ritaglio.png";
    $("stl").href=path+"/modello.stl";
    $("glb").href=path+"/modello-colore.glb";
+   $("zip").href=path+"/progetto-3d.zip";
    $("result").hidden=false;
    $("hint").textContent="Trascina per ruotare. Usa la rotella per ingrandire.";
    try{
@@ -36,6 +57,7 @@ $("photo").addEventListener("submit",async e=>{
       if(id===version)$("hint").textContent="L’anteprima non è disponibile. Puoi comunque scaricare il modello.";
    }
  }catch(err){
+   $("steps").hidden=true;
    $("status").textContent=err.message || "Generazione non riuscita.";
  }finally{$("go").disabled=false;}
 });

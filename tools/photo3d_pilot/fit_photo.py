@@ -1,6 +1,6 @@
 """Private, offline photo-to-mesh pilot; requires local pinned TripoSR files."""
 from pathlib import Path
-import argparse, sys, os, time, json, types, math
+import argparse, sys, os, time, json, types, math, zipfile
 ROOT = Path(os.environ.get("AIVEXUS_MODEL_HOME", Path(__file__).parent / "runtime")).resolve()
 os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
 sys.path[:0] = [str(ROOT / "extras"), str(ROOT / "deps"), str(ROOT / "code")]
@@ -9,6 +9,8 @@ os.environ.setdefault("OMP_NUM_THREADS","6")
 os.environ.setdefault("MKL_NUM_THREADS","6")
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pillow_heif import register_heif_opener
+register_heif_opener(thumbnails=False, depth_images=False)
 from skimage.measure import marching_cubes
 from scipy import ndimage
 import torch
@@ -56,8 +58,8 @@ def prepare(path, preprocessed):
     if path.stat().st_size>12*1024*1024:
         raise ValueError("Foto troppo grande: massimo 12 MB.")
     with Image.open(path) as src:
-        if src.format not in {"JPEG","PNG","WEBP"}:
-            raise ValueError("Formato non supportato: scegli JPEG, PNG o WebP.")
+        if src.format not in {"JPEG","PNG","WEBP","HEIF"}:
+            raise ValueError("Formato non supportato: scegli JPEG, PNG, WebP o HEIC.")
         if src.width*src.height>24_000_000 or min(src.width,src.height)<64:
             raise ValueError("Risoluzione non supportata: tra 64 pixel per lato e 24 megapixel.")
         rgba=ImageOps.exif_transpose(src).convert("RGBA")
@@ -83,21 +85,22 @@ def make(photo,out,mm=None):
     torch.set_num_threads(6)
     torch.set_num_interop_threads(2)
     out.mkdir(parents=True,exist_ok=False)
-    print("Scontorno e preparazione della foto",flush=True)
+    print("fase:scontorno",flush=True)
     t0=time.perf_counter()
     img=prepare(photo,out/"anteprima-ritaglio.png")
     t1=time.perf_counter()
     cfg=OmegaConf.load(ROOT/"config.yaml"); OmegaConf.resolve(cfg)
     tokenizer.hf_hub_download=lambda **_:str(ROOT/"dino.json")
-    print("Caricamento motore TripoSR",flush=True)
+    print("fase:motore",flush=True)
     model=TSR(cfg)
     weights=torch.load(ROOT/"model.ckpt",map_location="cpu",mmap=True,weights_only=True)
     model.load_state_dict(weights,strict=True); del weights
     model.eval();model.renderer.set_chunk_size(8192)
-    print("Ricostruzione del volume 3D",flush=True)
+    print("fase:ricostruzione",flush=True)
     with torch.inference_mode():
         scene=model([img],device="cpu")
         mesh=model.extract_mesh(scene,has_vertex_color=True,resolution=96)[0]
+    print("fase:verifica",flush=True)
     if len(mesh.faces)<100 or not np.isfinite(mesh.vertices).all():
         raise ValueError("La foto non ha prodotto un modello valido.")
     components=mesh.split(only_watertight=False)
@@ -122,6 +125,12 @@ def make(photo,out,mm=None):
               ingombro_stl=np.round(mesh.extents,4).tolist(),componenti_rimosse=len(components)-1,
               preparazione_secondi=round(t1-t0,2),totale_secondi=round(time.perf_counter()-t0,2))
     (out/"risultato.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
+    with zipfile.ZipFile(out/"progetto-3d.zip","w",compression=zipfile.ZIP_DEFLATED) as z:
+        for name in ("modello.stl","modello-colore.glb","risultato.json"):
+            z.write(out/name,name)
+        advice="Il retro è stimato. Controlla forma, orientamento e supporti nello slicer."
+        scale=(f"Altezza impostata: {mm:g} mm." if mm is not None else "Scala non impostata. Imposta almeno una misura reale prima della stampa.")
+        z.writestr("LEGGIMI.txt",f"{scale}\n{advice}\nLa foto e il suo ritaglio non sono inclusi.\n")
     print(json.dumps(meta,ensure_ascii=False),flush=True)
 
 if __name__=="__main__":
@@ -129,6 +138,6 @@ if __name__=="__main__":
     p.add_argument("foto",type=Path);p.add_argument("destinazione",type=Path);p.add_argument("--altezza-mm",type=float)
     a=p.parse_args()
     try:make(a.foto,a.destinazione,a.altezza_mm)
-    except (ValueError,UnidentifiedImageError) as e:
+    except (ValueError,UnidentifiedImageError,Image.DecompressionBombError) as e:
         print(f"Impossibile elaborare: {e}",file=sys.stderr,flush=True)
         sys.exit(2)

@@ -13,11 +13,14 @@ button:disabled{opacity:.6}Canvas{display:block;width:100%;height:min(53vh,440px
 </style>
 <main><header><b>AIVEXUS · LABORATORIO LOCALE</b><h1>Da una foto al 3D</h1></header>
 <p>Scegli una foto con un solo oggetto ben visibile. La foto viene elaborata su questo computer.</p>
-<form id="photo"><label>Foto (JPEG, PNG o WebP) <input id="source" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+<form id="photo"><label>Foto (JPEG, PNG, WebP o HEIC) <input id="source" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"></label>
+<label>Oppure scatta una foto <input id="camera" type="file" accept="image/*" capture="environment"></label>
+<p id="selection" aria-live="polite"></p>
 <label>Altezza reale in mm, se la conosci <input id="mm" type="number" step="any" min="1" max="1000" inputmode="decimal"></label>
 <button id="go">Genera modello</button><small>La dimensione è facoltativa.</small></form>
 <p id="status" role="status" aria-live="polite"></p>
+<progress id="steps" max="4" value="0" aria-label="Passaggi di generazione completati" hidden></progress>
 <section id="result" hidden><div class="previews"><figure><canvas id="mesh" tabindex="0" aria-label="Anteprima del modello 3D. Usa le frecce per ruotare."></canvas><figcaption id="hint">Trascina per ruotare. Usa la rotella per ingrandire.</figcaption></figure><figure><img id="cropped" alt="Foto dopo lo scontorno automatico"><figcaption>Immagine usata dal motore</figcaption></figure></div>
-<a id="stl" class="file">Scarica STL</a><a id="glb" class="file">Scarica GLB a colori</a>
+<a id="stl" class="file">Scarica STL</a><a id="glb" class="file">Scarica GLB a colori</a><a id="zip" class="file">Scarica tutto (ZIP)</a>
 <p>Il retro è stimato. Prima di stampare, verifica nello slicer forma, dimensioni e supporti.</p></section>
 </main><script src="/app.js"></script>
