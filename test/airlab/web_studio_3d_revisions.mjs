@@ -92,7 +92,7 @@ const realRunner = process.env.AIVEXUS_CAD_REAL_RUNNER === '1';
 test('reserves one CAD dispatch and imports its ticket-bound result into private history', async () => {
   const sqlite = new DatabaseSync(':memory:');
   try {
-    for (const migration of ['013_web_cad_revisions.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql']) {
+    for (const migration of ['013_web_cad_revisions.sql', '014_web_cad_jobs.sql', '008_web_client_invitations.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql']) {
       sqlite.exec(readFileSync(new URL('../../scripts/web/sql/' + migration, import.meta.url), 'utf8'));
     }
     const db = { prepare: query => ({ bind: (...args) => ({
@@ -200,8 +200,18 @@ test('reserves one CAD dispatch and imports its ticket-bound result into private
       VALUES (?, ?, ?, ?, ?, ?, 'failed', ?)`);
     for (let i = 0; i < 9; i++) insert.run('tester', crypto.randomUUID(), crypto.randomUUID(),
       runner.headSha, 'a'.repeat(64), JSON.stringify(parameters), day);
+    const grant = (subject, email) => {
+      const id = crypto.randomUUID();
+      sqlite.prepare(`INSERT INTO web_client_invitations
+        (invitation_id, owner_subject, recipient_email, customer_subject, status, expires_at, accepted_at)
+        VALUES (?, 'owner', ?, ?, 'accepted', unixepoch() + 3600, unixepoch())`).run(id, email, subject);
+      sqlite.prepare('INSERT INTO web_tester_studio_grants (invitation_id) VALUES (?)').run(id);
+      return id;
+    };
     let pilotDispatches = 0;
-    const pilot = { ...options, ownerSubject: 'tester', testerQuota: true,
+    grant('tester', 'tester@example.test');
+    const otherGrant = grant('other', 'other@example.test');
+    const pilot = { ...options, ownerSubject: 'tester', testerQuota: { email: 'tester@example.test', globalLimit: 11 },
       githubClient: () => ({ dispatch: async () => ++pilotDispatches + 200 }) };
     const pilotRequest = { projectId: crypto.randomUUID(), revisionId: crypto.randomUUID(), parameters };
     assert.equal((await startWebCadJob({ ...pilot, request: pilotRequest })).status, 'submitted');
@@ -214,9 +224,17 @@ test('reserves one CAD dispatch and imports its ticket-bound result into private
     assert.equal((await startWebCadJob({ ...pilot, request: eleventh })).reason, 'studio_daily_quota_exceeded');
     assert.equal(pilotDispatches, 1);
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS used FROM web_cad_jobs WHERE tester_quota_day=?").get(day).used, 10);
-    // Existing owner flow remains unrestricted by the tester cap.
-    assert.equal((await startWebCadJob({ ...pilot, ownerSubject: 'owner', testerQuota: false, request: eleventh })).status, 'submitted');
+    const other = { ...pilot, ownerSubject: 'other', testerQuota: { email: 'other@example.test', globalLimit: 11 } };
+    assert.equal((await startWebCadJob({ ...other, request: eleventh })).status, 'submitted');
+    const twelfth = { ...pilotRequest, projectId: crypto.randomUUID(), revisionId: crypto.randomUUID() };
+    assert.equal((await startWebCadJob({ ...other, request: twelfth })).reason, 'studio_daily_quota_exceeded');
+    sqlite.prepare('DELETE FROM web_tester_studio_grants WHERE invitation_id = ?').run(otherGrant);
+    assert.equal((await startWebCadJob({ ...other, request: twelfth })).reason, 'owner_required');
+    assert.equal((await startWebCadJob({ ...other, testerQuota: { ...other.testerQuota, globalLimit: 0 }, request: twelfth })).reason, 'cad_unavailable');
     assert.equal(pilotDispatches, 2);
+    // Existing owner flow remains unrestricted by the tester cap.
+    assert.equal((await startWebCadJob({ ...pilot, ownerSubject: 'owner', testerQuota: null, request: eleventh })).status, 'submitted');
+    assert.equal(pilotDispatches, 3);
   } finally { sqlite.close(); }
 });
 

@@ -1,48 +1,66 @@
-// The operator's independent free-capacity gate is separate from the owner's
-// selection of one already accepted invitation. Neither trusts a browser role.
-export function studioTesterEnabled(env) {
-  return env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true' &&
-    env.AIVEXUS_WEB_TESTER_STUDIO_ENABLED === 'true';
+// Operator controls are server-only. Capacity must be verified independently
+// for both services; a positive cap is not itself a billing limit.
+export const STUDIO_TESTER_DAILY_LIMIT = 10;
+const MAX_STUDIO_GLOBAL_DAILY_LIMIT = 20;
+export const validStudioGlobalLimit = value =>
+  Number.isInteger(value) && value >= 1 && value <= MAX_STUDIO_GLOBAL_DAILY_LIMIT;
+
+export function studioTesterGlobalLimit(env, studio) {
+  if (env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true' ||
+      env.AIVEXUS_WEB_TESTER_STUDIO_ENABLED !== 'true' ||
+      env.AIVEXUS_WEB_TESTER_ZERO_COST_VERIFIED !== 'true') return 0;
+  let raw;
+  if (studio === 'image' && env.AIVEXUS_WEB_IMAGE_FREE_ENABLED === 'true') {
+    raw = env.AIVEXUS_WEB_TESTER_IMAGE_DAILY_GLOBAL_CAP;
+  } else if (studio === 'cad' && env.AIVEXUS_WEB_CAD_RUNNER_ENABLED === 'true') {
+    raw = env.AIVEXUS_WEB_TESTER_CAD_DAILY_GLOBAL_CAP;
+  }
+  return typeof raw === 'string' && /^[1-9][0-9]?$/.test(raw) &&
+    validStudioGlobalLimit(Number(raw)) ? Number(raw) : 0;
 }
+
+const eligibleGrant = (subject, email) => `SELECT 1
+  FROM web_tester_studio_grants g JOIN web_client_invitations i ON i.invitation_id = g.invitation_id
+  WHERE i.customer_subject = ${subject} AND i.recipient_email = ${email}
+    AND i.status = 'accepted' AND i.expires_at > unixepoch()`;
+export const studioTesterGrantExists = (subject, email) => `EXISTS (${eligibleGrant(subject, email)})`;
+export const studioTesterEmail = principal => principal?.verifiedBy === 'cloudflare-access-jwt' &&
+  typeof principal.email === 'string' ? principal.email.trim().toLowerCase() : '';
+
 export async function authorizedStudioTester({ db, principal, enabled }) {
-  if (enabled !== true || principal?.verifiedBy !== 'cloudflare-access-jwt' ||
-      typeof principal.subject !== 'string' || !principal.subject ||
-      typeof principal.email !== 'string' || !principal.email.trim()) return false;
-  const row = await db.prepare(`SELECT 1 AS permitted
-    FROM web_tester_studio_pilot p JOIN web_client_invitations i ON i.invitation_id = p.invitation_id
-    WHERE p.singleton = 1 AND i.customer_subject = ?1 AND i.recipient_email = ?2
-      AND i.status = 'accepted' AND i.expires_at > unixepoch()
-    LIMIT 1`).bind(principal.subject, principal.email.trim().toLowerCase()).first();
+  const email = studioTesterEmail(principal);
+  if (enabled !== true || typeof principal?.subject !== 'string' || !principal.subject || !email) return false;
+  const row = await db.prepare(`SELECT ${studioTesterGrantExists('?1', '?2')} AS permitted`)
+    .bind(principal.subject, email).first();
   return row?.permitted === 1;
 }
 
 // Owner-only callers must pass the subject derived from the verified JWT.
 const INVITE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 export async function readStudioPilot({ db, ownerSubject }) {
-  const row = await db.prepare(`SELECT p.invitation_id AS invitationId
-    FROM web_tester_studio_pilot p JOIN web_client_invitations i ON i.invitation_id = p.invitation_id
-    WHERE p.singleton = 1 AND i.owner_subject = ?1 AND i.status = 'accepted'
-      AND i.expires_at > unixepoch() AND i.customer_subject IS NOT NULL`).bind(ownerSubject).first();
-  return { ok: true, invitationId: row?.invitationId ?? null };
+  const { results } = await db.prepare(`SELECT g.invitation_id AS invitationId
+    FROM web_tester_studio_grants g JOIN web_client_invitations i ON i.invitation_id = g.invitation_id
+    WHERE i.owner_subject = ?1 AND i.status = 'accepted'
+      AND i.expires_at > unixepoch() AND i.customer_subject IS NOT NULL
+    ORDER BY g.invitation_id`).bind(ownerSubject).all();
+  return { ok: true, invitationIds: results.map(row => row.invitationId) };
 }
-export async function setStudioPilot({ db, ownerSubject, invitationId, enabled }) {
-  if (invitationId === null) {
-    await db.prepare(`DELETE FROM web_tester_studio_pilot WHERE singleton = 1 AND invitation_id IN
-      (SELECT invitation_id FROM web_client_invitations WHERE owner_subject = ?1)`).bind(ownerSubject).run();
-    return { ok: true, invitationId: null };
+export async function setStudioPilot({ db, ownerSubject, invitationId, granted, enabled }) {
+  if (typeof invitationId !== 'string' || !INVITE_ID.test(invitationId) ||
+      typeof granted !== 'boolean') return { ok: false, error: 'invalid_request', httpStatus: 400 };
+  if (!granted) {
+    await db.prepare(`DELETE FROM web_tester_studio_grants WHERE invitation_id = ?1 AND invitation_id IN
+      (SELECT invitation_id FROM web_client_invitations WHERE owner_subject = ?2)`).bind(invitationId, ownerSubject).run();
+    return { ok: true, invitationId, granted };
   }
-  if (typeof invitationId !== 'string' || !INVITE_ID.test(invitationId))
-    return { ok: false, error: 'invalid_request', httpStatus: 400 };
   if (enabled !== true) return { ok: false, error: 'studio_pilot_disabled', httpStatus: 503 };
-  const row = await db.prepare(`INSERT INTO web_tester_studio_pilot (singleton, invitation_id)
-    SELECT 1, invitation_id FROM web_client_invitations WHERE invitation_id = ?1
+  const row = await db.prepare(`INSERT INTO web_tester_studio_grants (invitation_id)
+    SELECT invitation_id FROM web_client_invitations WHERE invitation_id = ?1
       AND owner_subject = ?2 AND status = 'accepted' AND customer_subject IS NOT NULL
       AND expires_at > unixepoch()
-    ON CONFLICT(singleton) DO UPDATE SET invitation_id = excluded.invitation_id
-    WHERE web_tester_studio_pilot.invitation_id IN
-      (SELECT invitation_id FROM web_client_invitations WHERE owner_subject = ?2)
+    ON CONFLICT(invitation_id) DO UPDATE SET invitation_id = excluded.invitation_id
     RETURNING invitation_id AS invitationId`).bind(invitationId, ownerSubject).first();
-  return row?.invitationId === invitationId ? { ok: true, invitationId } :
+  return row?.invitationId === invitationId ? { ok: true, invitationId, granted } :
     { ok: false, error: 'invitation_not_found', httpStatus: 404 };
 }
 const paris = new Intl.DateTimeFormat('en-CA', {
@@ -52,18 +70,25 @@ export function studioQuotaDay(now = new Date()) {
   const parts = Object.fromEntries(paris.formatToParts(now).map(p => [p.type, p.value]));
   return parts.year + '-' + parts.month + '-' + parts.day;
 }
-// Atomic D1 statement; only a validated request may consume a slot.
-// Count all pilot subjects together to prevent a configuration change bypassing the daily cap.
 export const validStudioImageRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{20,64}$/.test(id);
 
-export async function reserveStudioImage({ db, subject, requestId, now = new Date() }) {
-  if (!subject || !validStudioImageRequestId(requestId)) return 'invalid';
+// Single atomic write enforces the active grant, personal cap, global cap and
+// idempotency before any provider dispatch, even under concurrent requests.
+export async function reserveStudioImage({ db, principal, requestId, globalLimit, now = new Date() }) {
+  const subject = principal?.subject;
+  const email = studioTesterEmail(principal);
+  if (!subject || !email || !validStudioImageRequestId(requestId)) return 'invalid';
+  if (!validStudioGlobalLimit(globalLimit)) return 'disabled';
   const day = studioQuotaDay(now);
   const row = await db.prepare(`INSERT INTO web_tester_image_usage (quota_day, subject, request_id)
     SELECT ?1, ?2, ?3
-    WHERE (SELECT COUNT(*) FROM web_tester_image_usage WHERE quota_day = ?1) < 10
-    ON CONFLICT(subject, request_id) DO NOTHING RETURNING request_id`).bind(day, subject, requestId).first();
+    WHERE ${studioTesterGrantExists('?2', '?4')}
+      AND (SELECT COUNT(*) FROM web_tester_image_usage WHERE subject = ?2 AND quota_day = ?1) < ?5
+      AND (SELECT COUNT(*) FROM web_tester_image_usage WHERE quota_day = ?1) < ?6
+    ON CONFLICT(subject, request_id) DO NOTHING RETURNING request_id`)
+    .bind(day, subject, requestId, email, STUDIO_TESTER_DAILY_LIMIT, globalLimit).first();
   if (row?.request_id === requestId) return 'reserved';
+  if (!await authorizedStudioTester({ db, principal, enabled: true })) return 'denied';
   const existing = await db.prepare('SELECT 1 AS seen FROM web_tester_image_usage WHERE subject = ?1 AND request_id = ?2')
     .bind(subject, requestId).first();
   return existing?.seen === 1 ? 'duplicate' : 'quota';

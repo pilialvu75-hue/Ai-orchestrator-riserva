@@ -22,7 +22,7 @@ class _WorkshopWebAccessAdminPageState
   int _days = 7;
   bool _busy = false;
   String? _message;
-  String? _studioPilotId;
+  Set<String> _studioPilotIds = {};
   bool _studioPilotEnabled = false;
   bool _studioPilotAvailable = false;
 
@@ -71,13 +71,13 @@ class _WorkshopWebAccessAdminPageState
       final pilot = await _request('studio-pilot');
       if (mounted) setState(() {
         _studioPilotAvailable = true;
-        _studioPilotId = pilot['invitationId'] as String?;
+        _studioPilotIds = (pilot['invitationIds'] as List).cast<String>().toSet();
         _studioPilotEnabled = pilot['enabled'] == true;
       });
     } catch (_) {
       if (mounted) setState(() {
         _studioPilotAvailable = false;
-        _studioPilotId = null;
+        _studioPilotIds = {};
         _studioPilotEnabled = false;
       });
     }
@@ -127,7 +127,7 @@ class _WorkshopWebAccessAdminPageState
 
   Future<void> _changeStudioPilot(Map<String, dynamic> invite) async {
     final id = invite['invitationId'] as String;
-    final removing = _studioPilotId == id;
+    final removing = _studioPilotIds.contains(id);
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -135,8 +135,8 @@ class _WorkshopWebAccessAdminPageState
         content: Text(removing
             ? 'Revocare solo le risorse IA di questo invito? Gli altri accessi restano invariati.'
             : 'Abilitare solo Image Studio e stampa 3D per ${invite['recipientEmail']}? '
-                '10 operazioni immagini e 10 CAD al giorno, reset a mezzanotte di Parigi. '
-                'L’eventuale precedente tester perde solo il collaudo IA.'),
+                'Fino a 10 operazioni immagini e 10 CAD al giorno per persona, '
+                'entro la capacità gratuita condivisa. Reset a mezzanotte di Parigi.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Annulla')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Conferma')),
@@ -145,7 +145,7 @@ class _WorkshopWebAccessAdminPageState
     );
     if (confirm != true || !mounted) return;
     await _run(() async {
-      await _request('studio-pilot', {'invitationId': removing ? null : id});
+      await _request('studio-pilot', {'invitationId': id, 'granted': !removing});
       await _load();
     });
   }
@@ -186,7 +186,7 @@ class _WorkshopWebAccessAdminPageState
         if (_message != null) Text(_message!),
         const Divider(),
         if (_studioPilotEnabled)
-          const Text('Collaudo IA: 10 immagini + 10 CAD al giorno, reset 00:00 Parigi.')
+          const Text('Collaudo IA: fino a 10 immagini + 10 CAD al giorno per tester, capacità gratuita condivisa. Reset 00:00 Parigi.')
         else if (_studioPilotAvailable)
           const Text('Collaudo IA: risorse gratuite non abilitate sul server.'),
         for (final invite in _invites) ListTile(
@@ -199,11 +199,11 @@ class _WorkshopWebAccessAdminPageState
           }} · Scadenza ${_date(invite['expiresAt'])}\nUltima presenza ${_date(invite['lastSeenAt'])}'),
           trailing: Wrap(children: [
             if (invite['status'] == 'accepted' &&
-                (_studioPilotEnabled || _studioPilotId == invite['invitationId']))
+                (_studioPilotEnabled || _studioPilotIds.contains(invite['invitationId'])))
               IconButton(
-                tooltip: _studioPilotId == invite['invitationId']
+                tooltip: _studioPilotIds.contains(invite['invitationId'])
                     ? 'Revoca collaudo IA 10+10' : 'Abilita collaudo IA 10+10',
-                icon: Icon(_studioPilotId == invite['invitationId']
+                icon: Icon(_studioPilotIds.contains(invite['invitationId'])
                     ? Icons.auto_awesome : Icons.auto_awesome_outlined),
                 onPressed: _busy ? null : () => _changeStudioPilot(invite),
               ),

@@ -225,9 +225,9 @@ export function createWebCustomerAccessHandler({
       if (operation === 'pilot_read') {
         output = { ...await readStudioPilot({ db, ownerSubject: owner }), enabled: studioPilotEnabled === true };
       } else if (operation === 'pilot_write') {
-        if (Object.keys(body).join(',') !== 'invitationId') return deny(400, 'invalid_request');
+        if (Object.keys(body).sort().join(',') !== 'granted,invitationId') return deny(400, 'invalid_request');
         output = await setStudioPilot({ db, ownerSubject: owner, invitationId: body.invitationId,
-          enabled: studioPilotEnabled });
+          granted: body.granted, enabled: studioPilotEnabled });
       } else if (operation === 'create') {
         if (Object.keys(body).sort().join(',') !== 'email,expiresDays') {
           return deny(400, 'invalid_request');
