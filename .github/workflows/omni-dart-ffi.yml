@@ -1,0 +1,35 @@
+name: Omni Dart optional FFI qualification
+on:
+  push:
+    branches: [qualification/omni-bridge-dual-api-20261208]
+    paths:
+      - 'lib/core/runtime/inference/ffi/omni_vision_bindings.dart'
+      - 'test/core/runtime/inference/omni_vision_bindings_test.dart'
+      - 'tool/qualification/omni_dart_ffi_fixture.c'
+      - '.github/workflows/omni-dart-ffi.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  optional-ffi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Build native ABI fixtures
+        run: |
+          cc -shared -fPIC -Wall -Wextra -Werror tool/qualification/omni_dart_ffi_fixture.c -o "$RUNNER_TEMP/omni-enabled.so"
+          cc -shared -fPIC -Wall -Wextra -Werror -DOMNI_TEST_ENABLED=0 tool/qualification/omni_dart_ffi_fixture.c -o "$RUNNER_TEMP/omni-disabled.so"
+      - name: Verify native argument transport and legacy compatibility
+        run: |
+          export AIVEXUS_OMNI_FFI_TEST_LIBRARY="$RUNNER_TEMP/omni-enabled.so"
+          export AIVEXUS_OMNI_FFI_DISABLED_LIBRARY="$RUNNER_TEMP/omni-disabled.so"
+          flutter test test/core/runtime/inference/omni_vision_bindings_test.dart test/core/runtime/inference/native_token_budget_contract_test.dart
