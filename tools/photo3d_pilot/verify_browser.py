@@ -44,7 +44,7 @@ try:
         page.locator("#source").set_input_files({"name":"scatto-s24.heic","mimeType":"","buffer":heic.getvalue()})
         page.locator("#mm").fill("75")
         page.get_by_role("button",name="Genera modello").click()
-        page.get_by_text("Modello pronto",exact=False).wait_for(timeout=120000)
+        page.get_by_text("Bozza 3D pronta",exact=False).wait_for(timeout=120000)
         assert "75 mm" in page.locator("#status").inner_text()
         assert page.locator("#steps").evaluate("(e) => e.value === 4")
         assert any("/4" in value for value in page.evaluate("window.stages"))
@@ -62,6 +62,8 @@ try:
         pointer.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x+50,"y":y+22}]})
         pointer.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
         assert c.screenshot()!=old
+        assert not page.get_by_role("link",name="Scarica STL").is_visible()
+        page.locator("#reviewed").check()
         with page.expect_download() as ev:page.get_by_role("link",name="Scarica STL").click()
         stl=ev.value.path().read_bytes()
         count=struct.unpack_from("<I",stl,80)[0]

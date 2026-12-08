@@ -54,6 +54,35 @@ def segment(im):
     out.putalpha(Image.fromarray((y*255).astype(np.uint8)).resize(im.size,Image.Resampling.LANCZOS))
     return out
 
+def trim_dark_matte(image):
+    """Trim long, paired near-black margins, not an ordinary dark object."""
+    if image.getchannel("A").getextrema()[0] != 255:
+        return image, False
+    sample = image.copy()
+    sample.thumbnail((640, 640), Image.Resampling.BOX)
+    probe = np.asarray(sample.convert("RGB")).max(axis=2)
+    def inset(is_dark):
+        n = len(is_dark)
+        non_dark = np.flatnonzero(~is_dark)
+        if not len(non_dark):
+            return 0, 0
+        left, right = int(non_dark[0]), n - 1 - int(non_dark[-1])
+        if min(left, right) < .065*n or left+right > .57*n or abs(left-right) > .075*n:
+            return 0, 0
+        core = is_dark[left:n-right]
+        if len(core) == 0 or core.mean() > .15:
+            return 0, 0
+        return left, right
+    top, bottom = inset((probe <= 14).mean(axis=1) >= .995)
+    left, right = inset((probe <= 14).mean(axis=0) >= .995)
+    if not any((top, bottom, left, right)):
+        return image, False
+    # Keep one sample pixel of padding to avoid trimming the actual content.
+    mx, my = image.width/sample.width, image.height/sample.height
+    lower = lambda n,m: max(0,math.floor((n-1)*m))
+    box = (lower(left,mx),lower(top,my),image.width-lower(right,mx),image.height-lower(bottom,my))
+    return image.crop(box), True
+
 def prepare(path, preprocessed):
     if path.stat().st_size>12*1024*1024:
         raise ValueError("Foto troppo grande: massimo 12 MB.")
@@ -63,6 +92,7 @@ def prepare(path, preprocessed):
         if src.width*src.height>24_000_000 or min(src.width,src.height)<64:
             raise ValueError("Risoluzione non supportata: tra 64 pixel per lato e 24 megapixel.")
         rgba=ImageOps.exif_transpose(src).convert("RGBA")
+    rgba, matte_trimmed = trim_dark_matte(rgba)
     rgba.thumbnail((960,960),Image.Resampling.LANCZOS)
     lo,hi=rgba.getchannel("A").getextrema()
     if hi==0:
@@ -77,7 +107,7 @@ def prepare(path, preprocessed):
     rgba=resize_foreground(rgba,.85)
     colored=Image.new("RGBA",rgba.size,(128,128,128,255)); colored.alpha_composite(rgba)
     colored=colored.convert("RGB");colored.save(preprocessed)
-    return colored
+    return colored, matte_trimmed
 
 def make(photo,out,mm=None):
     if mm is not None and (not math.isfinite(mm) or not 1<=mm<=1000):
@@ -87,7 +117,7 @@ def make(photo,out,mm=None):
     out.mkdir(parents=True,exist_ok=False)
     print("fase:scontorno",flush=True)
     t0=time.perf_counter()
-    img=prepare(photo,out/"anteprima-ritaglio.png")
+    img,matte_trimmed=prepare(photo,out/"anteprima-ritaglio.png")
     t1=time.perf_counter()
     cfg=OmegaConf.load(ROOT/"config.yaml"); OmegaConf.resolve(cfg)
     tokenizer.hf_hub_download=lambda **_:str(ROOT/"dino.json")
@@ -103,6 +133,7 @@ def make(photo,out,mm=None):
     print("fase:verifica",flush=True)
     if len(mesh.faces)<100 or not np.isfinite(mesh.vertices).all():
         raise ValueError("La foto non ha prodotto un modello valido.")
+    generated_faces=len(mesh.faces)
     components=mesh.split(only_watertight=False)
     if len(components)>1:
         mesh=max(components,key=lambda x:len(x.faces))
@@ -123,12 +154,14 @@ def make(photo,out,mm=None):
     color.export(out/"modello-colore.glb")
     meta=dict(triangoli=len(mesh.faces),superficie_chiusa=True,altezza_mm=mm,
               ingombro_stl=np.round(mesh.extents,4).tolist(),componenti_rimosse=len(components)-1,
+              percentuale_facce_scartate=round(max(0,1-len(mesh.faces)/generated_faces)*100,1),
+              bande_nere_rimosse=matte_trimmed,
               preparazione_secondi=round(t1-t0,2),totale_secondi=round(time.perf_counter()-t0,2))
     (out/"risultato.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
     with zipfile.ZipFile(out/"progetto-3d.zip","w",compression=zipfile.ZIP_DEFLATED) as z:
         for name in ("modello.stl","modello-colore.glb","risultato.json"):
             z.write(out/name,name)
-        advice="Il retro è stimato. Controlla forma, orientamento e supporti nello slicer."
+        advice="Bozza generata da una singola foto: parti visibili o nascoste possono mancare o essere deformate. Controlla forma, orientamento e supporti nello slicer."
         scale=(f"Altezza impostata: {mm:g} mm." if mm is not None else "Scala non impostata. Imposta almeno una misura reale prima della stampa.")
         z.writestr("LEGGIMI.txt",f"{scale}\n{advice}\nLa foto e il suo ritaglio non sono inclusi.\n")
     print(json.dumps(meta,ensure_ascii=False),flush=True)

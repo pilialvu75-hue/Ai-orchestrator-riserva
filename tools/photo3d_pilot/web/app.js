@@ -7,6 +7,7 @@ function uploadMime(file){
  return file.type || ({jpg:"image/jpeg",jpeg:"image/jpeg",png:"image/png",webp:"image/webp"}[ext]||"application/octet-stream");
 }
 let cancelPreview=null,version=0,selected=null;
+$("reviewed").addEventListener("change",()=>{$("exports").hidden=!$("reviewed").checked;});
 for(const id of ["source","camera"]) $(id).addEventListener("change",()=>{
  const picked=$(id).files[0];
  if(!picked)return;
@@ -19,6 +20,7 @@ $("photo").addEventListener("submit",async e=>{
  if(!image){$("status").textContent="Scegli o scatta una foto prima di generare.";return;}
  if(image.size>12*1024*1024){$("status").textContent="La foto supera 12 MB.";return;}
  const id=++version;
+ $("reviewed").checked=false;$("exports").hidden=true;
  $("go").disabled=true;$("result").hidden=true;$("status").textContent="Foto in invio…";$("steps").value=0;$("steps").hidden=false;
  if(cancelPreview){cancelPreview();cancelPreview=null}
  try{
@@ -43,7 +45,11 @@ $("photo").addEventListener("submit",async e=>{
    if(out?.stato!=="pronto")throw Error("Non è arrivato un risultato dal motore.");
    const m=out.risultato;
    $("steps").value=4;
-   $("status").textContent="Modello pronto · "+m.triangoli.toLocaleString("it-IT")+" triangoli · "+(m.altezza_mm?m.altezza_mm+" mm di altezza":"scala non impostata");
+   $("status").textContent="Bozza 3D pronta · "+m.triangoli.toLocaleString("it-IT")+" triangoli · "+(m.altezza_mm?m.altezza_mm+" mm di altezza":"scala non impostata");
+   const notes=["Ruota la bozza e controlla che non manchino parti o che non ci siano pezzi dello sfondo. Una superficie chiusa non prova la fedeltà alla foto."];
+   if(m.bande_nere_rimosse)notes.push("Bande nere esterne rimosse.");
+   if(m.percentuale_facce_scartate>=10)notes.push("Il motore ha scartato frammenti separati: controlla anche le parti sottili.");
+   $("quality").textContent=notes.join(" ");
    $("cropped").src=path+"/anteprima-ritaglio.png";
    $("stl").href=path+"/modello.stl";
    $("glb").href=path+"/modello-colore.glb";
@@ -54,7 +60,7 @@ $("photo").addEventListener("submit",async e=>{
       const payload=await (await fetch($("stl").href)).arrayBuffer();
       if(id===version)cancelPreview=drawMesh(payload);
    }catch{
-      if(id===version)$("hint").textContent="L’anteprima non è disponibile. Puoi comunque scaricare il modello.";
+      if(id===version)$("hint").textContent="L’anteprima non è disponibile: apri la bozza in uno slicer per controllarla prima di stampare.";
    }
  }catch(err){
    $("steps").hidden=true;
