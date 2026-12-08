@@ -3,7 +3,7 @@
   "operation": "deploy_private",
   "confirmation": "DEPLOY_PRIVATE_CANTIERE",
   "environment": "web-private-production",
-  "requestId": "aivexus-web-studio-pilot-1427-private-20261208",
+  "requestId": "aivexus-web-studio-pilot-1427-private-retry-20261208",
   "studioPilotMigration": true,
-  "reason": "Owner-approved release of merged #1428, exact Web/D1/CAD CI PASS runs 47958266418, 47958266398, 47958266470. Apply only additive migration 017 to existing production D1 with schema preflight and verification. Keep Access private, existing access, owner, billing, provider and other modules unchanged. Pilot remains fail-closed until existing free-only settings and single accepted invitation are verified. No paid calls, no secrets or personal identity in Git. Immutable provenance tag required."
+  "reason": "Retry approved private release #1428 after D1 preflight fix #1432 (D1 CI PASS 47960660641). Exact production Pages binding only; resolve real database name; safe API status diagnostics; migration 017 only; no changes to Access, billing or unrelated modules. Keep pilot off until verified free capacity and owner-selected accepted invitation. Require immutable provenance tag before upload."
 }
