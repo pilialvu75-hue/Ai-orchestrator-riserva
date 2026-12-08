@@ -274,6 +274,14 @@ jobs:
             '.schemaVersion == 1 and .product == "aivexus-web" and .gitSha == $sha and .githubRunId == $run' \
             build/web/__aivexus_web_deployment.json > /dev/null
 
+      - name: Apply explicitly approved studio pilot migration before upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          if jq -e '.studioPilotMigration == true' .airlab/deploy/web-private-request.json >/dev/null; then
+            bash scripts/web/apply_studio_pilot_migration.sh
+          fi
+
       - name: Deploy private Cantiere to Cloudflare Pages
         id: deploy
         uses: cloudflare/wrangler-action@v4

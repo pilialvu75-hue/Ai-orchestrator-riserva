@@ -92,7 +92,7 @@ const realRunner = process.env.AIVEXUS_CAD_REAL_RUNNER === '1';
 test('reserves one CAD dispatch and imports its ticket-bound result into private history', async () => {
   const sqlite = new DatabaseSync(':memory:');
   try {
-    for (const migration of ['013_web_cad_revisions.sql', '014_web_cad_jobs.sql', '015_web_tester_studio_quota.sql']) {
+    for (const migration of ['013_web_cad_revisions.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql']) {
       sqlite.exec(readFileSync(new URL('../../scripts/web/sql/' + migration, import.meta.url), 'utf8'));
     }
     const db = { prepare: query => ({ bind: (...args) => ({

@@ -24,6 +24,7 @@ class _WorkshopWebAccessAdminPageState
   String? _message;
   String? _studioPilotId;
   bool _studioPilotEnabled = false;
+  bool _studioPilotAvailable = false;
 
   @override
   void initState() {
@@ -69,11 +70,13 @@ class _WorkshopWebAccessAdminPageState
     try {
       final pilot = await _request('studio-pilot');
       if (mounted) setState(() {
+        _studioPilotAvailable = true;
         _studioPilotId = pilot['invitationId'] as String?;
         _studioPilotEnabled = pilot['enabled'] == true;
       });
     } catch (_) {
       if (mounted) setState(() {
+        _studioPilotAvailable = false;
         _studioPilotId = null;
         _studioPilotEnabled = false;
       });
@@ -183,7 +186,9 @@ class _WorkshopWebAccessAdminPageState
         if (_message != null) Text(_message!),
         const Divider(),
         if (_studioPilotEnabled)
-          const Text('Collaudo IA: 10 immagini + 10 CAD al giorno, reset 00:00 Parigi.'),
+          const Text('Collaudo IA: 10 immagini + 10 CAD al giorno, reset 00:00 Parigi.')
+        else if (_studioPilotAvailable)
+          const Text('Collaudo IA: risorse gratuite non abilitate sul server.'),
         for (final invite in _invites) ListTile(
           title: Text(invite['recipientEmail'] as String),
           subtitle: Text('${switch (invite['status']) {

@@ -29,7 +29,7 @@ test('atomic image quota 10, reset and no provider call on invalid or denied inp
   const sqlite = new DatabaseSync(':memory:');
   try {
     sqlite.exec(readFileSync(new URL('../../scripts/web/sql/014_web_cad_jobs.sql', import.meta.url), 'utf8'));
-    sqlite.exec(readFileSync(new URL('../../scripts/web/sql/015_web_tester_studio_quota.sql', import.meta.url), 'utf8'));
+    sqlite.exec(readFileSync(new URL('../../scripts/web/sql/017_web_tester_studio_quota.sql', import.meta.url), 'utf8'));
     const db = { prepare: query => ({ bind: (...params) => ({ first: async () => sqlite.prepare(query).get(...params) }) }) };
     const now = new Date('2026-12-07T22:59:59Z');
     const requestIds = Array.from({ length: 20 }, () => crypto.randomUUID());
