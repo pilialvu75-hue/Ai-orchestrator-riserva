@@ -53,6 +53,17 @@ int32_t llb_session_start_gen_scoped(
     float temperature
 );
 
+// Optional CPU image path. Build availability alone is not model qualification.
+int32_t llb_omni_vision_build_available(void);
+// Prompt must contain exactly one upstream media marker; RGB bytes are copied
+// before return. Uses the existing session and poll/cancel/release ABI.
+// -10: unavailable build; -11: invalid input; -12: allocation failure.
+int32_t llb_session_start_gen_image_rgb(
+    int64_t session_id, const char* prompt, const char* projector_path,
+    const uint8_t* rgb, uint64_t rgb_len, uint32_t width, uint32_t height,
+    int32_t max_tokens, float temperature
+);
+
 int32_t llb_session_poll_token(
     int64_t session_id,
     char* buf,

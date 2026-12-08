@@ -22,6 +22,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(SUPPORTED_ANDROID_ABIS arm64-v8a)
 option(AI_ANDROID_ENABLE_MLC "Enable MLC-LLM JNI bridge integration" OFF)
 option(AI_ANDROID_ENABLE_VULKAN "Enable ggml Vulkan backend when Vulkan-Hpp is available" OFF)
+option(AI_ANDROID_ENABLE_OMNI_VISION "Opt-in resident CPU image path for Omni qualification" OFF)
 
 if(ANDROID AND DEFINED ANDROID_ABI AND NOT ANDROID_ABI IN_LIST SUPPORTED_ANDROID_ABIS)
     message(FATAL_ERROR
@@ -102,6 +103,12 @@ set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER   OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS    OFF CACHE BOOL "" FORCE)
 
+if(AI_ANDROID_ENABLE_OMNI_VISION)
+    # This optional path requires the newer pinned upstream API; it never
+    # enables video helpers, network access, or a second inference process.
+    set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+    set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
+endif()
 add_subdirectory("${LLAMA_CPP_DIR}" llama.cpp EXCLUDE_FROM_ALL)
 
 # ── Bridge shared library ─────────────────────────────────────────────────────
@@ -125,6 +132,13 @@ target_link_libraries(llama_bridge PRIVATE
 
 if(AI_ANDROID_ENABLE_VULKAN AND VULKAN_LIB)
     target_link_libraries(llama_bridge PRIVATE ${VULKAN_LIB})
+endif()
+if(AI_ANDROID_ENABLE_OMNI_VISION)
+    if(NOT TARGET mtmd)
+        message(FATAL_ERROR "Omni vision requires a compatible libmtmd target")
+    endif()
+    target_link_libraries(llama_bridge PRIVATE mtmd)
+    target_compile_definitions(llama_bridge PRIVATE AIVEXUS_ENABLE_OMNI_VISION=1)
 endif()
 
 target_compile_options(llama_bridge PRIVATE

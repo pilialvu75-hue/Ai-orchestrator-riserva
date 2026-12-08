@@ -1,5 +1,6 @@
 #include "llama_bridge.h"
 #include "llama_api_compat.h"
+#include "llama_omni_image_prefill.h"
 
 #include "llama.h"
 
@@ -517,7 +518,8 @@ void run_generation(
     std::string cache_scope,
     int32_t max_tokens,
     float temperature,
-    const uint64_t owner_epoch
+    const uint64_t owner_epoch,
+    std::shared_ptr<const aivexus_omni::ImageInput> image
 ) {
     LOGI("[FORENSIC] [RUN_GENERATION] before session=%" PRId64 " epoch=%" PRIu64
          " prompt_chars=%zu max_tokens=%d",
@@ -641,230 +643,281 @@ void run_generation(
         return;
     }
 
-    auto tokenize_prompt = [&](const std::string& text, std::vector<llama_token>* out_tokens) {
-        std::vector<llama_token> local_tokens(static_cast<size_t>(n_ctx));
-        const int token_count = llama_tokenize(
-            vocab,
-            text.c_str(),
-            static_cast<int32_t>(text.size()),
-            local_tokens.data(),
-            static_cast<int32_t>(local_tokens.size()),
-            true,
-            true
-        );
-        if (token_count > 0) {
-            local_tokens.resize(static_cast<size_t>(token_count));
-            *out_tokens = std::move(local_tokens);
-        }
-        return token_count;
-    };
-
-#ifndef NDEBUG
-    LOGI("[PROMPT_DEBUG] Caratteri totali ricevuti da Dart: %zu", prompt.size());
-    LOGI("[PROMPT_DEBUG] --- INIZIO PROMPT REALE ---");
-    LOGI("%s", prompt.c_str());
-    LOGI("[PROMPT_DEBUG] --- FINE PROMPT REALE ---");
-#endif
-
     std::vector<llama_token> tokens;
-    int n_tokens = tokenize_prompt(prompt, &tokens);
-#ifndef NDEBUG
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        char tok_piece[128] = {0};
-        int tok_len = decode_token_piece(
-            vocab,
-            tokens[i],
-            tok_piece,
-            static_cast<int32_t>(sizeof(tok_piece)) - 1
-        );
-        if (tok_len >= 0) {
-            tok_piece[tok_len] = '\0';
-        } else {
-            tok_piece[0] = '\0';
+    std::vector<llama_token> kv_sequence_tokens;
+    int n_tokens = 0;
+    int32_t reused_tokens = 0;
+    int32_t prefilled_tokens = 0;
+    int prefill_status = 0;
+    auto prefill_started_at = std::chrono::steady_clock::now();
+
+    if (image) {
+#ifdef AIVEXUS_ENABLE_OMNI_VISION
+        // Text KV metadata cannot describe image embeddings. Always start
+        // this request cold and never persist its context as a text prefix.
+        session->invalidate_prompt_cache("multimodal_prefill");
+        aivexus_omni::PrefillResult result;
+        try {
+            result = aivexus_omni::prefill_image(model, ctx, prompt, *image,
+                                                 session->cancel_requested);
+        } catch (const std::exception&) {
+            llama_memory_clear(llama_get_memory(ctx), true);
+            session->set_error("Multimodal prefill exception");
+            set_state_if_epoch(session, kStateFailed, owner_epoch, "image_prefill_exception");
+            return;
+        } catch (...) {
+            llama_memory_clear(llama_get_memory(ctx), true);
+            session->set_error("Unknown multimodal prefill exception");
+            set_state_if_epoch(session, kStateFailed, owner_epoch, "image_prefill_exception");
+            return;
         }
-        const bool is_eog = llama_vocab_is_eog(vocab, tokens[i]);
-        LOGI("[FORENSIC_PROMPT_TOKEN] session=%" PRId64 " idx=%d token_id=%d piece=\"%s\" is_eog=%s",
-             session->id,
-             static_cast<int>(i),
-             static_cast<int>(tokens[i]),
-             tok_len >= 0 ? tok_piece : "",
-             is_eog ? "true" : "false");
-    }
-#endif
-    LOGI("[TOKENIZE] session=%" PRId64 " epoch=%" PRIu64 " prompt_chars=%zu token_count=%d",
-         session->id,
-         owner_epoch,
-         prompt.size(),
-         n_tokens);
-
-    if (n_tokens < 0) {
-        // llama_tokenize returns the negative required capacity when the
-        // prompt does not fit. Never replace the user's conversation with a
-        // canned fallback prompt: report the actual capacity failure.
-        session->set_error("Prompt exceeds native context capacity");
-        set_state_if_epoch(session, kStateFailed, owner_epoch, "prompt_context_exceeded");
+        // The helper has already released the temporary projector and bitmap.
+        image.reset();
+        if (session->cancel_requested.load(std::memory_order_acquire)) {
+            set_state_if_epoch(session, kStateCancelled, owner_epoch, "cancelled_image_prefill");
+            return;
+        }
+        if (result.positions <= 0 || result.generation_capacity <= 0) {
+            session->set_error(result.error.empty() ? "Image prefill failed" : result.error);
+            set_state_if_epoch(session, kStateFailed, owner_epoch, "image_prefill_failed");
+            return;
+        }
+        n_tokens = result.positions;
+        prefilled_tokens = result.positions;
+        max_tokens = std::min(max_tokens, result.generation_capacity);
+        session->telemetry_reused_tokens.store(0, std::memory_order_relaxed);
+        session->telemetry_prefilled_tokens.store(prefilled_tokens, std::memory_order_relaxed);
+        // No cache_scope was provided by the image API. Existing text
+        // generation, queue, cancellation and release logic remain shared.
+#else
+        session->set_error("Omni vision not compiled");
+        set_state_if_epoch(session, kStateFailed, owner_epoch, "image_not_compiled");
         return;
-    }
+#endif
+    } else {
+        auto tokenize_prompt = [&](const std::string& text, std::vector<llama_token>* out_tokens) {
+            std::vector<llama_token> local_tokens(static_cast<size_t>(n_ctx));
+            const int token_count = llama_tokenize(
+                vocab,
+                text.c_str(),
+                static_cast<int32_t>(text.size()),
+                local_tokens.data(),
+                static_cast<int32_t>(local_tokens.size()),
+                true,
+                true
+            );
+            if (token_count > 0) {
+                local_tokens.resize(static_cast<size_t>(token_count));
+                *out_tokens = std::move(local_tokens);
+            }
+            return token_count;
+        };
 
-    if (n_tokens == 0) {
-        LOGI("[PROMPT_FALLBACK] session=%" PRId64 " epoch=%" PRIu64
-             " reason=short_or_empty_prompt original_chars=%zu fallback=%s",
+    #ifndef NDEBUG
+        LOGI("[PROMPT_DEBUG] Caratteri totali ricevuti da Dart: %zu", prompt.size());
+        LOGI("[PROMPT_DEBUG] --- INIZIO PROMPT REALE ---");
+        LOGI("%s", prompt.c_str());
+        LOGI("[PROMPT_DEBUG] --- FINE PROMPT REALE ---");
+    #endif
+
+        n_tokens = tokenize_prompt(prompt, &tokens);
+    #ifndef NDEBUG
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            char tok_piece[128] = {0};
+            int tok_len = decode_token_piece(
+                vocab,
+                tokens[i],
+                tok_piece,
+                static_cast<int32_t>(sizeof(tok_piece)) - 1
+            );
+            if (tok_len >= 0) {
+                tok_piece[tok_len] = '\0';
+            } else {
+                tok_piece[0] = '\0';
+            }
+            const bool is_eog = llama_vocab_is_eog(vocab, tokens[i]);
+            LOGI("[FORENSIC_PROMPT_TOKEN] session=%" PRId64 " idx=%d token_id=%d piece=\"%s\" is_eog=%s",
+                 session->id,
+                 static_cast<int>(i),
+                 static_cast<int>(tokens[i]),
+                 tok_len >= 0 ? tok_piece : "",
+                 is_eog ? "true" : "false");
+        }
+    #endif
+        LOGI("[TOKENIZE] session=%" PRId64 " epoch=%" PRIu64 " prompt_chars=%zu token_count=%d",
              session->id,
              owner_epoch,
              prompt.size(),
-             kFallbackPrompt);
-        prompt = kFallbackPrompt;
-        n_tokens = tokenize_prompt(prompt, &tokens);
-    }
+             n_tokens);
 
-    if (n_tokens <= 0) {
-        session->set_error("Tokenisation failed");
-        set_state_if_epoch(session, kStateFailed, owner_epoch, "tokenize_failed");
-        return;
-    }
-
-    const auto cache_snapshot = session->prompt_cache_snapshot();
-    llama_memory_t memory = llama_get_memory(ctx);
-    int32_t reused_tokens = 0;
-    const char* reuse_reason = "cold_cache";
-
-    const bool exact_regeneration =
-        cache_snapshot.valid &&
-        cache_snapshot.scope == cache_scope &&
-        cache_snapshot.prompt_tokens == tokens;
-
-    if (cache_scope.empty()) {
-        reuse_reason = "scope_missing";
-    } else if (!cache_snapshot.valid) {
-        reuse_reason = "cache_invalid";
-    } else if (cache_snapshot.scope != cache_scope) {
-        reuse_reason = "scope_changed";
-    } else if (exact_regeneration) {
-        // Regeneration must be deterministic from a clean prompt prefill.
-        reuse_reason = "exact_prompt_regeneration";
-    } else {
-        const size_t max_common = std::min(
-            cache_snapshot.kv_tokens.size(),
-            tokens.size()
-        );
-        size_t common = 0;
-        while (common < max_common &&
-               cache_snapshot.kv_tokens[common] == tokens[common]) {
-            ++common;
+        if (n_tokens < 0) {
+            // llama_tokenize returns the negative required capacity when the
+            // prompt does not fit. Never replace the user's conversation with a
+            // canned fallback prompt: report the actual capacity failure.
+            session->set_error("Prompt exceeds native context capacity");
+            set_state_if_epoch(session, kStateFailed, owner_epoch, "prompt_context_exceeded");
+            return;
         }
 
-        // Replay at least the final prompt token so llama.cpp computes logits
-        // for the exact new prompt boundary. This also guarantees a non-empty
-        // prefill batch.
-        const size_t max_reusable =
-            tokens.size() > 1 ? tokens.size() - 1 : 0;
-        reused_tokens = static_cast<int32_t>(std::min(common, max_reusable));
+        if (n_tokens == 0) {
+            LOGI("[PROMPT_FALLBACK] session=%" PRId64 " epoch=%" PRIu64
+                 " reason=short_or_empty_prompt original_chars=%zu fallback=%s",
+                 session->id,
+                 owner_epoch,
+                 prompt.size(),
+                 kFallbackPrompt);
+            prompt = kFallbackPrompt;
+            n_tokens = tokenize_prompt(prompt, &tokens);
+        }
 
-        if (reused_tokens > 0) {
-            if (llama_memory_seq_rm(memory, 0, reused_tokens, -1)) {
-                reuse_reason = "verified_prefix";
-            } else {
-                reused_tokens = 0;
-                reuse_reason = "partial_remove_unsupported";
-            }
+        if (n_tokens <= 0) {
+            session->set_error("Tokenisation failed");
+            set_state_if_epoch(session, kStateFailed, owner_epoch, "tokenize_failed");
+            return;
+        }
+
+        const auto cache_snapshot = session->prompt_cache_snapshot();
+        llama_memory_t memory = llama_get_memory(ctx);
+        const char* reuse_reason = "cold_cache";
+
+        const bool exact_regeneration =
+            cache_snapshot.valid &&
+            cache_snapshot.scope == cache_scope &&
+            cache_snapshot.prompt_tokens == tokens;
+
+        if (cache_scope.empty()) {
+            reuse_reason = "scope_missing";
+        } else if (!cache_snapshot.valid) {
+            reuse_reason = "cache_invalid";
+        } else if (cache_snapshot.scope != cache_scope) {
+            reuse_reason = "scope_changed";
+        } else if (exact_regeneration) {
+            // Regeneration must be deterministic from a clean prompt prefill.
+            reuse_reason = "exact_prompt_regeneration";
         } else {
-            reuse_reason = "prefix_diverged";
+            const size_t max_common = std::min(
+                cache_snapshot.kv_tokens.size(),
+                tokens.size()
+            );
+            size_t common = 0;
+            while (common < max_common &&
+                   cache_snapshot.kv_tokens[common] == tokens[common]) {
+                ++common;
+            }
+
+            // Replay at least the final prompt token so llama.cpp computes logits
+            // for the exact new prompt boundary. This also guarantees a non-empty
+            // prefill batch.
+            const size_t max_reusable =
+                tokens.size() > 1 ? tokens.size() - 1 : 0;
+            reused_tokens = static_cast<int32_t>(std::min(common, max_reusable));
+
+            if (reused_tokens > 0) {
+                if (llama_memory_seq_rm(memory, 0, reused_tokens, -1)) {
+                    reuse_reason = "verified_prefix";
+                } else {
+                    reused_tokens = 0;
+                    reuse_reason = "partial_remove_unsupported";
+                }
+            } else {
+                reuse_reason = "prefix_diverged";
+            }
         }
-    }
 
-    if (reused_tokens == 0) {
-        llama_memory_clear(memory, true);
-    }
+        if (reused_tokens == 0) {
+            llama_memory_clear(memory, true);
+        }
 
-    const int32_t prefilled_tokens = n_tokens - reused_tokens;
-    session->telemetry_reused_tokens.store(
-        reused_tokens,
-        std::memory_order_relaxed
-    );
-    session->telemetry_prefilled_tokens.store(
-        prefilled_tokens,
-        std::memory_order_relaxed
-    );
-    LOGI("[KV_CACHE_REUSE] session=%" PRId64 " scope=%s reason=%s"
-         " reused_tokens=%d prefilled_tokens=%d prompt_tokens=%d",
-         session->id,
-         cache_scope.empty() ? "none" : "logical_session",
-         reuse_reason,
-         reused_tokens,
-         prefilled_tokens,
-         n_tokens);
+        prefilled_tokens = n_tokens - reused_tokens;
+        session->telemetry_reused_tokens.store(
+            reused_tokens,
+            std::memory_order_relaxed
+        );
+        session->telemetry_prefilled_tokens.store(
+            prefilled_tokens,
+            std::memory_order_relaxed
+        );
+        LOGI("[KV_CACHE_REUSE] session=%" PRId64 " scope=%s reason=%s"
+             " reused_tokens=%d prefilled_tokens=%d prompt_tokens=%d",
+             session->id,
+             cache_scope.empty() ? "none" : "logical_session",
+             reuse_reason,
+             reused_tokens,
+             prefilled_tokens,
+             n_tokens);
 
-    std::vector<llama_token> kv_sequence_tokens(tokens);
+        kv_sequence_tokens = tokens;
 
-    LOGI("[FORENSIC] [THREAD_PREFILL_BEGIN] before session=%" PRId64 " epoch=%" PRIu64,
-         session->id,
-         owner_epoch);
-    LOGI("[THREAD_PREFILL_BEGIN] session=%" PRId64 " epoch=%" PRIu64 " prompt_tokens=%d",
-         session->id,
-         owner_epoch,
-         n_tokens);
-    LOGI("[FORENSIC_BATCH_PARAMS] session=%" PRId64 " epoch=%" PRIu64
-         " stage=prefill prompt_tokens=%d n_batch=%d n_ctx=%d",
-         session->id,
-         owner_epoch,
-         n_tokens,
-         prefill_n_batch,
-         n_ctx);
-    LOGI("[FORENSIC] [THREAD_PREFILL_BEGIN] after session=%" PRId64 " epoch=%" PRIu64
-         " prompt_tokens=%d",
-         session->id,
-         owner_epoch,
-         n_tokens);
+        LOGI("[FORENSIC] [THREAD_PREFILL_BEGIN] before session=%" PRId64 " epoch=%" PRIu64,
+             session->id,
+             owner_epoch);
+        LOGI("[THREAD_PREFILL_BEGIN] session=%" PRId64 " epoch=%" PRIu64 " prompt_tokens=%d",
+             session->id,
+             owner_epoch,
+             n_tokens);
+        LOGI("[FORENSIC_BATCH_PARAMS] session=%" PRId64 " epoch=%" PRIu64
+             " stage=prefill prompt_tokens=%d n_batch=%d n_ctx=%d",
+             session->id,
+             owner_epoch,
+             n_tokens,
+             prefill_n_batch,
+             n_ctx);
+        LOGI("[FORENSIC] [THREAD_PREFILL_BEGIN] after session=%" PRId64 " epoch=%" PRIu64
+             " prompt_tokens=%d",
+             session->id,
+             owner_epoch,
+             n_tokens);
 
-    // n_ctx is total sequence capacity; n_batch is the per-decode limit.
-    // Submitting the complete prompt above n_batch triggers GGML_ASSERT.
-    BatchGuard prefill_batch(
-        std::min(prefilled_tokens, prefill_n_batch),
-        0,
-        1
-    );
-    if (!prefill_batch.initialized) {
-        session->set_error("Failed to allocate prefill batch");
-        set_state_if_epoch(session, kStateFailed, owner_epoch, "prefill_batch_alloc_failed");
-        return;
-    }
-
-    const auto prefill_started_at = std::chrono::steady_clock::now();
-    int prefill_status = 0;
-    for (int32_t offset = reused_tokens; offset < n_tokens;) {
-        if (session->cancel_requested.load(std::memory_order_acquire) ||
-            session->epoch.load(std::memory_order_acquire) != owner_epoch) {
-            set_state_if_epoch(session, kStateCancelled, owner_epoch, "cancelled_prefill");
+        // n_ctx is total sequence capacity; n_batch is the per-decode limit.
+        // Submitting the complete prompt above n_batch triggers GGML_ASSERT.
+        BatchGuard prefill_batch(
+            std::min(prefilled_tokens, prefill_n_batch),
+            0,
+            1
+        );
+        if (!prefill_batch.initialized) {
+            session->set_error("Failed to allocate prefill batch");
+            set_state_if_epoch(session, kStateFailed, owner_epoch, "prefill_batch_alloc_failed");
             return;
         }
-        const int32_t count = std::min(prefill_n_batch, n_tokens - offset);
-        for (int32_t i = 0; i < count; ++i) {
-            const int32_t position = offset + i;
-            prefill_batch.batch.token[i] = tokens[static_cast<size_t>(position)];
-            prefill_batch.batch.pos[i] = position;
-            prefill_batch.batch.n_seq_id[i] = 1;
-            prefill_batch.batch.seq_id[i][0] = 0;
-            prefill_batch.batch.logits[i] = (position == n_tokens - 1) ? 1 : 0;
+
+        prefill_started_at = std::chrono::steady_clock::now();
+        for (int32_t offset = reused_tokens; offset < n_tokens;) {
+            if (session->cancel_requested.load(std::memory_order_acquire) ||
+                session->epoch.load(std::memory_order_acquire) != owner_epoch) {
+                set_state_if_epoch(session, kStateCancelled, owner_epoch, "cancelled_prefill");
+                return;
+            }
+            const int32_t count = std::min(prefill_n_batch, n_tokens - offset);
+            for (int32_t i = 0; i < count; ++i) {
+                const int32_t position = offset + i;
+                prefill_batch.batch.token[i] = tokens[static_cast<size_t>(position)];
+                prefill_batch.batch.pos[i] = position;
+                prefill_batch.batch.n_seq_id[i] = 1;
+                prefill_batch.batch.seq_id[i][0] = 0;
+                prefill_batch.batch.logits[i] = (position == n_tokens - 1) ? 1 : 0;
+            }
+            prefill_batch.batch.n_tokens = count;
+            LOGI("[FORENSIC_BEFORE_LLAMA_DECODE] session=%" PRId64 " epoch=%" PRIu64
+                 " stage=prefill batch_n_tokens=%d n_batch=%d n_ctx=%d offset=%d",
+                 session->id, owner_epoch, count, prefill_n_batch, n_ctx, offset);
+            prefill_status = llama_decode(ctx, prefill_batch.batch);
+            if (prefill_status == 0) session->telemetry_decode_calls.fetch_add(1, std::memory_order_relaxed);
+            if (session->cancel_requested.load(std::memory_order_acquire)) {
+                set_state_if_epoch(session, kStateCancelled, owner_epoch, "cancelled_during_prefill");
+                return;
+            }
+            LOGI("[FORENSIC_AFTER_LLAMA_DECODE] session=%" PRId64 " epoch=%" PRIu64
+                 " stage=prefill status=%d batch_n_tokens=%d offset=%d",
+                 session->id, owner_epoch, prefill_status, count, offset);
+            if (prefill_status != 0) {
+                session->set_error("Prompt prefill decode failed");
+                set_state_if_epoch(session, kStateFailed, owner_epoch, "prefill_decode_failed");
+                return;
+            }
+            offset += count;
         }
-        prefill_batch.batch.n_tokens = count;
-        LOGI("[FORENSIC_BEFORE_LLAMA_DECODE] session=%" PRId64 " epoch=%" PRIu64
-             " stage=prefill batch_n_tokens=%d n_batch=%d n_ctx=%d offset=%d",
-             session->id, owner_epoch, count, prefill_n_batch, n_ctx, offset);
-        prefill_status = llama_decode(ctx, prefill_batch.batch);
-        if (prefill_status == 0) session->telemetry_decode_calls.fetch_add(1, std::memory_order_relaxed);
-        if (session->cancel_requested.load(std::memory_order_acquire)) {
-            set_state_if_epoch(session, kStateCancelled, owner_epoch, "cancelled_during_prefill");
-            return;
-        }
-        LOGI("[FORENSIC_AFTER_LLAMA_DECODE] session=%" PRId64 " epoch=%" PRIu64
-             " stage=prefill status=%d batch_n_tokens=%d offset=%d",
-             session->id, owner_epoch, prefill_status, count, offset);
-        if (prefill_status != 0) {
-            session->set_error("Prompt prefill decode failed");
-            set_state_if_epoch(session, kStateFailed, owner_epoch, "prefill_decode_failed");
-            return;
-        }
-        offset += count;
+
     }
 
     const auto prefill_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1374,12 +1427,13 @@ int64_t llb_create_session_ex(
     return session_id;
 }
 
-int32_t llb_session_start_gen_scoped(
+static int32_t llb_start_gen_impl(
     int64_t session_id,
     const char* prompt,
     const char* cache_scope,
     int32_t max_tokens,
-    float temperature
+    float temperature,
+    std::shared_ptr<const aivexus_omni::ImageInput> image
 ) {
     LOGI("[FORENSIC] [LLB_SESSION_START_GEN] before session=%" PRId64 " max_tokens=%d temp=%.3f",
          session_id,
@@ -1465,7 +1519,8 @@ int32_t llb_session_start_gen_scoped(
             normalized_cache_scope,
             max_tokens,
             temperature,
-            owner_epoch
+            owner_epoch,
+            std::move(image)
         );
         LOGI("[FORENSIC] [RUN_GENERATION_SPAWN] after session=%" PRId64 " epoch=%" PRIu64,
              session_id,
@@ -1485,6 +1540,70 @@ int32_t llb_session_start_gen_scoped(
          session_id,
          owner_epoch);
     return 0;
+}
+
+int32_t llb_session_start_gen_scoped(
+    int64_t session_id, const char* prompt, const char* cache_scope,
+    int32_t max_tokens, float temperature
+) {
+    return llb_start_gen_impl(session_id, prompt, cache_scope,
+                              max_tokens, temperature, nullptr);
+}
+
+int32_t llb_omni_vision_build_available(void) {
+#ifdef AIVEXUS_ENABLE_OMNI_VISION
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int32_t llb_session_start_gen_image_rgb(
+    int64_t session_id, const char* prompt, const char* projector_path,
+    const uint8_t* rgb, uint64_t rgb_len, uint32_t width, uint32_t height,
+    int32_t max_tokens, float temperature
+) {
+    auto session = find_session(session_id);
+    if (!session) {
+        set_global_error("Session not found");
+        return -1;
+    }
+#ifndef AIVEXUS_ENABLE_OMNI_VISION
+    (void)prompt; (void)projector_path; (void)rgb; (void)rgb_len;
+    (void)width; (void)height; (void)max_tokens; (void)temperature;
+    session->set_error("Omni vision not compiled");
+    return -10;
+#else
+    // Fail closed rather than silently answering an image question as text.
+    if (!prompt || !projector_path || !rgb ||
+        strnlen(prompt, aivexus_omni::kMaxPromptBytes + 1) > aivexus_omni::kMaxPromptBytes ||
+        strnlen(projector_path, 4097) > 4096 || projector_path[0] == '\0' ||
+        rgb_len > aivexus_omni::kMaxImageSide * aivexus_omni::kMaxImageSide * 3ULL ||
+        !aivexus_omni::valid_rgb_size(width, height, static_cast<size_t>(rgb_len)) ||
+        max_tokens <= 0) {
+        session->set_error("Invalid bounded RGB image request");
+        return -11;
+    }
+    try {
+        if (!aivexus_omni::single_marker(prompt, mtmd_default_marker())) {
+            session->set_error("Expected exactly one media marker");
+            return -11;
+        }
+        auto image = std::make_shared<aivexus_omni::ImageInput>();
+        image->projector = projector_path;
+        image->width = width;
+        image->height = height;
+        image->rgb.assign(rgb, rgb + static_cast<size_t>(rgb_len));
+        return llb_start_gen_impl(session_id, prompt, nullptr, max_tokens,
+                                  temperature, std::move(image));
+    } catch (const std::exception&) {
+        session->set_error("Could not allocate image request");
+        return -12;
+    } catch (...) {
+        session->set_error("Unexpected image request failure");
+        return -12;
+    }
+#endif
 }
 
 int32_t llb_session_start_gen(
