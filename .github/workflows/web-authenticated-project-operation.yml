@@ -21,6 +21,8 @@ on:
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/apply_studio_pilot_migration.sh'
+      - 'test/airlab/web_studio_pilot_migration.sh'
       - 'test/airlab/web_tester_studio_access.mjs'
       - 'functions/api/cantiere/image/*.js'
       - 'functions/api/cantiere/cad/*.js'
@@ -92,6 +94,8 @@ on:
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/apply_studio_pilot_migration.sh'
+      - 'test/airlab/web_studio_pilot_migration.sh'
       - 'test/airlab/web_tester_studio_access.mjs'
       - 'functions/api/cantiere/image/*.js'
       - 'functions/api/cantiere/cad/*.js'
@@ -166,6 +170,8 @@ jobs:
           node --test test/airlab/web_customer_invitations.mjs
           node --test test/airlab/web_tester_studio_access.mjs test/airlab/web_image_edit.mjs
           node --test test/airlab/web_counter_runner_envelope.mjs test/airlab/web_github_counter_runner_client.mjs
+      - name: Verify protected migration preflight without production access
+        run: bash test/airlab/web_studio_pilot_migration.sh
       - name: Bundle Cloudflare Pages Functions
         env:
           WRANGLER_SEND_METRICS: 'false'

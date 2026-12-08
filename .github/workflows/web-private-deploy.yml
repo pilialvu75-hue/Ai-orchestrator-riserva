@@ -276,6 +276,8 @@ jobs:
 
       - name: Apply explicitly approved studio pilot migration before upload
         shell: bash
+        env:
+          CLOUDFLARE_D1_MIGRATION_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
         run: |
           set -euo pipefail
           if jq -e '.studioPilotMigration == true' .airlab/deploy/web-private-request.json >/dev/null; then
