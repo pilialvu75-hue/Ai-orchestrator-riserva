@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_status_ribbon.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_self_test.dart' as cloud_test;
@@ -117,6 +118,7 @@ class WorkshopWebShell extends StatelessWidget {
                       'Shared contracts remain the target; browser adapter comes later.',
                   state: WorkshopWebCapabilityState.planned,
                   statusLabel: 'In development',
+                  ribbonStatus: WorkshopWebRibbonStatus.unavailable,
                 ),
                 const _CapabilityCard(
                   title: 'Diagnostics',
@@ -124,6 +126,7 @@ class WorkshopWebShell extends StatelessWidget {
                       'Browser-safe queue/transport is planned; public privacy projection stays shared.',
                   state: WorkshopWebCapabilityState.planned,
                   statusLabel: 'In development',
+                  ribbonStatus: WorkshopWebRibbonStatus.unavailable,
                 ),
                 const _CapabilityCard(
                   title: 'Native local inference',
@@ -139,7 +142,25 @@ class WorkshopWebShell extends StatelessWidget {
                   state: WorkshopWebCapabilityState.unavailable,
                   statusLabel: 'Desktop only',
                 ),
+                const _CapabilityCard(
+                  title: 'Stampa 3D',
+                  subtitle: '',
+                  statusLabel: '',
+                  state: WorkshopWebCapabilityState.planned,
+                  ribbonStatus: WorkshopWebRibbonStatus.inTrial,
+                ),
+                const _CapabilityCard(
+                  title: 'Image Studio',
+                  subtitle: '',
+                  statusLabel: '',
+                  state: WorkshopWebCapabilityState.planned,
+                  ribbonStatus: WorkshopWebRibbonStatus.inTrial,
+                ),
                 const SizedBox(height: 20),
+                const WorkshopWebStatusRibbon(
+                  status: WorkshopWebRibbonStatus.unavailable,
+                ),
+                const SizedBox(height: 4),
                 Text(
                   WorkshopWebLanguageScope.tr(context, 'PWA and offline installation are unavailable.'),
                   style: const TextStyle(
@@ -365,6 +386,7 @@ class _CapabilityCard extends StatelessWidget {
     required this.state,
     this.detail,
     this.statusLabel,
+    this.ribbonStatus,
   });
 
   final String title;
@@ -372,6 +394,7 @@ class _CapabilityCard extends StatelessWidget {
   final WorkshopWebCapabilityState state;
   final String? detail;
   final String? statusLabel;
+  final WorkshopWebRibbonStatus? ribbonStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -384,6 +407,10 @@ class _CapabilityCard extends StatelessWidget {
         (Icons.block_outlined, 'Unavailable'),
     };
 
+    final ribbon = ribbonStatus ??
+        (state == WorkshopWebCapabilityState.unavailable
+            ? WorkshopWebRibbonStatus.unavailable
+            : null);
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -401,10 +428,16 @@ class _CapabilityCard extends StatelessWidget {
                     WorkshopWebLanguageScope.tr(context, title),
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
+                  if (ribbon != null) ...[
+                    const SizedBox(height: 6),
+                    WorkshopWebStatusRibbon(status: ribbon),
+                  ],
                   const SizedBox(height: 4),
-                  Text(
+                  if (subtitle.isNotEmpty || detail != null)
+                    Text(
                     [
-                      WorkshopWebLanguageScope.tr(context, subtitle),
+                      if (subtitle.isNotEmpty)
+                        WorkshopWebLanguageScope.tr(context, subtitle),
                       if (detail != null) detail!,
                     ].join(' · '),
                     style: const TextStyle(
@@ -416,13 +449,14 @@ class _CapabilityCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Text(
-              WorkshopWebLanguageScope.tr(context, statusLabel ?? label),
-              style: const TextStyle(
-                fontSize: 11,
-                color: Colors.white60,
+            if (statusLabel != '')
+              Text(
+                WorkshopWebLanguageScope.tr(context, statusLabel ?? label),
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Colors.white60,
+                ),
               ),
-            ),
           ],
         ),
       ),
