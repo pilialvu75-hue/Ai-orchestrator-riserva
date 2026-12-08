@@ -1,4 +1,5 @@
 #include "llama_bridge.h"
+#include "llama_api_compat.h"
 
 #include "llama.h"
 
@@ -913,7 +914,9 @@ void run_generation(
 
     // Penalizza le ripetizioni sugli ultimi 64 token: mitiga i loop di eco
     // osservati sui modelli piccoli/distillati (es. DeepSeek-R1-Distill-1.5B).
-    llama_sampler_chain_add(sampler.get(), llama_sampler_init_penalties(
+    llama_sampler_chain_add(sampler.get(), aivexus_llama_compat::init_penalties(
+        llama_sampler_init_penalties,
+        llama_vocab_n_tokens(vocab),
         /* penalty_last_n */ 64,
         /* penalty_repeat */ 1.1f,
         /* penalty_freq   */ 0.0f,
@@ -1267,8 +1270,7 @@ int64_t llb_create_session_ex(
     if (!gpu_enabled) {
         mparams.devices = cpu_only_devices;
     }
-    mparams.use_mmap = true;
-    mparams.use_mlock = false;
+    aivexus_llama_compat::configure_mapped_weights(mparams);
 
     {
         std::lock_guard<std::mutex> lock(session->native_mutex);
