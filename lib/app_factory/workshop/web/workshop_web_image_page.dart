@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_status_ribbon.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -215,6 +216,10 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          const WorkshopWebStatusRibbon(
+            status: WorkshopWebRibbonStatus.inTrial,
+          ),
+          const SizedBox(height: 8),
           TextButton.icon(
             onPressed: _busy ? null : _pick,
             icon: const Icon(Icons.upload_file),

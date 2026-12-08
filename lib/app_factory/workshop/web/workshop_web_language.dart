@@ -74,6 +74,8 @@ final class WorkshopWebLanguageScope
 
 const Map<String, Map<String, String>> _translations = {
   'it': {
+    'Lavori in corso': 'Lavori in corso',
+    'Funzione non disponibile': 'Non disponibile',
     'Browser startup ready': 'Cantiere pronto nel browser',
     'Cantiere shell': 'Interfaccia del Cantiere',
     'Browser-safe startup with no native or Assistant dependency.': 'Il Cantiere funziona nel browser con servizi Web.',
@@ -105,6 +107,8 @@ const Map<String, Map<String, String>> _translations = {
     'Desktop only': 'Solo desktop',
   },
   'fr': {
+    'Lavori in corso': 'Travaux en cours',
+    'Funzione non disponibile': 'Indisponible',
     'Operazione non completata. Controlla la sessione e riprova.': 'Opération non terminée. Vérifiez la session et réessayez.',
     'Approva proposta': 'Approuver la proposition',
     'Prenota esecuzione': 'Réserver l’exécution',
@@ -423,6 +427,8 @@ const Map<String, Map<String, String>> _translations = {
     'Desktop only': 'Uniquement sur ordinateur',
   },
   'en': {
+    'Lavori in corso': 'Work in progress',
+    'Funzione non disponibile': 'Unavailable',
     'Operazione non completata. Controlla la sessione e riprova.': 'Operation not completed. Check your session and try again.',
     'Approva proposta': 'Approve proposal',
     'Prenota esecuzione': 'Reserve execution',
@@ -701,6 +707,8 @@ const Map<String, Map<String, String>> _translations = {
     'Desktop only': 'Desktop only',
   },
   'es': {
+    'Lavori in corso': 'En pruebas',
+    'Funzione non disponibile': 'No disponible',
     'Operazione non completata. Controlla la sessione e riprova.': 'Operación no completada. Comprueba la sesión y vuelve a intentarlo.',
     'Approva proposta': 'Aprobar propuesta',
     'Prenota esecuzione': 'Reservar ejecución',
