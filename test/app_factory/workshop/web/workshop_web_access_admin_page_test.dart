@@ -18,7 +18,7 @@ void main() {
         return http.Response('{"ok":true}', 200);
       }
       if (request.url.path == '/api/cantiere/access/studio-pilot') {
-        return http.Response('{"ok":true,"enabled":false,"invitationId":null}', 200);
+        return http.Response('{"ok":true,"enabled":false,"invitationIds":[]}', 200);
       }
       expect(request.url.path, '/api/cantiere/access/invitations');
       return http.Response(jsonEncode({
@@ -52,16 +52,21 @@ void main() {
 
   testWidgets('owner assigns and revokes just the studio pilot', (tester) async {
     const invitationId = 'c067da98-4a56-45a9-a155-984b3c05fc45';
-    String? selected;
+    final selected = <String>{};
     final client = MockClient((request) async {
       if (request.url.path == '/api/cantiere/access/studio-pilot') {
         if (request.method == 'POST') {
           final data = jsonDecode(request.body) as Map<String, dynamic>;
-          expect(data.keys, ['invitationId']);
-          selected = data['invitationId'] as String?;
+          expect(data.keys, ['invitationId', 'granted']);
+          final id = data['invitationId'] as String;
+          if (data['granted'] as bool) {
+            selected.add(id);
+          } else {
+            selected.remove(id);
+          }
         }
         return http.Response(jsonEncode({
-          'ok': true, 'enabled': true, 'invitationId': selected,
+          'ok': true, 'enabled': true, 'invitationIds': selected.toList(),
         }), 200);
       }
       expect(request.method, 'GET');
@@ -82,17 +87,17 @@ void main() {
     await tester.ensureVisible(enable);
     await tester.tap(enable);
     await tester.pumpAndSettle();
-    expect(selected, isNull);
+    expect(selected, isEmpty);
     await tester.tap(find.text('Conferma'));
     await tester.pumpAndSettle();
-    expect(selected, invitationId);
+    expect(selected, {invitationId});
     final disable = find.byTooltip('Revoca collaudo IA 10+10');
     await tester.ensureVisible(disable);
     await tester.tap(disable);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Conferma'));
     await tester.pumpAndSettle();
-    expect(selected, isNull);
+    expect(selected, isEmpty);
     expect(find.byTooltip('Revoca accesso'), findsOneWidget);
   });
 }

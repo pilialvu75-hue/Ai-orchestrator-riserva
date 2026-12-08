@@ -7,7 +7,7 @@
 
 import { createCloudflareAccessPrincipalResolver } from './cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from './web_owner_role.mjs';
-import { authorizedStudioTester } from './web_tester_studio_access.mjs';
+import { authorizedStudioTester, studioTesterEmail } from './web_tester_studio_access.mjs';
 import { activeWebCustomerGrant } from './web_client_invitations.mjs';
 import { createWebD1ReservationStore } from './d1_approval_reservation_store.mjs';
 import { approveTrustedWebProposal, revokeTrustedWebApproval, stageTrustedWebCounterProposal } from
@@ -131,6 +131,7 @@ function operationFailure(result) {
   const reason = result?.reason;
   if (reason === 'unsupported_cad_instruction' || reason === 'unsupported_cad_description') return reject(400, reason);
   if (reason === 'studio_daily_quota_exceeded') return reject(429, reason);
+  if (reason === 'owner_required') return reject(403, reason);
   if (reason === 'cad_job_not_found') return reject(404, reason);
   if (reason === 'cad_job_conflict' || reason === 'cad_revision_conflict') return reject(409, reason);
   if (reason === 'cad_unavailable' || reason === 'invalid_cad_result') return reject(503, reason);
@@ -178,7 +179,7 @@ function zipResponse(bytes, filename) {
 export function createAuthenticatedWebProjectOperation({
   operation, expectedOrigin, accessIssuer, accessAudience, db, bucket, runner,
   infer, integrationConfig, releasesEnabled = false, appMemberInvitesEnabled = false, adminSubject, ownerEmail, clientAccessEnabled = false,
-  ownerOnly = false, cadTesterEnabled = false, fetchImpl, nowSeconds,
+  ownerOnly = false, cadTesterEnabled = false, cadTesterDailyCap = 0, fetchImpl, nowSeconds,
 } = {}) {
   const config = { operation, expectedOrigin, db };
   const readsStatus = operation === 'status';
@@ -481,7 +482,9 @@ export function createAuthenticatedWebProjectOperation({
         if (!Object.hasOwn(cadActions, action)) return reject(400, 'invalid_request');
         const runCad = cadActions[action];
         result = await runCad({ request: cadRequest, ownerSubject: principal.subject, db, runner,
-          ...(cadTester && action === 'start' ? { testerQuota: true } : {}),
+          ...(cadTester && action === 'start' ? { testerQuota: {
+            email: studioTesterEmail(principal), globalLimit: cadTesterDailyCap,
+          } } : {}),
         });
       } else if (operation === 'verify_app') {
         result = await advanceWebApplicationVerification({ request: parsed.value, ownerSubject: principal.subject, db, runner });

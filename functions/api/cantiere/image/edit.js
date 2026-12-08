@@ -2,7 +2,7 @@ import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
-import { authorizedStudioTester, reserveStudioImage, studioTesterEnabled, validStudioImageRequestId } from
+import { authorizedStudioTester, reserveStudioImage, studioTesterGlobalLimit, validStudioImageRequestId } from
   '../../../../scripts/web/web_tester_studio_access.mjs';
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
@@ -80,6 +80,8 @@ export async function editReferenceImage(ai, input, { reserve } = {}) {
     try {
       const reservation = await reserve();
       if (reservation === 'duplicate') return json({ error: 'studio_request_already_submitted' }, 409);
+      if (reservation === 'disabled') return json({ error: 'free_image_route_disabled' }, 503);
+      if (reservation === 'denied') return json({ error: 'owner_required' }, 403);
       if (reservation !== 'reserved') return json({ error: 'studio_daily_quota_exceeded' }, 429);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
   }
@@ -130,15 +132,16 @@ async function handleImageRequest({ request, env }, studioOnly) {
   let reserve;
   if (!owner) {
     if (!studioOnly) return json({ error: 'owner_required' }, 403);
+    const globalLimit = studioTesterGlobalLimit(env, 'image');
     try {
       if (!await authorizedStudioTester({
         db: env.AIVEXUS_WEB_D1, principal: verified.principal,
-        enabled: studioTesterEnabled(env),
+        enabled: globalLimit > 0,
       })) return json({ error: 'owner_required' }, 403);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
     const requestId = request.headers.get('x-aivexus-image-request-id');
     if (!validStudioImageRequestId(requestId)) return json({ error: 'invalid_image_request' }, 400);
-    reserve = () => reserveStudioImage({ db: env.AIVEXUS_WEB_D1, subject: verified.principal.subject, requestId });
+    reserve = () => reserveStudioImage({ db: env.AIVEXUS_WEB_D1, principal: verified.principal, requestId, globalLimit });
   }
   const ai = env.AIVEXUS_WEB_BUILDER_AI;
   if (env.AIVEXUS_WEB_IMAGE_FREE_ENABLED !== 'true' || typeof ai?.run !== 'function') {

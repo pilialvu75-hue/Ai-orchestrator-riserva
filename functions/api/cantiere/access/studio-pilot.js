@@ -1,5 +1,5 @@
 import { createWebCustomerAccessHandler } from '../../../../scripts/web/web_client_invitations.mjs';
-import { studioTesterEnabled } from '../../../../scripts/web/web_tester_studio_access.mjs';
+import { studioTesterGlobalLimit } from '../../../../scripts/web/web_tester_studio_access.mjs';
 
 export function onRequest({ request, env }) {
   return createWebCustomerAccessHandler({
@@ -12,7 +12,8 @@ export function onRequest({ request, env }) {
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     enrollmentPaused: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
     allowPausedAdministration: true,
-    studioPilotEnabled: studioTesterEnabled(env),
+    studioPilotEnabled: studioTesterGlobalLimit(env, 'image') > 0 &&
+      studioTesterGlobalLimit(env, 'cad') > 0,
     db: env.AIVEXUS_WEB_D1,
   })(request);
 }

@@ -1,4 +1,6 @@
-import { studioQuotaDay } from './web_tester_studio_access.mjs';
+import {
+  STUDIO_TESTER_DAILY_LIMIT, studioQuotaDay, studioTesterGrantExists, validStudioGlobalLimit,
+} from './web_tester_studio_access.mjs';
 import { createGitHubStudioCadRunnerClient } from './github_counter_runner_client.mjs';
 import { readWebCadRevision, saveWebCadRevision, WEB_CAD_PROJECT_ID } from './d1_web_cad_revisions.mjs';
 import { applyOpenBoxInstruction, parseOpenBoxDescription, validateStudioCadParameters } from './studio_3d_box_parameters.mjs';
@@ -14,11 +16,14 @@ const whereJob = 'owner_subject = ?1 AND project_id = ?2 AND revision_id = ?3';
 const readJob = (db, args) => db.prepare('SELECT * FROM web_cad_jobs WHERE ' + whereJob).bind(...keys(args)).first();
 
 export async function startWebCadJob({ db, ownerSubject, request, runner,
-  githubClient = createGitHubStudioCadRunnerClient, testerQuota = false }) {
+  githubClient = createGitHubStudioCadRunnerClient, testerQuota = null }) {
   const { projectId, revisionId, baseRevisionId = null } = request;
   if (!validIds(projectId, revisionId) || (baseRevisionId !== null && !WEB_RUNNER_TICKET.test(baseRevisionId)) ||
       Object.keys(request).some(key => !['projectId', 'revisionId', 'baseRevisionId', 'parameters', 'instruction', 'photoEstimates'].includes(key))) {
     return fail('invalid_request');
+  }
+  if (testerQuota !== null && (!testerQuota.email || !validStudioGlobalLimit(testerQuota.globalLimit))) {
+    return fail('cad_unavailable');
   }
   if (!runner?.token || !/^[a-f0-9]{40}$/.test(runner.headSha ?? '')) return fail('cad_unavailable');
   const hasInstruction = Object.hasOwn(request, 'instruction');
@@ -85,14 +90,20 @@ export async function startWebCadJob({ db, ownerSubject, request, runner,
         SELECT 1 FROM web_cad_revisions
         WHERE owner_subject = ?1 AND project_id = ?2 AND revision_id = ?4
       )))
-      ${testerQuota ? 'AND (SELECT COUNT(*) FROM web_cad_jobs WHERE tester_quota_day = ?9) < 10' : ''}
+      ${testerQuota ? `AND ${studioTesterGrantExists('?1', '?10')}
+        AND (SELECT COUNT(*) FROM web_cad_jobs WHERE owner_subject = ?1 AND tester_quota_day = ?9) < ?11
+        AND (SELECT COUNT(*) FROM web_cad_jobs WHERE tester_quota_day = ?9) < ?12` : ''}
     ON CONFLICT DO NOTHING RETURNING revision_id
   `).bind(...keys(args), baseRevisionId, runner.headSha, job.jobSha256, parametersJson, photoEstimatesJson,
-    ...(testerQuota ? [day] : [])).first();
+    ...(testerQuota ? [day, testerQuota.email, STUDIO_TESTER_DAILY_LIMIT, testerQuota.globalLimit] : [])).first();
   if (!claim) {
     if (testerQuota) {
-      const row = await db.prepare('SELECT COUNT(*) AS used FROM web_cad_jobs WHERE tester_quota_day = ?1').bind(day).first();
-      if (Number(row?.used) >= 10) return fail('studio_daily_quota_exceeded');
+      const row = await db.prepare(`SELECT ${studioTesterGrantExists('?2', '?3')} AS permitted,
+        COUNT(*) AS total, COUNT(CASE WHEN owner_subject = ?2 THEN 1 END) AS personal
+        FROM web_cad_jobs WHERE tester_quota_day = ?1`).bind(day, ownerSubject, testerQuota.email).first();
+      if (row?.permitted !== 1) return fail('owner_required');
+      if (Number(row?.personal) >= STUDIO_TESTER_DAILY_LIMIT ||
+          Number(row?.total) >= testerQuota.globalLimit) return fail('studio_daily_quota_exceeded');
     }
     return fail('cad_job_conflict');
   }

@@ -1,5 +1,5 @@
 import { createAuthenticatedWebProjectOperation } from '../../../../scripts/web/authenticated_web_project_operation.mjs';
-import { studioTesterEnabled } from '../../../../scripts/web/web_tester_studio_access.mjs';
+import { studioTesterGlobalLimit } from '../../../../scripts/web/web_tester_studio_access.mjs';
 
 export function onRequest({ request, env }) {
   return createAuthenticatedWebProjectOperation({
@@ -9,7 +9,8 @@ export function onRequest({ request, env }) {
     accessAudience: env.AIVEXUS_WEB_ACCESS_AUDIENCE,
     db: env.AIVEXUS_WEB_D1,
     ownerOnly: true,
-    cadTesterEnabled: studioTesterEnabled(env),
+    cadTesterEnabled: studioTesterGlobalLimit(env, 'cad') > 0,
+    cadTesterDailyCap: studioTesterGlobalLimit(env, 'cad'),
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     ownerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
     runner: env.AIVEXUS_WEB_CAD_RUNNER_ENABLED === 'true' ? {
