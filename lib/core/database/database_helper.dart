@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:ai_orchestrator/core/database/generated_chat_image_cleanup.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -328,11 +329,18 @@ class DatabaseHelper {
 
   Future<int> deleteOldChatMessages(DateTime cutoff) async {
     final db = await database;
-    return db.delete(
-      AppConstants.tableChatHistory,
-      where: '${AppConstants.colTimestamp} < ?',
-      whereArgs: [cutoff.millisecondsSinceEpoch],
-    );
+    final paths = <String>[];
+    final count = await db.transaction<int>((txn) async {
+      final rows = await txn.query(AppConstants.tableChatHistory,
+        where: '${AppConstants.colTimestamp} < ?',
+        whereArgs: [cutoff.millisecondsSinceEpoch]);
+      paths.addAll(GeneratedChatImageCleanup.candidates(rows));
+      return txn.delete(AppConstants.tableChatHistory,
+        where: '${AppConstants.colTimestamp} < ?',
+        whereArgs: [cutoff.millisecondsSinceEpoch]);
+    });
+    await GeneratedChatImageCleanup.removeUnreferenced(db, paths);
+    return count;
   }
 
   /// Deletes all persisted Assistant chat messages.
@@ -341,7 +349,10 @@ class DatabaseHelper {
   /// report partial failures and let the user choose exactly what is erased.
   Future<int> deleteAllChatMessages() async {
     final db = await database;
-    return db.transaction<int>((txn) async {
+    final paths = <String>[];
+    final count = await db.transaction<int>((txn) async {
+      paths.addAll(GeneratedChatImageCleanup.candidates(
+        await txn.query(AppConstants.tableChatHistory)));
       final removed = await txn.delete(AppConstants.tableChatHistory);
       await txn.delete(AppConstants.tableChatSessions);
       await txn.delete(
@@ -373,6 +384,8 @@ class DatabaseHelper {
       );
       return removed;
     });
+    await GeneratedChatImageCleanup.removeUnreferenced(db, paths);
+    return count;
   }
 
   Future<int> deleteChatMessagesBeyondLimit(int maxRows) async {
@@ -382,25 +395,19 @@ class DatabaseHelper {
 
     final excess = count - maxRows;
 
-    final result = await db.rawQuery(
-      'SELECT ${AppConstants.colId} FROM ${AppConstants.tableChatHistory} '
-      'ORDER BY ${AppConstants.colTimestamp} ASC LIMIT ?',
-      [excess],
-    );
-
-    if (result.isEmpty) return 0;
-
-    final ids = result
-        .map((r) => r[AppConstants.colId] as String)
-        .toList();
-
-    final placeholders = List.filled(ids.length, '?').join(',');
-
-    return db.delete(
-      AppConstants.tableChatHistory,
-      where: '${AppConstants.colId} IN ($placeholders)',
-      whereArgs: ids,
-    );
+    final paths = <String>[];
+    final removed = await db.transaction<int>((txn) async {
+      final result = await txn.query(AppConstants.tableChatHistory,
+        orderBy: '${AppConstants.colTimestamp} ASC', limit: excess);
+      if (result.isEmpty) return 0;
+      paths.addAll(GeneratedChatImageCleanup.candidates(result));
+      final ids = result.map((r) => r[AppConstants.colId] as String).toList();
+      final placeholders = List.filled(ids.length, '?').join(',');
+      return txn.delete(AppConstants.tableChatHistory,
+        where: '${AppConstants.colId} IN ($placeholders)', whereArgs: ids);
+    });
+    await GeneratedChatImageCleanup.removeUnreferenced(db, paths);
+    return removed;
   }
 
   /// Removes a conversation branch starting at [messageId].
@@ -423,13 +430,10 @@ class DatabaseHelper {
   ) async {
     final db = await database;
 
-    return db.transaction<int>((txn) async {
+    final paths = <String>[];
+    final removed = await db.transaction<int>((txn) async {
       final rows = await txn.query(
         AppConstants.tableChatHistory,
-        columns: [
-          AppConstants.colId,
-          AppConstants.colTimestamp,
-        ],
         where: '${AppConstants.colSessionId} = ?',
         whereArgs: [sessionId],
         orderBy:
@@ -448,6 +452,7 @@ class DatabaseHelper {
         return 0;
       }
 
+      paths.addAll(GeneratedChatImageCleanup.candidates(rows.skip(targetIndex)));
       final idsToDelete = rows
           .skip(targetIndex)
           .map((row) => row[AppConstants.colId] as String)
@@ -493,6 +498,8 @@ class DatabaseHelper {
 
       return rowsDeleted;
     });
+    await GeneratedChatImageCleanup.removeUnreferenced(db, paths);
+    return removed;
   }
 
   Future<int> deleteChatSession(String sessionId) async {
@@ -500,7 +507,11 @@ class DatabaseHelper {
 
     // Transazione atomica per eliminare sia i vettori matematici
     // sia la cronologia messaggi.
-    return await db.transaction<int>((txn) async {
+    final paths = <String>[];
+    final removed = await db.transaction<int>((txn) async {
+      paths.addAll(GeneratedChatImageCleanup.candidates(
+        await txn.query(AppConstants.tableChatHistory,
+          where: '${AppConstants.colSessionId} = ?', whereArgs: [sessionId])));
       // 1. Rimuove i vettori associati a questa sessione specifica
       //    da document_chunks.
       await txn.delete(
@@ -518,6 +529,8 @@ class DatabaseHelper {
 
       return rowsDeleted;
     });
+    await GeneratedChatImageCleanup.removeUnreferenced(db, paths);
+    return removed;
   }
 
   // ── document_chunks CRUD ─────────────────────────────────────────────────────

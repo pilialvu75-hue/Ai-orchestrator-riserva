@@ -104,7 +104,7 @@ class ImageStudioSetup {
   Future<HttpClientResponse> _get(Uri url) async {
     for (var i = 0; i < 8; i++) {
       if (_closed) throw StateError('Setup cancelled');
-      if (!allowedHost(url)) throw const FormatException('Untrusted download host');
+      if (!allowedHost(url)) throw FormatException('Untrusted download host: ${url.host}');
       final req = await _client.getUrl(url);
       req.followRedirects = false;
       req.headers.set('User-Agent', 'AIVEXUS-Image-Studio');
@@ -118,7 +118,7 @@ class ImageStudioSetup {
       }
       if (response.statusCode != 200) {
         await response.listen((_) {}).cancel();
-        throw StateError('Download HTTP ${response.statusCode}');
+        throw StateError('Download HTTP ${response.statusCode} (${url.host})');
       }
       return response;
     }
@@ -164,7 +164,7 @@ class ImageStudioSetup {
     final total = response.contentLength;
     if (total > maxBytes || (exactSize != null && total >= 0 && total != exactSize)) {
       await response.listen((_) {}).cancel();
-      throw const FormatException('Unexpected download size');
+      throw FormatException('Unexpected download size (${target.uri.pathSegments.last})');
     }
     final output = target.openWrite();
     var count = 0;
@@ -403,24 +403,36 @@ class ImageStudioSetup {
       await zip.delete();
       String? gpuRelative;
       if (preferGpu && _vulkanLoaderAvailable && !_closed) {
-        final gpuEntry = await _releaseAsset(vulkanAsset);
-        final gpuZip = File(p.join(stage.path, 'vulkan.zip'));
-        await _download(
-          url: Uri.parse(gpuEntry['browser_download_url'] as String),
-          target: gpuZip, hash: (gpuEntry['digest'] as String).substring(7),
-          maxBytes: _maxArchive, exactSize: gpuEntry['size'] as int,
-          progress: (n, total) => progress('gpu', n, total),
-        );
-        final gpuDestination = p.join(stage.path, 'vulkan');
-        await Directory(gpuDestination).create();
-        final gpuZipPath = gpuZip.path;
-        progress('extract', 0, null);
-        final candidate = await Isolate.run(() => extractRuntime(gpuZipPath, gpuDestination));
-        await gpuZip.delete();
-        if (await probeVulkan(p.join(gpuDestination, candidate))) {
-          gpuRelative = candidate;
-        } else {
-          await Directory(gpuDestination).delete(recursive: true);
+        try {
+          final gpuEntry = await _releaseAsset(vulkanAsset);
+          final gpuZip = File(p.join(stage.path, 'vulkan.zip'));
+          await _download(
+            url: Uri.parse(gpuEntry['browser_download_url'] as String),
+            target: gpuZip, hash: (gpuEntry['digest'] as String).substring(7),
+            maxBytes: _maxArchive, exactSize: gpuEntry['size'] as int,
+            progress: (n, total) => progress('gpu', n, total),
+          );
+          final gpuDestination = p.join(stage.path, 'vulkan');
+          await Directory(gpuDestination).create();
+          final gpuZipPath = gpuZip.path;
+          progress('extract', 0, null);
+          final candidate = await Isolate.run(() => extractRuntime(gpuZipPath, gpuDestination));
+          await gpuZip.delete();
+          if (await probeVulkan(p.join(gpuDestination, candidate))) {
+            gpuRelative = candidate;
+          } else {
+            await Directory(gpuDestination).delete(recursive: true);
+          }
+        } catch (_) {
+          // Optional acceleration must not prevent a verified CPU installation.
+          // Never reuse a partially downloaded or unverified GPU runtime.
+          if (_closed) rethrow;
+          gpuRelative = null;
+          final gpuZip = File(p.join(stage.path, 'vulkan.zip'));
+          if (await gpuZip.exists()) await gpuZip.delete();
+          final gpuDir = Directory(p.join(stage.path, 'vulkan'));
+          if (await gpuDir.exists()) await gpuDir.delete(recursive: true);
+          progress('gpu-fallback', 0, null);
         }
       }
       if (_closed) throw StateError('Setup cancelled');

@@ -7,6 +7,7 @@ import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.da
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repository.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_chat.dart';
 import 'package:ai_orchestrator/features/chat/domain/repositories/verified_memory_action_writer.dart';
 
 /// Adds fresh public web context to the Assistant's explicit Cloud route.
@@ -76,6 +77,16 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     void Function(String partialText)? onPartialResponse,
     void Function(String notice)? onRuntimeNotice,
   }) async {
+    // Visual creation is not a public research request. Do not send its
+    // potentially private description to a search service before routing.
+    final visual = ImageChatIntent.parse(userPrompt, hasReference: true);
+    if (visual != null) {
+      return _delegate.sendMessage(
+        sessionId: sessionId, userPrompt: userPrompt, systemPrompt: systemPrompt,
+        attachments: attachments, onPartialResponse: onPartialResponse,
+        onRuntimeNotice: onRuntimeNotice,
+      );
+    }
     final link = AssistantPublicWebLink.fromUserMessage(userPrompt);
     if (!consentGatedAssistantCloud &&
         _runtimeMode() == AiRuntimeMode.cloud &&
