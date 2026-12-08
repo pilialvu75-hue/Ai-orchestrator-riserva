@@ -2,7 +2,7 @@ import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
-import { authorizedStudioTester, reserveStudioImage, studioTesterSubject, validStudioImageRequestId } from
+import { authorizedStudioTester, reserveStudioImage, studioTesterEnabled, validStudioImageRequestId } from
   '../../../../scripts/web/web_tester_studio_access.mjs';
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
@@ -133,7 +133,7 @@ async function handleImageRequest({ request, env }, studioOnly) {
     try {
       if (!await authorizedStudioTester({
         db: env.AIVEXUS_WEB_D1, principal: verified.principal,
-        configuredSubject: studioTesterSubject(env),
+        enabled: studioTesterEnabled(env),
       })) return json({ error: 'owner_required' }, 403);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
     const requestId = request.headers.get('x-aivexus-image-request-id');

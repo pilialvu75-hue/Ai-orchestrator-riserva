@@ -6,10 +6,12 @@
 import { createCloudflareAccessPrincipalResolver } from './cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from './web_owner_role.mjs';
 
+import { readStudioPilot, setStudioPilot } from './web_tester_studio_access.mjs';
+
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const EMAIL = /^[^\s@<>]{1,64}@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const MAX_BODY = 2048;
-const OPERATIONS = new Set(['create', 'list', 'claim', 'revoke', 'status', 'presence']);
+const OPERATIONS = new Set(['create', 'list', 'claim', 'revoke', 'status', 'presence', 'pilot_read', 'pilot_write']);
 
 function normalizedEmail(value) {
   if (typeof value !== 'string' || value.length > 254) return null;
@@ -168,7 +170,7 @@ async function boundedBody(request) {
 export function createWebCustomerAccessHandler({
   operation, expectedOrigin, accessIssuer, accessAudience,
   configuredOwnerSubject, configuredOwnerEmail, clientAccessEnabled = false,
-  enrollmentPaused = true, allowPausedAdministration = false, db, fetchImpl,
+  enrollmentPaused = true, allowPausedAdministration = false, studioPilotEnabled = false, db, fetchImpl,
 } = {}) {
   const resolver = createCloudflareAccessPrincipalResolver({
     expectedIssuer: accessIssuer, expectedAudience: accessAudience,
@@ -177,7 +179,7 @@ export function createWebCustomerAccessHandler({
   return async request => {
     if (!OPERATIONS.has(operation) || !db?.prepare ||
         typeof expectedOrigin !== 'string') return deny(503, 'access_unavailable');
-    const readonly = operation === 'list' || operation === 'status';
+    const readonly = operation === 'list' || operation === 'status' || operation === 'pilot_read';
     if (request?.method !== (readonly ? 'GET' : 'POST')) {
       return deny(405, 'method_not_allowed');
     }
@@ -201,7 +203,7 @@ export function createWebCustomerAccessHandler({
       principal, configuredSubject: configuredOwnerSubject,
       configuredEmail: configuredOwnerEmail,
     });
-    const administrative = ['create', 'list', 'revoke'].includes(operation);
+    const administrative = ['create', 'list', 'revoke', 'pilot_read', 'pilot_write'].includes(operation);
     if (enrollmentPaused && operation !== 'status' &&
         !(allowPausedAdministration && administrative)) {
       return deny(403, 'client_service_paused');
@@ -220,7 +222,13 @@ export function createWebCustomerAccessHandler({
     if (!readonly && !body) return deny(400, 'invalid_request');
     try {
       let output;
-      if (operation === 'create') {
+      if (operation === 'pilot_read') {
+        output = { ...await readStudioPilot({ db, ownerSubject: owner }), enabled: studioPilotEnabled === true };
+      } else if (operation === 'pilot_write') {
+        if (Object.keys(body).join(',') !== 'invitationId') return deny(400, 'invalid_request');
+        output = await setStudioPilot({ db, ownerSubject: owner, invitationId: body.invitationId,
+          enabled: studioPilotEnabled });
+      } else if (operation === 'create') {
         if (Object.keys(body).sort().join(',') !== 'email,expiresDays') {
           return deny(400, 'invalid_request');
         }

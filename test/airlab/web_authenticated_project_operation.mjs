@@ -1437,15 +1437,15 @@ test('CAD pilot grants only the configured signed subject and revocation immedia
   const f = { db: { prepare: sql => ({ bind: (...args) => ({
     first: async () => {
       if (sql.includes('web_client_invitations')) {
-        assert.deepEqual(args, ['pilot-subject', 'pilot@example.test']);
-        return active ? { permitted: 1 } : null;
+        return active && args[0] === 'pilot-subject' && args[1] === 'pilot@example.test'
+          ? { permitted: 1 } : null;
       }
       reads++;
       assert.deepEqual(args, ['pilot-subject', projectId, revisionId]);
       return { revisionId, revisionNumber: 1, manifest: '{}', stl: [1, 2, 3] };
     },
   }) }) } };
-  const gate = setup(f, signing, 'cad_revision_read', { ownerOnly: true, ownerEmail: 'owner@example.test', cadTesterSubject: 'pilot-subject' });
+  const gate = setup(f, signing, 'cad_revision_read', { ownerOnly: true, ownerEmail: 'owner@example.test', cadTesterEnabled: true });
   const request = token => webRequest(token, null, { method: 'GET', path, requestOrigin: null });
   const pilot = await signing.sign({ sub: 'pilot-subject', email: 'pilot@example.test' });
   const stranger = await signing.sign({ sub: 'stranger', email: 'stranger@example.test' });

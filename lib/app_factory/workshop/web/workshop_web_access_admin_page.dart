@@ -22,6 +22,8 @@ class _WorkshopWebAccessAdminPageState
   int _days = 7;
   bool _busy = false;
   String? _message;
+  String? _studioPilotId;
+  bool _studioPilotEnabled = false;
 
   @override
   void initState() {
@@ -37,7 +39,7 @@ class _WorkshopWebAccessAdminPageState
   }
 
   Future<Map<String, dynamic>> _request(
-    String endpoint, [Map<String, Object>? payload]
+    String endpoint, [Map<String, Object?>? payload]
   ) async {
     final url = Uri.base.resolve('/api/cantiere/access/$endpoint');
     final response = await (payload == null ? _client.get(url) : _client.post(
@@ -50,6 +52,8 @@ class _WorkshopWebAccessAdminPageState
         'client_service_paused' => 'Gli accessi degli utenti sono sospesi.',
         'invitation_conflict_or_limit' => 'Esiste già un invito valido oppure è stato raggiunto il limite.',
         'invalid_request' => 'Verifica l’indirizzo email e la durata.',
+        'studio_pilot_disabled' => 'Risorse gratuite del collaudo non abilitate sul server.',
+        'invitation_not_found' => 'Invito non attivo o non riconosciuto.',
         'owner_required' => 'Questa funzione è riservata all’amministratore.',
         _ => 'Gestione accessi non disponibile.',
       });
@@ -61,6 +65,19 @@ class _WorkshopWebAccessAdminPageState
     final result = await _request('invitations');
     final rows = (result['invitations'] as List).cast<Map<String, dynamic>>();
     if (mounted) setState(() => _invites = rows);
+    // Keep existing access management functional even before the new migration.
+    try {
+      final pilot = await _request('studio-pilot');
+      if (mounted) setState(() {
+        _studioPilotId = pilot['invitationId'] as String?;
+        _studioPilotEnabled = pilot['enabled'] == true;
+      });
+    } catch (_) {
+      if (mounted) setState(() {
+        _studioPilotId = null;
+        _studioPilotEnabled = false;
+      });
+    }
   }
 
   Future<void> _run(Future<void> Function() task) async {
@@ -105,6 +122,31 @@ class _WorkshopWebAccessAdminPageState
     });
   }
 
+  Future<void> _changeStudioPilot(Map<String, dynamic> invite) async {
+    final id = invite['invitationId'] as String;
+    final removing = _studioPilotId == id;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(removing ? 'Revoca collaudo IA' : 'Abilita collaudo IA 10+10'),
+        content: Text(removing
+            ? 'Revocare solo le risorse IA di questo invito? Gli altri accessi restano invariati.'
+            : 'Abilitare solo Image Studio e stampa 3D per ${invite['recipientEmail']}? '
+                '10 operazioni immagini e 10 CAD al giorno, reset a mezzanotte di Parigi. '
+                'L’eventuale precedente tester perde solo il collaudo IA.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Annulla')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Conferma')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    await _run(() async {
+      await _request('studio-pilot', {'invitationId': removing ? null : id});
+      await _load();
+    });
+  }
+
   String _date(Object? value) {
     final timestamp = value is String ? DateTime.tryParse(value)?.toLocal() : null;
     if (timestamp == null) return '—';
@@ -140,6 +182,8 @@ class _WorkshopWebAccessAdminPageState
         if (_busy) const LinearProgressIndicator(),
         if (_message != null) Text(_message!),
         const Divider(),
+        if (_studioPilotEnabled)
+          const Text('Collaudo IA: 10 immagini + 10 CAD al giorno, reset 00:00 Parigi.'),
         for (final invite in _invites) ListTile(
           title: Text(invite['recipientEmail'] as String),
           subtitle: Text('${switch (invite['status']) {
@@ -149,6 +193,15 @@ class _WorkshopWebAccessAdminPageState
             _ => 'Scaduto',
           }} · Scadenza ${_date(invite['expiresAt'])}\nUltima presenza ${_date(invite['lastSeenAt'])}'),
           trailing: Wrap(children: [
+            if (invite['status'] == 'accepted' &&
+                (_studioPilotEnabled || _studioPilotId == invite['invitationId']))
+              IconButton(
+                tooltip: _studioPilotId == invite['invitationId']
+                    ? 'Revoca collaudo IA 10+10' : 'Abilita collaudo IA 10+10',
+                icon: Icon(_studioPilotId == invite['invitationId']
+                    ? Icons.auto_awesome : Icons.auto_awesome_outlined),
+                onPressed: _busy ? null : () => _changeStudioPilot(invite),
+              ),
             if (invite['status'] == 'pending') IconButton(
               tooltip: 'Copia codice', icon: const Icon(Icons.copy),
               onPressed: _busy ? null : () => _run(() async {

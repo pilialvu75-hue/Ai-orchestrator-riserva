@@ -178,7 +178,7 @@ function zipResponse(bytes, filename) {
 export function createAuthenticatedWebProjectOperation({
   operation, expectedOrigin, accessIssuer, accessAudience, db, bucket, runner,
   infer, integrationConfig, releasesEnabled = false, appMemberInvitesEnabled = false, adminSubject, ownerEmail, clientAccessEnabled = false,
-  ownerOnly = false, cadTesterSubject = null, fetchImpl, nowSeconds,
+  ownerOnly = false, cadTesterEnabled = false, fetchImpl, nowSeconds,
 } = {}) {
   const config = { operation, expectedOrigin, db };
   const readsStatus = operation === 'status';
@@ -254,10 +254,10 @@ export function createAuthenticatedWebProjectOperation({
     }
     let cadTester = false;
     if ((ownerOnly || readsCad || operation === 'cad_job') && !authorizedOwnerSubject) {
-      if ((readsCad || operation === 'cad_job') && cadTesterSubject) {
+      if ((readsCad || operation === 'cad_job') && cadTesterEnabled) {
         try {
           cadTester = await authorizedStudioTester({
-            db, principal: verified.principal, configuredSubject: cadTesterSubject,
+            db, principal: verified.principal, enabled: cadTesterEnabled,
           });
         } catch { return reject(503, 'storage_unavailable'); }
       }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { authorizedStudioTester, reserveStudioImage, studioQuotaDay, studioTesterSubject } from '../../scripts/web/web_tester_studio_access.mjs';
+import { authorizedStudioTester, reserveStudioImage, studioQuotaDay, studioTesterEnabled } from '../../scripts/web/web_tester_studio_access.mjs';
 import { editReferenceImage } from '../../functions/api/cantiere/image/edit.js';
 
 test('Paris midnight, winter and summer', () => {
@@ -11,17 +11,19 @@ test('Paris midnight, winter and summer', () => {
     ['2026-06-07T21:59:59Z','2026-06-07'], ['2026-06-07T22:00:00Z','2026-06-08'],
   ]) assert.equal(studioQuotaDay(new Date(instant)), day);
 });
-test('single configured tester, active grant, fail closed', async () => {
-  const env = { AIVEXUS_WEB_CLIENT_ACCESS_ENABLED: 'true', AIVEXUS_WEB_TESTER_STUDIO_ENABLED: 'true', AIVEXUS_WEB_TESTER_STUDIO_SUBJECT: 'tester' };
+test('pilot flag and signed invitation identity fail closed', async () => {
+  const env = { AIVEXUS_WEB_CLIENT_ACCESS_ENABLED: 'true', AIVEXUS_WEB_TESTER_STUDIO_ENABLED: 'true' };
   const principal = { subject: 'tester', email: 'test@example.org', verifiedBy: 'cloudflare-access-jwt' };
   let granted = true;
-  const db = { prepare: () => ({ bind: () => ({ first: async () => granted ? { permitted: 1 } : null }) }) };
-  assert.equal(studioTesterSubject({ ...env, AIVEXUS_WEB_TESTER_STUDIO_ENABLED: 'false' }), null);
-  const configuredSubject = studioTesterSubject(env);
-  assert.equal(await authorizedStudioTester({ db, principal, configuredSubject }), true);
-  assert.equal(await authorizedStudioTester({ db, principal: { ...principal, subject: 'other' }, configuredSubject }), false);
+  const db = { prepare: () => ({ bind: (subject, email) => ({ first: async () =>
+    granted && subject === 'tester' && email === 'test@example.org' ? { permitted: 1 } : null }) }) };
+  assert.equal(studioTesterEnabled({ ...env, AIVEXUS_WEB_TESTER_STUDIO_ENABLED: 'false' }), false);
+  const enabled = studioTesterEnabled(env);
+  assert.equal(await authorizedStudioTester({ db, principal, enabled }), true);
+  assert.equal(await authorizedStudioTester({ db, principal: { ...principal, subject: 'other' }, enabled }), false);
+  assert.equal(await authorizedStudioTester({ db, principal, enabled: false }), false);
   granted = false;
-  assert.equal(await authorizedStudioTester({ db, principal, configuredSubject }), false);
+  assert.equal(await authorizedStudioTester({ db, principal, enabled }), false);
 });
 test('atomic image quota 10, reset and no provider call on invalid or denied input', async () => {
   const sqlite = new DatabaseSync(':memory:');

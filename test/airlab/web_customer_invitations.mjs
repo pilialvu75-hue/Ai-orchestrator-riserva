@@ -6,6 +6,7 @@ import { createWebCustomerAccessHandler, activeWebCustomerGrant } from
   '../../scripts/web/web_client_invitations.mjs';
 import { createAuthenticatedWebProjectOperation } from
   '../../scripts/web/authenticated_web_project_operation.mjs';
+import { authorizedStudioTester } from '../../scripts/web/web_tester_studio_access.mjs';
 import { onRequest as rawInference } from '../../functions/api/cantiere/inference.js';
 
 const issuer = 'https://aivexus-test.cloudflareaccess.com';
@@ -14,7 +15,7 @@ const origin = 'https://aivexus.pages.dev';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql']) {
+  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '015_web_tester_studio_quota.sql']) {
     sqlite.exec(readFileSync('scripts/web/sql/' + file, 'utf8'));
   }
   const db = {
@@ -326,4 +327,44 @@ test('customer service is paused and all protected app operations require owner'
   assert.equal(noAccess.status, 403);
   assert.equal((await noAccess.json()).error, 'owner_required');
   sqlite.close();
+});
+
+test('only owner selects one accepted pilot invitation and revokes just the pilot grant', async () => {
+  const { db, sqlite } = fixture();
+  try {
+    const auth = await signedAccess();
+    const owner = await auth.sign({ sub: 'owner-subject', email: 'owner@example.test' });
+    const tester = await auth.sign({ sub: 'tester-subject', email: 'tester@example.test' });
+    const other = await auth.sign({ sub: 'other-subject', email: 'other@example.test' });
+    const opts = { db, accessIssuer: issuer, accessAudience: audience, expectedOrigin: origin,
+      configuredOwnerSubject: 'owner-subject', fetchImpl: auth.fetchImpl, clientAccessEnabled: true,
+      enrollmentPaused: false, studioPilotEnabled: true };
+    const call = (operation, token, body, extra = {}) => createWebCustomerAccessHandler({ ...opts, operation, ...extra })(
+      request({ token, path: '/api/cantiere/access/studio-pilot', method: body === undefined ? 'GET' : 'POST', body }));
+    const first = await parse(await call('create', owner, { email: 'tester@example.test', expiresDays: 3 }));
+    const second = await parse(await call('create', owner, { email: 'other@example.test', expiresDays: 3 }));
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId })).status, 404);
+    assert.equal((await call('claim', tester, { invitationId: first.invitationId })).status, 200);
+    assert.equal((await call('claim', other, { invitationId: second.invitationId })).status, 200);
+    assert.equal((await call('pilot_write', tester, { invitationId: first.invitationId })).status, 403);
+    assert.equal((await call('pilot_read', tester)).status, 403);
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId }, { studioPilotEnabled: false })).status, 503);
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId })).status, 200);
+    assert.equal((await parse(await call('pilot_read', owner))).invitationId, first.invitationId);
+    const principal = (subject, email) => ({ subject, email, verifiedBy: 'cloudflare-access-jwt' });
+    const firstPrincipal = principal('tester-subject', 'tester@example.test');
+    const secondPrincipal = principal('other-subject', 'other@example.test');
+    const permit = p => authorizedStudioTester({ db, principal: p, enabled: true });
+    assert.equal(await permit(firstPrincipal), true);
+    assert.equal(await permit(secondPrincipal), false);
+    assert.equal((await call('pilot_write', owner, { invitationId: second.invitationId })).status, 200);
+    assert.equal(await permit(firstPrincipal), false);
+    assert.equal(await permit(secondPrincipal), true);
+    assert.equal((await call('pilot_write', owner, { invitationId: null })).status, 200);
+    assert.equal(await permit(secondPrincipal), false);
+    assert.equal(await activeWebCustomerGrant({ db, principal: secondPrincipal }), true);
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId })).status, 200);
+    assert.equal((await call('revoke', owner, { invitationId: first.invitationId })).status, 200);
+    assert.equal(await permit(firstPrincipal), false);
+  } finally { sqlite.close(); }
 });
