@@ -1,0 +1,141 @@
+name: Omni physical Android qualification APK
+on:
+  push:
+    branches: [qualification/omni-bridge-dual-api-20261208]
+    paths:
+      - 'tool/qualification/omni_device_app/**'
+      - '.github/workflows/omni-device-apk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualification-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 8642541b255bfb5dc39cd351a178be09013a55d6
+          path: third_party/llama.cpp
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;29.0.14206865 platform-tools'
+          log-accepted-android-sdk-licenses: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - name: Build actual native ARM64 image bridge
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          cmake -S native/android -B "$RUNNER_TEMP/bridge" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAI_ANDROID_ENABLE_VULKAN=OFF -DAI_ANDROID_ENABLE_MLC=OFF \
+            -DAI_ANDROID_ENABLE_OMNI_VISION=ON
+          cmake --build "$RUNNER_TEMP/bridge" --target llama_bridge --parallel 2
+      - name: Assemble separate Flutter Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/omniqualification"
+          flutter create --platforms=android --org com.aivexus --project-name omniqualification --no-pub "$app"
+          cp tool/qualification/omni_device_app/pubspec.yaml "$app/pubspec.yaml"
+          cp tool/qualification/omni_device_app/lib/*.dart "$app/lib/"
+          cp lib/core/runtime/inference/ffi/omni_vision_bindings.dart "$app/lib/"
+          cp tool/qualification/omni_device_app/android/MainActivity.kt "$app/android/app/src/main/kotlin/com/aivexus/omniqualification/MainActivity.kt"
+          mkdir -p "$app/assets" "$app/android/app/src/main/jniLibs/arm64-v8a"
+          cp "$RUNNER_TEMP/bridge/libllama_bridge.so" "$app/android/app/src/main/jniLibs/arm64-v8a/"
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64"
+          "$toolchain/bin/llvm-readelf" -d "$RUNNER_TEMP/bridge/libllama_bridge.so" > "$RUNNER_TEMP/native-deps.txt"
+          if grep -q 'libc++_shared.so' "$RUNNER_TEMP/native-deps.txt"; then
+            cp "$toolchain/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$app/android/app/src/main/jniLibs/arm64-v8a/"
+          fi
+          python3 - "$app" <<'PY'
+          import pathlib, re, sys
+          app = pathlib.Path(sys.argv[1])
+          manifest = app / "android/app/src/main/AndroidManifest.xml"
+          text = manifest.read_text()
+          if '<application' not in text: raise SystemExit("Missing application manifest")
+          text = text.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application android:allowBackup="false"', 1)
+          text = text.replace('android:label="omniqualification"', 'android:label="AIVEXUS Omni Qualifica"')
+          manifest.write_text(text)
+          gradle = app / "android/app/build.gradle.kts"
+          text = gradle.read_text()
+          if 'applicationId = "com.aivexus.omniqualification"' not in text:
+              raise SystemExit("Unexpected package ID")
+          text, n = re.subn(r'ndkVersion\s*=\s*[^\n]+', 'ndkVersion = "29.0.14206865"', text, count=1)
+          if n != 1: raise SystemExit("Missing NDK configuration")
+          text, n = re.subn(r'minSdk\s*=\s*[^\n]+', 'minSdk = 28', text, count=1)
+          if n != 1: raise SystemExit("Missing minSdk")
+          gradle.write_text(text)
+          PY
+      - name: Render exact test prompts with verified upstream server
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fixture/bin"
+          cd "$RUNNER_TEMP/fixture"
+          curl -fL --retry 3 https://github.com/ggml-org/llama.cpp/releases/download/b11960/llama-b11960-bin-ubuntu-x64.tar.gz -o runtime.tar.gz
+          echo '31cc3a6bc638ac6c48dc4b1b74888f1eaadf3d14227c1e5f67daf9a49541d97a  runtime.tar.gz' | sha256sum -c
+          tar -xzf runtime.tar.gz -C bin
+          for f in LFM3-Omni-2B-Q4_K_M.gguf mmproj-LFM3-Omni-2B-Q4_K_M.gguf; do
+            curl -fL --retry 3 "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88/$f" -o "$f"
+          done
+          printf '%s\n' \
+            '9f8d30e9d4fd7a9349d586e077988229b3ca0a0e4ad730897563d1eccc9893e2  LFM3-Omni-2B-Q4_K_M.gguf' \
+            '0a746c0794782a16d4456b230c2a0b5888a2d94a6677211edbed7d7a4177a39a  mmproj-LFM3-Omni-2B-Q4_K_M.gguf' | sha256sum -c
+          export TEMPLATE_SERVER="$(find "$PWD/bin" -type f -name llama-server -print -quit)"
+          export PYTHONPATH="$GITHUB_WORKSPACE/tool/qualification/host_bridge"
+          python3 - <<'PY'
+          import json, os, pathlib, smoke
+          fixture = pathlib.Path.cwd()
+          smoke.CASES.append(("arithmetic_fr", "Combien font 17 fois 48 ? Réponds uniquement par le nombre.", "816"))
+          prompts = smoke.formatted_prompts(
+              pathlib.Path(os.environ["TEMPLATE_SERVER"]),
+              fixture / "LFM3-Omni-2B-Q4_K_M.gguf",
+              fixture / "mmproj-LFM3-Omni-2B-Q4_K_M.gguf",
+              fixture / "server.log", True)
+          target = pathlib.Path(os.environ["RUNNER_TEMP"]) / "omniqualification/assets/prompts.json"
+          target.write_text(json.dumps({key: value.decode("utf-8") for key, value in prompts.items()}), encoding="utf-8")
+          PY
+          # Never package model weights in the APK or uploaded artifact.
+          rm -f ./*.gguf
+      - name: Analyze and build installable debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/omniqualification"
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings lib
+          flutter build apk --debug --target-platform android-arm64
+          mkdir -p "$RUNNER_TEMP/qualification-output"
+          apk="$RUNNER_TEMP/qualification-output/AIVEXUS-Omni-Qualifica-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-debug.apk "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx 'lib/arm64-v8a/libllama_bridge.so' "$RUNNER_TEMP/apk-entries.txt"
+          if grep -Eq '\.gguf$' "$RUNNER_TEMP/apk-entries.txt"; then exit 1; fi
+          cd "$RUNNER_TEMP/qualification-output"
+          sha256sum AIVEXUS-Omni-Qualifica-arm64.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AIVEXUS-Omni-Qualifica-arm64
+          path: ${{ runner.temp }}/qualification-output/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Scope
+        run: echo "Separate debug QA APK, no production release, no app overwrite, no physical test claimed."
