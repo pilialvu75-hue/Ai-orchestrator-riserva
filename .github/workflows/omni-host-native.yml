@@ -6,6 +6,8 @@ on:
       - 'tool/qualification/host_bridge/**'
       - '.github/workflows/omni-host-native.yml'
       - 'native/android/llama_api_compat.h'
+      - 'native/android/llama_omni_image_prefill.h'
+      - 'native/android/llama_bridge.h'
       - 'native/android/llama_bridge.cpp'
   workflow_dispatch:
 permissions:
@@ -29,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m py_compile tool/qualification/host_bridge/smoke.py
-          cmake -S tool/qualification/host_bridge -B "$RUNNER_TEMP/host-bridge" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S tool/qualification/host_bridge -B "$RUNNER_TEMP/host-bridge" -G Ninja -DCMAKE_BUILD_TYPE=Release -DAIVEXUS_HOST_OMNI_VISION=ON
           cmake --build "$RUNNER_TEMP/host-bridge" --target aivexus_host_bridge --parallel 2
           file "$RUNNER_TEMP/host-bridge/libaivexus_host_bridge.so"
       - name: Verify the exact upstream fixtures
@@ -58,7 +60,7 @@ jobs:
             --server "$server" \
             --model "$fixture/LFM3-Omni-2B-Q4_K_M.gguf" \
             --projector "$fixture/mmproj-LFM3-Omni-2B-Q4_K_M.gguf" \
-            --server-log "$RUNNER_TEMP/template-server.log"
+            --server-log "$RUNNER_TEMP/template-server.log" --vision
       - name: Template diagnostics on failure
         if: failure()
         run: tail -n 50 "$RUNNER_TEMP/template-server.log" || true

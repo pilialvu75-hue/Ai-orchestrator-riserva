@@ -1,4 +1,5 @@
 #include "llama_api_compat.h"
+#include "llama_omni_image_prefill.h"
 #include <cassert>
 #include <cstdint>
 
@@ -36,4 +37,18 @@ int main() {
     assert(aivexus_llama_compat::init_penalties(legacy_penalties, 32000, 64, 1.1f, 0.0f, 0.0f) == 17);
     assert(aivexus_llama_compat::init_penalties(new_penalties, 32000, 64, 1.1f, 0.0f, 0.0f) == 23);
     assert(legacy_calls == 1 && new_calls == 1);
+    using namespace aivexus_omni;
+    assert(valid_rgb_size(224, 224, 224 * 224 * 3));
+    assert(!valid_rgb_size(0, 224, 0));
+    assert(!valid_rgb_size(1025, 1, 3075));
+    assert(!valid_rgb_size(224, 224, 1));
+    assert(single_marker("a<__media__>b", "<__media__>"));
+    assert(!single_marker("no image", "<__media__>"));
+    assert(!single_marker("<__media__><__media__>", "<__media__>"));
+    assert(!single_marker("abc", ""));
+    assert(!single_marker(std::string(kMaxPromptBytes+1, 'a') + "<__media__>", "<__media__>"));
+    assert(generation_capacity(2048, 2015) == 1);
+    assert(generation_capacity(2048, 2016) == 0);
+    assert(generation_capacity(2048, 0) == 0);
+    assert(generation_capacity(2048, static_cast<size_t>(-1)) == 0);
 }

@@ -4,6 +4,9 @@ on:
     branches: [qualification/omni-bridge-dual-api-20261208]
     paths:
       - 'native/android/llama_api_compat.h'
+      - 'native/android/llama_omni_image_prefill.h'
+      - 'native/android/CMakeLists.txt'
+      - 'native/android/llama_bridge.h'
       - 'native/android/llama_bridge.cpp'
       - 'tool/qualification/llama_api_compat_test.cpp'
       - '.github/workflows/omni-bridge-dual-api.yml'
@@ -30,8 +33,13 @@ jobs:
         include:
           - candidate: legacy
             revision: dded58b4505b33f0ffa2dcd2d5879ce8ad18260a
+            vision: 'OFF'
           - candidate: omni
             revision: 8642541b255bfb5dc39cd351a178be09013a55d6
+            vision: 'OFF'
+          - candidate: omni-image
+            revision: 8642541b255bfb5dc39cd351a178be09013a55d6
+            vision: 'ON'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,7 +67,8 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DAI_ANDROID_ENABLE_VULKAN=OFF -DAI_ANDROID_ENABLE_MLC=OFF
+            -DAI_ANDROID_ENABLE_VULKAN=OFF -DAI_ANDROID_ENABLE_MLC=OFF \
+            -DAI_ANDROID_ENABLE_OMNI_VISION=${{ matrix.vision }}
           cmake --build "$RUNNER_TEMP/bridge" --target llama_bridge mlc_native_bridge --parallel 2
           file "$RUNNER_TEMP/bridge/libllama_bridge.so"
           file "$RUNNER_TEMP/bridge/libmlc_native_bridge.so"
@@ -69,7 +78,7 @@ jobs:
           set -euo pipefail
           nm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           "$nm" -D --defined-only "$RUNNER_TEMP/bridge/libllama_bridge.so" > "$RUNNER_TEMP/exports.txt"
-          for symbol in llb_create_session llb_create_session_ex llb_session_start_gen llb_session_poll_token llb_session_cancel llb_release_session llb_session_token_count; do
+          for symbol in llb_create_session llb_create_session_ex llb_session_start_gen llb_session_poll_token llb_session_cancel llb_release_session llb_session_token_count llb_omni_vision_build_available llb_session_start_gen_image_rgb; do
             grep -E "[[:space:]]$symbol$" "$RUNNER_TEMP/exports.txt"
           done
       - name: Clarify scope
