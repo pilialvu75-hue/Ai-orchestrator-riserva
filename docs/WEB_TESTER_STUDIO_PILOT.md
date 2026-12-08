@@ -1,4 +1,6 @@
-# Private Studio pilot (#1427)
+# Private Studio pilot and multi-tester profile
+
+## Legacy pilot (#1427, historical)
 
 No UI or other customer authorization changes. The generic broker and comic story remain owner-only. Image Studio uses a separate endpoint; the existing comic image endpoint is unchanged. CAD stays project-subject scoped.
 
@@ -27,9 +29,23 @@ invitation or revoking and restoring the grant does not reset a subject's usage.
 Keep the pilot disabled until the protected operator explicitly applies 018 via
 the existing production database binding and verifies the no-invoice settings
 and remaining shared capacity for **both** Workers AI and the CAD runner.
-The 017-only helper does not apply 018. New deployments must not enable the
-pilot during the legacy-to-new schema transition. During any rollback, leave
-the pilot off until both application and database expectations match again.
+The 017-only helper does not apply 018. After isolated Preview/local validation
+and a production recovery checkpoint, run **Web Private Deploy** on reviewed
+`main` with operation `apply_tester_profiles_018` and explicit confirmation
+`APPLY_TESTER_PROFILES_018`. It reuses the protected D1 token and requires the
+tester and zero-cost flags off on both current production configuration and
+the live canonical production deployment. It applies only 018, never deploys
+Pages, and never enables a grant or changes Access/billing. It verifies the
+exact grant transfer inside D1 and compares aggregate usage counts without
+logging identities, quota values, or database secrets. A D1 receipt contains
+only non-personal totals and prevents an unnoticed historical ledger loss. A separate verified
+private deploy checks 018 before upload.
+
+During rollback leave the pilot disabled on both the live and target
+deployments. The legacy singleton is intentionally empty after 018, and
+must not be reconstructed from current grants. The usage ledgers and
+new profiles remain in D1; re-enable only with a compatible release and
+fresh no-cost capacity verification.
 
 New server-only flags (no defaults, checked at each request):
 
