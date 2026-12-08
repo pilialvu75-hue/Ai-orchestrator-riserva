@@ -3,6 +3,7 @@
   "operation": "deploy_private",
   "confirmation": "DEPLOY_PRIVATE_CANTIERE",
   "environment": "web-private-production",
-  "requestId": "aivexus-web-ux-i18n-status-private-20261207",
-  "reason": "Owner-requested AIVEXUS Web UI fix. Release merged #1419 (Image Studio IT/FR/EN/ES), #1420 (projects-first responsive desktop navigation rail), #1422 (Web Counter IT/FR/EN/ES), #1423 (technical Service Status and truthful in-development/desktop-only badges). Relevant Web Cantiere CI PASS runs 47939724507 47939742259 47940776155 47941480861. Keep Cloudflare Access fail-closed and signed owner; project isolation and persisted data unchanged. No NVIDIA/Cloudflare provider or billing changes, no paid services or inference smoke tests. Protected Git provenance lightweight tag required before upload. Zero monetary spend."
+  "requestId": "aivexus-web-studio-pilot-1427-private-20261208",
+  "studioPilotMigration": true,
+  "reason": "Owner-approved release of merged #1428, exact Web/D1/CAD CI PASS runs 47958266418, 47958266398, 47958266470. Apply only additive migration 017 to existing production D1 with schema preflight and verification. Keep Access private, existing access, owner, billing, provider and other modules unchanged. Pilot remains fail-closed until existing free-only settings and single accepted invitation are verified. No paid calls, no secrets or personal identity in Git. Immutable provenance tag required."
 }
