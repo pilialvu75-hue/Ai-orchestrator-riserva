@@ -1,0 +1,76 @@
+name: Android bridge dual API qualification
+on:
+  push:
+    branches: [qualification/omni-bridge-dual-api-20261208]
+    paths:
+      - 'native/android/llama_api_compat.h'
+      - 'native/android/llama_bridge.cpp'
+      - 'tool/qualification/llama_api_compat_test.cpp'
+      - '.github/workflows/omni-bridge-dual-api.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I native/android tool/qualification/llama_api_compat_test.cpp -o "$RUNNER_TEMP/compat"
+          "$RUNNER_TEMP/compat"
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - candidate: legacy
+            revision: dded58b4505b33f0ffa2dcd2d5879ce8ad18260a
+          - candidate: omni
+            revision: 8642541b255bfb5dc39cd351a178be09013a55d6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ matrix.revision }}
+          path: third_party/llama.cpp
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;29.0.14206865'
+          log-accepted-android-sdk-licenses: false
+      - name: Configure and compile actual bridge without temporary source patches
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          cmake -S native/android -B "$RUNNER_TEMP/bridge" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAI_ANDROID_ENABLE_VULKAN=OFF -DAI_ANDROID_ENABLE_MLC=OFF
+          cmake --build "$RUNNER_TEMP/bridge" --target llama_bridge mlc_native_bridge --parallel 2
+          file "$RUNNER_TEMP/bridge/libllama_bridge.so"
+          file "$RUNNER_TEMP/bridge/libmlc_native_bridge.so"
+          git diff --exit-code -- native/android
+      - name: Verify essential native ABI exports
+        run: |
+          set -euo pipefail
+          nm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$nm" -D --defined-only "$RUNNER_TEMP/bridge/libllama_bridge.so" > "$RUNNER_TEMP/exports.txt"
+          for symbol in llb_create_session llb_create_session_ex llb_session_start_gen llb_session_poll_token llb_session_cancel llb_release_session llb_session_token_count; do
+            grep -E "[[:space:]]$symbol$" "$RUNNER_TEMP/exports.txt"
+          done
+      - name: Clarify scope
+        run: echo "Compile and ABI only. Not a device inference test, multimodal integration, or release."
