@@ -292,8 +292,9 @@ class AivexusStlPreview extends HTMLElement {
 
     function updateControls() {
       fields.disabled = busy || resuming || Boolean(pending) || !historyReady;
-      refresh.hidden = !pending;
-      refresh.disabled = busy;
+      refresh.hidden = !pending && historyReady;
+      refresh.disabled = busy || resuming;
+      refresh.textContent = pending ? 'Aggiorna generazione' : 'Riprova a caricare le revisioni';
       jobProgress.hidden = !(busy || pending?.submitted || verifiedJob);
       if (verifiedJob) jobProgress.value = 1;
       else jobProgress.removeAttribute('value');
@@ -315,8 +316,16 @@ class AivexusStlPreview extends HTMLElement {
         });
         if (requests.signal.aborted) return;
         if (!response.ok) {
-          if ([400, 401, 403, 404, 409].includes(response.status)) remember(null);
+          if ([400, 401, 403, 404, 409, 429].includes(response.status)) remember(null);
           const { error } = await response.json().catch(() => ({}));
+          if (error === 'studio_daily_quota_exceeded') {
+            jobStatus.textContent = 'Quota CAD giornaliera esaurita. Riprova dopo mezzanotte (ora di Parigi).';
+            return;
+          }
+          if (response.status === 401 || response.status === 403) {
+            jobStatus.textContent = 'Generazione CAD non autorizzata per questo account.';
+            return;
+          }
           if (error === 'unsupported_cad_description') {
             jobStatus.textContent = 'Indica larghezza, profondità, altezza, pareti e fondo in millimetri.';
             return;
@@ -485,11 +494,19 @@ class AivexusStlPreview extends HTMLElement {
         remember({ revisionId: crypto.randomUUID(), baseRevisionId, ...input });
         void runJob('start');
       });
-      refresh.addEventListener('click', () => void runJob(pending?.submitted ? 'collect' : 'start'));
-      void recoverCadJob();
-      loadHistory().catch(() => {
-        if (!loadNumber && !requests.signal.aborted) status.textContent = 'Cronologia delle revisioni non disponibile.';
+      async function refreshHistory() {
+        try {
+          await loadHistory();
+        } catch {
+          if (!loadNumber && !requests.signal.aborted) status.textContent = 'Cronologia delle revisioni non disponibile. Verifica accesso e connessione, poi riprova.';
+        } finally { updateControls(); }
+      }
+      refresh.addEventListener('click', () => {
+        if (pending) void runJob(pending.submitted ? 'collect' : 'start');
+        else void refreshHistory();
       });
+      void recoverCadJob();
+      void refreshHistory();
     }
     canvas.hidden = true;
     input.addEventListener('change', async () => {

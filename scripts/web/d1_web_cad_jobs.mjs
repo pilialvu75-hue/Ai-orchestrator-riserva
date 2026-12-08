@@ -1,3 +1,4 @@
+import { studioQuotaDay } from './web_tester_studio_access.mjs';
 import { createGitHubStudioCadRunnerClient } from './github_counter_runner_client.mjs';
 import { readWebCadRevision, saveWebCadRevision, WEB_CAD_PROJECT_ID } from './d1_web_cad_revisions.mjs';
 import { applyOpenBoxInstruction, parseOpenBoxDescription, validateStudioCadParameters } from './studio_3d_box_parameters.mjs';
@@ -13,7 +14,7 @@ const whereJob = 'owner_subject = ?1 AND project_id = ?2 AND revision_id = ?3';
 const readJob = (db, args) => db.prepare('SELECT * FROM web_cad_jobs WHERE ' + whereJob).bind(...keys(args)).first();
 
 export async function startWebCadJob({ db, ownerSubject, request, runner,
-  githubClient = createGitHubStudioCadRunnerClient }) {
+  githubClient = createGitHubStudioCadRunnerClient, testerQuota = false }) {
   const { projectId, revisionId, baseRevisionId = null } = request;
   if (!validIds(projectId, revisionId) || (baseRevisionId !== null && !WEB_RUNNER_TICKET.test(baseRevisionId)) ||
       Object.keys(request).some(key => !['projectId', 'revisionId', 'baseRevisionId', 'parameters', 'instruction', 'photoEstimates'].includes(key))) {
@@ -73,19 +74,28 @@ export async function startWebCadJob({ db, ownerSubject, request, runner,
     source: { kind: Object.hasOwn(parameters, 'baseWidth') ? 'cad_tapered_box' : 'cad_open_box', parameters }, checks: [],
   });
 
+  const day = testerQuota ? studioQuotaDay() : null;
   const claim = await db.prepare(`
     INSERT INTO web_cad_jobs
-      (owner_subject, project_id, revision_id, base_revision_id, head_sha, job_sha256, parameters_json, photo_estimates_json, status)
-    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatching'
-    WHERE (?4 IS NULL AND NOT EXISTS (
+      (owner_subject, project_id, revision_id, base_revision_id, head_sha, job_sha256, parameters_json, photo_estimates_json, status${testerQuota ? ', tester_quota_day' : ''})
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'dispatching'${testerQuota ? ', ?9' : ''}
+    WHERE ((?4 IS NULL AND NOT EXISTS (
         SELECT 1 FROM web_cad_revisions WHERE owner_subject = ?1 AND project_id = ?2
       )) OR (?4 IS NOT NULL AND EXISTS (
         SELECT 1 FROM web_cad_revisions
         WHERE owner_subject = ?1 AND project_id = ?2 AND revision_id = ?4
-      ))
+      )))
+      ${testerQuota ? 'AND (SELECT COUNT(*) FROM web_cad_jobs WHERE tester_quota_day = ?9) < 10' : ''}
     ON CONFLICT DO NOTHING RETURNING revision_id
-  `).bind(...keys(args), baseRevisionId, runner.headSha, job.jobSha256, parametersJson, photoEstimatesJson).first();
-  if (!claim) return fail('cad_job_conflict');
+  `).bind(...keys(args), baseRevisionId, runner.headSha, job.jobSha256, parametersJson, photoEstimatesJson,
+    ...(testerQuota ? [day] : [])).first();
+  if (!claim) {
+    if (testerQuota) {
+      const row = await db.prepare('SELECT COUNT(*) AS used FROM web_cad_jobs WHERE tester_quota_day = ?1').bind(day).first();
+      if (Number(row?.used) >= 10) return fail('studio_daily_quota_exceeded');
+    }
+    return fail('cad_job_conflict');
+  }
 
   let runId = null;
   try {

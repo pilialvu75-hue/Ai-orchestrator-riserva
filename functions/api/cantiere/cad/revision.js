@@ -1,4 +1,5 @@
 import { createAuthenticatedWebProjectOperation } from '../../../../scripts/web/authenticated_web_project_operation.mjs';
+import { studioTesterEnabled } from '../../../../scripts/web/web_tester_studio_access.mjs';
 
 export function onRequest({ request, env }) {
   return createAuthenticatedWebProjectOperation({
@@ -8,6 +9,7 @@ export function onRequest({ request, env }) {
     accessAudience: env.AIVEXUS_WEB_ACCESS_AUDIENCE,
     db: env.AIVEXUS_WEB_D1,
     ownerOnly: true,
+    cadTesterEnabled: studioTesterEnabled(env),
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     ownerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
   })(request);

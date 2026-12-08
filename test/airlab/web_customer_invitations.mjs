@@ -6,6 +6,9 @@ import { createWebCustomerAccessHandler, activeWebCustomerGrant } from
   '../../scripts/web/web_client_invitations.mjs';
 import { createAuthenticatedWebProjectOperation } from
   '../../scripts/web/authenticated_web_project_operation.mjs';
+import { authorizedStudioTester } from '../../scripts/web/web_tester_studio_access.mjs';
+import { onRequest as editImage } from '../../functions/api/cantiere/image/edit.js';
+import { onRequest as studioImage } from '../../functions/api/cantiere/image/studio.js';
 import { onRequest as rawInference } from '../../functions/api/cantiere/inference.js';
 
 const issuer = 'https://aivexus-test.cloudflareaccess.com';
@@ -14,7 +17,7 @@ const origin = 'https://aivexus.pages.dev';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql']) {
+  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql']) {
     sqlite.exec(readFileSync('scripts/web/sql/' + file, 'utf8'));
   }
   const db = {
@@ -326,4 +329,94 @@ test('customer service is paused and all protected app operations require owner'
   assert.equal(noAccess.status, 403);
   assert.equal((await noAccess.json()).error, 'owner_required');
   sqlite.close();
+});
+
+test('only owner selects one accepted pilot invitation and revokes just the pilot grant', async () => {
+  const { db, sqlite } = fixture();
+  try {
+    const auth = await signedAccess();
+    const owner = await auth.sign({ sub: 'owner-subject', email: 'owner@example.test' });
+    const tester = await auth.sign({ sub: 'tester-subject', email: 'tester@example.test' });
+    const other = await auth.sign({ sub: 'other-subject', email: 'other@example.test' });
+    const opts = { db, accessIssuer: issuer, accessAudience: audience, expectedOrigin: origin,
+      configuredOwnerSubject: 'owner-subject', fetchImpl: auth.fetchImpl, clientAccessEnabled: true,
+      enrollmentPaused: false, studioPilotEnabled: true };
+    const call = (operation, token, body, extra = {}) => createWebCustomerAccessHandler({ ...opts, operation, ...extra })(
+      request({ token, path: '/api/cantiere/access/studio-pilot', method: body === undefined ? 'GET' : 'POST', body }));
+    const first = await parse(await call('create', owner, { email: 'tester@example.test', expiresDays: 3 }));
+    const second = await parse(await call('create', owner, { email: 'other@example.test', expiresDays: 3 }));
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId })).status, 404);
+    assert.equal((await call('claim', tester, { invitationId: first.invitationId })).status, 200);
+    assert.equal((await call('claim', other, { invitationId: second.invitationId })).status, 200);
+    assert.equal((await call('pilot_write', tester, { invitationId: first.invitationId })).status, 403);
+    assert.equal((await call('pilot_read', tester)).status, 403);
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId }, { studioPilotEnabled: false })).status, 503);
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId })).status, 200);
+    assert.equal((await parse(await call('pilot_read', owner))).invitationId, first.invitationId);
+    const principal = (subject, email) => ({ subject, email, verifiedBy: 'cloudflare-access-jwt' });
+    const firstPrincipal = principal('tester-subject', 'tester@example.test');
+    const secondPrincipal = principal('other-subject', 'other@example.test');
+    const permit = p => authorizedStudioTester({ db, principal: p, enabled: true });
+    assert.equal(await permit(firstPrincipal), true);
+    assert.equal(await permit(secondPrincipal), false);
+    assert.equal((await call('pilot_write', owner, { invitationId: second.invitationId })).status, 200);
+    assert.equal(await permit(firstPrincipal), false);
+    assert.equal(await permit(secondPrincipal), true);
+    assert.equal((await call('pilot_write', owner, { invitationId: null })).status, 200);
+    assert.equal(await permit(secondPrincipal), false);
+    assert.equal(await activeWebCustomerGrant({ db, principal: secondPrincipal }), true);
+    assert.equal((await call('pilot_write', owner, { invitationId: first.invitationId })).status, 200);
+    assert.equal((await call('revoke', owner, { invitationId: first.invitationId })).status, 200);
+    assert.equal(await permit(firstPrincipal), false);
+  } finally { sqlite.close(); }
+});
+
+test('signed selected pilot can only use the dedicated one-reference image route', async t => {
+  const { db, sqlite } = fixture();
+  try {
+    const auth = await signedAccess();
+    const owner = await auth.sign({ sub: 'owner-subject', email: 'owner@example.test' });
+    const tester = await auth.sign({ sub: 'tester-subject', email: 'tester@example.test' });
+    const other = await auth.sign({ sub: 'other-subject', email: 'other@example.test' });
+    const opts = { db, accessIssuer: issuer, accessAudience: audience, expectedOrigin: origin,
+      configuredOwnerSubject: 'owner-subject', fetchImpl: auth.fetchImpl, clientAccessEnabled: true,
+      enrollmentPaused: false, studioPilotEnabled: true };
+    const call = (operation, token, body) => createWebCustomerAccessHandler({ ...opts, operation })(
+      request({ token, path: '/api/cantiere/access/studio-pilot', method: 'POST', body }));
+    const first = await parse(await call('create', owner, { email: 'tester@example.test', expiresDays: 3 }));
+    const second = await parse(await call('create', owner, { email: 'other@example.test', expiresDays: 3 }));
+    await call('claim', tester, { invitationId: first.invitationId });
+    await call('claim', other, { invitationId: second.invitationId });
+    await call('pilot_write', owner, { invitationId: first.invitationId });
+    t.mock.method(globalThis, 'fetch', auth.fetchImpl);
+    const reference = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
+    let calls = 0;
+    const env = { AIVEXUS_WEB_ORIGIN: origin, AIVEXUS_WEB_ACCESS_ISSUER: issuer,
+      AIVEXUS_WEB_ACCESS_AUDIENCE: audience, AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT: 'owner-subject',
+      AIVEXUS_WEB_D1: db, AIVEXUS_WEB_CLIENT_ACCESS_ENABLED: 'true', AIVEXUS_WEB_TESTER_STUDIO_ENABLED: 'true',
+      AIVEXUS_WEB_IMAGE_FREE_ENABLED: 'true', AIVEXUS_WEB_BUILDER_AI: { run: async model => {
+        assert.equal(model, '@cf/black-forest-labs/flux-2-klein-4b');
+        calls++; return { image: reference };
+      } } };
+    const id = crypto.randomUUID();
+    const run = (handler, token, requestId, payload = { prompt: 'Edit', reference }) =>
+      handler({ env, request: request({ token, path: '/api/cantiere/image/studio', method: 'POST',
+        body: payload, headers: { 'x-aivexus-image-request-id': requestId } }) });
+    assert.equal((await run(editImage, tester, id)).status, 403);
+    assert.equal((await run(studioImage, other, id)).status, 403);
+    assert.equal((await run(studioImage, tester, id, { prompt: 'Comic', references: [reference, reference] })).status, 400);
+    assert.equal(calls, 0);
+    assert.equal((await run(studioImage, tester, id)).status, 200);
+    assert.equal((await run(studioImage, tester, id)).status, 409);
+    for (let i = 0; i < 9; i++) assert.equal((await run(studioImage, tester, crypto.randomUUID())).status, 200);
+    assert.equal((await run(studioImage, tester, crypto.randomUUID())).status, 429);
+    assert.equal(calls, 10);
+    // Administrator still uses the existing unmetered path.
+    assert.equal((await run(editImage, owner, id)).status, 200);
+    assert.equal(calls, 11);
+    await call('pilot_write', owner, { invitationId: null });
+    assert.equal((await run(studioImage, tester, crypto.randomUUID())).status, 403);
+    assert.equal(await activeWebCustomerGrant({ db, principal: { subject: 'tester-subject',
+      email: 'tester@example.test', verifiedBy: 'cloudflare-access-jwt' } }), true);
+  } finally { sqlite.close(); }
 });

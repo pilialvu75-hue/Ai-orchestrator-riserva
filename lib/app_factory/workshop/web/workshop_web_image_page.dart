@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -149,10 +150,14 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
           source, ImageStudioRasterOperation.resize, maxSide: 511);
       if (!mounted) return;
       errorMessage = 'Connessione a Image Studio interrotta. Verifica la sessione e riprova.';
+      final requestId = base64UrlEncode(List<int>.generate(
+        16, (_) => Random.secure().nextInt(256),
+      )).replaceAll('=', '');
       final request =
-          http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
+          http.Request('POST', Uri.base.resolve('/api/cantiere/image/studio'))
             ..followRedirects = false
             ..headers['Content-Type'] = 'application/json'
+            ..headers['X-Aivexus-Image-Request-Id'] = requestId
             ..body = jsonEncode(
                 {'prompt': prompt, 'reference': base64Encode(reference)});
       final response = await http.Response.fromStream(
@@ -164,7 +169,9 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             _error = switch (response.statusCode) {
               401 ||
               403 =>
-                'La modifica generativa richiede un account amministratore attivo.',
+                'La modifica generativa richiede un account autorizzato.',
+              409 => 'Richiesta immagini già inviata.',
+              429 => 'Quota immagini giornaliera esaurita. Riprova dopo mezzanotte.',
               503 => 'La rotta gratuita per le immagini non è disponibile.',
               _ => 'Cloudflare non ha completato la modifica.',
             };
