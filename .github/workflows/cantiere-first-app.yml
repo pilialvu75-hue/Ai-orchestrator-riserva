@@ -151,7 +151,7 @@ jobs:
             --reporter expanded \
             2>&1 | tee "${RUNNER_TEMP}/cantiere-first-app.log"
 
-      - name: Validate through offline local Build Lab
+      - name: Build offline app fixture through local Build Lab
         shell: bash
         env:
           CANTIERE_FLUTTER_EXECUTABLE: ${{ env.FLUTTER_ROOT }}/bin/flutter
@@ -183,6 +183,36 @@ jobs:
             > build/cantiere-first-app/cantiere-first-app.apk.sha256
           cp "${RUNNER_TEMP}/cantiere-first-app.log" \
             build/cantiere-first-app/cantiere-first-app.log
+
+      - name: Verify signature and record test scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -d "$SDK_ROOT/build-tools"
+          BUILD_TOOLS=""
+          while IFS= read -r candidate; do
+            if [[ -x "$candidate/apksigner" && -x "$candidate/aapt" ]]; then
+              BUILD_TOOLS="$candidate"
+              break
+            fi
+          done < <(find -L "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
+          test -n "$BUILD_TOOLS"
+          APK=build/cantiere-first-app/cantiere-first-app.apk
+          SIGNATURE="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK")"
+          CERT_SHA="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$SIGNATURE")"
+          [[ "$CERT_SHA" =~ ^[[:xdigit:]]{64}$ ]]
+          BADGING="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
+          PACKAGE="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$BADGING")"
+          [[ "$PACKAGE" == "ai.orchestrator.generated.cantiere_first_app" ]]
+          grep -q '^launchable-activity:' <<< "$BADGING"
+          APK_SHA="$(sha256sum "$APK" | cut -d ' ' -f 1)"
+          jq -n --arg package "$PACKAGE" --arg apk_sha256 "$APK_SHA" \
+            --arg signer_sha256 "$CERT_SHA" \
+            '{package: $package, apk_sha256: $apk_sha256, signer_sha256: $signer_sha256,
+              generation: "scripted_fixture", network_isolated: false,
+              device_installation_tested: false}' \
+            > build/cantiere-first-app/verification.json
 
       - name: Upload first app artifact
         uses: actions/upload-artifact@v6
