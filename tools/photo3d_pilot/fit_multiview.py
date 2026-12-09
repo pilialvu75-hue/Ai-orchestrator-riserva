@@ -52,18 +52,40 @@ def read_views(path):
     return views
 
 
+class CoverageGap(ValueError):
+    """The largest uncovered arc, bounded by 1-based calibrated view numbers."""
+    def __init__(self, gap_degrees, sectors, previous_view, next_view):
+        self.gap_degrees = gap_degrees
+        self.sectors = sectors
+        self.previous_view = previous_view
+        self.next_view = next_view
+        if previous_view == next_view:
+            hint = "Fotografa l’oggetto da più lati, non dalla stessa posizione."
+        else:
+            hint = (f"Parti da una foto circa a metà dell’arco scoperto tra le "
+                    f"viste calibrate n. {previous_view} e n. {next_view}; "
+                    "poi ripeti il controllo.")
+        super().__init__(f"Copertura incompleta: arco senza viste di {gap_degrees:.0f}°. {hint}")
+
+
 def coverage(views, middle, up):
     axes = [i for i in range(3) if i != up]
     xy = np.array([v.center[axes]-middle[axes] for v in views])
-    xy = xy[np.linalg.norm(xy, axis=1)>1e-8]
-    angles = np.sort(np.mod(np.arctan2(xy[:,1], xy[:,0]), 2*np.pi))
-    if not len(angles):
+    selected = np.flatnonzero(np.linalg.norm(xy, axis=1) > 1e-8)
+    if not len(selected):
         raise ValueError("Posizioni delle camere non distinte.")
-    gaps = np.diff(np.r_[angles, angles[0]+2*np.pi])
-    gap = math.degrees(float(gaps.max()))
+    xy = xy[selected]
+    angles = np.mod(np.arctan2(xy[:, 1], xy[:, 0]), 2*np.pi)
+    order = np.argsort(angles, kind="stable")
+    angles = angles[order]
+    view_numbers = selected[order] + 1
+    gaps = np.diff(np.r_[angles, angles[0] + 2*np.pi])
+    largest = int(np.argmax(gaps))
+    gap = math.degrees(float(gaps[largest]))
     sectors = len(np.unique((angles/(np.pi/4)).astype(int)))
     if gap > 100 or sectors < 6:
-        raise ValueError(f"Copertura incompleta: mancano angoli intorno all’oggetto ({gap:.0f}°).")
+        raise CoverageGap(gap, sectors, int(view_numbers[largest]),
+                          int(view_numbers[(largest+1) % len(view_numbers)]))
     return gap, sectors
 
 
@@ -135,6 +157,7 @@ def build(views, bounds, up, resolution, miss, output, height=None, *, units_mm=
     color.export(output/"modello.glb")
     meta.update(triangoli=len(mesh.faces), triangoli_scartati=discarded, chiuso=True,
                 metodo="sagome_calibrate", altezza_mm=height,
+                stato="bozza_da_verificare", prontezza_stampa="non_verificata",
                 unita_stl="mm" if height is not None or units_mm else "arbitraria",
                 ingombro_stl=np.round(mesh.extents,5).tolist(),
                 secondi=round(time.monotonic()-start,2))
