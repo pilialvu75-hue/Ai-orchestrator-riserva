@@ -46,6 +46,11 @@ on:
       - 'test/core/runtime/inference/**'
       - '.github/workflows/cantiere-first-app.yml'
   workflow_dispatch:
+    inputs:
+      verify_published_craft:
+        description: 'Also run external published Craft CLI acceptance (requires network)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -114,30 +119,6 @@ jobs:
             test/app_factory/workshop/workshop_project_notification_service_test.dart \
             test/core/runtime/inference/inference_service_test.dart \
             test/core/diagnostics/public_log_projection_test.dart
-
-      - name: Verify published Craft CLI against genuine evidence
-        shell: bash
-        run: |
-          set -euo pipefail
-          ROOT="$(mktemp -d "$RUNNER_TEMP/craft-native.XXXXXX")"
-          trap 'rm -rf "$ROOT"' EXIT
-          ASSET=craft-anything-0.6.1-linux-x86_64.deb
-          API=https://api.github.com/repos/storytold/craft-anything/releases/tags/v0.6.1
-          curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' "$API" -o "$ROOT/release.json"
-          DIGEST="$(jq -er --arg name "$ASSET" '
-            select(.tag_name == "v0.6.1" and .draft == false and .prerelease == false)
-            | .assets[] | select(.name == $name and (.digest | type == "string"))
-            | .digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:"; "")
-          ' "$ROOT/release.json")"
-          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
-          curl --fail --silent --show-error --location --retry 3 --max-time 180 --max-filesize 120000000 --proto '=https' --proto-redir '=https' "https://github.com/storytold/craft-anything/releases/download/v0.6.1/$ASSET" -o "$ROOT/$ASSET"
-          printf '%s  %s\n' "$DIGEST" "$ROOT/$ASSET" | sha256sum --check
-          dpkg-deb --extract "$ROOT/$ASSET" "$ROOT/extract"
-          CLI="$(find "$ROOT/extract" -type f -name craft-anything-cli -print -quit)"
-          test -n "$CLI"
-          test -x "$CLI"
-          mkdir -p "$ROOT/config"
-          CRAFT_NATIVE_CLI="$CLI" XDG_CONFIG_HOME="$ROOT/config" flutter test --reporter expanded test/app_factory/workshop/workshop_craft_native_acceptance_test.dart
 
       - name: Create deterministic Android starter workspace
         id: workspace
@@ -208,3 +189,57 @@ jobs:
           path: build/cantiere-first-app/
           if-no-files-found: error
           retention-days: 14
+
+  craft-native-acceptance:
+    # Genuine external CLI evidence is a separate, explicit network test.
+    # A missing upstream asset must not prevent the deterministic APK fixture.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_published_craft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Resolve AI Orchestrator dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Verify published Craft CLI against genuine evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$(mktemp -d "$RUNNER_TEMP/craft-native.XXXXXX")"
+          trap 'rm -rf "$ROOT"' EXIT
+          ASSET=craft-anything-0.6.1-linux-x86_64.deb
+          API=https://api.github.com/repos/storytold/craft-anything/releases/tags/v0.6.1
+          curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' "$API" -o "$ROOT/release.json"
+          DIGEST="$(jq -er --arg name "$ASSET" '
+            select(.tag_name == "v0.6.1" and .draft == false and .prerelease == false)
+            | .assets[] | select(.name == $name and (.digest | type == "string"))
+            | .digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:"; "")
+          ' "$ROOT/release.json")"
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 --max-filesize 120000000 --proto '=https' --proto-redir '=https' "https://github.com/storytold/craft-anything/releases/download/v0.6.1/$ASSET" -o "$ROOT/$ASSET"
+          printf '%s  %s\n' "$DIGEST" "$ROOT/$ASSET" | sha256sum --check
+          dpkg-deb --extract "$ROOT/$ASSET" "$ROOT/extract"
+          CLI="$(find "$ROOT/extract" -type f -name craft-anything-cli -print -quit)"
+          test -n "$CLI"
+          test -x "$CLI"
+          mkdir -p "$ROOT/config"
+          CRAFT_NATIVE_CLI="$CLI" XDG_CONFIG_HOME="$ROOT/config" flutter test --reporter expanded test/app_factory/workshop/workshop_craft_native_acceptance_test.dart
