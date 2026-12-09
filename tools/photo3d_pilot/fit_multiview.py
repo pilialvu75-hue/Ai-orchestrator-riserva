@@ -106,7 +106,7 @@ def carve(views, bounds, up, resolution, miss):
                             "dimensioni_griglia":sizes.tolist()}
 
 
-def build(views, bounds, up, resolution, miss, output, height=None):
+def build(views, bounds, up, resolution, miss, output, height=None, *, units_mm=False):
     if height is not None and not 1<=height<=1000:
         raise ValueError("L’altezza deve essere compresa fra 1 e 1000 mm.")
     start=time.monotonic()
@@ -130,11 +130,13 @@ def build(views, bounds, up, resolution, miss, output, height=None):
     output.mkdir(mode=0o700,parents=True,exist_ok=False)
     mesh.export(output/"modello.stl")
     color=mesh.copy()
-    if height is not None:color.apply_scale(.001)
+    if height is not None or units_mm:color.apply_scale(.001)
     color.apply_transform(trimesh.transformations.rotation_matrix(-math.pi/2,[1,0,0]))
     color.export(output/"modello.glb")
     meta.update(triangoli=len(mesh.faces), triangoli_scartati=discarded, chiuso=True,
-                metodo="sagome_calibrate", altezza_mm=height, ingombro_stl=np.round(mesh.extents,5).tolist(),
+                metodo="sagome_calibrate", altezza_mm=height,
+                unita_stl="mm" if height is not None or units_mm else "arbitraria",
+                ingombro_stl=np.round(mesh.extents,5).tolist(),
                 secondi=round(time.monotonic()-start,2))
     (output/"risultato.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2))
     return meta

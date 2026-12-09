@@ -45,10 +45,27 @@ def estimate(im, board, k, d):
     points,pixels=board.matchImagePoints(corners,ids)
     ok, r, t, inliers=cv.solvePnPRansac(points,pixels,k,d,iterationsCount=120,reprojectionError=2.5,
                                     confidence=.99,flags=cv.SOLVEPNP_ITERATIVE)
+    threshold=max(6,int(np.ceil(.75*n)))
     used=0 if inliers is None else len(inliers)
-    if not ok or used<max(6,int(np.ceil(.75*n))):
-        raise ValueError("Posizione non coerente con il riferimento.")
-    ii=inliers.ravel()
+    if not ok or used<threshold:
+        # ChArUco is planar: the generic RANSAC initializer can be unstable
+        # on that geometry. Check both planar solutions, not just the first.
+        _, rots, trans, _=cv.solvePnPGeneric(points,pixels,k,d,flags=cv.SOLVEPNP_IPPE)
+        candidates=[]
+        for rr,tt in zip(rots,trans):
+            rotation,_=cv.Rodrigues(rr)
+            depth=(points.reshape(-1,3)@rotation.T+tt.ravel())[:,2]
+            projected,_=cv.projectPoints(points,rr,tt,k,d)
+            error=np.linalg.norm(projected.reshape(-1,2)-pixels.reshape(-1,2),axis=1)
+            keep=np.flatnonzero(np.isfinite(error)&(error<=2.5)&(depth>0))
+            if len(keep)>=threshold:
+                candidates.append((-len(keep),float(np.median(error[keep])),rr,tt,keep))
+        if not candidates:
+            raise ValueError("Posizione non coerente con il riferimento.")
+        _,_,r,t,ii=min(candidates,key=lambda x:x[:2])
+        used=len(ii)
+    else:
+        ii=inliers.ravel()
     r,t=cv.solvePnPRefineLM(points[ii],pixels[ii],k,d,r,t)
     predicted,_=cv.projectPoints(points[ii],r,t,k,d)
     rms=float(np.sqrt(np.mean(np.sum((predicted.reshape(-1,2)-pixels[ii].reshape(-1,2))**2,axis=1))))
