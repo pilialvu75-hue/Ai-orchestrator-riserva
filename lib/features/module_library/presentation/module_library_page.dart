@@ -320,6 +320,65 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
     }
   }
 
+  Future<void> _configureWorkshopRepository() async {
+    try {
+      var draft = await _configStore.loadBuildRepository() ?? '';
+      if (!mounted) return;
+      final selected = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Repository build Cantiere'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Usa un repository GitHub privato con il workflow '
+                'build-cantiere-android.yml. La Module Library pubblica '
+                'non riceve i progetti. Lascia vuoto per disattivare.',
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                initialValue: draft,
+                onChanged: (value) => draft = value,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'proprietario/repository',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Annulla'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, draft.trim()),
+              child: const Text('Salva'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || selected == null) return;
+      await _configStore.saveBuildRepository(selected);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Configurazione salvata. Riavvia l’app per applicarla.'),
+      ));
+    } on FormatException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(error.message),
+      ));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Impossibile salvare il repository di compilazione.'),
+      ));
+    }
+  }
+
   Future<void> _showDeviceAuthorization({
     required String clientId,
     required WorkshopGitHubDeviceAuthorization authorization,
@@ -562,6 +621,15 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
       ),
       body: Column(
         children: [
+          if (!_externalRepository)
+            ListTile(
+              leading: const Icon(Icons.build_outlined),
+              title: const Text('Repository build Cantiere'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _loading
+                  ? null
+                  : () => unawaited(_configureWorkshopRepository()),
+            ),
           Card(
             margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: ListTile(
