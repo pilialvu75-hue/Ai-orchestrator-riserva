@@ -1,1 +1,7 @@
-void setCadPreviewProject(Object element, String projectId, String description) {}
+void setCadPreviewProject(
+  Object element,
+  String projectId,
+  String description,
+  String language,
+  String title,
+) {}

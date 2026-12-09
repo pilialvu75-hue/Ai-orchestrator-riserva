@@ -2,7 +2,14 @@
 
 import 'dart:html' as html;
 
-void setCadPreviewProject(Object element, String projectId, String description) =>
-    (element as html.Element)
-      ..setAttribute('project-id', projectId)
-      ..setAttribute('project-description', description);
+void setCadPreviewProject(
+  Object element,
+  String projectId,
+  String description,
+  String language,
+  String title,
+) => (element as html.Element)
+  ..setAttribute('project-id', projectId)
+  ..setAttribute('project-description', description)
+  ..setAttribute('project-lang', language)
+  ..setAttribute('project-title', title);
