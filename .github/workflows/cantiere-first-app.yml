@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'tool/cantiere_first_app_smoke.dart'
+      - 'tool/cantiere_expenses_fixture.dart'
       - 'tool/cantiere_local_build_smoke.dart'
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
@@ -28,6 +29,7 @@ on:
       - main
     paths:
       - 'tool/cantiere_first_app_smoke.dart'
+      - 'tool/cantiere_expenses_fixture.dart'
       - 'tool/cantiere_local_build_smoke.dart'
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
