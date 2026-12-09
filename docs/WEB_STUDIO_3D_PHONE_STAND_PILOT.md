@@ -25,7 +25,7 @@ se il dispositivo non è nel catalogo locale. Non invia la richiesta
 dell’utente, cookie o dati del progetto. Legge solo schede ufficiali con
 titolo coerente e rifiuta quote discordanti. Per Fold6/Fold7 usa anche il
 confronto Samsung come seconda fonte se la scheda non si legge. Distingue `live`, `verified_cache` (fino a 15 minuti) e `reference_catalog`
-(se il sito non risponde o cambia struttura). Senza equivalenti verificati non inventa un modello o misure. Non è un motore di ricerca Web generico.
+(se il sito non risponde o cambia struttura). Senza equivalenti verificati chiede solo larghezza e spessore nella zona di appoggio, del telefono o della cover a seconda della configurazione. Chiede solo le quote mancanti e le marca come misurate dall’utente, non come dati Samsung. Non è un motore di ricerca Web generico.
 
 Restano da collegare la schermata conversazionale, il rendering Web privato e
 il percorso anteprima/conferma/download. Non è stato attivato il flag su un

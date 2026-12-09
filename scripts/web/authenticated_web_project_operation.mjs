@@ -481,11 +481,11 @@ export function createAuthenticatedWebProjectOperation({
               typeof description !== 'string' || description.length > 500 ||
               !answers || typeof answers !== 'object' || Array.isArray(answers) ||
               Object.keys(answers).some(key =>
-                !['model', 'mode', 'cover', 'coverWidth', 'coverThickness'].includes(key)) ||
+                !['model', 'mode', 'cover', 'coverWidth', 'coverThickness', 'deviceWidth', 'deviceThickness'].includes(key)) ||
               (answers.model !== undefined && (typeof answers.model !== 'string' || answers.model.length > 40)) ||
               (answers.mode !== undefined && !['folded', 'unfolded'].includes(answers.mode)) ||
               (answers.cover !== undefined && typeof answers.cover !== 'boolean') ||
-              ['coverWidth', 'coverThickness'].some(key => answers[key] !== undefined && !Number.isFinite(answers[key]))) {
+              ['coverWidth', 'coverThickness', 'deviceWidth', 'deviceThickness'].some(key => answers[key] !== undefined && !Number.isFinite(answers[key]))) {
             return reject(400, 'invalid_request');
           }
           return respond(200, { ok: true, draft: await lookupPhoneStandBrief(description, answers) });

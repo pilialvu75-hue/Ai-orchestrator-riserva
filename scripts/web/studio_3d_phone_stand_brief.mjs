@@ -40,7 +40,7 @@ export function qualifyPhoneStandBrief(description, answers = {}, profiles = dim
   if (!mode) fields.push('mode');
   if (cover === null) fields.push('cover');
   if (fields.length) return { state: 'clarify', fields };
-  if (!Object.hasOwn(profiles, model)) return { state: 'lookup_required', model };
+  if (!Object.hasOwn(profiles, model)) return { state: 'lookup_required', model, mode, cover };
   const [height, width, thickness] = profiles[model][mode === 'folded' ? 0 : 1];
   if (cover) {
     if (!isDimension(answers.coverWidth, width, 185)) fields.push('coverWidth');

@@ -591,6 +591,30 @@ test('CAD discovers the official page for a model absent from its local catalogu
   assert.equal(verification.supportWidth, 75.1);
   assert.equal((await resolver('Supporto Z Fold5 Ultra chiuso senza cover')).state, 'unsupported_model');
   const wrongPage = await resolver('Supporto Z Fold8 chiuso senza cover');
-  assert.equal(wrongPage.state, 'specs_unavailable');
+  assert.deepEqual(wrongPage, { state: 'clarify', reason: 'specs_unavailable', model: '8', fields: ['deviceWidth', 'deviceThickness'] });
   assert.equal(wrongPage.parameters, undefined);
+});
+
+test('no official dimensions: ask only for missing fit measurements and label them as measured', async () => {
+  const { createPhoneStandBriefResolver } = await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const resolve = createPhoneStandBriefResolver({ fetchImpl: async () => new Response(null, { status: 404 }) });
+  const description = 'Crea un supporto per un Samsung Z Fold5 chiuso senza cover';
+  const withCover = 'Crea un supporto per un Samsung Z Fold5 aperto con cover';
+  const partial = await resolve(description, { deviceWidth: 68 });
+  assert.deepEqual(partial.fields, ['deviceThickness']);
+  assert.deepEqual((await resolve(description, { deviceWidth: 1, deviceThickness: 13.4 })).fields, ['deviceWidth']);
+  const bare = await resolve(description, { deviceWidth: 68, deviceThickness: 13.4 });
+  assert.equal(bare.provenance.kind, 'user_measured');
+  assert.equal(bare.mode, 'folded');
+  assert.equal(bare.source, null);
+  assert.deepEqual(bare.phoneMm, { width: 68, thickness: 13.4 });
+  const clad = await resolve(withCover, { coverWidth: 134, deviceThickness: 12 });
+  assert.deepEqual(clad.fields, ['coverThickness']);
+  const measured = await resolve(withCover, { coverWidth: 134, coverThickness: 12 });
+  assert.equal(measured.provenance.kind, 'user_measured');
+  assert.equal(measured.mode, 'unfolded');
+  assert.equal(measured.phoneMm, null);
+  assert.deepEqual(measured.parameters, { width: 134, thickness: 12 });
+  assert.equal((await renderPhoneStand(measured.parameters)).verification.supportWidth, 142);
 });

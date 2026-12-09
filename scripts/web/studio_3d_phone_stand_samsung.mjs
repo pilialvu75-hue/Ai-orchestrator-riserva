@@ -110,6 +110,27 @@ async function boundedHtml(response) {
   } finally { reader.releaseLock(); }
 }
 
+function resolveMeasuredFit(initial, answers) {
+  // Only the width and thickness where the stand grips matter. Do not
+  // fabricate a phone height or report a measurement as a Samsung spec.
+  const { cover } = initial;
+  const widthField = cover ? 'coverWidth' : 'deviceWidth';
+  const thicknessField = cover ? 'coverThickness' : 'deviceThickness';
+  const width = answers[widthField], thickness = answers[thicknessField];
+  const fields = [];
+  if (!Number.isFinite(width) || width < 50 || width > 185) fields.push(widthField);
+  if (!Number.isFinite(thickness) || thickness < 3 || thickness > 30) fields.push(thicknessField);
+  if (fields.length) return {
+    state: 'clarify', fields, reason: 'specs_unavailable', model: initial.model,
+  };
+  return {
+    state: 'draft', model: initial.model, title: 'Galaxy Z Fold' + initial.model,
+    mode: initial.mode, cover, source: null,
+    phoneMm: cover ? null : { width, thickness },
+    parameters: { width, thickness }, provenance: { kind: 'user_measured' },
+  };
+}
+
 export function createPhoneStandBriefResolver({ fetchImpl = globalThis.fetch, now = Date.now } = {}) {
   const cached = new Map(), pending = new Map();
   async function getHtml(url, signal) {
@@ -149,9 +170,7 @@ export function createPhoneStandBriefResolver({ fetchImpl = globalThis.fetch, no
     const initial = qualifyPhoneStandBrief(description, answers, undefined, { allowDiscovery: true });
     if (initial.state !== 'draft' && initial.state !== 'lookup_required') return initial;
     const lookup = await load(initial.model);
-    if (!lookup && initial.state === 'lookup_required') return {
-      state: 'specs_unavailable', model: initial.model,
-    };
+    if (!lookup && initial.state === 'lookup_required') return resolveMeasuredFit(initial, answers);
     const draft = lookup ? qualifyPhoneStandBrief(description, answers, { [initial.model]: lookup.profile }) : initial;
     return draft.state === 'draft' ? {
       ...draft, source: lookup?.source ?? draft.source,
