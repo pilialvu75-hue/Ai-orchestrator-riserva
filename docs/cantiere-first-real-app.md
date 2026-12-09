@@ -62,8 +62,9 @@ ha usato rete, o HYBRID senza prova di entrambi i percorsi.
 ## Fixture CI sintetica
 
 Il job Android prepara per impostazione predefinita il Registro spese:
-archivio locale, interfaccia e test vengono applicati come tre compiti
-sintetici tramite il gate di approvazione del Cantiere. La verifica locale del
+dipendenza, registro, dialogo, schermata, avvio e test vengono applicati
+come sei compiti sintetici separati tramite il gate di approvazione del
+Cantiere, senza aumentare il limite del contesto di revisione. La verifica locale del
 codice prova totali in centesimi, validazione, filtri, modifica ed eliminazione,
 riapertura su disco e CSV. Lo scaffold conserva la propria identità; il CSV
 viene copiato negli appunti, senza permessi di archiviazione condivisa. La sola
@@ -72,3 +73,8 @@ Impostare `CANTIERE_FIRST_APP_FIXTURE=counter` per mantenere la vecchia fixture
 base durante un confronto del flusso. Il job, non la fixture, produce l'APK
 con Build Lab. Nessuna di queste prove dimostra l'inferenza di un vero modello,
 il funzionamento su Windows o un'installazione e un aggiornamento sul S24.
+
+La verifica del CLI pubblicato di Craft Anything è separata: esegui il workflow
+manualmente con `verify_published_craft` solo per il confronto reale che richiede
+rete. Il job verifica versione e digest prima dell'esecuzione; un problema
+dell'asset esterno non impedisce più la build della fixture.
