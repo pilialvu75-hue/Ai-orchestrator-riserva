@@ -158,9 +158,27 @@ jobs:
           CANTIERE_DART_EXECUTABLE: ${{ env.FLUTTER_ROOT }}/bin/dart
         run: |
           set -euo pipefail
-          dart run tool/cantiere_local_build_smoke.dart \
-            "${{ steps.workspace.outputs.path }}" \
-            2>&1 | tee -a "${RUNNER_TEMP}/cantiere-first-app.log"
+          # A transient Maven rate limit must not regenerate an already reviewed workspace.
+          LOG="${RUNNER_TEMP}/cantiere-local-build-attempt.log"
+          retried=0
+          while :; do
+            if dart run tool/cantiere_local_build_smoke.dart \
+              "${{ steps.workspace.outputs.path }}" 2>&1 | tee "$LOG"; then
+              cat "$LOG" >> "${RUNNER_TEMP}/cantiere-first-app.log"
+              break
+            else
+              status=$?
+            fi
+            cat "$LOG" >> "${RUNNER_TEMP}/cantiere-first-app.log"
+            if [[ "$retried" == 1 ]] || \
+              ! grep -Fq 'errors=[local_build_dependency_rate_limited]' "$LOG"; then
+              exit "$status"
+            fi
+            retried=1
+            printf '%s\n' 'Maven rate limit; waiting 75 seconds before one retry without regenerating the project.' \
+              | tee -a "${RUNNER_TEMP}/cantiere-first-app.log"
+            sleep 75
+          done
 
       - name: Upload first-app diagnostics on failure
         if: ${{ failure() }}
