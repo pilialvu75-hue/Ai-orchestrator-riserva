@@ -81,7 +81,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
@@ -151,6 +150,29 @@ jobs:
             --reporter expanded \
             2>&1 | tee "${RUNNER_TEMP}/cantiere-first-app.log"
 
+      - name: Fingerprint the generated Android build dependencies
+        id: android-cache-key
+        shell: bash
+        env:
+          FIRST_APP_WORKSPACE: ${{ steps.workspace.outputs.path }}
+        run: |
+          set -euo pipefail
+          cd "$FIRST_APP_WORKSPACE"
+          fingerprint="$(sha256sum pubspec.yaml pubspec.lock android/settings.gradle.kts \
+            android/build.gradle.kts android/app/build.gradle.kts \
+            android/gradle/wrapper/gradle-wrapper.properties | sha256sum | cut -d ' ' -f 1)"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dependency downloads for the generated workspace
+        id: android-cache
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: cantiere-gradle-${{ runner.os }}-${{ runner.arch }}-flutter-3.47.5-j17-${{ steps.android-cache-key.outputs.fingerprint }}
+
       - name: Build offline app fixture through local Build Lab
         shell: bash
         env:
@@ -179,6 +201,17 @@ jobs:
               | tee -a "${RUNNER_TEMP}/cantiere-first-app.log"
             sleep 75
           done
+
+      # Save dependencies after a successful build, even if a later APK check fails.
+      - name: Save dependencies after Build Lab succeeds
+        if: ${{ steps.android-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: cantiere-gradle-${{ runner.os }}-${{ runner.arch }}-flutter-3.47.5-j17-${{ steps.android-cache-key.outputs.fingerprint }}
 
       - name: Upload first-app diagnostics on failure
         if: ${{ failure() }}
