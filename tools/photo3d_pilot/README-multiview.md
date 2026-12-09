@@ -48,7 +48,13 @@ pubblicati per il rispettivo SparseRing. Nessun modello di riferimento e
 nessuna immagine di altri gruppi sono usati per ricostruire o stimare qualità.
 
 - La sedia sintetica conserva quattro gambe, misurate con una sezione
-  orizzontale, e un modello unico e chiuso. Mezzo giro viene rifiutato.
+  orizzontale, e un modello unico e chiuso. Mezzo giro (195° scoperti)
+  non produce STL: il messaggio indica le viste calibrate 12 e 1 e suggerisce
+  uno scatto a metà dell’arco scoperto. La numerazione si riferisce all’ordine
+  delle viste nel file di calibrazione, non al loro ordine angolare.
+- Gli export indicano `stato: bozza_da_verificare` e
+  `prontezza_stampa: non_verificata`. La chiusura della mesh non prova
+  che tutte le gambe, i manici o gli spazi vuoti siano stati ricostruiti.
 - Il dinosauro fotografato esporta una mesh chiusa da 16 viste. Gli 80 mm sono
   un controllo dell’esportazione, non una misura del dinosauro. Non è stato
   confrontato con la scansione laser originale.
