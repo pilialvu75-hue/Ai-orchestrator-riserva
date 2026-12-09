@@ -126,6 +126,7 @@ abstract final class CloudRoutingBootstrap {
     final residentAssistantRuntime = AssistantResidentLocalRuntimeProvider(
       delegate: sl<LocalRuntimeProvider>(),
       memoryReview: WindowsMemoryReviewGateway.instance.ask,
+      windowsCpuOnly: () => sl<AiRuntimeSettingsService>().windowsAssistantCpuOnly,
     );
     final assistantLocalRuntimeProvider =
         AssistantWebContinuationLocalRuntimeProvider(
