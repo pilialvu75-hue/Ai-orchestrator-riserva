@@ -207,7 +207,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          test -d "$SDK_ROOT/build-tools"
+          [[ -n "$SDK_ROOT" && -d "$SDK_ROOT/build-tools" ]] || { echo "::error::Android SDK build-tools not found"; exit 1; }
           BUILD_TOOLS=""
           while IFS= read -r candidate; do
             if [[ -x "$candidate/apksigner" && -x "$candidate/aapt" ]]; then
@@ -215,15 +215,22 @@ jobs:
               break
             fi
           done < <(find -L "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
-          test -n "$BUILD_TOOLS"
+          [[ -n "$BUILD_TOOLS" ]] || { echo "::error::No Android build-tools directory provides apksigner and aapt"; exit 1; }
+          printf "Using Android build-tools %s\n" "$(basename "$BUILD_TOOLS")"
           APK=build/cantiere-first-app/cantiere-first-app.apk
           SIGNATURE="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK")"
-          CERT_SHA="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$SIGNATURE")"
-          [[ "$CERT_SHA" =~ ^[[:xdigit:]]{64}$ ]]
+          CERT_SHA="$(sed -nE 's/^Signer([[:space:]]+#[0-9]+|[[:space:]]+\([^)]*\))?[[:space:]]+certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\2/p' <<< "$SIGNATURE" | sort -u)"
+          [[ "$CERT_SHA" =~ ^[[:xdigit:]]{64}$ ]] || { echo "::error::Expected one verified APK certificate digest"; exit 1; }
+          echo "APK cryptographic signature verified"
           BADGING="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
           PACKAGE="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$BADGING")"
-          [[ "$PACKAGE" == "ai.orchestrator.generated.cantiere_first_app" ]]
-          grep -q '^launchable-activity:' <<< "$BADGING"
+          [[ "$PACKAGE" == "ai.orchestrator.generated.cantiere_first_app" ]] || { printf '::error::Unexpected APK package: %s\n' "$PACKAGE"; exit 1; }
+          if ! grep -Eq '^[[:space:]]*launchable-activity:' <<< "$BADGING"; then
+            [[ -x "$BUILD_TOOLS/aapt2" ]] || { echo "::error::APK launcher missing from aapt output"; exit 1; }
+            BADGING2="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+            grep -Eq '^[[:space:]]*launchable-activity:' <<< "$BADGING2" || { echo "::error::APK launcher not found"; exit 1; }
+          fi
+          echo "APK package and launcher verified"
           APK_SHA="$(sha256sum "$APK" | cut -d ' ' -f 1)"
           jq -n --arg package "$PACKAGE" --arg apk_sha256 "$APK_SHA" \
             --arg signer_sha256 "$CERT_SHA" \
