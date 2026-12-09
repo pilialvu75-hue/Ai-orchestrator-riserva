@@ -251,9 +251,16 @@ jobs:
           [[ -n "$BUILD_TOOLS" ]] || { echo "::error::No Android build-tools directory provides apksigner and aapt"; exit 1; }
           printf "Using Android build-tools %s\n" "$(basename "$BUILD_TOOLS")"
           APK=build/cantiere-first-app/cantiere-first-app.apk
-          SIGNATURE="$("$BUILD_TOOLS/apksigner" verify --print-certs "$APK")"
-          CERT_SHA="$(sed -nE 's/^Signer([[:space:]]+#[0-9]+|[[:space:]]+\([^)]*\))?[[:space:]]+certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\2/p' <<< "$SIGNATURE" | sort -u)"
-          [[ "$CERT_SHA" =~ ^[[:xdigit:]]{64}$ ]] || { echo "::error::Expected one verified APK certificate digest"; exit 1; }
+          # Hash the verified certificate bytes, not localized apksigner text.
+          SIGNATURE="$("$BUILD_TOOLS/apksigner" verify --print-certs-pem "$APK")"
+          CERT_PEM="$(awk '
+            /^-----BEGIN CERTIFICATE-----$/ { active=1; starts++ }
+            active { print }
+            /^-----END CERTIFICATE-----$/ { active=0; ends++ }
+            END { if (starts != 1 || ends != 1 || active) exit 1 }
+          ' <<< "$SIGNATURE")" || { echo "::error::Expected one verified APK certificate"; exit 1; }
+          CERT_SHA="$(openssl x509 -outform DER <<< "$CERT_PEM" | sha256sum | cut -d ' ' -f 1)"
+          [[ "$CERT_SHA" =~ ^[[:xdigit:]]{64}$ ]] || { echo "::error::Invalid APK certificate digest"; exit 1; }
           echo "APK cryptographic signature verified"
           BADGING="$("$BUILD_TOOLS/aapt" dump badging "$APK")"
           PACKAGE="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$BADGING")"
