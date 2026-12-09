@@ -7,17 +7,14 @@ import '../../../tool/cantiere_first_app_smoke.dart' as first_app_smoke;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  final workspace =
-      Platform.environment['CANTIERE_FIRST_APP_WORKSPACE']?.trim();
+  final workspace = Platform.environment['CANTIERE_FIRST_APP_WORKSPACE']
+      ?.trim();
   final acceptanceEnabled = workspace != null && workspace.isNotEmpty;
 
   test(
-    'Cantiere prepares the guarded Android counter workspace',
+    'Cantiere prepares the guarded Android app workspace',
     () async {
-      await first_app_smoke.main(<String>[
-        workspace!,
-        '--prepare-only',
-      ]);
+      await first_app_smoke.main(<String>[workspace!, '--prepare-only']);
 
       expect(
         exitCode,

@@ -58,3 +58,17 @@ ha usato rete, o HYBRID senza prova di entrambi i percorsi.
 - **Cache mancante o rete bloccata:** conservare il progetto e indicare
   il componente mancante o l'errore del repository. Non chiedere al modello
   di riscrivere il codice per un problema esterno e non azzerare il lavoro.
+
+## Fixture CI sintetica
+
+Il job Android prepara per impostazione predefinita il Registro spese:
+archivio locale, interfaccia e test vengono applicati come tre compiti
+sintetici tramite il gate di approvazione del Cantiere. La verifica locale del
+codice prova totali in centesimi, validazione, filtri, modifica ed eliminazione,
+riapertura su disco e CSV. Lo scaffold conserva la propria identità; il CSV
+viene copiato negli appunti, senza permessi di archiviazione condivisa. La sola
+dipendenza aggiunta è path_provider, già usata e scaricata dal progetto host.
+Impostare `CANTIERE_FIRST_APP_FIXTURE=counter` per mantenere la vecchia fixture
+base durante un confronto del flusso. Il job, non la fixture, produce l'APK
+con Build Lab. Nessuna di queste prove dimostra l'inferenza di un vero modello,
+il funzionamento su Windows o un'installazione e un aggiornamento sul S24.
