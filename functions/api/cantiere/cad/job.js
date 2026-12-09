@@ -9,6 +9,7 @@ export function onRequest({ request, env }) {
     accessAudience: env.AIVEXUS_WEB_ACCESS_AUDIENCE,
     db: env.AIVEXUS_WEB_D1,
     ownerOnly: true,
+    cadPhoneStandPilotEnabled: env.AIVEXUS_WEB_CAD_PHONE_STAND_PILOT === 'true',
     cadTesterEnabled: studioTesterGlobalLimit(env, 'cad') > 0,
     cadTesterDailyCap: studioTesterGlobalLimit(env, 'cad'),
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,

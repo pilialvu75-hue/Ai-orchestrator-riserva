@@ -28,6 +28,7 @@ import { changeWebApplicationRelease, readWebApplicationReleaseHistory, resolveW
 import {
   createWebApplicationRevision, readWebApplicationRevisions, selectWebApplicationRevision,
 } from './d1_web_application_revisions.mjs';
+import { resolvePhoneStandBrief } from './studio_3d_phone_stand_samsung.mjs';
 import { collectWebCadJob, findActiveWebCadJob, startWebCadJob } from './d1_web_cad_jobs.mjs';
 import { listWebCadRevisions, readWebCadRevision, selectWebCadRevision, WEB_CAD_PROJECT_ID } from './d1_web_cad_revisions.mjs';
 import { WEB_RUNNER_TICKET } from './web_runner_envelope.mjs';
@@ -180,6 +181,7 @@ export function createAuthenticatedWebProjectOperation({
   operation, expectedOrigin, accessIssuer, accessAudience, db, bucket, runner,
   infer, integrationConfig, releasesEnabled = false, appMemberInvitesEnabled = false, adminSubject, ownerEmail, clientAccessEnabled = false,
   ownerOnly = false, cadTesterEnabled = false, cadTesterDailyCap = 0, fetchImpl, nowSeconds,
+  cadPhoneStandPilotEnabled = false, lookupPhoneStandBrief = resolvePhoneStandBrief,
 } = {}) {
   const config = { operation, expectedOrigin, db };
   const readsStatus = operation === 'status';
@@ -472,6 +474,22 @@ export function createAuthenticatedWebProjectOperation({
         result = await changeWebApplicationRelease({ request: parsed.value, ownerSubject: principal.subject, db, releasesEnabled });
       } else if (operation === 'cad_job') {
         const { action, ...cadRequest } = parsed.value;
+        if (action === 'phone_stand_brief') {
+          if (!authorizedOwnerSubject || !cadPhoneStandPilotEnabled) return reject(404, 'cad_unavailable');
+          const { description, answers = {} } = cadRequest;
+          if (Object.keys(cadRequest).some(key => !['description', 'answers'].includes(key)) ||
+              typeof description !== 'string' || description.length > 500 ||
+              !answers || typeof answers !== 'object' || Array.isArray(answers) ||
+              Object.keys(answers).some(key =>
+                !['model', 'mode', 'cover', 'coverWidth', 'coverThickness'].includes(key)) ||
+              (answers.model !== undefined && (typeof answers.model !== 'string' || answers.model.length > 40)) ||
+              (answers.mode !== undefined && !['folded', 'unfolded'].includes(answers.mode)) ||
+              (answers.cover !== undefined && typeof answers.cover !== 'boolean') ||
+              ['coverWidth', 'coverThickness'].some(key => answers[key] !== undefined && !Number.isFinite(answers[key]))) {
+            return reject(400, 'invalid_request');
+          }
+          return respond(200, { ok: true, draft: await lookupPhoneStandBrief(description, answers) });
+        }
         if (action === 'select') {
           if (Object.keys(cadRequest).length !== 2) return reject(400, 'invalid_request');
           result = await selectWebCadRevision({ ...cadRequest, ownerSubject: principal.subject, db });

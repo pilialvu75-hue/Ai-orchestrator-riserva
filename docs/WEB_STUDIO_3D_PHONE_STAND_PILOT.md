@@ -18,7 +18,13 @@ La quota di gioco è una scelta del prototipo, separata dai dati Samsung. Non
 equivale a una verifica di calzata reale, stabilità o resistenza. Il prototipo
 accetta formulazioni circoscritte e non è un modellatore generale.
 
-Restano da collegare la ricerca live delle specifiche, la conversazione, il
-runner Web privato e il percorso anteprima/conferma/download. I dati del
-catalogo non sono una ricerca online al momento della richiesta. Nessuna foto
-viene inviata a terzi da questo blocco.
+Una funzione nel percorso CAD esistente offre la risoluzione delle misure al
+solo proprietario se `AIVEXUS_WEB_CAD_PHONE_STAND_PILOT=true`, senza invocare
+il runner o consumare quote di generazione. Consulta un URL Samsung fisso,
+senza inviare la richiesta dell’utente. Verifica intestazioni e quote e
+distingue `live`, `verified_cache` (fino a 15 minuti) e `reference_catalog`
+(se il sito non risponde o cambia struttura).
+
+Restano da collegare la schermata conversazionale, il rendering Web privato e
+il percorso anteprima/conferma/download. Non è stato attivato il flag su un
+sito pubblicato. Nessuna foto viene inviata a terzi da questo blocco.

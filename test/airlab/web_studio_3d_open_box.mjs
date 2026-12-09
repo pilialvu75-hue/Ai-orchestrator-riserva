@@ -505,3 +505,55 @@ test('same CAD renderer makes measured, closed STLs for different folds and cove
   }
   await assert.rejects(() => renderPhoneStand({ width: '72; include <foo.scad>', thickness: 9 }));
 });
+
+test('Samsung live lookup matches header order, caches verified measurements and falls back explicitly', async () => {
+  const { parseSamsungFoldComparison, createPhoneStandBriefResolver } =
+    await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  const html = `<table>
+    <tr><th>Specifications</th><th>Galaxy Z Fold6</th><th>Galaxy Z Fold7</th></tr>
+    <tr><th>Dimensions when folded <b>(HxWxD)</b></th><td>153.5mm × 68.1mm × 12.1mm</td><td>158.4mm × 72.8mm × 9mm</td></tr>
+    <tr><th>Dimensions when unfolded <b>(HxWxD)</b></th><td>153.5mm × 132.6mm × 5.6mm</td><td>158.4mm × 143.2mm × 4.2mm</td></tr>
+    </table>`;
+  assert.equal(parseSamsungFoldComparison(html)['7'][0][2], 9);
+  assert.equal(parseSamsungFoldComparison(html + html), null);
+  assert.equal(parseSamsungFoldComparison(html.replace('HxWxD', 'WxHxD')), null);
+  assert.equal(parseSamsungFoldComparison(html.replace('72.8mm', '172.8mm')), null);
+  let now = 1000000000;
+  let calls = 0;
+  const resolve = createPhoneStandBriefResolver({ now: () => now, fetchImpl: async (url, options) => {
+    assert.equal(url, 'https://www.samsung.com/uk/support/mobile-devices/galaxy-z-fold7-vs-galaxy-z-fold6-comparison/');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.accept, 'text/html');
+    assert.equal(Object.keys(options).sort().join(','), 'headers,redirect,signal');
+    const page = ++calls === 1 ? html : '<html>Unavailable</html>';
+    return new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  } });
+  const rawBrief = 'Crea un supporto per un Samsung Z Fold';
+  assert.equal((await resolve(rawBrief)).state, 'clarify');
+  assert.equal(calls, 0);
+  const knownBrief = rawBrief + '7 chiuso senza cover';
+  const live = await resolve(knownBrief);
+  assert.equal(live.parameters.thickness, 9);
+  assert.equal(live.provenance.kind, 'live');
+  const cached = await resolve(knownBrief);
+  assert.equal(cached.provenance.kind, 'verified_cache');
+  assert.equal(cached.provenance.checkedAt, live.provenance.checkedAt);
+  assert.equal(calls, 1);
+  now += 16 * 60 * 1000;
+  const offline = await resolve(knownBrief);
+  assert.equal(offline.parameters.thickness, 8.9);
+  assert.equal(offline.provenance.kind, 'reference_catalog');
+  assert.equal(calls, 2);
+});
+
+test('Samsung lookup limits the response body and discards malformed specifications', async () => {
+  const { createPhoneStandBriefResolver } = await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  for (const fetchImpl of [
+    async () => { throw Error('timeout'); },
+    async () => new Response(new Uint8Array(800000), { headers: { 'content-type': 'text/html' } }),
+    async () => new Response('hello', { headers: { 'content-type': 'application/json' } }),
+  ]) {
+    const resolve = createPhoneStandBriefResolver({ fetchImpl });
+    assert.equal((await resolve('Supporto Z Fold6 chiuso senza custodia')).provenance.kind, 'reference_catalog');
+  }
+});

@@ -1,5 +1,5 @@
 // Reviewed fixture data for the first CAD path; this is not a live lookup.
-const samsungSpecs = 'https://www.samsung.com/uk/support/mobile-devices/galaxy-z-fold7-vs-galaxy-z-fold6-comparison/';
+export const samsungSpecs = 'https://www.samsung.com/uk/support/mobile-devices/galaxy-z-fold7-vs-galaxy-z-fold6-comparison/';
 const dimensions = Object.freeze({
   '6': [[153.5, 68.1, 12.1], [153.5, 132.6, 5.6]],
   '7': [[158.4, 72.8, 8.9], [158.4, 143.2, 4.2]],
@@ -7,7 +7,7 @@ const dimensions = Object.freeze({
 const isDimension = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
 const clean = value => String(value ?? '').normalize('NFC').trim().toLowerCase();
 
-export function qualifyPhoneStandBrief(description, answers = {}) {
+export function qualifyPhoneStandBrief(description, answers = {}, profiles = dimensions) {
   if (typeof description !== 'string' || description.length > 500) return { state: 'unsupported' };
   const brief = clean(description);
   if (!/\b(?:supporto|porta[ -]?telefono|support|(?:phone )?stand)\b/u.test(brief) ||
@@ -38,14 +38,14 @@ export function qualifyPhoneStandBrief(description, answers = {}) {
   if (!mode) fields.push('mode');
   if (cover === null) fields.push('cover');
   if (fields.length) return { state: 'clarify', fields };
-  const [height, width, thickness] = dimensions[model][mode === 'folded' ? 0 : 1];
+  const [height, width, thickness] = profiles[model][mode === 'folded' ? 0 : 1];
   if (cover) {
     if (!isDimension(answers.coverWidth, width, 185)) fields.push('coverWidth');
     if (!isDimension(answers.coverThickness, thickness, 30)) fields.push('coverThickness');
   }
   if (fields.length) return { state: 'clarify', fields };
   return {
-    state: 'draft', title: 'Galaxy Z Fold' + model, mode, cover, source: samsungSpecs,
+    state: 'draft', model, title: 'Galaxy Z Fold' + model, mode, cover, source: samsungSpecs,
     phoneMm: { height, width, thickness },
     parameters: { width: cover ? answers.coverWidth : width, thickness: cover ? answers.coverThickness : thickness },
   };

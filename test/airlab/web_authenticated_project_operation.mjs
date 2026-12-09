@@ -1460,3 +1460,33 @@ test('CAD pilot grants only the configured signed subject and revocation immedia
   assert.equal((await disabled.handler(request(pilot))).status, 403);
   assert.equal(reads, 1);
 });
+
+test('CAD phone stand lookup is owner-only, disabled by default and does not invoke GitHub or D1', async () => {
+  const signing = await signer();
+  const f = d1Fixture();
+  const token = await signing.sign();
+  const stranger = await signing.sign({ sub: 'other-person' });
+  let calls = 0;
+  const lookupPhoneStandBrief = async (description, answers) => {
+    calls++;
+    assert.equal(description, 'Supporto per Samsung Z Fold');
+    assert.deepEqual(answers, {});
+    return { state: 'clarify', fields: ['model', 'mode', 'cover'] };
+  };
+  const path = '/api/cantiere/cad/job';
+  const payload = { action: 'phone_stand_brief', description: 'Supporto per Samsung Z Fold' };
+  const create = flag => setup(f, signing, 'cad_job', {
+    adminSubject: subject, lookupPhoneStandBrief, cadPhoneStandPilotEnabled: flag,
+  }).handler;
+  const disabled = await create(false)(webRequest(token, payload, { path }));
+  assert.equal(disabled.status, 404);
+  const denied = await create(true)(webRequest(stranger, payload, { path }));
+  assert.equal(denied.status, 403);
+  const bad = await create(true)(webRequest(token, { ...payload, answers: { source: 'other' } }, { path }));
+  assert.equal(bad.status, 400);
+  const ok = await create(true)(webRequest(token, payload, { path }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual((await body(ok)).draft, { state: 'clarify', fields: ['model', 'mode', 'cover'] });
+  assert.equal(calls, 1);
+  assert.equal(f.prepares, 0);
+});
