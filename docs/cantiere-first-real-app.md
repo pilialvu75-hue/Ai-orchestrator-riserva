@@ -39,3 +39,22 @@ esito di installazione o avvio e delle verifiche. Progresso o ZIP di sorgenti
 non valgono come app installabile. Non usare dati reali, token o repo pubblici
 per il materiale del collaudo. Non dichiarare local/offline se la build
 ha usato rete, o HYBRID senza prova di entrambi i percorsi.
+
+## Rete facoltativa e costo del percorso
+
+- **Online o HYBRID:** usare GitHub, moduli e ricerca quando fanno
+  risparmiare tempo o memoria senza indebolire riservatezza e qualità.
+  Annotare tempo totale inclusi attese/download/compilazione, e picco
+  di RAM dove misurabile. Non dare per scontato che il remoto sia più rapido.
+- **Senza rete:** dopo preparazione esplicita di modelli, compilatori e
+  dipendenze, spegnere Wi-Fi e dati e partire da una nuova richiesta
+  equivalente. Creare e installare il risultato, poi ripetere una modifica,
+  ricompilare e riaprire i dati. Nessuna ricerca Internet, autorizzazione
+  GitHub, compilazione remota o conferma di qualità dipendente dalla rete.
+- **S24 e ASUS:** prove separate. Il compilatore desktop/CI non è prova di
+  un compilatore Android sul telefono. Una build etichettata locale
+  non è prova di assenza di rete: Gradle può ancora provare scaricamenti
+  se le cache non sono state preparate.
+- **Cache mancante o rete bloccata:** conservare il progetto e indicare
+  il componente mancante o l'errore del repository. Non chiedere al modello
+  di riscrivere il codice per un problema esterno e non azzerare il lavoro.
