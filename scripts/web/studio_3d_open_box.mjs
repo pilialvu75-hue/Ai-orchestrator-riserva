@@ -60,6 +60,11 @@ function verifyBoxMesh(stl, { width, depth, height, wall, floor, baseWidth }) {
     }
   }
 
+  verifyClosedCadMesh(vertices);
+  return { dimensionsMm: { width, depth, height }, cavityMm: { wall, floor }, triangles: vertices.length / 3 };
+}
+
+export function verifyClosedCadMesh(vertices) {
   const edges = new Map();
   for (let index = 0; index < vertices.length; index += 3) {
     const [a, b, c] = vertices.slice(index, index + 3);
@@ -84,12 +89,17 @@ function verifyBoxMesh(stl, { width, depth, height, wall, floor, baseWidth }) {
       throw new Error('STL has an open or inconsistently oriented edge');
     }
   }
-  return { dimensionsMm: { width, depth, height }, cavityMm: { wall, floor }, triangles: vertices.length / 3 };
 }
 
 // Runs a fixed template with numeric inputs. The caller never supplies executable CAD.
 export async function renderOpenBox(parameters, { executable = 'openscad' } = {}) {
   const source = Object.hasOwn(parameters, 'baseWidth') ? createTaperedBoxCad(parameters) : createOpenBoxCad(parameters);
+  const stl = await renderFixedCadSource(source, { executable });
+  return { source, stl, verification: verifyBoxMesh(stl, parameters) };
+}
+
+// Internal only: source comes from fixed templates using validated numeric inputs.
+export async function renderFixedCadSource(source, { executable = 'openscad' } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'aivexus-open-box-'));
   try {
     await writeFile(join(directory, 'box.scad'), source);
@@ -106,9 +116,7 @@ export async function renderOpenBox(parameters, { executable = 'openscad' } = {}
       timeout: 30_000,
       maxBuffer: 128 * 1024,
     });
-    const stl = await readFile(join(directory, 'box.stl'));
-    const verification = verifyBoxMesh(stl, parameters);
-    return { source, stl, verification };
+    return await readFile(join(directory, 'box.stl'));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

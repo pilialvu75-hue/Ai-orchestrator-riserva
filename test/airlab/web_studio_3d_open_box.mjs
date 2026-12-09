@@ -467,3 +467,41 @@ test('estimates uniform walls only when a rectangular cavity is visible from abo
   draw(8, 22, 140);
   assert.deepEqual(detectPhotoCavity(image, detectPhotoSilhouette(image)), { wallPixels: 3 });
 });
+
+test('phone-stand pilot asks only missing Z Fold facts and never substitutes another model', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const brief = 'Crea un supporto per un telefono Samsung Z Fold';
+  assert.deepEqual(qualifyPhoneStandBrief(brief), { state: 'clarify', fields: ['model', 'mode', 'cover'] });
+  const a = qualifyPhoneStandBrief(brief + '7 chiuso senza cover');
+  assert.equal(a.state, 'draft');
+  assert.equal(a.mode, 'folded');
+  assert.deepEqual(a.parameters, { width: 72.8, thickness: 8.9 });
+  assert.match(a.source, /^https:\/\/www\.samsung\.com\//);
+  assert.deepEqual(qualifyPhoneStandBrief(brief + '6 aperto con cover'), {
+    state: 'clarify', fields: ['coverWidth', 'coverThickness'],
+  });
+  assert.equal(qualifyPhoneStandBrief(brief + '8 Ultra chiuso senza cover').state, 'unsupported_model');
+  assert.equal(qualifyPhoneStandBrief(brief + '7 orizzontale').state, 'unsupported');
+  assert.equal(qualifyPhoneStandBrief(brief + '7', { model: '6' }).state, 'clarify');
+});
+
+test('same CAD renderer makes measured, closed STLs for different folds and cover dimensions', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const base = 'Crea un supporto per un Samsung Z Fold';
+  const cases = [
+    [base + '7 chiuso senza cover', {}, 80.8, 8.9],
+    [base + '6 aperto senza cover', {}, 140.6, 5.6],
+    [base + '7 chiuso con cover', { coverWidth: 75.5, coverThickness: 12.2 }, 83.5, 12.2],
+  ];
+  for (const [brief, answers, expectedWidth, originalThickness] of cases) {
+    const draft = qualifyPhoneStandBrief(brief, answers);
+    assert.equal(draft.state, 'draft');
+    const { stl, verification } = await renderPhoneStand(draft.parameters);
+    assert.equal(verification.supportWidth, expectedWidth);
+    const { bounds } = readStudioStl(stl.toString('ascii'));
+    assert.deepEqual(bounds, [[0, expectedWidth], [0, 86], [0, 66]]);
+    assert.ok(verification.slot > originalThickness + 1.2);
+  }
+  await assert.rejects(() => renderPhoneStand({ width: '72; include <foo.scad>', thickness: 9 }));
+});

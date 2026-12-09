@@ -1,0 +1,52 @@
+// Reviewed fixture data for the first CAD path; this is not a live lookup.
+const samsungSpecs = 'https://www.samsung.com/uk/support/mobile-devices/galaxy-z-fold7-vs-galaxy-z-fold6-comparison/';
+const dimensions = Object.freeze({
+  '6': [[153.5, 68.1, 12.1], [153.5, 132.6, 5.6]],
+  '7': [[158.4, 72.8, 8.9], [158.4, 143.2, 4.2]],
+});
+const isDimension = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
+const clean = value => String(value ?? '').normalize('NFC').trim().toLowerCase();
+
+export function qualifyPhoneStandBrief(description, answers = {}) {
+  if (typeof description !== 'string' || description.length > 500) return { state: 'unsupported' };
+  const brief = clean(description);
+  if (!/\b(?:supporto|porta[ -]?telefono|support|(?:phone )?stand)\b/u.test(brief) ||
+      !/\bz\s*fold(?=\b|\d)/u.test(brief)) return { state: 'unsupported' };
+  const mentioned = [...new Set([...brief.matchAll(/\bz\s*fold\s*(\d+)(?:\s*([a-z]+))?/gu)]
+    .map(([, number, suffix]) => /^(?:ultra|fe|se)$/.test(suffix ?? '') ? number + ' ' + suffix : number))];
+  if (mentioned.length > 1) return { state: 'clarify', fields: ['model'] };
+  const chosen = clean(answers.model).match(/^(?:samsung\s+)?(?:galaxy\s+)?(?:z\s*fold\s*)?(\d+)$/u)?.[1];
+  if ((answers.model && !chosen) || (chosen && mentioned[0] && chosen !== mentioned[0])) {
+    return { state: 'clarify', fields: ['model'] };
+  }
+  const model = chosen ?? mentioned[0];
+  // Keep the pilot narrow instead of silently ignoring design constraints.
+  if (/\b(?:orizzontale|landscape|horizontal|parete|wall.mounted|voiture|auto|ricarica|charging)\b/u.test(brief)) {
+    return { state: 'unsupported' };
+  }
+  const folded = /\b(?:chius[oa]|folded|plié)\b/u.test(brief);
+  const unfolded = /\b(?:apert[oa]|unfolded|déplié)\b/u.test(brief);
+  const withoutCover = /\b(?:senza (?:la )?(?:cover|custodia)|sans coque|without (?:a )?case)\b/u.test(brief);
+  const withCover = /\b(?:con (?:la )?(?:cover|custodia)|avec (?:une )?coque|with (?:a )?case)\b/u.test(brief);
+  const mode = ['folded', 'unfolded'].includes(answers.mode) ? answers.mode :
+    (folded === unfolded ? null : folded ? 'folded' : 'unfolded');
+  const cover = typeof answers.cover === 'boolean' ? answers.cover :
+    (withCover === withoutCover ? null : withCover);
+  if (model && !Object.hasOwn(dimensions, model)) return { state: 'unsupported_model' };
+  const fields = [];
+  if (!model) fields.push('model');
+  if (!mode) fields.push('mode');
+  if (cover === null) fields.push('cover');
+  if (fields.length) return { state: 'clarify', fields };
+  const [height, width, thickness] = dimensions[model][mode === 'folded' ? 0 : 1];
+  if (cover) {
+    if (!isDimension(answers.coverWidth, width, 185)) fields.push('coverWidth');
+    if (!isDimension(answers.coverThickness, thickness, 30)) fields.push('coverThickness');
+  }
+  if (fields.length) return { state: 'clarify', fields };
+  return {
+    state: 'draft', title: 'Galaxy Z Fold' + model, mode, cover, source: samsungSpecs,
+    phoneMm: { height, width, thickness },
+    parameters: { width: cover ? answers.coverWidth : width, thickness: cover ? answers.coverThickness : thickness },
+  };
+}
