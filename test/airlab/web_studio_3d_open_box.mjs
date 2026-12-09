@@ -665,11 +665,20 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
       document.body.append(viewer);
       const panel = viewer.shadowRoot.querySelector('[data-phone-stand-pilot]');
       const out = document.querySelector('#result');
-      document.querySelector('#submit').onclick = () => panel.querySelector('form').requestSubmit();
+      const submitPilot = () => {
+        const form = panel.querySelector('form');
+        if (!form.checkValidity()) throw new Error('Invalid Fold form fixture');
+        // CSP deliberately blocks native form submission in this verifier.
+        // Validate the real form above and require that the handler cancels navigation.
+        if (form.dispatchEvent(new SubmitEvent('submit', { cancelable: true }))) {
+          throw new Error('Fold submit handler did not cancel navigation');
+        }
+      };
+      document.querySelector('#submit').onclick = submitPilot;
       document.querySelector('#answer').onclick = () => {
         const [model, mode, cover] = panel.querySelectorAll('input, select');
         model.value = '7'; mode.value = 'folded'; cover.value = 'false';
-        panel.querySelector('form').requestSubmit();
+        submitPilot();
       };
       new MutationObserver(() => {
         if (!out.textContent && panel.querySelector('form')) out.textContent = 'Pilot enabled';
