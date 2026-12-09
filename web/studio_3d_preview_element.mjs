@@ -3,6 +3,14 @@ import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
 const french = Object.freeze({
+  "Apertura della foto sul telefono…": "Ouverture de la photo sur le téléphone…",
+  "Foto pronta. Rileva il contorno o tocca l’immagine per segnarlo.": "Photo prête. Détectez le contour ou touchez l’image pour le tracer.",
+  "La foto resta nel browser: per aprirla non serve la rete.": "La photo reste dans le navigateur : pas besoin de connexion pour l’ouvrir.",
+  "Formato non supportato. Scegli una foto JPG, PNG o WebP.": "Format non pris en charge. Choisissez une photo JPG, PNG ou WebP.",
+  "File troppo grande. Scegli una foto fino a 8 MB.": "Fichier trop volumineux. Choisissez une photo de 8 Mo maximum.",
+  "La foto supera 24 megapixel. Scegli una copia a risoluzione più bassa.": "La photo dépasse 24 mégapixels. Choisissez une copie de résolution inférieure.",
+  "Impossibile aprire questa foto sul telefono. Prova con un’altra foto.": "Impossible d’ouvrir cette photo sur le téléphone. Essayez une autre photo.",
+
   "Scatola aperta · misure in mm": "Boîte ouverte · dimensions en mm",
   "La descrizione salvata è già qui. Genera il modello o aggiungi le quote mancanti.": "Votre description est déjà reprise ici. Générez le modèle ou complétez les dimensions manquantes.",
   "Inserisci le misure manualmente": "Saisir les dimensions manuellement",
@@ -33,7 +41,7 @@ const french = Object.freeze({
   "File STL": "Fichier STL",
   "Anteprima 3D": "Aperçu 3D",
   "Stima da fotografia": "Mesure d’après une photographie",
-  "Traccia ed estrudi una sagoma": "Tracer et extruder un contour",
+  "Dai spessore a una sagoma piatta": "Donner de l’épaisseur à un contour plat",
   "Angolazione": "Angle de vue",
   "Frontale": "De face",
   "Laterale": "De côté",
@@ -46,7 +54,7 @@ const french = Object.freeze({
   "Rileva contorno": "Détecter le contour",
   "Azzera punti": "Effacer les points",
   "Usa stima nel progetto": "Utiliser la mesure dans le projet",
-  "Carica una foto perpendicolare alla sagoma. Rileva o segna il bordo esterno e inserisci la larghezza reale e lo spessore desiderato. I fori interni e le parti nascoste richiedono una ricostruzione separata.": "Chargez une photo prise de face. Détectez ou tracez le contour extérieur, puis saisissez la largeur réelle et l’épaisseur souhaitée. Les trous et les parties cachées nécessitent une reconstruction séparée.",
+  "Per esempio, crea una targhetta da una foto frontale. Rileva o segna il contorno, poi indica larghezza e spessore. Non ricostruisce oggetti come sedie.": "Par exemple, créez une plaque à partir d’une photo de face. Détectez ou tracez le contour, puis indiquez la largeur et l’épaisseur. Ce mode ne reconstruit pas les objets comme les chaises.",
   "Rileva sagoma": "Détecter la silhouette",
   "Larghezza reale (mm)": "Largeur réelle (mm)",
   "Spessore (mm)": "Épaisseur (mm)",
@@ -118,6 +126,9 @@ class AivexusStlPreview extends HTMLElement {
         input[type=number] { width: 5em; }
         fieldset[hidden] { display: none; }
         canvas[hidden] { display: none; }
+        [data-photo] input[type=file] { display: block; max-width: 100%; }
+        [data-photo] button { margin: 4px 0; min-height: 36px; }
+        [data-photo] canvas { width: auto; max-width: 100%; max-height: 45vh; max-height: 45dvh; touch-action: auto; }
         canvas { width: 100%; height: auto; display: block; touch-action: none; }
       </style>
       <section>
@@ -169,29 +180,30 @@ class AivexusStlPreview extends HTMLElement {
         <details data-photo hidden>
           <summary>${t("Stima da fotografia")}</summary>
           <p data-photo-measure data-photo-guide role="status"></p>
-          <label><input type="checkbox" data-photo-profile-mode> ${t("Traccia ed estrudi una sagoma")}</label>
+          <label><input type="checkbox" data-photo-profile-mode> ${t("Dai spessore a una sagoma piatta")}</label>
           <label data-photo-measure>${t("Angolazione")} <select data-photo-view>
             <option value="front">${t("Frontale")}</option><option value="side">${t("Laterale")}</option><option value="top">${t("Superiore")}</option>
           </select></label>
           <p data-photo-measure>${t("Usa una foto frontale e un riferimento sullo stesso piano. La foto resta nel browser.")}</p>
           <label>${t("Foto")} <input data-photo-file type="file" accept="image/jpeg,image/png,image/webp"></label>
+          <small>${t("La foto resta nel browser: per aprirla non serve la rete.")}</small>
+          <output data-photo-status role="status"></output>
           <label data-photo-measure>${t("Riferimento (mm)")} <input data-photo-reference type="number" min="0.1" step="any"></label>
           <label data-photo-measure>${t("Dimensione")} <select data-photo-axis>
             <option value="width">${t("Larghezza")}</option><option value="depth" disabled>${t("Profondità")}</option>
             <option value="height">${t("Altezza")}</option><option value="wall" disabled>${t("Parete")}</option>
           </select></label>
-          <canvas hidden aria-label="${t("Foto da misurare")}"></canvas>
-          <output data-photo-status role="status"></output>
           <button type="button" data-photo-measure data-photo-detect>${t("Rileva contorno")}</button>
           <button type="button" data-photo-reset>${t("Azzera punti")}</button>
           <button type="button" data-photo-measure data-photo-apply disabled>${t("Usa stima nel progetto")}</button>
           <div data-photo-profile hidden>
-            <p>${t("Carica una foto perpendicolare alla sagoma. Rileva o segna il bordo esterno e inserisci la larghezza reale e lo spessore desiderato. I fori interni e le parti nascoste richiedono una ricostruzione separata.")}</p>
+            <p>${t("Per esempio, crea una targhetta da una foto frontale. Rileva o segna il contorno, poi indica larghezza e spessore. Non ricostruisce oggetti come sedie.")}</p>
             <button type="button" data-profile-detect>${t("Rileva sagoma")}</button>
             <label>${t("Larghezza reale (mm)")} <input data-profile-width type="number" min="0.1" max="500" step="any"></label>
             <label>${t("Spessore (mm)")} <input data-profile-thickness type="number" min="0.1" max="500" step="any"></label>
             <button type="button" data-profile-generate>${t("Genera STL da sagoma")}</button>
           </div>
+          <canvas hidden aria-label="${t("Foto da misurare")}"></canvas>
         </details>
         <details data-fdm hidden>
           <summary>${t("Controlli di stampa FDM")}</summary>
@@ -566,7 +578,8 @@ class AivexusStlPreview extends HTMLElement {
         show(source);
         profileDownload.href = URL.createObjectURL(new Blob([source], { type: 'model/stl' }));
         profileDownload.hidden = false;
-      });
+        profileDownload.scrollIntoView({ block: 'nearest' });
+      }, t);
       try { pending = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* browser storage optional */ }
       updateControls();
       history.addEventListener('change', selectRevision);

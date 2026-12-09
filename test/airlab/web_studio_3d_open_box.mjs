@@ -122,7 +122,7 @@ test('renders the real STL and redraws the mesh after keyboard rotation and zoom
 
 const chromium = process.env.AIVEXUS_WEB_CHROMIUM;
 
-test('Chromium turns a photo into a downloadable STL preview',
+test('Chromium keeps controls visible above a portrait photo and exports a silhouette STL',
   { skip: !chromium, timeout: 45000 }, async () => {
     const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
@@ -134,6 +134,7 @@ test('Chromium turns a photo into a downloadable STL preview',
       globalThis.fetch = async () => ({ ok: true, json: async () => ({ revisions: [], activeJob: null }) });
       const viewer = document.createElement('aivexus-stl-preview');
       viewer.setAttribute('project-id', 'web-project:1795000000000000');
+      viewer.style.width = '360px';
       document.body.append(viewer);
       const root = viewer.shadowRoot;
       const panel = root.querySelector('[data-photo]');
@@ -143,17 +144,25 @@ test('Chromium turns a photo into a downloadable STL preview',
         panel.querySelector('[data-profile-width]').value = 80;
         panel.querySelector('[data-profile-thickness]').value = 5;
         const image = document.createElement('canvas');
-        image.width = image.height = 120;
+        image.width = 120;
+        image.height = 440;
         const ink = image.getContext('2d');
         ink.fillStyle = '#fff';
-        ink.fillRect(0, 0, 120, 120);
+        ink.fillRect(0, 0, 120, 440);
         ink.fillStyle = '#111';
         ink.fillRect(20, 20, 80, 20);
         ink.fillRect(20, 40, 20, 40);
         const bytes = Uint8Array.from(atob(image.toDataURL().split(',')[1]), ch => ch.charCodeAt(0));
         const file = panel.querySelector('[data-photo-file]');
         const observer = new MutationObserver(() => {
-          if (panel.querySelector('canvas').hidden) return;
+          const photoPreview = panel.querySelector('canvas');
+          if (photoPreview.hidden) return;
+          const controls = panel.querySelector('[data-profile-generate]');
+          if (controls.getBoundingClientRect().bottom > photoPreview.getBoundingClientRect().top ||
+              photoPreview.clientHeight > Math.ceil(innerHeight * 0.45) ||
+              !panel.querySelector('[data-photo-status]').textContent.startsWith('Foto pronta.')) {
+            throw new Error('Photo ready, but the next action is not visible');
+          }
           observer.disconnect();
           panel.querySelector('[data-profile-detect]').click();
           panel.querySelector('[data-profile-generate]').click();
