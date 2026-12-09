@@ -58,6 +58,9 @@ nessuna immagine di altri gruppi sono usati per ricostruire o stimare qualità.
 - Il dinosauro fotografato esporta una mesh chiusa da 16 viste. Gli 80 mm sono
   un controllo dell’esportazione, non una misura del dinosauro. Non è stato
   confrontato con la scansione laser originale.
+  Riesecuzione locale: 16 foto, 8 settori coperti, 24,04° di vuoto massimo;
+  STL chiuso da 89.278 triangoli, classificato come bozza. Le prime 4 viste
+  lasciano circa 290° scoperti e vengono rifiutate (suggerimento tra 4 e 1).
 - Il tempio viene rifiutato: il ritaglio da sfondo nero include la base della
   scena. La CLI non chiude artificialmente il volume ai bordi.
 - Nessun collaudo con foto normali del Galaxy o stampa fisica. Il sito resta
