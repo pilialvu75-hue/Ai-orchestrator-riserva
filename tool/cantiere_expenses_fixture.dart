@@ -41,7 +41,7 @@ final class CantiereExpensesFixture {
   String architectResponse(InferenceRequest request) {
     if (!request.sessionId.contains(':project-plan')) {
       return 'Mantieni lo scaffold. Prepara la dipendenza di archiviazione, poi '
-          'modello e UI, quindi le prove del registro offline.';
+          'modello, dialogo e schermata, quindi avvio e prove del registro offline.';
     }
     Map<String, Object?> task(
       String id,
@@ -78,18 +78,42 @@ final class CantiereExpensesFixture {
           ['Risolvi la dipendenza già disponibile nella cache.'],
         ),
         task(
-          'expense-implementation',
-          'Registro e interfaccia',
-          'Implementa archivio, viste e azioni CRUD dei dati.',
+          'expense-domain',
+          'Registro delle spese',
+          'Implementa archivio locale, importi e CSV.',
           ['storage-setup'],
-          ['lib/main.dart', 'lib/expense_book.dart'],
+          ['lib/expense_book.dart'],
           criteria.take(4).toList(),
+        ),
+        task(
+          'expense-dialog',
+          'Inserimento spesa',
+          'Implementa il dialogo di inserimento e modifica.',
+          ['expense-domain'],
+          ['lib/expense_dialog.dart'],
+          ['Rifiuta input non valido.'],
+        ),
+        task(
+          'expense-page',
+          'Schermata del registro',
+          'Collega elenco, filtri, modifica, eliminazione ed esportazione.',
+          ['expense-dialog'],
+          ['lib/expense_page.dart'],
+          ['Il filtro alimenta elenco, totale ed esportazione CSV.'],
+        ),
+        task(
+          'expense-entry',
+          'Avvio del registro',
+          'Avvia il registro locale e segnala eventuali errori di lettura.',
+          ['expense-page'],
+          ['lib/main.dart'],
+          ['Mantieni avvio locale senza accesso di rete.'],
         ),
         task(
           'expense-verification',
           'Collaudo',
           'Verifica salvataggio, filtri, totali, esportazione e input improprio.',
-          ['expense-implementation'],
+          ['expense-entry'],
           ['test/widget_test.dart'],
           criteria,
         ),
@@ -107,11 +131,14 @@ final class CantiereExpensesFixture {
     final List<Map<String, String>> changes;
     if (session.endsWith(':storage-setup')) {
       changes = [change('pubspec.yaml', _pubspec)];
-    } else if (session.endsWith(':expense-implementation')) {
-      changes = [
-        change('lib/main.dart', _main),
-        change('lib/expense_book.dart', _book, type: 'addition'),
-      ];
+    } else if (session.endsWith(':expense-domain')) {
+      changes = [change('lib/expense_book.dart', _book, type: 'addition')];
+    } else if (session.endsWith(':expense-dialog')) {
+      changes = [change('lib/expense_dialog.dart', _dialog, type: 'addition')];
+    } else if (session.endsWith(':expense-page')) {
+      changes = [change('lib/expense_page.dart', _page, type: 'addition')];
+    } else if (session.endsWith(':expense-entry')) {
+      changes = [change('lib/main.dart', _main)];
     } else if (session.endsWith(':expense-verification')) {
       changes = [change('test/widget_test.dart', _tests)];
     } else {
@@ -142,10 +169,10 @@ const String _main = r'''
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'expense_book.dart';
+import 'expense_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -181,6 +208,14 @@ class ExpenseApp extends StatelessWidget {
     home: ExpensePage(book: book),
   );
 }
+''';
+
+const String _page = r'''
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'expense_book.dart';
+import 'expense_dialog.dart';
 
 class ExpensePage extends StatefulWidget {
   const ExpensePage({super.key, required this.book});
@@ -213,7 +248,7 @@ class _ExpensePageState extends State<ExpensePage> {
   Future<void> _edit([Expense? row]) async {
     final input = await showDialog<(int, String, String, String)>(
       context: context,
-      builder: (context) => _ExpenseDialog(row: row),
+      builder: (context) => ExpenseDialog(row: row),
     );
     if (!mounted || input == null) return;
     await _change(
@@ -349,16 +384,22 @@ class _ExpensePageState extends State<ExpensePage> {
     );
   }
 }
+''';
 
-class _ExpenseDialog extends StatefulWidget {
-  const _ExpenseDialog({required this.row});
+const String _dialog = r'''
+import 'package:flutter/material.dart';
+
+import 'expense_book.dart';
+
+class ExpenseDialog extends StatefulWidget {
+  const ExpenseDialog({required this.row});
   final Expense? row;
 
   @override
-  State<_ExpenseDialog> createState() => _ExpenseDialogState();
+  State<ExpenseDialog> createState() => _ExpenseDialogState();
 }
 
-class _ExpenseDialogState extends State<_ExpenseDialog> {
+class _ExpenseDialogState extends State<ExpenseDialog> {
   final _form = GlobalKey<FormState>();
   late String _amount = widget.row == null
       ? ''
