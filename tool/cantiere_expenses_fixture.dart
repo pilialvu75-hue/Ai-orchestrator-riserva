@@ -371,8 +371,9 @@ class _ExpensePageState extends State<ExpensePage> {
                                   ],
                                 ),
                               );
-                              if (confirm == true)
+                              if (confirm == true) {
                                 await widget.book.remove(row.id);
+                              }
                             }),
                     ),
                   ),
@@ -392,7 +393,7 @@ import 'package:flutter/material.dart';
 import 'expense_book.dart';
 
 class ExpenseDialog extends StatefulWidget {
-  const ExpenseDialog({required this.row});
+  const ExpenseDialog({super.key, required this.row});
   final Expense? row;
 
   @override
