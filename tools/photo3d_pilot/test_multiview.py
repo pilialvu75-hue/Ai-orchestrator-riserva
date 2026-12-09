@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 import trimesh
 
-from fit_multiview import build, carve, read_views
+from fit_multiview import CoverageGap, View, build, carve, coverage, read_views
 
 BOXES=[[-.48,-.46,.65,.48,.46,.74],[-.48,.35,.72,.48,.45,1.32]]
 BOXES += [[x-.035,y-.035,.02,x+.035,y+.035,.67] for x,y in product((-.40,.40),(-.38,.38))]
@@ -46,8 +46,13 @@ class ReconstructionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             folder=Path(work)
             views=read_views(demo_capture(folder))
-            with self.assertRaisesRegex(ValueError,"Copertura incompleta"):
-                carve(views[:12],LIMITS,2,96,0)
+            rejected_output = folder / "incomplete"
+            with self.assertRaisesRegex(CoverageGap, "Copertura incompleta") as error:
+                build(views[:12], LIMITS, 2, 96, 0, rejected_output, 80)
+            self.assertAlmostEqual(error.exception.gap_degrees, 195)
+            self.assertEqual((error.exception.previous_view, error.exception.next_view), (12, 1))
+            self.assertIn("metà dell’arco scoperto", str(error.exception))
+            self.assertFalse(rejected_output.exists())
             grid,_,_,_=carve(views,LIMITS,2,112,0)
             j=int(round((.22-LIMITS[2])/(LIMITS[5]-LIMITS[2])*(grid.shape[2]-1)))
             labs,n=ndimage.label(grid[:,:,j])
@@ -59,6 +64,18 @@ class ReconstructionTest(unittest.TestCase):
             self.assertTrue(mesh.is_watertight)
             self.assertAlmostEqual(mesh.extents[2],80,places=4)
             self.assertEqual(meta["settori_coperti"],8)
+            self.assertEqual(meta["stato"], "bozza_da_verificare")
+            self.assertEqual(meta["prontezza_stampa"], "non_verificata")
+
+    def test_missing_arc_uses_capture_numbers_after_sorting_and_filtering(self):
+        def view(angle):
+            r = math.radians(angle)
+            return View(None, np.array([math.cos(r), math.sin(r), 0.]), None)
+        unsorted = [view(85), View(None, np.zeros(3), None), view(30), view(145)]
+        with self.assertRaises(CoverageGap) as error:
+            coverage(unsorted, np.zeros(3), 2)
+        self.assertAlmostEqual(error.exception.gap_degrees, 245)
+        self.assertEqual((error.exception.previous_view, error.exception.next_view), (4, 3))
 
     def test_reject_short_calibration(self):
         with tempfile.TemporaryDirectory() as work:
