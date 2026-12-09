@@ -521,6 +521,9 @@ test('Samsung live lookup matches header order, caches verified measurements and
   let now = 1000000000;
   let calls = 0;
   const resolve = createPhoneStandBriefResolver({ now: () => now, fetchImpl: async (url, options) => {
+    if (url === 'https://www.samsungmobilepress.com/media-assets/galaxy-z-fold7?tab=specs') {
+      return new Response(null, { status: 404 });
+    }
     assert.equal(url, 'https://www.samsung.com/uk/support/mobile-devices/galaxy-z-fold7-vs-galaxy-z-fold6-comparison/');
     assert.equal(options.redirect, 'error');
     assert.equal(options.headers.accept, 'text/html');
@@ -556,4 +559,38 @@ test('Samsung lookup limits the response body and discards malformed specificati
     const resolve = createPhoneStandBriefResolver({ fetchImpl });
     assert.equal((await resolve('Supporto Z Fold6 chiuso senza custodia')).provenance.kind, 'reference_catalog');
   }
+});
+
+test('CAD discovers the official page for a model absent from its local catalogue', async () => {
+  const { createPhoneStandBriefResolver, parseSamsungMobilePressModel } =
+    await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const table = '<table><tr><th>Dimension &amp; Weight</th><th>Folded</th><td>67.1 x 154.9 x 13.4mm</td></tr>' +
+    '<tr><th>Unfolded</th><td>129.9 x 154.9 x 6.1 mm</td></tr></table>';
+  const safeData = JSON.stringify([1, table]).replace(/</g, '\\u003c');
+  const html = '<h1>Galaxy Z Fold5</h1><script>self.__next_f.push(' + safeData + ')</script>';
+  assert.equal(parseSamsungMobilePressModel(html, '6'), null);
+  assert.equal(parseSamsungMobilePressModel(html.replace('Fold5</h1>', 'Fold5 Ultra</h1>'), '5'), null);
+  const conflict = html + table.replace('13.4mm', '14.4mm');
+  assert.equal(parseSamsungMobilePressModel(conflict, '5'), null);
+  const requests = [];
+  const resolver = createPhoneStandBriefResolver({ fetchImpl: async (url, opts) => {
+    requests.push(url);
+    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.body, undefined);
+    assert.equal(opts.headers.authorization, undefined);
+    return new Response(html, { headers: { 'content-type': 'text/html' } });
+  } });
+  assert.equal((await resolver('Un supporto per un Samsung Z Fold5')).state, 'clarify');
+  assert.equal(requests.length, 0);
+  const draft = await resolver('Un supporto per un Samsung Z Fold5 chiuso senza cover');
+  assert.deepEqual(requests, ['https://www.samsungmobilepress.com/media-assets/galaxy-z-fold5?tab=specs']);
+  assert.deepEqual(draft.parameters, { width: 67.1, thickness: 13.4 });
+  assert.equal(draft.provenance.kind, 'live');
+  const { verification } = await renderPhoneStand(draft.parameters);
+  assert.equal(verification.supportWidth, 75.1);
+  assert.equal((await resolver('Supporto Z Fold5 Ultra chiuso senza cover')).state, 'unsupported_model');
+  const wrongPage = await resolver('Supporto Z Fold8 chiuso senza cover');
+  assert.equal(wrongPage.state, 'specs_unavailable');
+  assert.equal(wrongPage.parameters, undefined);
 });

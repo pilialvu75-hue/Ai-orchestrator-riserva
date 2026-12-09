@@ -7,7 +7,7 @@ const dimensions = Object.freeze({
 const isDimension = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
 const clean = value => String(value ?? '').normalize('NFC').trim().toLowerCase();
 
-export function qualifyPhoneStandBrief(description, answers = {}, profiles = dimensions) {
+export function qualifyPhoneStandBrief(description, answers = {}, profiles = dimensions, { allowDiscovery = false } = {}) {
   if (typeof description !== 'string' || description.length > 500) return { state: 'unsupported' };
   const brief = clean(description);
   if (!/\b(?:supporto|porta[ -]?telefono|support|(?:phone )?stand)\b/u.test(brief) ||
@@ -32,12 +32,15 @@ export function qualifyPhoneStandBrief(description, answers = {}, profiles = dim
     (folded === unfolded ? null : folded ? 'folded' : 'unfolded');
   const cover = typeof answers.cover === 'boolean' ? answers.cover :
     (withCover === withoutCover ? null : withCover);
-  if (model && !Object.hasOwn(dimensions, model)) return { state: 'unsupported_model' };
+  if (model && !Object.hasOwn(profiles, model) && (!allowDiscovery || !/^[1-9]\d?$/.test(model))) {
+    return { state: 'unsupported_model' };
+  }
   const fields = [];
   if (!model) fields.push('model');
   if (!mode) fields.push('mode');
   if (cover === null) fields.push('cover');
   if (fields.length) return { state: 'clarify', fields };
+  if (!Object.hasOwn(profiles, model)) return { state: 'lookup_required', model };
   const [height, width, thickness] = profiles[model][mode === 'folded' ? 0 : 1];
   if (cover) {
     if (!isDimension(answers.coverWidth, width, 185)) fields.push('coverWidth');

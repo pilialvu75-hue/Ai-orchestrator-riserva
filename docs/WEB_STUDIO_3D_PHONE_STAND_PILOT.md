@@ -20,10 +20,12 @@ accetta formulazioni circoscritte e non è un modellatore generale.
 
 Una funzione nel percorso CAD esistente offre la risoluzione delle misure al
 solo proprietario se `AIVEXUS_WEB_CAD_PHONE_STAND_PILOT=true`, senza invocare
-il runner o consumare quote di generazione. Consulta un URL Samsung fisso,
-senza inviare la richiesta dell’utente. Verifica intestazioni e quote e
-distingue `live`, `verified_cache` (fino a 15 minuti) e `reference_catalog`
-(se il sito non risponde o cambia struttura).
+il runner o consumare quote di generazione. Dal numero di modello esatto individua la scheda Samsung Mobile Press, anche
+se il dispositivo non è nel catalogo locale. Non invia la richiesta
+dell’utente, cookie o dati del progetto. Legge solo schede ufficiali con
+titolo coerente e rifiuta quote discordanti. Per Fold6/Fold7 usa anche il
+confronto Samsung come seconda fonte se la scheda non si legge. Distingue `live`, `verified_cache` (fino a 15 minuti) e `reference_catalog`
+(se il sito non risponde o cambia struttura). Senza equivalenti verificati non inventa un modello o misure. Non è un motore di ricerca Web generico.
 
 Restano da collegare la schermata conversazionale, il rendering Web privato e
 il percorso anteprima/conferma/download. Non è stato attivato il flag su un
