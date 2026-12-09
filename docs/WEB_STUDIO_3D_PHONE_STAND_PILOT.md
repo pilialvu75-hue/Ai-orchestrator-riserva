@@ -30,3 +30,14 @@ confronto Samsung come seconda fonte se la scheda non si legge. Distingue `live`
 Restano da collegare la schermata conversazionale, il rendering Web privato e
 il percorso anteprima/conferma/download. Non è stato attivato il flag su un
 sito pubblicato. Nessuna foto viene inviata a terzi da questo blocco.
+
+## Anteprima privata in Studio CAD
+
+Con `AIVEXUS_WEB_CAD_PHONE_STAND_PILOT=true`, il proprietario trova il modulo in
+Studio, distinto da foto e scatola. La frase salvata viene ripresa nella
+scheda. Si chiedono soltanto i dati mancanti, e l’anteprima mostra ingombro,
+gioco e provenienza prima di scaricare l’STL. L’anteprima e lo STL usano lo
+stesso modello parametrico e il visualizzatore già presente; il confronto
+con il percorso OpenSCAD resta nel collaudo. Non serve inviare processi al
+runner o caricare immagini. Per ora il supporto non entra nello storico delle
+revisioni CAD. Il flag va mantenuto spento fuori dal collaudo privato.

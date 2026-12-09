@@ -124,7 +124,7 @@ const chromium = process.env.AIVEXUS_WEB_CHROMIUM;
 
 test('Chromium turns a photo into a downloadable STL preview',
   { skip: !chromium, timeout: 45000 }, async () => {
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
@@ -224,7 +224,7 @@ test('Chromium draws the OpenSCAD STL and changes canvas pixels after rotation a
 test('Chromium imports the actual STL through the preview element file input',
   { skip: !chromium, timeout: 45000 }, async () => {
     const { stl } = await renderOpenBox({ ...box, width: 90 });
-    const elementFiles = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const elementFiles = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(elementFiles.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
     assets.set('index.html', '<!doctype html><aivexus-stl-preview></aivexus-stl-preview><output id="result"></output><script type="module" src="fixture.mjs"></script>');
@@ -282,7 +282,7 @@ test('encrypts the real CAD job and verifies its encrypted result and ticket',
 test('Chromium submits dimensions and opens the verified CAD revision after refresh',
   { skip: !chromium, timeout: 45000 }, async () => {
     const { stl } = await renderOpenBox({ ...box, width: 90 });
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
     assets.set('index.html', '<!doctype html><button id="photo">Load synthetic photo</button><button id="side">Load side photo</button><button id="start">Start</button><button id="confirm">Confirm dimensions</button><button id="refresh">Refresh</button><button id="bed">Smaller bed</button><output id="state"></output><script type="module" src="fixture.mjs"></script>');
@@ -618,3 +618,78 @@ test('no official dimensions: ask only for missing fit measurements and label th
   assert.deepEqual(measured.parameters, { width: 134, thickness: 12 });
   assert.equal((await renderPhoneStand(measured.parameters)).verification.supportWidth, 142);
 });
+
+
+test('Studio Fold exports a closed model with the same CAD volume and bounds', async () => {
+  const { createPhoneStandStl } = await import('../../web/studio_3d_phone_stand.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const { verifyClosedCadMesh } = await import('../../scripts/web/studio_3d_open_box.mjs');
+  const volume = faces => faces.reduce((sum, [[a,b,c],[d,e,f],[g,h,i]]) =>
+    sum + (a*(e*i-f*h) + b*(f*g-d*i) + c*(d*h-e*g)) / 6, 0);
+  for (const parameters of [{width:50,thickness:3},{width:72.8,thickness:8.9},{width:185,thickness:30}]) {
+    const local = readStudioStl(createPhoneStandStl(parameters));
+    const rendered = readStudioStl((await renderPhoneStand(parameters)).stl.toString('ascii'));
+    verifyClosedCadMesh(local.faces.flat());
+    assert.deepEqual(local.bounds, rendered.bounds);
+    assert.ok(volume(local.faces) > 0);
+    assert.ok(Math.abs(volume(local.faces) - volume(rendered.faces)) / volume(rendered.faces) < 0.0001);
+  }
+});
+
+test('Chromium Studio owner pilot asks for missing facts and offers the verified STL',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+      'studio_3d_fdm.mjs', 'studio_3d_photo.mjs', 'studio_3d_phone_stand.mjs'];
+    const assets = new Map(await Promise.all(names.map(async name =>
+      [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
+    assets.set('index.html', '<!doctype html><button id="submit">Start</button><button id="answer">Answer</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs', `
+      import './studio_3d_preview_element.mjs';
+      globalThis.fetch = async (path, opts) => {
+        const {action, answers} = opts?.body ? JSON.parse(opts.body) : {};
+        let json = {revisions: [], activeJob: null};
+        if (action === 'phone_stand_capability') json = {enabled: true};
+        if (action === 'phone_stand_brief') {
+          if (!answers.model) json = {draft:{state:'clarify', fields:['model','mode','cover']}};
+          else if (answers.model === '7' && answers.mode === 'folded' && answers.cover === false)
+            json = {draft:{state:'draft', title:'Galaxy Z Fold7', mode:'folded', parameters:{width:72.8,thickness:8.9},
+              provenance:{kind:'live'},source:'https://www.samsungmobilepress.com/media-assets/galaxy-z-fold7?tab=specs'}};
+          else throw new Error('Bad question mapping');
+        }
+        return {ok:true, json:async () => json};
+      };
+      const viewer = document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id', 'web-project:1795000000000000');
+      viewer.setAttribute('project-lang', 'it');
+      viewer.setAttribute('project-description', 'Crea un supporto per un Samsung Z Fold');
+      document.body.append(viewer);
+      const panel = viewer.shadowRoot.querySelector('[data-phone-stand-pilot]');
+      const out = document.querySelector('#result');
+      document.querySelector('#submit').onclick = () => panel.querySelector('form').requestSubmit();
+      document.querySelector('#answer').onclick = () => {
+        const [model, mode, cover] = panel.querySelectorAll('input, select');
+        model.value = '7'; mode.value = 'folded'; cover.value = 'false';
+        panel.querySelector('form').requestSubmit();
+      };
+      new MutationObserver(() => {
+        if (!out.textContent && panel.querySelector('form')) out.textContent = 'Pilot enabled';
+        if (panel.querySelector('input') && panel.querySelectorAll('select').length === 2) out.textContent = 'Asked 3 facts';
+        const download = panel.querySelector('a[download]');
+        const source = panel.querySelector('a[target="_blank"]');
+        if (download && source && panel.querySelector('canvas') && panel.textContent.includes('80.8 × 86 × 66 mm')) {
+          out.textContent = 'Fold preview and STL ready';
+        }
+      }).observe(panel, {childList:true, subtree:true});
+    `);
+    const result = await createChromiumWebVerifier({ executable: chromium })({
+      assets,
+      checks: [
+        { action: 'text', selector: '#result', value: 'Pilot enabled' },
+        { action: 'click', selector: '#submit' },
+        { action: 'text', selector: '#result', value: 'Asked 3 facts' },
+        { action: 'click', selector: '#answer' },
+        { action: 'text', selector: '#result', value: 'Fold preview and STL ready' },
+      ],
+    });
+    assert.equal(result.status, 'passed', JSON.stringify(result));
+  });

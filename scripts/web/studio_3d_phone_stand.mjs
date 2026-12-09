@@ -1,18 +1,8 @@
 import { readStudioStl } from '../../web/studio_3d_preview.mjs';
 import { renderFixedCadSource, verifyClosedCadMesh } from './studio_3d_open_box.mjs';
 
-export function phoneStandDimensions(parameters) {
-  const { width, thickness } = parameters ?? {};
-  if (Object.keys(parameters ?? {}).length !== 2 ||
-      !Number.isFinite(width) || width < 50 || width > 185 ||
-      !Number.isFinite(thickness) || thickness < 3 || thickness > 30) {
-    throw new RangeError('Invalid phone width or thickness');
-  }
-  const fitClearance = 1.2;
-  const tilt = 12;
-  const slot = Number((thickness / Math.cos(tilt * Math.PI / 180) + fitClearance).toFixed(3));
-  return { supportWidth: Number((width + 8).toFixed(3)), depth: 86, height: 66, slot, fitClearance, tilt };
-}
+import { phoneStandDimensions } from '../../web/studio_3d_phone_stand.mjs';
+export { phoneStandDimensions };
 
 export async function renderPhoneStand(parameters, options) {
   const dimensions = phoneStandDimensions(parameters);

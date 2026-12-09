@@ -474,6 +474,11 @@ export function createAuthenticatedWebProjectOperation({
         result = await changeWebApplicationRelease({ request: parsed.value, ownerSubject: principal.subject, db, releasesEnabled });
       } else if (operation === 'cad_job') {
         const { action, ...cadRequest } = parsed.value;
+        if (action === 'phone_stand_capability') {
+          if (!authorizedOwnerSubject || !cadPhoneStandPilotEnabled) return reject(404, 'cad_unavailable');
+          if (Object.keys(cadRequest).length !== 0) return reject(400, 'invalid_request');
+          return respond(200, { ok: true, enabled: true });
+        }
         if (action === 'phone_stand_brief') {
           if (!authorizedOwnerSubject || !cadPhoneStandPilotEnabled) return reject(404, 'cad_unavailable');
           const { description, answers = {} } = cadRequest;

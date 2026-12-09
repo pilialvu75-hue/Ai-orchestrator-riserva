@@ -1478,6 +1478,11 @@ test('CAD phone stand lookup is owner-only, disabled by default and does not inv
   const create = flag => setup(f, signing, 'cad_job', {
     adminSubject: subject, lookupPhoneStandBrief, cadPhoneStandPilotEnabled: flag,
   }).handler;
+  const capability = { action: 'phone_stand_capability' };
+  const enabled = await create(true)(webRequest(token, capability, { path }));
+  assert.deepEqual(await body(enabled), { ok: true, enabled: true });
+  assert.equal((await create(false)(webRequest(token, capability, { path }))).status, 404);
+  assert.equal((await create(true)(webRequest(stranger, capability, { path }))).status, 403);
   const disabled = await create(false)(webRequest(token, payload, { path }));
   assert.equal(disabled.status, 404);
   const denied = await create(true)(webRequest(stranger, payload, { path }));
