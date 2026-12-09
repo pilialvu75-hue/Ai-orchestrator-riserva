@@ -201,7 +201,7 @@ export function extrudePhotoProfile(points, widthMm, thicknessMm) {
   return `solid sagoma\n${faces.join('\n')}\nendsolid sagoma\n`;
 }
 
-export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile) {
+export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile, translate = text => text) {
   const input = panel.querySelector('[data-photo-file]');
   const canvas = panel.querySelector('canvas');
   const status = panel.querySelector('output');
@@ -277,14 +277,24 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     status.textContent = '';
     const file = input.files[0];
     if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      status.textContent = translate('Formato non supportato. Scegli una foto JPG, PNG o WebP.');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      status.textContent = translate('File troppo grande. Scegli una foto fino a 8 MB.');
+      return;
+    }
+    status.textContent = translate('Apertura della foto sul telefono…');
     let bitmap;
     try {
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024) {
-        throw new Error('Invalid photo');
-      }
       bitmap = await createImageBitmap(file);
       if (signal.aborted || version !== imageVersion) return;
-      if (bitmap.width < 2 || bitmap.height < 2 || bitmap.width * bitmap.height > 24_000_000) {
+      if (bitmap.width * bitmap.height > 24_000_000) {
+        status.textContent = translate('La foto supera 24 megapixel. Scegli una copia a risoluzione più bassa.');
+        return;
+      }
+      if (bitmap.width < 2 || bitmap.height < 2) {
         throw new Error('Invalid photo dimensions');
       }
       image = bitmap;
@@ -296,9 +306,12 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       canvas.hidden = false;
       if (!profileMode.checked) onPhotoLoaded?.();
       redraw();
+      if (profileMode.checked) {
+        status.textContent = translate('Foto pronta. Rileva il contorno o tocca l’immagine per segnarlo.');
+      }
     } catch {
       if (!signal.aborted && version === imageVersion) {
-        status.textContent = 'Apri una foto JPG, PNG o WebP fino a 8 MB e 24 megapixel.';
+        status.textContent = translate('Impossibile aprire questa foto sul telefono. Prova con un’altra foto.');
       }
     } finally {
       bitmap?.close();

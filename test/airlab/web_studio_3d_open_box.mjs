@@ -122,7 +122,7 @@ test('renders the real STL and redraws the mesh after keyboard rotation and zoom
 
 const chromium = process.env.AIVEXUS_WEB_CHROMIUM;
 
-test('Chromium turns a photo into a downloadable STL preview',
+test('Chromium keeps controls visible above a portrait photo and exports a silhouette STL',
   { skip: !chromium, timeout: 45000 }, async () => {
     const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
@@ -134,6 +134,7 @@ test('Chromium turns a photo into a downloadable STL preview',
       globalThis.fetch = async () => ({ ok: true, json: async () => ({ revisions: [], activeJob: null }) });
       const viewer = document.createElement('aivexus-stl-preview');
       viewer.setAttribute('project-id', 'web-project:1795000000000000');
+      viewer.style.width = '360px';
       document.body.append(viewer);
       const root = viewer.shadowRoot;
       const panel = root.querySelector('[data-photo]');
@@ -143,17 +144,25 @@ test('Chromium turns a photo into a downloadable STL preview',
         panel.querySelector('[data-profile-width]').value = 80;
         panel.querySelector('[data-profile-thickness]').value = 5;
         const image = document.createElement('canvas');
-        image.width = image.height = 120;
+        image.width = 120;
+        image.height = 440;
         const ink = image.getContext('2d');
         ink.fillStyle = '#fff';
-        ink.fillRect(0, 0, 120, 120);
+        ink.fillRect(0, 0, 120, 440);
         ink.fillStyle = '#111';
         ink.fillRect(20, 20, 80, 20);
         ink.fillRect(20, 40, 20, 40);
         const bytes = Uint8Array.from(atob(image.toDataURL().split(',')[1]), ch => ch.charCodeAt(0));
         const file = panel.querySelector('[data-photo-file]');
         const observer = new MutationObserver(() => {
-          if (panel.querySelector('canvas').hidden) return;
+          const photoPreview = panel.querySelector('canvas');
+          if (photoPreview.hidden) return;
+          const controls = panel.querySelector('[data-profile-generate]');
+          if (controls.getBoundingClientRect().bottom > photoPreview.getBoundingClientRect().top ||
+              photoPreview.clientHeight > Math.ceil(innerHeight * 0.45) ||
+              !panel.querySelector('[data-photo-status]').textContent.startsWith('Foto pronta.')) {
+            throw new Error('Photo ready, but the next action is not visible');
+          }
           observer.disconnect();
           panel.querySelector('[data-profile-detect]').click();
           panel.querySelector('[data-profile-generate]').click();
@@ -466,4 +475,82 @@ test('estimates uniform walls only when a rectangular cavity is visible from abo
   assert.equal(detectPhotoCavity(image, detectPhotoSilhouette(image)), null);
   draw(8, 22, 140);
   assert.deepEqual(detectPhotoCavity(image, detectPhotoSilhouette(image)), { wallPixels: 3 });
+});
+
+test('French CAD reuses the saved brief at phone width and queues only on explicit generation',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const brief = 'Boîte ouverte 80 × 60 × 30 mm, parois 2 mm, fond 3 mm';
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+      'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const assets = new Map(await Promise.all(names.map(async name =>
+      [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
+    assets.set('index.html', '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><button id="generate">Generate</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs', `
+      import './studio_3d_preview_element.mjs';
+      Object.defineProperty(crypto, 'randomUUID', { value: () => 'a1000000-0000-4000-8000-000000000001' });
+      const json = data => ({ ok: true, json: async () => data });
+      const description = ${JSON.stringify(brief)};
+      let jobs = 0;
+      globalThis.fetch = async (path, options) => {
+        if (path.includes('file=history')) return json({ revisions: [] });
+        const job = JSON.parse(options.body);
+        if (job.action === 'resume') return json({ activeJob: null });
+        if (job.action !== 'start' || job.instruction !== description || job.baseRevisionId !== null ||
+            Object.hasOwn(job, 'parameters') || ++jobs !== 1) throw Error('Wrong CAD submission');
+        return json({ status: 'submitted' });
+      };
+      const viewer = document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id', 'web-project:1795000000000000');
+      viewer.setAttribute('project-lang', 'fr');
+      viewer.setAttribute('project-title', 'Boîte de test');
+      viewer.setAttribute('project-description', description);
+      viewer.style.width = '360px';
+      document.body.append(viewer);
+      const root = viewer.shadowRoot;
+      const generate = root.querySelector('[data-apply]');
+      const out = document.querySelector('#result');
+      function inspect() {
+        const input = root.querySelector('[data-instruction]');
+        if (!generate.matches(':disabled') && !jobs && input.value === description &&
+            root.querySelector('[data-project-title]').textContent === 'Boîte de test' &&
+            generate.textContent === 'Générer à partir de la description' &&
+            !root.querySelector('[data-manual]').open && viewer.scrollWidth <= viewer.clientWidth) {
+          out.textContent = 'saved brief ready';
+        }
+      }
+      new MutationObserver(inspect).observe(root, { subtree: true, attributes: true });
+      inspect();
+      const status = root.querySelector('[data-job]');
+      new MutationObserver(() => {
+        if (jobs === 1 && status.textContent.startsWith('Génération en cours.')) out.textContent = 'queued once';
+      }).observe(status, { childList: true });
+      document.querySelector('#generate').onclick = () => {
+        generate.form.dispatchEvent(new SubmitEvent('submit', { submitter: generate, cancelable: true }));
+      };
+    `);
+    const result = await createChromiumWebVerifier({ executable: chromium })({
+      assets,
+      checks: [
+        { action: 'text', selector: '#result', value: 'saved brief ready' },
+        { action: 'click', selector: '#generate' },
+        { action: 'text', selector: '#result', value: 'queued once' },
+      ],
+    });
+    assert.equal(result.status, 'passed', JSON.stringify(result));
+  });
+
+test('French input uses the CAD box parser and yields a verified STL without guessing missing data', async () => {
+  const { parseOpenBoxDescription, applyOpenBoxInstruction } =
+    await import('../../scripts/web/studio_3d_box_parameters.mjs');
+  const french = 'Boîte ouverte 80 × 60 × 30 mm, parois 2 mm, fond 3 mm';
+  assert.deepEqual(parseOpenBoxDescription(french), box);
+  assert.deepEqual(parseOpenBoxDescription('Crée une boîte ouverte de 80 mm x 60 mm x 30 mm, avec des parois de 2,5 mm et un fond de 3 mm.'), { ...box, wall: 2.5 });
+  assert.throws(() => parseOpenBoxDescription('Une boîte ouverte 80 x 60 x 30 mm'), RangeError);
+  assert.throws(() => parseOpenBoxDescription('Une plaque avec deux trous'), RangeError);
+  assert.throws(() => parseOpenBoxDescription(french + ' et ajoute deux trous'), RangeError);
+  const expanded = applyOpenBoxInstruction(box, 'Élargis la boîte de 10 mm');
+  assert.deepEqual(expanded, { ...box, width: 90 });
+  assert.equal(applyOpenBoxInstruction(box, 'Fixe le fond à 3,5 mm').floor, 3.5);
+  const { verification } = await renderOpenBox(parseOpenBoxDescription(french));
+  assert.deepEqual(verification.dimensionsMm, { width: 80, depth: 60, height: 30 });
 });

@@ -183,8 +183,8 @@ final class _WorkshopWebProjectsPageState
     final kind = _newProjectKind;
     if (title.isEmpty || goal.isEmpty || kind == AivexusProjectKind.software) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Inserisci titolo e descrizione del progetto.'),
+        SnackBar(
+          content: Text(_tr('Inserisci titolo e descrizione del progetto.')),
         ),
       );
       return;
@@ -714,7 +714,7 @@ proposta breve, concreta e approvabile.
                   hintText: _newProjectKind == AivexusProjectKind.software
                       ? _tr('Descrivi il comportamento e il risultato desiderato.')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? _tr('Descrivi forma, misure e risultato desiderato.')
+                          ? _tr('Descrivi una scatola aperta con larghezza, profondità, altezza, pareti e fondo in mm.')
                           : _tr('Descrivi regole, obiettivo e controlli desiderati.'),
                   alignLabelWithHint: true,
                   border: const OutlineInputBorder(),
@@ -874,11 +874,12 @@ proposta breve, concreta e approvabile.
                       builder: (_) => WorkshopWebCadPreviewPage(
                         projectId: project.id,
                         description: project.goal,
+                        title: project.title,
                       ),
                     ),
                   ),
                   icon: const Icon(Icons.view_in_ar_outlined),
-                  label: const Text('Apri Studio Stampa 3D'),
+                  label: Text(_tr('Apri Studio Stampa 3D')),
                 ),
               if (!project.isReadOnly &&
                   project.projectKind == AivexusProjectKind.game &&
