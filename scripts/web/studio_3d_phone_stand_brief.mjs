@@ -30,8 +30,8 @@ export function qualifyPhoneStandBrief(description, answers = {}, profiles = dim
   if (/\b(?:orizzontale|landscape|horizontal|parete|wall.mounted|voiture|auto|ricarica|charging)\b/u.test(brief)) {
     return { state: 'unsupported' };
   }
-  const folded = /\b(?:chius[oa]|folded|plié)\b/u.test(brief);
-  const unfolded = /\b(?:apert[oa]|unfolded|déplié)\b/u.test(brief);
+  const folded = /(?<![\p{L}\p{M}\p{N}_])(?:chius[oa]|folded|pliée?)(?![\p{L}\p{M}\p{N}_])/u.test(brief);
+  const unfolded = /(?<![\p{L}\p{M}\p{N}_])(?:apert[oa]|unfolded|dépliée?)(?![\p{L}\p{M}\p{N}_])/u.test(brief);
   const withoutCover = /\b(?:senza (?:la )?(?:cover|custodia)|sans coque|without (?:a )?case)\b/u.test(brief);
   const withCover = /\b(?:con (?:la )?(?:cover|custodia)|avec (?:une )?coque|with (?:a )?case)\b/u.test(brief);
   const mode = ['folded', 'unfolded'].includes(answers.mode) ? answers.mode :

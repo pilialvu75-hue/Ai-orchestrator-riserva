@@ -658,7 +658,7 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
         : new URL(`../../web/${name}`, import.meta.url), 'utf8'),
     ])));
     assets.set('studio_3d_phone_stand_brief.mjs', await readFile(new URL('../../scripts/web/studio_3d_phone_stand_brief.mjs', import.meta.url), 'utf8'));
-    assets.set('index.html', '<!doctype html><button id="submit">Start</button><button id="answer">Answer</button><button id="alternate">Alternatives</button><button id="choose-alternate">Choose alternate</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('index.html', '<!doctype html><button id="submit">Start</button><button id="answer">Answer</button><button id="alternate">Alternatives</button><button id="choose-alternate">Choose alternate</button><button id="french">French</button><output id="fr-result"></output><output id="result"></output><script type="module" src="fixture.mjs"></script>');
     assets.set('fixture.mjs', `
       import './studio_3d_preview_element.mjs';
       import { qualifyPhoneStandBrief } from './studio_3d_phone_stand_brief.mjs';
@@ -667,7 +667,7 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
         let json = {revisions: [], activeJob: null};
         if (action === 'phone_stand_capability') json = {enabled: true};
         if (action === 'phone_stand_brief') {
-          if (description.includes(' o ')) json = {draft:qualifyPhoneStandBrief(description, answers)};
+          if (description.includes(' o ') || description.includes('coque')) json = {draft:qualifyPhoneStandBrief(description, answers)};
           else if (!answers.model) json = {draft:{state:'clarify', fields:['model','mode','cover']}};
           else if (answers.model === '7' && answers.mode === 'folded' && answers.cover === false)
             json = {draft:{state:'draft', title:'Galaxy Z Fold7', mode:'folded', parameters:{width:72.8,thickness:8.9},
@@ -711,6 +711,24 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
         model.value = '6';
         submitPilot();
       };
+      const french = document.createElement('aivexus-stl-preview');
+      french.setAttribute('project-id', 'web-project:1795000000000001');
+      french.setAttribute('project-lang', 'fr');
+      french.setAttribute('project-description', 'Crée un support pour Galaxy Z Fold7 déplié, sans coque.');
+      document.body.append(french);
+      const frPanel = french.shadowRoot.querySelector('[data-phone-stand-pilot]');
+      document.querySelector('#french').onclick = () => {
+        const form = frPanel.querySelector('form');
+        if (!form.checkValidity() || form.dispatchEvent(new SubmitEvent('submit', { cancelable: true })))
+          throw new Error('French project form is not initialized');
+      };
+      new MutationObserver(() => {
+        if (frPanel.querySelector('a[download]') && frPanel.querySelector('canvas') &&
+            !frPanel.querySelector('input, select') && frPanel.textContent.includes('Déplié') &&
+            frPanel.textContent.includes('143.2 × 4.2 mm')) {
+          document.querySelector('#fr-result').textContent = 'French Fold7 produced STL without questions';
+        }
+      }).observe(frPanel, {childList:true, subtree:true});
       new MutationObserver(() => {
         if (panel.querySelectorAll('select').length === 1 && !panel.querySelector('input'))
           out.textContent = 'Asked which model only';
@@ -737,6 +755,8 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
         { action: 'text', selector: '#result', value: 'Asked which model only' },
         { action: 'click', selector: '#choose-alternate' },
         { action: 'text', selector: '#result', value: 'Explicit Fold6 choice produced STL' },
+        { action: 'click', selector: '#french' },
+        { action: 'text', selector: '#fr-result', value: 'French Fold7 produced STL without questions' },
       ],
     });
     assert.equal(result.status, 'passed', JSON.stringify(result));
@@ -758,4 +778,20 @@ test('Fold alternatives resolve to the explicitly selected model', async () => {
     { state: 'clarify', fields: ['model'], models: ['7'] });
   assert.equal(qualifyPhoneStandBrief('Supporto Z Fold7 chiuso senza cover',
     { model: '6' }).reason, 'model_conflict');
+});
+
+test('Fold brief understands French words ending in an accented letter', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const folded = qualifyPhoneStandBrief('Crée un support pour Galaxy Z Fold7 plié, sans coque.');
+  assert.equal(folded.mode, 'folded');
+  assert.deepEqual(folded.parameters, { width: 72.8, thickness: 8.9 });
+  const unfolded = qualifyPhoneStandBrief('Un support Galaxy Z Fold7 sans coque, en mode déplié'.normalize('NFD'));
+  assert.equal(unfolded.mode, 'unfolded');
+  assert.deepEqual(unfolded.parameters, { width: 143.2, thickness: 4.2 });
+  const withCover = qualifyPhoneStandBrief('Support pour Galaxy Z Fold7, en position dépliée, avec une coque');
+  assert.deepEqual(withCover, { state: 'clarify', fields: ['coverWidth', 'coverThickness'] });
+  for (const word of ['plié ou déplié', 'replié', 'dépliéX']) {
+    assert.deepEqual(qualifyPhoneStandBrief(`Support Galaxy Z Fold7 ${word}, sans coque`),
+      { state: 'clarify', fields: ['mode'] });
+  }
 });
