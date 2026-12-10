@@ -77,8 +77,14 @@ assets="$(gh release view "$matching_tag" --repo "$repo" --json assets --jq '.as
 grep -Fxq 'app-release.apk' <<< "$assets" || { echo 'Published Android APK asset missing' >&2; exit 1; }
 
 echo "Verified existing Android release $matching_tag (run $run_id)."
-echo "Dispatching official Windows/macOS/Linux publishers on main, no Android rebuild."
-gh workflow run windows-release-publish.yml --repo "$repo" --ref main -f android_run_id="$run_id"
-gh workflow run macos-release-publish.yml --repo "$repo" --ref main -f android_run_id="$run_id"
-gh workflow run linux-release-publish.yml --repo "$repo" --ref main -f android_run_id="$run_id"
+echo "Dispatching only missing desktop assets on main, no Android rebuild."
+if ! grep -Fxq 'AI-Orchestrator-Setup-x64.exe' <<< "$assets" || ! grep -Fxq 'AI-Orchestrator-Setup-x64.exe.sha256' <<< "$assets"; then
+  gh workflow run windows-release-publish.yml --repo "$repo" --ref main -f android_run_id="$run_id"
+fi
+if ! grep -Fxq 'AI-Orchestrator-macOS.dmg' <<< "$assets" || ! grep -Fxq 'AI-Orchestrator-macOS.dmg.sha256' <<< "$assets"; then
+  gh workflow run macos-release-publish.yml --repo "$repo" --ref main -f android_run_id="$run_id"
+fi
+if ! grep -Fxq 'AI-Orchestrator-Linux-amd64.deb' <<< "$assets" || ! grep -Fxq 'AI-Orchestrator-Linux-amd64.deb.sha256' <<< "$assets"; then
+  gh workflow run linux-release-publish.yml --repo "$repo" --ref main -f android_run_id="$run_id"
+fi
 echo "Desktop replay dispatch requested. Check publisher runs and signing/notarization gates."
