@@ -132,6 +132,17 @@ jobs:
           if (-not $versionLine) { throw 'Invalid pubspec version.' }
           $base = $versionLine.Matches[0].Groups[1].Value
           $build = 200000 + [int]$env:GITHUB_RUN_NUMBER
+          # The signed Windows workflow and coordinated releases have different counters.
+          # The updater compares numeric builds for the same app version.
+          $releasedTags = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/releases?per_page=100") --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the published build floor; refusing to publish.' }
+          $tagPattern = '^v' + [regex]::Escape($base) + '(?:-[A-Za-z0-9._-]+)?\+([0-9]+)$'
+          foreach ($releasedTag in $releasedTags) {
+            if ($releasedTag -cmatch $tagPattern) {
+              $build = [Math]::Max([long]$build, ([long]$Matches[1] + 1))
+            }
+          }
+          if ($build -gt [int]::MaxValue) { throw 'Next Windows build number is out of range.' }
           $tag = "v$base-beta+$build"
           # A release that does not exist is the normal path. Do NOT invoke
           # the old GitHub CLI lookup under ErrorActionPreference=Stop: exits 1
