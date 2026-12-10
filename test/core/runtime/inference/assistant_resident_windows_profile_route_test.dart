@@ -32,6 +32,7 @@ class _RecordingResident extends ResidentCompletionRuntime {
   int calls = 0;
   String? lastExecutable;
   String? lastDevice;
+  int? lastGpuLayers;
   int? lastBatchSize;
   int? lastUbatchSize;
   bool lastFlashAttention = false;
@@ -61,6 +62,7 @@ class _RecordingResident extends ResidentCompletionRuntime {
     calls++;
     lastExecutable = executable;
     lastDevice = device;
+    lastGpuLayers = gpuLayers;
     lastBatchSize = batchSize;
     lastUbatchSize = ubatchSize;
     lastFlashAttention = flashAttention;
@@ -273,6 +275,61 @@ void main() {
   });
 
   }
+
+  test('CPU-only mode bypasses GPU probes and applies to the next request', () async {
+    final temp = await Directory.systemTemp.createTemp('aivexus-cpu-only-');
+    try {
+      Future<File> fixture(String dir) async {
+        final file = File(p.join(temp.path, dir, 'llama-server.exe'));
+        await file.parent.create();
+        return file.writeAsString('fixture');
+      }
+      final cpu = await fixture('runtime-modern');
+      final cuda = await fixture('runtime-cuda');
+      await fixture('runtime-vulkan');
+      final model = await File(p.join(temp.path, 'model.gguf'))
+          .writeAsBytes([71, 71, 85, 70]);
+      final resident = _RecordingResident();
+      final cli = _RecordingCli();
+      var cpuOnly = true;
+      var probes = 0;
+      final provider = AssistantResidentLocalRuntimeProvider(
+        delegate: cli,
+        runtime: resident,
+        executable: () => cpu.path,
+        isWindowsHost: () => true,
+        isModernWindowsHost: () => true,
+        windowsCpuOnly: () => cpuOnly,
+        cudaQaEnabled: () => true,
+        gpuDeviceListing: (_) async {
+          probes++;
+          return 'CUDA0: NVIDIA GPU (8192 MiB, 7000 MiB free)';
+        },
+      );
+      try {
+        Future<List<InferenceResponse>> reply() => provider.streamInference(
+          request: InferenceRequest(sessionId: 'cpu-only', prompt: 'Reply OK',
+            modelId: 'qwen2_5_3b_instruct', modelPath: model.path, maxTokens: 16),
+          cancellationToken: CancellationToken(),
+        ).toList();
+        expect((await reply()).last.isError, isFalse);
+        expect(probes, 0);
+        expect(resident.lastExecutable, cpu.path);
+        expect(resident.lastDevice, isNull);
+        expect(resident.lastGpuLayers, 0);
+        cpuOnly = false;
+        expect((await reply()).last.isError, isFalse);
+        expect(probes, 1);
+        expect(p.normalize(resident.lastExecutable!), p.normalize(cuda.path));
+        expect(resident.lastDevice, 'CUDA0');
+        expect(cli.calls, 0);
+      } finally {
+        await provider.dispose();
+      }
+    } finally {
+      await temp.delete(recursive: true);
+    }
+  });
 
   test('CUDA resident startup failure falls back to Vulkan without CLI', () async {
     final temp = await Directory.systemTemp.createTemp('aivexus-cuda-fallback-');
