@@ -12,10 +12,15 @@ on:
           - bootstrap_pages
           - deploy_private
           - apply_tester_profiles_018
+          - prepare_fold_runner_tag
       confirmation:
-        description: 'Type BOOTSTRAP_EMPTY_PAGES, APPLY_TESTER_PROFILES_018, or DEPLOY_PRIVATE_CANTIERE for the selected operation'
+        description: 'Type BOOTSTRAP_EMPTY_PAGES, APPLY_TESTER_PROFILES_018, PREPARE_FOLD_RUNNER_TAG, or DEPLOY_PRIVATE_CANTIERE for the selected operation'
         required: true
         type: string
+      require_fold_owner_pilot:
+        description: 'For a site-only deploy, require the existing production Fold owner pilot flag to be on'
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -31,6 +36,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare-fold-runner-tag:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'pilialvu75-hue' && inputs.operation == 'prepare_fold_runner_tag' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: web-private-production
+    permissions:
+      contents: write
+    steps:
+      - name: Pin current main for the owner-only Fold deploy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          REQUIRE_FOLD_OWNER_PILOT: ${{ inputs.require_fold_owner_pilot && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRMATION" == 'PREPARE_FOLD_RUNNER_TAG' && "$REQUIRE_FOLD_OWNER_PILOT" == 'true' ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          main_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          [[ "$main_sha" == "$GITHUB_SHA" ]]
+          tag="aivexus-web-${GITHUB_SHA}"
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          existing="$(git ls-remote "$remote" "refs/tags/$tag" | cut -f1)"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          else
+            [[ "$existing" == "$GITHUB_SHA" ]]
+          fi
+          resolved="$(git ls-remote "$remote" "refs/tags/$tag" | cut -f1)"
+          [[ "$resolved" == "$GITHUB_SHA" ]]
+          echo 'Exact lightweight runner tag verified. No Pages deployment was performed.'
+
   bootstrap-pages:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'bootstrap_pages' }}
     runs-on: ubuntu-latest
@@ -201,6 +239,8 @@ jobs:
 
       - name: Verify existing owner Access binding exists before private deploy
         shell: bash
+        env:
+          REQUIRE_FOLD_OWNER_PILOT: ${{ inputs.require_fold_owner_pilot && 'true' || 'false' }}
         run: |
           set -euo pipefail
           # Read only the Pages project configuration, never log its values.
@@ -231,6 +271,16 @@ jobs:
             exit 1
           fi
           echo "Owner identity binding and Access variable names present (values withheld)."
+          if [[ "$REQUIRE_FOLD_OWNER_PILOT" == "true" ]]; then
+            if ! jq -e '
+              .result.deployment_configs.production.env_vars.AIVEXUS_WEB_CAD_PHONE_STAND_PILOT
+              | .type == "plain_text" and .value == "true"
+            ' "$response" >/dev/null; then
+              echo "The existing production Fold owner pilot flag is not verifiably enabled. No deployment."
+              exit 1
+            fi
+            echo "Production Fold owner pilot flag verified (no environment values logged)."
+          fi
 
       - name: Prove Cloudflare Access is fail-closed before upload
         shell: bash
@@ -280,6 +330,15 @@ jobs:
       - name: Build ordinary Cantiere Web application
         run: flutter build web --release --target lib/web_main.dart
 
+      - name: Replay Studio 3D from packaged Web assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AIVEXUS_WEB_CHROMIUM="$(command -v google-chrome)"
+          test -x "$AIVEXUS_WEB_CHROMIUM"
+          AIVEXUS_CAD_STATIC_DIR=build/web node --test \
+            --test-name-pattern='Chromium Studio owner pilot' test/airlab/web_studio_3d_open_box.mjs
+
       - name: Stamp Web deployment source identity
         shell: bash
         run: bash scripts/web/stamp_deployment_provenance.sh build/web "$GITHUB_SHA" "$GITHUB_RUN_ID"
@@ -301,6 +360,8 @@ jobs:
             build/web/__aivexus_web_deployment.json > /dev/null
 
       - name: Apply explicitly approved studio pilot migration before upload
+        # A manual site-only release must not inherit the historical GitOps request.
+        if: ${{ github.event_name == 'push' }}
         shell: bash
         env:
           CLOUDFLARE_D1_MIGRATION_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}

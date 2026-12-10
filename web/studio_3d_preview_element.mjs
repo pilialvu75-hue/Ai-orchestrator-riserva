@@ -1,3 +1,4 @@
+import { mountPhoneStandPilot } from './studio_3d_phone_stand.mjs';
 import { checkOpenBoxFdm } from './studio_3d_fdm.mjs';
 import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
@@ -11,12 +12,15 @@ class AivexusStlPreview extends HTMLElement {
         section { box-sizing: border-box; max-width: 900px; margin: auto; padding: 16px; }
         output { display: block; min-height: 1.5em; margin: 12px 0; }
         fieldset { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+        [data-phone-stand-pilot] textarea { display: block; box-sizing: border-box; width: 100%; }
+        [data-phone-stand-pilot] label { display: block; margin: 0.6em 0; }
         input[type=number] { width: 5em; }
         fieldset[hidden] { display: none; }
         canvas[hidden] { display: none; }
         canvas { width: 100%; height: auto; display: block; touch-action: none; }
       </style>
       <section>
+        <div data-phone-stand-pilot hidden></div>
         <form hidden>
           <fieldset>
             <legend>Scatola aperta · misure in mm</legend>
@@ -426,6 +430,8 @@ class AivexusStlPreview extends HTMLElement {
     }
 
     if (projectId) {
+      void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
+        projectDescription, this.getAttribute('project-lang') ?? navigator.language?.slice(0, 2), requests.signal);
       form.hidden = false;
       const photoPanel = root.querySelector('[data-photo]');
       photoPanel.hidden = false;

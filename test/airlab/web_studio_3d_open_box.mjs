@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { createChromiumWebVerifier } from '../../scripts/web/chromium_web_verifier.mjs';
 import { test } from 'node:test';
 import { createOpenBoxCad, renderOpenBox } from '../../scripts/web/studio_3d_open_box.mjs';
@@ -124,7 +125,7 @@ const chromium = process.env.AIVEXUS_WEB_CHROMIUM;
 
 test('Chromium turns a photo into a downloadable STL preview',
   { skip: !chromium, timeout: 45000 }, async () => {
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
@@ -224,7 +225,7 @@ test('Chromium draws the OpenSCAD STL and changes canvas pixels after rotation a
 test('Chromium imports the actual STL through the preview element file input',
   { skip: !chromium, timeout: 45000 }, async () => {
     const { stl } = await renderOpenBox({ ...box, width: 90 });
-    const elementFiles = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const elementFiles = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(elementFiles.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
     assets.set('index.html', '<!doctype html><aivexus-stl-preview></aivexus-stl-preview><output id="result"></output><script type="module" src="fixture.mjs"></script>');
@@ -282,7 +283,7 @@ test('encrypts the real CAD job and verifies its encrypted result and ticket',
 test('Chromium submits dimensions and opens the verified CAD revision after refresh',
   { skip: !chromium, timeout: 45000 }, async () => {
     const { stl } = await renderOpenBox({ ...box, width: 90 });
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
     assets.set('index.html', '<!doctype html><button id="photo">Load synthetic photo</button><button id="side">Load side photo</button><button id="start">Start</button><button id="confirm">Confirm dimensions</button><button id="refresh">Refresh</button><button id="bed">Smaller bed</button><output id="state"></output><script type="module" src="fixture.mjs"></script>');
@@ -466,4 +467,331 @@ test('estimates uniform walls only when a rectangular cavity is visible from abo
   assert.equal(detectPhotoCavity(image, detectPhotoSilhouette(image)), null);
   draw(8, 22, 140);
   assert.deepEqual(detectPhotoCavity(image, detectPhotoSilhouette(image)), { wallPixels: 3 });
+});
+
+test('phone-stand pilot asks only missing Z Fold facts and never substitutes another model', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const brief = 'Crea un supporto per un telefono Samsung Z Fold';
+  assert.deepEqual(qualifyPhoneStandBrief(brief), { state: 'clarify', fields: ['model', 'mode', 'cover'] });
+  const a = qualifyPhoneStandBrief(brief + '7 chiuso senza cover');
+  assert.equal(a.state, 'draft');
+  assert.equal(a.mode, 'folded');
+  assert.deepEqual(a.parameters, { width: 72.8, thickness: 8.9 });
+  assert.match(a.source, /^https:\/\/www\.samsung\.com\//);
+  assert.deepEqual(qualifyPhoneStandBrief(brief + '6 aperto con cover'), {
+    state: 'clarify', fields: ['coverWidth', 'coverThickness'],
+  });
+  assert.equal(qualifyPhoneStandBrief(brief + '8 Ultra chiuso senza cover').state, 'unsupported_model');
+  assert.equal(qualifyPhoneStandBrief(brief + '7 orizzontale').state, 'unsupported');
+  assert.equal(qualifyPhoneStandBrief(brief + '7', { model: '6' }).state, 'clarify');
+});
+
+test('same CAD renderer makes measured, closed STLs for different folds and cover dimensions', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const base = 'Crea un supporto per un Samsung Z Fold';
+  const cases = [
+    [base + '7 chiuso senza cover', {}, 80.8, 8.9],
+    [base + '6 aperto senza cover', {}, 140.6, 5.6],
+    [base + '7 chiuso con cover', { coverWidth: 75.5, coverThickness: 12.2 }, 83.5, 12.2],
+  ];
+  for (const [brief, answers, expectedWidth, originalThickness] of cases) {
+    const draft = qualifyPhoneStandBrief(brief, answers);
+    assert.equal(draft.state, 'draft');
+    const { stl, verification } = await renderPhoneStand(draft.parameters);
+    assert.equal(verification.supportWidth, expectedWidth);
+    const { bounds } = readStudioStl(stl.toString('ascii'));
+    assert.deepEqual(bounds, [[0, expectedWidth], [0, 86], [0, 66]]);
+    assert.ok(verification.slot > originalThickness + 1.2);
+  }
+  await assert.rejects(() => renderPhoneStand({ width: '72; include <foo.scad>', thickness: 9 }));
+});
+
+test('Samsung live lookup matches header order, caches verified measurements and falls back explicitly', async () => {
+  const { parseSamsungFoldComparison, createPhoneStandBriefResolver } =
+    await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  const html = `<table>
+    <tr><th>Specifications</th><th>Galaxy Z Fold6</th><th>Galaxy Z Fold7</th></tr>
+    <tr><th>Dimensions when folded <b>(HxWxD)</b></th><td>153.5mm × 68.1mm × 12.1mm</td><td>158.4mm × 72.8mm × 9mm</td></tr>
+    <tr><th>Dimensions when unfolded <b>(HxWxD)</b></th><td>153.5mm × 132.6mm × 5.6mm</td><td>158.4mm × 143.2mm × 4.2mm</td></tr>
+    </table>`;
+  assert.equal(parseSamsungFoldComparison(html)['7'][0][2], 9);
+  assert.equal(parseSamsungFoldComparison(html + html), null);
+  assert.equal(parseSamsungFoldComparison(html.replace('HxWxD', 'WxHxD')), null);
+  assert.equal(parseSamsungFoldComparison(html.replace('72.8mm', '172.8mm')), null);
+  let now = 1000000000;
+  let calls = 0;
+  const resolve = createPhoneStandBriefResolver({ now: () => now, fetchImpl: async (url, options) => {
+    if (url === 'https://www.samsungmobilepress.com/media-assets/galaxy-z-fold7?tab=specs') {
+      return new Response(null, { status: 404 });
+    }
+    assert.equal(url, 'https://www.samsung.com/uk/support/mobile-devices/galaxy-z-fold7-vs-galaxy-z-fold6-comparison/');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.accept, 'text/html');
+    assert.equal(Object.keys(options).sort().join(','), 'headers,redirect,signal');
+    const page = ++calls === 1 ? html : '<html>Unavailable</html>';
+    return new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  } });
+  const rawBrief = 'Crea un supporto per un Samsung Z Fold';
+  assert.equal((await resolve(rawBrief)).state, 'clarify');
+  assert.equal(calls, 0);
+  const knownBrief = rawBrief + '7 chiuso senza cover';
+  const live = await resolve(knownBrief);
+  assert.equal(live.parameters.thickness, 9);
+  assert.equal(live.provenance.kind, 'live');
+  const cached = await resolve(knownBrief);
+  assert.equal(cached.provenance.kind, 'verified_cache');
+  assert.equal(cached.provenance.checkedAt, live.provenance.checkedAt);
+  assert.equal(calls, 1);
+  now += 16 * 60 * 1000;
+  const offline = await resolve(knownBrief);
+  assert.equal(offline.parameters.thickness, 8.9);
+  assert.equal(offline.provenance.kind, 'reference_catalog');
+  assert.equal(calls, 2);
+});
+
+test('Samsung lookup limits the response body and discards malformed specifications', async () => {
+  const { createPhoneStandBriefResolver } = await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  for (const fetchImpl of [
+    async () => { throw Error('timeout'); },
+    async () => new Response(new Uint8Array(800000), { headers: { 'content-type': 'text/html' } }),
+    async () => new Response('hello', { headers: { 'content-type': 'application/json' } }),
+  ]) {
+    const resolve = createPhoneStandBriefResolver({ fetchImpl });
+    assert.equal((await resolve('Supporto Z Fold6 chiuso senza custodia')).provenance.kind, 'reference_catalog');
+  }
+});
+
+test('CAD discovers the official page for a model absent from its local catalogue', async () => {
+  const { createPhoneStandBriefResolver, parseSamsungMobilePressModel } =
+    await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const table = '<table><tr><th>Dimension &amp; Weight</th><th>Folded</th><td>67.1 x 154.9 x 13.4mm</td></tr>' +
+    '<tr><th>Unfolded</th><td>129.9 x 154.9 x 6.1 mm</td></tr></table>';
+  const safeData = JSON.stringify([1, table]).replace(/</g, '\\u003c');
+  const html = '<h1>Galaxy Z Fold5</h1><script>self.__next_f.push(' + safeData + ')</script>';
+  assert.equal(parseSamsungMobilePressModel(html, '6'), null);
+  assert.equal(parseSamsungMobilePressModel(html.replace('Fold5</h1>', 'Fold5 Ultra</h1>'), '5'), null);
+  const conflict = html + table.replace('13.4mm', '14.4mm');
+  assert.equal(parseSamsungMobilePressModel(conflict, '5'), null);
+  const requests = [];
+  const resolver = createPhoneStandBriefResolver({ fetchImpl: async (url, opts) => {
+    requests.push(url);
+    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.body, undefined);
+    assert.equal(opts.headers.authorization, undefined);
+    return new Response(html, { headers: { 'content-type': 'text/html' } });
+  } });
+  assert.equal((await resolver('Un supporto per un Samsung Z Fold5')).state, 'clarify');
+  assert.equal(requests.length, 0);
+  const draft = await resolver('Un supporto per un Samsung Z Fold5 chiuso senza cover');
+  assert.deepEqual(requests, ['https://www.samsungmobilepress.com/media-assets/galaxy-z-fold5?tab=specs']);
+  assert.deepEqual(draft.parameters, { width: 67.1, thickness: 13.4 });
+  assert.equal(draft.provenance.kind, 'live');
+  const { verification } = await renderPhoneStand(draft.parameters);
+  assert.equal(verification.supportWidth, 75.1);
+  assert.equal((await resolver('Supporto Z Fold5 Ultra chiuso senza cover')).state, 'unsupported_model');
+  const wrongPage = await resolver('Supporto Z Fold8 chiuso senza cover');
+  assert.deepEqual(wrongPage, { state: 'clarify', reason: 'specs_unavailable', model: '8', fields: ['deviceWidth', 'deviceThickness'] });
+  assert.equal(wrongPage.parameters, undefined);
+});
+
+test('no official dimensions: ask only for missing fit measurements and label them as measured', async () => {
+  const { createPhoneStandBriefResolver } = await import('../../scripts/web/studio_3d_phone_stand_samsung.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const resolve = createPhoneStandBriefResolver({ fetchImpl: async () => new Response(null, { status: 404 }) });
+  const description = 'Crea un supporto per un Samsung Z Fold5 chiuso senza cover';
+  const withCover = 'Crea un supporto per un Samsung Z Fold5 aperto con cover';
+  const partial = await resolve(description, { deviceWidth: 68 });
+  assert.deepEqual(partial.fields, ['deviceThickness']);
+  assert.deepEqual((await resolve(description, { deviceWidth: 1, deviceThickness: 13.4 })).fields, ['deviceWidth']);
+  const bare = await resolve(description, { deviceWidth: 68, deviceThickness: 13.4 });
+  assert.equal(bare.provenance.kind, 'user_measured');
+  assert.equal(bare.mode, 'folded');
+  assert.equal(bare.source, null);
+  assert.deepEqual(bare.phoneMm, { width: 68, thickness: 13.4 });
+  const clad = await resolve(withCover, { coverWidth: 134, deviceThickness: 12 });
+  assert.deepEqual(clad.fields, ['coverThickness']);
+  const measured = await resolve(withCover, { coverWidth: 134, coverThickness: 12 });
+  assert.equal(measured.provenance.kind, 'user_measured');
+  assert.equal(measured.mode, 'unfolded');
+  assert.equal(measured.phoneMm, null);
+  assert.deepEqual(measured.parameters, { width: 134, thickness: 12 });
+  assert.equal((await renderPhoneStand(measured.parameters)).verification.supportWidth, 142);
+});
+
+
+test('Studio Fold exports a closed model with the same CAD volume and bounds', async () => {
+  const { createPhoneStandStl } = await import('../../web/studio_3d_phone_stand.mjs');
+  const { renderPhoneStand } = await import('../../scripts/web/studio_3d_phone_stand.mjs');
+  const { verifyClosedCadMesh } = await import('../../scripts/web/studio_3d_open_box.mjs');
+  const volume = faces => faces.reduce((sum, [[a,b,c],[d,e,f],[g,h,i]]) =>
+    sum + (a*(e*i-f*h) + b*(f*g-d*i) + c*(d*h-e*g)) / 6, 0);
+  for (const parameters of [{width:50,thickness:3},{width:72.8,thickness:8.9},{width:185,thickness:30}]) {
+    const local = readStudioStl(createPhoneStandStl(parameters));
+    const rendered = readStudioStl((await renderPhoneStand(parameters)).stl.toString('ascii'));
+    verifyClosedCadMesh(local.faces.flat());
+    assert.deepEqual(local.bounds, rendered.bounds);
+    assert.ok(volume(local.faces) > 0);
+    assert.ok(Math.abs(volume(local.faces) - volume(rendered.faces)) / volume(rendered.faces) < 0.0001);
+  }
+});
+
+test('Chromium Studio owner pilot asks for missing facts and offers the verified STL',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+      'studio_3d_fdm.mjs', 'studio_3d_photo.mjs', 'studio_3d_phone_stand.mjs'];
+    // Deployment replay uses the completed Flutter output, not source copies.
+    // This catches missing .mjs assets or a dropped Flutter↔CAD bridge before upload.
+    const buildRoot = process.env.AIVEXUS_CAD_STATIC_DIR;
+    if (buildRoot) {
+      const index = await readFile(resolve(buildRoot, 'index.html'), 'utf8');
+      assert.match(index, /<script\s+type="module"\s+src="studio_3d_preview_element\.mjs"\s*><\/script>/i,
+        'Packaged index.html does not load the Studio CAD element');
+      const dart = await readFile(resolve(buildRoot, 'main.dart.js'), 'utf8');
+      for (const token of ['aivexus-stl-preview', 'project-id', 'project-description']) {
+        assert.ok(dart.includes(token), `Packaged Flutter CAD bridge is missing ${token}`);
+      }
+    }
+    const assets = new Map(await Promise.all(names.map(async name => [
+      name, await readFile(buildRoot ? resolve(buildRoot, name)
+        : new URL(`../../web/${name}`, import.meta.url), 'utf8'),
+    ])));
+    assets.set('studio_3d_phone_stand_brief.mjs', await readFile(new URL('../../scripts/web/studio_3d_phone_stand_brief.mjs', import.meta.url), 'utf8'));
+    assets.set('index.html', '<!doctype html><button id="submit">Start</button><button id="answer">Answer</button><button id="alternate">Alternatives</button><button id="choose-alternate">Choose alternate</button><button id="french">French</button><output id="fr-result"></output><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs', `
+      import './studio_3d_preview_element.mjs';
+      import { qualifyPhoneStandBrief } from './studio_3d_phone_stand_brief.mjs';
+      globalThis.fetch = async (path, opts) => {
+        const {action, answers, description} = opts?.body ? JSON.parse(opts.body) : {};
+        let json = {revisions: [], activeJob: null};
+        if (action === 'phone_stand_capability') json = {enabled: true};
+        if (action === 'phone_stand_brief') {
+          if (description.includes(' o ') || description.includes('coque')) json = {draft:qualifyPhoneStandBrief(description, answers)};
+          else if (!answers.model) json = {draft:{state:'clarify', fields:['model','mode','cover']}};
+          else if (answers.model === '7' && answers.mode === 'folded' && answers.cover === false)
+            json = {draft:{state:'draft', title:'Galaxy Z Fold7', mode:'folded', parameters:{width:72.8,thickness:8.9},
+              provenance:{kind:'live'},source:'https://www.samsungmobilepress.com/media-assets/galaxy-z-fold7?tab=specs'}};
+          else throw new Error('Bad question mapping');
+        }
+        return {ok:true, json:async () => json};
+      };
+      const viewer = document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id', 'web-project:1795000000000000');
+      viewer.setAttribute('project-lang', 'it');
+      viewer.setAttribute('project-description', 'Crea un supporto per un Samsung Z Fold');
+      document.body.append(viewer);
+      const panel = viewer.shadowRoot.querySelector('[data-phone-stand-pilot]');
+      const out = document.querySelector('#result');
+      const submitPilot = () => {
+        const form = panel.querySelector('form');
+        if (!form.checkValidity()) throw new Error('Invalid Fold form fixture');
+        // CSP deliberately blocks native form submission in this verifier.
+        // Validate the real form above and require that the handler cancels navigation.
+        if (form.dispatchEvent(new SubmitEvent('submit', { cancelable: true }))) {
+          throw new Error('Fold submit handler did not cancel navigation');
+        }
+      };
+      document.querySelector('#submit').onclick = submitPilot;
+      document.querySelector('#answer').onclick = () => {
+        const [model, mode, cover] = panel.querySelectorAll('input, select');
+        model.value = '7'; mode.value = 'folded'; cover.value = 'false';
+        submitPilot();
+      };
+      document.querySelector('#alternate').onclick = () => {
+        const description = panel.querySelector('textarea');
+        description.value = 'Crea un supporto Z Fold6 o Z Fold7, chiuso senza cover';
+        description.dispatchEvent(new Event('input'));
+        submitPilot();
+      };
+      document.querySelector('#choose-alternate').onclick = () => {
+        const model = panel.querySelector('select');
+        if ([...model.options].map(x => x.value).join(',') !== ',6,7')
+          throw new Error('Named alternatives were not provided');
+        model.value = '6';
+        submitPilot();
+      };
+      const french = document.createElement('aivexus-stl-preview');
+      french.setAttribute('project-id', 'web-project:1795000000000001');
+      french.setAttribute('project-lang', 'fr');
+      french.setAttribute('project-description', 'Crée un support pour Galaxy Z Fold7 déplié, sans coque.');
+      document.body.append(french);
+      const frPanel = french.shadowRoot.querySelector('[data-phone-stand-pilot]');
+      document.querySelector('#french').onclick = () => {
+        const form = frPanel.querySelector('form');
+        if (!form.checkValidity() || form.dispatchEvent(new SubmitEvent('submit', { cancelable: true })))
+          throw new Error('French project form is not initialized');
+      };
+      new MutationObserver(() => {
+        if (frPanel.querySelector('a[download]') && frPanel.querySelector('canvas') &&
+            !frPanel.querySelector('input, select') && frPanel.textContent.includes('Déplié') &&
+            frPanel.textContent.includes('143.2 × 4.2 mm')) {
+          document.querySelector('#fr-result').textContent = 'French Fold7 produced STL without questions';
+        }
+      }).observe(frPanel, {childList:true, subtree:true});
+      new MutationObserver(() => {
+        if (panel.querySelectorAll('select').length === 1 && !panel.querySelector('input'))
+          out.textContent = 'Asked which model only';
+        if (!out.textContent && panel.querySelector('form')) out.textContent = 'Pilot enabled';
+        if (panel.querySelector('input') && panel.querySelectorAll('select').length === 2) out.textContent = 'Asked 3 facts';
+        const download = panel.querySelector('a[download]');
+        const source = panel.querySelector('a[target="_blank"]');
+        if (download && source && panel.querySelector('canvas') && panel.textContent.includes('80.8 × 86 × 66 mm')) {
+          out.textContent = 'Fold preview and STL ready';
+        }
+        if (download && panel.textContent.includes('76.1 × 86 × 66 mm'))
+          out.textContent = 'Explicit Fold6 choice produced STL';
+      }).observe(panel, {childList:true, subtree:true});
+    `);
+    const result = await createChromiumWebVerifier({ executable: chromium })({
+      assets,
+      checks: [
+        { action: 'text', selector: '#result', value: 'Pilot enabled' },
+        { action: 'click', selector: '#submit' },
+        { action: 'text', selector: '#result', value: 'Asked 3 facts' },
+        { action: 'click', selector: '#answer' },
+        { action: 'text', selector: '#result', value: 'Fold preview and STL ready' },
+        { action: 'click', selector: '#alternate' },
+        { action: 'text', selector: '#result', value: 'Asked which model only' },
+        { action: 'click', selector: '#choose-alternate' },
+        { action: 'text', selector: '#result', value: 'Explicit Fold6 choice produced STL' },
+        { action: 'click', selector: '#french' },
+        { action: 'text', selector: '#fr-result', value: 'French Fold7 produced STL without questions' },
+      ],
+    });
+    assert.equal(result.status, 'passed', JSON.stringify(result));
+  });
+
+test('Fold alternatives resolve to the explicitly selected model', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const description = 'Crea un supporto Z Fold6 o Z Fold7, chiuso senza cover';
+  const ask = { state: 'clarify', fields: ['model'], models: ['6', '7'] };
+  assert.deepEqual(qualifyPhoneStandBrief(description), ask);
+  assert.deepEqual(qualifyPhoneStandBrief(description, { model: '8' }), ask);
+  const six = qualifyPhoneStandBrief(description, { model: '6' });
+  assert.equal(six.state, 'draft');
+  assert.deepEqual(six.parameters, { width: 68.1, thickness: 12.1 });
+  const seven = qualifyPhoneStandBrief(description, { model: 'Z Fold7' });
+  assert.equal(seven.state, 'draft');
+  assert.deepEqual(seven.parameters, { width: 72.8, thickness: 8.9 });
+  assert.deepEqual(qualifyPhoneStandBrief('Supporto Z Fold7 o Z Fold8 Ultra chiuso senza cover'),
+    { state: 'clarify', fields: ['model'], models: ['7'] });
+  assert.equal(qualifyPhoneStandBrief('Supporto Z Fold7 chiuso senza cover',
+    { model: '6' }).reason, 'model_conflict');
+});
+
+test('Fold brief understands French words ending in an accented letter', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const folded = qualifyPhoneStandBrief('Crée un support pour Galaxy Z Fold7 plié, sans coque.');
+  assert.equal(folded.mode, 'folded');
+  assert.deepEqual(folded.parameters, { width: 72.8, thickness: 8.9 });
+  const unfolded = qualifyPhoneStandBrief('Un support Galaxy Z Fold7 sans coque, en mode déplié'.normalize('NFD'));
+  assert.equal(unfolded.mode, 'unfolded');
+  assert.deepEqual(unfolded.parameters, { width: 143.2, thickness: 4.2 });
+  const withCover = qualifyPhoneStandBrief('Support pour Galaxy Z Fold7, en position dépliée, avec une coque');
+  assert.deepEqual(withCover, { state: 'clarify', fields: ['coverWidth', 'coverThickness'] });
+  for (const word of ['plié ou déplié', 'replié', 'dépliéX']) {
+    assert.deepEqual(qualifyPhoneStandBrief(`Support Galaxy Z Fold7 ${word}, sans coque`),
+      { state: 'clarify', fields: ['mode'] });
+  }
 });
