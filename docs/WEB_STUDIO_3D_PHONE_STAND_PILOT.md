@@ -39,3 +39,14 @@ stesso modello parametrico e il visualizzatore già presente; il confronto
 con il percorso OpenSCAD resta nel collaudo. Non serve inviare processi al
 runner o caricare immagini. Per ora il supporto non entra nello storico delle
 revisioni CAD. Il flag va mantenuto spento fuori dal collaudo privato.
+
+## Prova del pacchetto da distribuire
+
+La build Web e il flusso di distribuzione privata ripetono lo stesso test di
+Studio in Chromium sulle risorse già compilate in `build/web`, prima di
+toccare D1 o caricare il sito. Il controllo verifica che l'HTML invochi il
+modulo CAD, che il pacchetto Flutter contenga il collegamento al progetto e
+che il modulo si apra, chieda solo i dati mancanti e produca l'STL anche dopo
+una scelta esplicita di modello. Il trasporto è simulato in locale: non
+richiede credenziali e non vale come accesso Cloudflare o prova sul sito.
+Il controllo HTTP proprietario resta separato; nessun flag o accesso cambia.

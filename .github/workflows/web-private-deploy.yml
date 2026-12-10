@@ -280,6 +280,15 @@ jobs:
       - name: Build ordinary Cantiere Web application
         run: flutter build web --release --target lib/web_main.dart
 
+      - name: Replay Studio 3D from packaged Web assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AIVEXUS_WEB_CHROMIUM="$(command -v google-chrome)"
+          test -x "$AIVEXUS_WEB_CHROMIUM"
+          AIVEXUS_CAD_STATIC_DIR=build/web node --test \
+            --test-name-pattern='Chromium Studio owner pilot' test/airlab/web_studio_3d_open_box.mjs
+
       - name: Stamp Web deployment source identity
         shell: bash
         run: bash scripts/web/stamp_deployment_provenance.sh build/web "$GITHUB_SHA" "$GITHUB_RUN_ID"

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { createChromiumWebVerifier } from '../../scripts/web/chromium_web_verifier.mjs';
 import { test } from 'node:test';
 import { createOpenBoxCad, renderOpenBox } from '../../scripts/web/studio_3d_open_box.mjs';
@@ -640,8 +641,22 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
   { skip: !chromium, timeout: 45000 }, async () => {
     const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs', 'studio_3d_phone_stand.mjs'];
-    const assets = new Map(await Promise.all(names.map(async name =>
-      [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
+    // Deployment replay uses the completed Flutter output, not source copies.
+    // This catches missing .mjs assets or a dropped Flutter↔CAD bridge before upload.
+    const buildRoot = process.env.AIVEXUS_CAD_STATIC_DIR;
+    if (buildRoot) {
+      const index = await readFile(resolve(buildRoot, 'index.html'), 'utf8');
+      assert.match(index, /<script\s+type="module"\s+src="studio_3d_preview_element\.mjs"\s*><\/script>/i,
+        'Packaged index.html does not load the Studio CAD element');
+      const dart = await readFile(resolve(buildRoot, 'main.dart.js'), 'utf8');
+      for (const token of ['aivexus-stl-preview', 'project-id', 'project-description']) {
+        assert.ok(dart.includes(token), `Packaged Flutter CAD bridge is missing ${token}`);
+      }
+    }
+    const assets = new Map(await Promise.all(names.map(async name => [
+      name, await readFile(buildRoot ? resolve(buildRoot, name)
+        : new URL(`../../web/${name}`, import.meta.url), 'utf8'),
+    ])));
     assets.set('studio_3d_phone_stand_brief.mjs', await readFile(new URL('../../scripts/web/studio_3d_phone_stand_brief.mjs', import.meta.url), 'utf8'));
     assets.set('index.html', '<!doctype html><button id="submit">Start</button><button id="answer">Answer</button><button id="alternate">Alternatives</button><button id="choose-alternate">Choose alternate</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
     assets.set('fixture.mjs', `
