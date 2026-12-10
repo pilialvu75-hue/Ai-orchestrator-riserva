@@ -16,6 +16,10 @@ on:
         description: 'Type BOOTSTRAP_EMPTY_PAGES, APPLY_TESTER_PROFILES_018, or DEPLOY_PRIVATE_CANTIERE for the selected operation'
         required: true
         type: string
+      require_fold_owner_pilot:
+        description: 'For a site-only deploy, require the existing production Fold owner pilot flag to be on'
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -201,6 +205,8 @@ jobs:
 
       - name: Verify existing owner Access binding exists before private deploy
         shell: bash
+        env:
+          REQUIRE_FOLD_OWNER_PILOT: ${{ inputs.require_fold_owner_pilot && 'true' || 'false' }}
         run: |
           set -euo pipefail
           # Read only the Pages project configuration, never log its values.
@@ -231,6 +237,16 @@ jobs:
             exit 1
           fi
           echo "Owner identity binding and Access variable names present (values withheld)."
+          if [[ "$REQUIRE_FOLD_OWNER_PILOT" == "true" ]]; then
+            if ! jq -e '
+              .result.deployment_configs.production.env_vars.AIVEXUS_WEB_CAD_PHONE_STAND_PILOT
+              | .type == "plain_text" and .value == "true"
+            ' "$response" >/dev/null; then
+              echo "The existing production Fold owner pilot flag is not verifiably enabled. No deployment."
+              exit 1
+            fi
+            echo "Production Fold owner pilot flag verified (no environment values logged)."
+          fi
 
       - name: Prove Cloudflare Access is fail-closed before upload
         shell: bash
@@ -310,6 +326,8 @@ jobs:
             build/web/__aivexus_web_deployment.json > /dev/null
 
       - name: Apply explicitly approved studio pilot migration before upload
+        # A manual site-only release must not inherit the historical GitOps request.
+        if: ${{ github.event_name == 'push' }}
         shell: bash
         env:
           CLOUDFLARE_D1_MIGRATION_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}

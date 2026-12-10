@@ -50,3 +50,11 @@ che il modulo si apra, chieda solo i dati mancanti e produca l'STL anche dopo
 una scelta esplicita di modello. Il trasporto è simulato in locale: non
 richiede credenziali e non vale come accesso Cloudflare o prova sul sito.
 Il controllo HTTP proprietario resta separato; nessun flag o accesso cambia.
+
+Per aggiornare il sito protetto senza mutare il DB, avviare `deploy_private`
+con la conferma `DEPLOY_PRIVATE_CANTIERE` e, per il collaudo Fold, selezionare
+`require_fold_owner_pilot`. Il flusso legge le impostazioni Pages già
+esistenti e blocca l'upload se non può verificare il flag Fold in produzione;
+non imposta il flag e non stampa i valori letti. Il deploy manuale non
+eredita la migrazione 017 dalla richiesta GitOps storica. Restano obbligatori
+il controllo di sola lettura dello schema D1 esistente e i confini Access.
