@@ -14,10 +14,16 @@ export function qualifyPhoneStandBrief(description, answers = {}, profiles = dim
       !/\bz\s*fold(?=\b|\d)/u.test(brief)) return { state: 'unsupported' };
   const mentioned = [...new Set([...brief.matchAll(/\bz\s*fold\s*(\d+)(?:\s*([a-z]+))?/gu)]
     .map(([, number, suffix]) => /^(?:ultra|fe|se)$/.test(suffix ?? '') ? number + ' ' + suffix : number))];
-  if (mentioned.length > 1) return { state: 'clarify', fields: ['model'] };
   const chosen = clean(answers.model).match(/^(?:samsung\s+)?(?:galaxy\s+)?(?:z\s*fold\s*)?(\d+)$/u)?.[1];
-  if ((answers.model && !chosen) || (chosen && mentioned[0] && chosen !== mentioned[0])) {
-    return { state: 'clarify', fields: ['model'] };
+  if (mentioned.length > 1) {
+    // When the brief names alternatives, an explicit answer resolves them.
+    // Do not turn a suffixed variant such as Fold8 Ultra into a base Fold8.
+    const models = mentioned.filter(value => /^[1-9]\d?$/.test(value) &&
+        (Object.hasOwn(profiles, value) || allowDiscovery));
+    if (!models.length) return { state: 'unsupported_model' };
+    if (!chosen || !models.includes(chosen)) return { state: 'clarify', fields: ['model'], models };
+  } else if ((answers.model && !chosen) || (chosen && mentioned[0] && chosen !== mentioned[0])) {
+    return { state: 'clarify', fields: ['model'], reason: 'model_conflict' };
   }
   const model = chosen ?? mentioned[0];
   // Keep the pilot narrow instead of silently ignoring design constraints.

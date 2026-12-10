@@ -10,7 +10,9 @@ una dipendenza o un servizio chiamato da AIVEXUS.
 Prova: «Crea un supporto per un telefono Samsung Z Fold». Chiedere modello,
 aperto/chiuso ed eventuale cover soltanto se mancanti. Il piccolo catalogo di
 collaudo contiene Fold6 e Fold7, nelle due configurazioni, da [Samsung UK](https://www.samsung.com/uk/support/mobile-devices/galaxy-z-fold7-vs-galaxy-z-fold6-comparison/).
-Non richiedere misure già note. Con una cover, misurare larghezza e spessore
+Non richiedere misure già note. Se il testo propone, ad esempio, «Z Fold6 o Z
+Fold7», mostra i due modelli nel menu e usa quello scelto senza chiedere di
+riscrivere il testo. Un modello diverso non sostituisce una scelta esplicita. Con una cover, misurare larghezza e spessore
 effettivi nella zona d'appoggio; non applicare una correzione inventata.
 
 I test eseguono OpenSCAD, controllano ingombro, geometria della sede e bordi chiusi.

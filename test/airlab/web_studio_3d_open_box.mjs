@@ -642,15 +642,18 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs', 'studio_3d_phone_stand.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
-    assets.set('index.html', '<!doctype html><button id="submit">Start</button><button id="answer">Answer</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('studio_3d_phone_stand_brief.mjs', await readFile(new URL('../../scripts/web/studio_3d_phone_stand_brief.mjs', import.meta.url), 'utf8'));
+    assets.set('index.html', '<!doctype html><button id="submit">Start</button><button id="answer">Answer</button><button id="alternate">Alternatives</button><button id="choose-alternate">Choose alternate</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
     assets.set('fixture.mjs', `
       import './studio_3d_preview_element.mjs';
+      import { qualifyPhoneStandBrief } from './studio_3d_phone_stand_brief.mjs';
       globalThis.fetch = async (path, opts) => {
-        const {action, answers} = opts?.body ? JSON.parse(opts.body) : {};
+        const {action, answers, description} = opts?.body ? JSON.parse(opts.body) : {};
         let json = {revisions: [], activeJob: null};
         if (action === 'phone_stand_capability') json = {enabled: true};
         if (action === 'phone_stand_brief') {
-          if (!answers.model) json = {draft:{state:'clarify', fields:['model','mode','cover']}};
+          if (description.includes(' o ')) json = {draft:qualifyPhoneStandBrief(description, answers)};
+          else if (!answers.model) json = {draft:{state:'clarify', fields:['model','mode','cover']}};
           else if (answers.model === '7' && answers.mode === 'folded' && answers.cover === false)
             json = {draft:{state:'draft', title:'Galaxy Z Fold7', mode:'folded', parameters:{width:72.8,thickness:8.9},
               provenance:{kind:'live'},source:'https://www.samsungmobilepress.com/media-assets/galaxy-z-fold7?tab=specs'}};
@@ -680,7 +683,22 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
         model.value = '7'; mode.value = 'folded'; cover.value = 'false';
         submitPilot();
       };
+      document.querySelector('#alternate').onclick = () => {
+        const description = panel.querySelector('textarea');
+        description.value = 'Crea un supporto Z Fold6 o Z Fold7, chiuso senza cover';
+        description.dispatchEvent(new Event('input'));
+        submitPilot();
+      };
+      document.querySelector('#choose-alternate').onclick = () => {
+        const model = panel.querySelector('select');
+        if ([...model.options].map(x => x.value).join(',') !== ',6,7')
+          throw new Error('Named alternatives were not provided');
+        model.value = '6';
+        submitPilot();
+      };
       new MutationObserver(() => {
+        if (panel.querySelectorAll('select').length === 1 && !panel.querySelector('input'))
+          out.textContent = 'Asked which model only';
         if (!out.textContent && panel.querySelector('form')) out.textContent = 'Pilot enabled';
         if (panel.querySelector('input') && panel.querySelectorAll('select').length === 2) out.textContent = 'Asked 3 facts';
         const download = panel.querySelector('a[download]');
@@ -688,6 +706,8 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
         if (download && source && panel.querySelector('canvas') && panel.textContent.includes('80.8 × 86 × 66 mm')) {
           out.textContent = 'Fold preview and STL ready';
         }
+        if (download && panel.textContent.includes('76.1 × 86 × 66 mm'))
+          out.textContent = 'Explicit Fold6 choice produced STL';
       }).observe(panel, {childList:true, subtree:true});
     `);
     const result = await createChromiumWebVerifier({ executable: chromium })({
@@ -698,7 +718,29 @@ test('Chromium Studio owner pilot asks for missing facts and offers the verified
         { action: 'text', selector: '#result', value: 'Asked 3 facts' },
         { action: 'click', selector: '#answer' },
         { action: 'text', selector: '#result', value: 'Fold preview and STL ready' },
+        { action: 'click', selector: '#alternate' },
+        { action: 'text', selector: '#result', value: 'Asked which model only' },
+        { action: 'click', selector: '#choose-alternate' },
+        { action: 'text', selector: '#result', value: 'Explicit Fold6 choice produced STL' },
       ],
     });
     assert.equal(result.status, 'passed', JSON.stringify(result));
   });
+
+test('Fold alternatives resolve to the explicitly selected model', async () => {
+  const { qualifyPhoneStandBrief } = await import('../../scripts/web/studio_3d_phone_stand_brief.mjs');
+  const description = 'Crea un supporto Z Fold6 o Z Fold7, chiuso senza cover';
+  const ask = { state: 'clarify', fields: ['model'], models: ['6', '7'] };
+  assert.deepEqual(qualifyPhoneStandBrief(description), ask);
+  assert.deepEqual(qualifyPhoneStandBrief(description, { model: '8' }), ask);
+  const six = qualifyPhoneStandBrief(description, { model: '6' });
+  assert.equal(six.state, 'draft');
+  assert.deepEqual(six.parameters, { width: 68.1, thickness: 12.1 });
+  const seven = qualifyPhoneStandBrief(description, { model: 'Z Fold7' });
+  assert.equal(seven.state, 'draft');
+  assert.deepEqual(seven.parameters, { width: 72.8, thickness: 8.9 });
+  assert.deepEqual(qualifyPhoneStandBrief('Supporto Z Fold7 o Z Fold8 Ultra chiuso senza cover'),
+    { state: 'clarify', fields: ['model'], models: ['7'] });
+  assert.equal(qualifyPhoneStandBrief('Supporto Z Fold7 chiuso senza cover',
+    { model: '6' }).reason, 'model_conflict');
+});

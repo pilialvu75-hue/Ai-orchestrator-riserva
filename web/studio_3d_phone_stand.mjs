@@ -44,6 +44,7 @@ const labels = {
     placeholder: 'Crea un supporto per un Samsung Z Fold',
     check: 'Cerco le misure e preparo la bozza…',
     missing: 'Non ho trovato misure ufficiali: inserisci solo quelle mancanti.',
+    modelConflict: 'Il modello non coincide con la descrizione. Correggi il testo o scegli il modello scritto.',
     unsupported: 'Questa prova riconosce solo il supporto da scrivania per Galaxy Z Fold.',
     failure: 'Impossibile preparare la bozza. Riprova.',
     model: 'Quale modello Z Fold?', mode: 'Telefono aperto o chiuso?', cover: 'Usi una cover?',
@@ -61,6 +62,7 @@ const labels = {
     placeholder: 'Crée un support pour un Samsung Z Fold',
     check: 'Recherche des dimensions et préparation de l’aperçu…',
     missing: 'Dimensions officielles introuvables : indiquez uniquement les mesures manquantes.',
+    modelConflict: 'Le modèle ne correspond pas à la description. Corrigez le texte ou choisissez le modèle indiqué.',
     unsupported: 'Cet essai ne reconnaît que le support de bureau pour Galaxy Z Fold.',
     failure: 'Impossible de préparer l’aperçu. Réessayez.',
     model: 'Quel modèle Z Fold ?', mode: 'Téléphone plié ou déplié ?', cover: 'Utilisez-vous une coque ?',
@@ -133,13 +135,16 @@ export async function mountPhoneStandPilot(panel, projectDescription, language, 
     resetResult();
   }
   desc.addEventListener('input', resetAnswers, { signal });
-  function ask(keys) {
+  function ask(keys, models = []) {
+    const modelOptions = Array.isArray(models) ? models.filter(model => typeof model === 'string' && /^[1-9]\d?$/.test(model)) : [];
     inputs = keys.filter(key => fieldsForPilot.has(key)).map(key => {
       const field = build('label', t[key]);
       let control;
-      if (key === 'mode' || key === 'cover') {
+      if (key === 'mode' || key === 'cover' || (key === 'model' && modelOptions.length)) {
         control = build('select');
-        const options = key === 'mode' ? [['folded', t.folded], ['unfolded', t.unfolded]] : [['true', t.yes], ['false', t.no]];
+        const options = key === 'mode' ? [['folded', t.folded], ['unfolded', t.unfolded]]
+          : key === 'cover' ? [['true', t.yes], ['false', t.no]]
+            : modelOptions.map(model => [model, 'Galaxy Z Fold' + model]);
         for (const [value, name] of [['', t.choose], ...options]) {
           const option = build('option', name);
           option.value = value;
@@ -215,8 +220,9 @@ export async function mountPhoneStandPilot(panel, projectDescription, language, 
       inputs = [];
       questions.replaceChildren();
       if (draft.state === 'clarify') {
-        status.textContent = draft.reason === 'specs_unavailable' ? t.missing : '';
-        ask(draft.fields);
+        status.textContent = draft.reason === 'specs_unavailable' ? t.missing
+          : draft.reason === 'model_conflict' ? t.modelConflict : '';
+        ask(draft.fields, draft.models);
       } else if (draft.state === 'draft') {
         showDraft(draft);
         status.textContent = '';
