@@ -88,6 +88,17 @@ class ComputerUseWindowsBetaContractTest(unittest.TestCase):
         self.assertIn("Get-FileHash $exe -Algorithm SHA256", w)
         self.assertIn("vc_redist.x64.exe", w)
 
+    def test_cpu_modern_and_hybrid_release_gates(self):
+        w = self.workflow
+        self.assertIn("Ensure ZIP extraction for Flutter SDK", w)
+        self.assertLess(w.index("-Mode Prepare"), w.index("Setup Flutter"))
+        self.assertIn("assistant_resident_windows_profile_route_test.dart", w)
+        self.assertIn("runtime_bootstrap_cloud_consent_flag_test.dart", w)
+        self.assertIn("--dart-define=AIVEXUS_EXPECT_HYBRID_QA_ENABLED=true", w)
+        build = w.split("flutter build windows --release", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("--dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true", build)
+        self.assertIn("Modern CPU resident server is missing", w)
+
     def test_unsigned_beta_is_rejected_before_build_and_publication(self):
         w = self.workflow
         # A manual dispatch must not even start the expensive build without
