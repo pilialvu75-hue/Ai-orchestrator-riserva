@@ -1,4 +1,4 @@
-name: AIVEXUS Windows CUDA unsigned owner QA beta
+name: AIVEXUS Windows CPU Modern owner-requested beta (unsigned)
 
 on:
   # Explicit owner request is necessary: never publish from an ordinary main push.
@@ -29,15 +29,15 @@ jobs:
       - uses: actions/checkout@v6
       - run: python3 -m unittest discover -s test/scripts -p 'test_windows_cuda_unsigned_owner_beta.py'
 
-  build-unsigned-owner-qa:
-    # Internal lab artifact only; never publish an unsigned installer to OTA.
+  publish-one-authorized-unsigned-beta:
+    # One-time owner-requested exception; main retains its signed release gates.
     if: >-
       github.actor == 'pilialvu75-hue' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/release-request/windows-cuda-unsigned-beta'
     runs-on: windows-2022
     permissions:
-      contents: read
+      contents: write
     timeout-minutes: 90
     steps:
       - name: Checkout explicit unsigned QA request
@@ -67,7 +67,8 @@ jobs:
               $lines[2] -cne 'owner_accepts_unsigned=true') {
             throw 'Owner request must target exact reviewed main and expressly allow unsigned QA.'
           }
-          Write-Warning 'UNSIGNED OWNER QA ONLY. Do not assume publisher identity or trusted Windows binaries.'
+          if ($mainSha -cne 'bc3eecae77cecf56f68f4ff2079f7cccc44cd42f') { throw 'This one-time unsigned release authorization is bound to the exact CPU Modern source commit.' }
+          Write-Warning 'UNSIGNED OWNER-REQUESTED BETA. SHA-256 integrity only; Windows security policy remains in effect.'
           "main_sha=$mainSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host 'Owner-authorized source commit verified.'
 
@@ -79,6 +80,41 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # Git for Windows runners can lack Info-ZIP even when Flutter's cache misses.
+      # The pinned action calls unzip -q -o ARCHIVE -d DEST; use Windows bsdtar
+      # only for this exact contract and verify it before downloading Flutter.
+      - name: Ensure ZIP extraction for Flutter SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -v
+            exit 0
+          fi
+          tools_dir="$(cygpath -u "$RUNNER_TEMP")/flutter-zip-tools"
+          mkdir -p "$tools_dir"
+          cat > "$tools_dir/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# != 5 || "$1" != -q || "$2" != -o || "$4" != -d ]]; then
+            echo "Unsupported unzip invocation" >&2
+            exit 2
+          fi
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          test -x "$bsdtar"
+          mkdir -p "$5"
+          "$bsdtar" -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          SH
+          chmod +x "$tools_dir/unzip"
+          sample="$tools_dir/probe"
+          mkdir -p "$sample/input" "$sample/output"
+          printf 'flutter-zip-probe\n' > "$sample/input/probe.txt"
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          "$bsdtar" -a -cf "$(cygpath -w "$sample/probe.zip")" -C "$(cygpath -w "$sample/input")" probe.txt
+          "$tools_dir/unzip" -q -o "$sample/probe.zip" -d "$sample/output"
+          cmp "$sample/input/probe.txt" "$sample/output/probe.txt"
+          cygpath -w "$tools_dir" >> "$GITHUB_PATH"
+
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
@@ -86,7 +122,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Stamp internal Windows QA version
+      - name: Stamp new updater-visible Windows beta version
         id: version
         shell: pwsh
         env:
@@ -97,6 +133,17 @@ jobs:
           if (-not $versionLine) { throw 'Invalid pubspec version.' }
           $base = $versionLine.Matches[0].Groups[1].Value
           $build = 220000 + [int]$env:GITHUB_RUN_NUMBER
+          # The signed Windows workflow and coordinated releases have different counters.
+          # The updater compares numeric builds for the same app version.
+          $releasedTags = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/releases?per_page=100") --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the published build floor; refusing to publish.' }
+          $tagPattern = '^v' + [regex]::Escape($base) + '(?:-[A-Za-z0-9._-]+)?\+([0-9]+)$'
+          foreach ($releasedTag in $releasedTags) {
+            if ($releasedTag -cmatch $tagPattern) {
+              $build = [Math]::Max([long]$build, ([long]$Matches[1] + 1))
+            }
+          }
+          if ($build -gt [int]::MaxValue) { throw 'Next Windows build number is out of range.' }
           $tag = "v$base-beta+$build"
           # A release that does not exist is the normal path. Do NOT invoke
           # the old GitHub CLI lookup under ErrorActionPreference=Stop: exits 1
@@ -143,9 +190,16 @@ jobs:
           test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart
           test/native/runtime/windows/windows_cuda_device_test.dart
 
+      - name: Test CPU-only modern routing and protected HYBRID beta profile
+        shell: pwsh
+        run: |
+          flutter test --reporter expanded --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true --dart-define=AIVEXUS_EXPECT_HYBRID_QA_ENABLED=true test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart test/app/runtime_bootstrap_cloud_consent_flag_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'CPU routing or HYBRID beta contract failed.' }
+
       - name: Build AIVEXUS Windows with Computer Use, CUDA and ChatGPT local test menu
         run: >-
           flutter build windows --release
+          --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true
           --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
           --dart-define=AIVEXUS_WINDOWS_CUDA_QA=true
           --dart-define=AIVEXUS_LOCAL_TEST_BRIDGE=true
@@ -188,13 +242,19 @@ jobs:
           # Do not interpret it as the result of a PowerShell script invocation.
           & (Join-Path $PWD 'tool\test_windows_cuda_bundle.ps1') -ReleaseDir $dir
           # The CUDA import audit throws on any missing or invalid dependency.
+          if (-not (Test-Path (Join-Path $dir 'runtime-modern\llama-server.exe') -PathType Leaf)) { throw 'Modern CPU resident server is missing.' }
 
       - name: Verify bundled LOCAL inference
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
-          & (Join-Path $PWD 'tool\test_windows_llama_bundle.ps1') -ReleaseDir $dir
+          $env:AI_ORCHESTRATOR_WINDOWS_SMOKE_MODERN = '1'
+          try {
+            & (Join-Path $PWD 'tool\test_windows_llama_bundle.ps1') -ReleaseDir $dir
+          } finally {
+            Remove-Item Env:AI_ORCHESTRATOR_WINDOWS_SMOKE_MODERN -ErrorAction SilentlyContinue
+          }
           # Local inference verification throws on failure.
           & (Join-Path $PWD 'tool\patch_windows_bundle_win7.ps1') -ReleaseDir $dir
           # Compatibility patcher throws on failure; no stale native exit code.
@@ -274,26 +334,41 @@ jobs:
             throw 'Missing or implausible Setup.exe.'
           }
           $sig = Get-AuthenticodeSignature -LiteralPath $exe
-          if ($sig.Status -eq 'Valid') {
-            throw 'Unexpected signed setup from unsigned QA path. Review provenance.'
+          if ($sig.Status -ne 'NotSigned') {
+            throw 'Unexpected installer signature status; refusing release.'
           }
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $digest = "$exe.sha256"
           "$sha  AI-Orchestrator-Setup-x64.exe" | Set-Content $digest -Encoding ascii
           "exe=$exe" | Out-File $env:GITHUB_OUTPUT -Append
           "digest=$digest" | Out-File $env:GITHUB_OUTPUT -Append
+          "sha256=$sha" | Out-File $env:GITHUB_OUTPUT -Append
 
-      - name: Preserve unsigned owner QA as CI artifact only
-        uses: actions/upload-artifact@v4
-        with:
-          name: AIVEXUS-Windows-UNSIGNED-INTERNAL-QA-${{ steps.version.outputs.version }}
-          path: |
-            ${{ steps.installer.outputs.exe }}
-            ${{ steps.installer.outputs.digest }}
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: State QA artifact trust limitations
+      - name: Stage and verify owner-authorized Windows-only unsigned beta
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          Write-Warning 'UNSIGNED owner-only QA binaries. NOT an OTA release. SHA-256 checks integrity, NOT publisher identity. Never disable Windows security to install this artifact.'
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ steps.version.outputs.tag }}'
+          $sha = '${{ steps.source.outputs.main_sha }}'
+          $expected = '${{ steps.installer.outputs.sha256 }}'
+          $notes = "Owner-requested Windows-only TEST beta; UNSIGNED Authenticode, as with build 505566. SHA-256 integrity verified, not publisher authentication. Solo CPU and modern resident CPU engine; Auto preserves CUDA/Vulkan/CPU. HYBRID and Computer Use enabled. Rollback helper retained. Windows security protections remain unchanged; do not install if blocked. No Android installer; Stable unchanged. Physical ASUS testing pending. Source: $sha."
+          gh release create $tag '${{ steps.installer.outputs.exe }}' '${{ steps.installer.outputs.digest }}' --repo $env:GITHUB_REPOSITORY --target $sha --title "AI Orchestrator Windows $tag - UNSIGNED TEST BETA" --notes $notes --prerelease --draft
+          if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed.' }
+          $draft = gh release view $tag --repo $env:GITHUB_REPOSITORY --json databaseId,isDraft,tagName | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $draft.isDraft -or $draft.tagName -cne $tag) { throw 'Expected a matching unpublished draft.' }
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/$($draft.databaseId)" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify staged release assets.' }
+          $exe = @($release.assets | Where-Object { $_.name -ceq 'AI-Orchestrator-Setup-x64.exe' })
+          $checksum = @($release.assets | Where-Object { $_.name -ceq 'AI-Orchestrator-Setup-x64.exe.sha256' })
+          if ($exe.Count -ne 1 -or $checksum.Count -ne 1 -or $exe[0].state -ne 'uploaded' -or $checksum[0].state -ne 'uploaded' -or $exe[0].digest -ne "sha256:$expected") {
+            throw 'Staged installer integrity check failed; draft stays unpublished.'
+          }
+          $localChecksumHash = (Get-FileHash '${{ steps.installer.outputs.digest }}' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($checksum[0].digest -ne "sha256:$localChecksumHash") { throw 'Staged checksum integrity check failed.' }
+          gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --prerelease=true --latest=false
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing verified draft failed.' }
+          $published = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,isPrerelease,tagName,url | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $published.isDraft -or -not $published.isPrerelease -or $published.tagName -cne $tag) { throw 'Release publication verification failed.' }
+          Write-Host "Published explicitly unsigned beta $($published.url)"
