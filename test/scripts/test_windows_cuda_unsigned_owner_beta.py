@@ -21,12 +21,12 @@ class UnsignedWindowsOwnerQa(unittest.TestCase):
         self.assertNotIn("AivexusTrustedSignedBuild 1", W)
         self.assertNotIn("windows_trusted_signing.ps1", W)
 
-    def test_beta_stamps_updater_version_and_preserves_features(self):
+    def test_internal_qa_stamps_version_and_preserves_features(self):
         self.assertIn("$build = 220000 + [int]$env:GITHUB_RUN_NUMBER", W)
-        self.assertIn("Release creation failed.", W)
-        self.assertIn("gh release create $tag", W)
-        self.assertIn("--target '${{ steps.source.outputs.main_sha }}'", W)
-        self.assertIn("--prerelease", W)
+        self.assertIn("actions/upload-artifact@v4", W)
+        self.assertIn("UNSIGNED-INTERNAL-QA", W)
+        self.assertNotIn("gh release create", W)
+        self.assertNotIn("gh release upload", W)
         self.assertIn("AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true", W)
         self.assertIn("AIVEXUS_WINDOWS_CUDA_QA=true", W)
         self.assertIn("AIVEXUS_LOCAL_TEST_BRIDGE=true", W)
@@ -38,7 +38,7 @@ class UnsignedWindowsOwnerQa(unittest.TestCase):
 
     def test_qa_warns_is_unsigned_and_preexisting_installer_identity_is_preserved(self):
         self.assertIn("UNSIGNED owner-only QA binaries", W)
-        self.assertIn("public GitHub prerelease asset", W)
+        self.assertIn("NOT an OTA release", W)
         self.assertIn("SHA-256 checks integrity, NOT publisher identity", W)
         self.assertIn("Get-AuthenticodeSignature", W)
         self.assertIn("AivexusRecoveryHelper", W)
@@ -66,7 +66,7 @@ class UnsignedWindowsOwnerQa(unittest.TestCase):
         self.assertIn("github.event_name == 'push'", W)
         self.assertIn("if: github.event_name == 'pull_request'", W)
         self.assertIn("permissions:\n  contents: read", W)
-        self.assertIn("contents: write", W)
+        self.assertNotIn("contents: write", W)
         self.assertIn("Validate reviewed main and release request", W)
         self.assertNotIn("persist-credentials: true", W)
 
