@@ -45,7 +45,8 @@ class UnsignedWindowsOwnerQa(unittest.TestCase):
         self.assertIn("SnapshotInstalledVersion", INNO)
         self.assertIn("SignedUninstaller=no", INNO)
         self.assertIn("AppId={{4DB0E2A9-841F-4AC8-BC18-C72DBBA31E42}", INNO)
-        self.assertIn("AI-Orchestrator-Setup-x64.exe.sha256", W)
+        self.assertIn('$digest = "$exe.sha256"', W)
+        self.assertIn("steps.installer.outputs.digest", W)
         self.assertIn("requireSha256: true", UPDATER)
         self.assertNotIn("gh release upload", W)
 
