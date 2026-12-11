@@ -39,6 +39,14 @@ class ComputerUseWindowsBetaContractTest(unittest.TestCase):
         self.assertIn("ref: ${{ steps.source.outputs.main_sha }}", w)
         self.assertNotIn("branches: [main]", w.split("  push:", 1)[1].split("  pull_request:", 1)[0])
 
+    def test_signed_windows_stamp_advances_past_already_published_builds(self):
+        w = self.workflow
+        self.assertIn("gh api --paginate", w)
+        self.assertIn("Cannot determine the published build floor", w)
+        self.assertIn("[regex]::Escape($base)", w)
+        self.assertIn("[Math]::Max([long]$build, ([long]$Matches[1] + 1))", w)
+        self.assertLess(w.index("$releasedTags ="), w.index('$tag = "v$base-beta+$build"'))
+
     def test_unique_tag_never_clobbers_existing_release(self):
         w = self.workflow
         self.assertIn('$build = 200000 + [int]$env:GITHUB_RUN_NUMBER', w)
