@@ -13,7 +13,7 @@ const rawPort = process.env.STUDIO_3D_TEST_PORT ?? '8761';
 if (!/^[0-9]{1,5}$/.test(rawPort) || Number(rawPort) < 1024 || Number(rawPort) > 65535) {
   throw new Error('Invalid loopback model port');
 }
-const result = await planStudio3dBrief({ description, followUp, locale, retryConstraint: true, async complete(messages) {
+const result = await planStudio3dBrief({ description, followUp, locale, retryConstraint: true, applyCenteredBore: true, async complete(messages) {
   const response = await fetch('http://127.0.0.1:' + rawPort + '/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error',
     signal: AbortSignal.timeout(90_000),

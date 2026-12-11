@@ -11,10 +11,10 @@ const response = (shape, assumptions = []) => JSON.stringify({ state: 'plan', as
 
 test('minimal clarification in the requested language, preserving the original brief', async () => {
   const d = await planStudio3dBrief({
-    description: 'Fabrique un support pour mon vase.', locale: 'fr',
+    description: 'Le socle doit recevoir mon objet et avoir des bords nets.', locale: 'fr',
     async complete(messages) {
       assert.match(messages[0].content, /in French/);
-      assert.equal(JSON.parse(messages[1].content).description, 'Fabrique un support pour mon vase.');
+      assert.equal(JSON.parse(messages[1].content).description, 'Le socle doit recevoir mon objet et avoir des bords nets.');
       return '{"state":"clarify","question":"Quel est le diamètre de la base du vase, en mm ?"}';
     },
   });
@@ -82,4 +82,43 @@ test('valid JSON cannot silently omit, undersize, misplace or stop a requested t
   const pass = await planStudio3dBrief({ description: request,
     complete: () => response(difference(base, translate([23, 14, -1], cylinder(10, 10)))) });
   assert.equal(pass.state, 'draft');
+});
+
+test('asks for the fitting dimension before a model can invent one, not only for a vase', async () => {
+  for (const description of ['Fai un supporto per un vaso.', 'Fai un supporto per il mio sensore.', 'Make a holder for a brush.']) {
+    const d = await planStudio3dBrief({ description, complete() { assert.fail('not needed'); } });
+    assert.equal(d.state, 'clarify');
+    assert.match(d.question, /diametro/);
+    assert.equal(Object.hasOwn(d, 'geometry'), false);
+  }
+});
+
+test('an explicitly measured seat adds diametral clearance and keeps a floor', async () => {
+  const request = 'Fai un supporto per un vaso.';
+  const followUp = 'Base tonda con diametro 80 mm, con 2 mm di gioco sul diametro. Fondo pieno.';
+  const base = cylinder(90, 8);
+  const fitting = (diameter, z) => difference(base, translate([0, 0, z], cylinder(diameter, 10)));
+  const make = shape => planStudio3dBrief({ description: request, followUp, complete: () => response(shape) });
+  assert.equal((await make(fitting(8, 3))).state, 'constraint_mismatch');
+  assert.equal((await make(fitting(80, 3))).state, 'constraint_mismatch');
+  assert.equal((await make(fitting(82, -1))).state, 'constraint_mismatch');
+  assert.equal((await make(fitting(82, 3))).state, 'draft');
+});
+
+test('optional reconciliation applies the same explicit bore to two different model solids', async () => {
+  for (const solid of [cuboid([46, 28, 8]), cylinder(50, 7)]) {
+    const d = await planStudio3dBrief({
+      description: 'Crea la base con un foro passante di diametro 10 mm al centro.',
+      complete: () => response(solid), applyCenteredBore: true,
+    });
+    assert.equal(d.state, 'draft');
+    const shape = JSON.parse(d.geometry).shape;
+    assert.deepEqual(shape.solid, solid);
+    assert.equal(shape.cut.child.diameter, 10);
+  }
+  const rejected = await planStudio3dBrief({
+    description: 'Crea la base con due fori e un foro passante di diametro 10 mm al centro.',
+    complete: () => response(cuboid([46, 28, 8])), applyCenteredBore: true,
+  });
+  assert.equal(rejected.state, 'constraint_mismatch');
 });
