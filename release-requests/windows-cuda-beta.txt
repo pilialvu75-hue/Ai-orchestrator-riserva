@@ -1,2 +1,2 @@
 channel=windows-cuda-beta
-main_sha=612d189217235e669cb1f10704e8b384afbe6223
+main_sha=bc3eecae77cecf56f68f4ff2079f7cccc44cd42f
