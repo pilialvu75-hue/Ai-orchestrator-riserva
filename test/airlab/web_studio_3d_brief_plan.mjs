@@ -177,3 +177,19 @@ test('adds an explicitly measured shallow seat only to a compatible plain body',
   assert.equal((await make(cylinder(92, 4))).state, 'constraint_mismatch');
   assert.equal((await make(difference(cylinder(92, 8), translate([0, 0, 2], cylinder(70, 8))))).state, 'constraint_mismatch');
 });
+
+test('optional retry lets the model choose a simple uncut carrier and independently cuts the verified seat', async () => {
+  const followUp = 'Base tonda con diametro 80 mm. Voglio 2 mm di gioco sul diametro e una sede poco profonda, con fondo pieno.';
+  let calls = 0;
+  const d = await planStudio3dBrief({
+    description: 'Fai un supporto per un vaso.', followUp, retryConstraint: true,
+    complete(messages) {
+      if (++calls === 1) return response(cylinder(50, 8));
+      assert.match(messages[0].content, /ONLY the uncut carrier.*at least 86 mm/s);
+      return response(cylinder(90, 8));
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(d.state, 'draft');
+  assert.equal(JSON.parse(d.geometry).shape.cut.child.diameter, 82);
+});

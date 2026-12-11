@@ -231,6 +231,11 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
     return { state: 'clarify', question: fitQuestions[locale] };
   }
   const required = fitConstraint([request, answer].filter(Boolean).join(' '), contact);
+  const requestWithAnswer = [request, answer].filter(Boolean).join(' ');
+  const canApplySeat = required?.kind === 'pocket' && required.shallow && required.diameter >= 1 && required.diameter <= 495
+    && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres)\b|\d+\s*(?:sedi|logements|seats|rebajes)\b|\b(?:profond[oa]|profondeur|depth|profundidad)\s*(?:di\s+|de\s+|of\s+)?\d)/iu.test(requestWithAnswer);
+  const allowSimpleCarrierPrompt = canApplySeat
+    && !/(?:viti|vite|attacc|ganci|ferit|scanal|smuss|bord[oi]|gradin|a\s+parete|fentes?|bisea|rainur|crochets?|screws?|mounting|slots?|hooks?|tornillos?|ranuras?|ganchos?)/iu.test(requestWithAnswer);
   const socketHint = required?.kind === 'pocket' && required.diameter != null
     ? ' The explicitly calculated top seat diameter is ' + required.diameter
       + ' mm. Keep a solid floor and at least 2 mm of material around the seat. A simple solid for this seat must already be big enough.'
@@ -247,16 +252,18 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
       const reconciled = reconcileCenteredBore(result, required);
       if (reconciled) return reconciled;
     }
-    const requestWithAnswer = [request, answer].filter(Boolean).join(' ');
-    const canApplySeat = required.kind === 'pocket' && required.shallow
-      && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres)\b|\d+\s*(?:sedi|logements|seats|rebajes)\b|\b(?:profond[oa]|profondeur|depth|profundidad)\s*(?:di\s+|de\s+|of\s+)?\d)/iu.test(requestWithAnswer);
     if (canApplySeat) {
       const reconciled = reconcileShallowSeat(result, required, locale);
       if (reconciled) return reconciled;
     }
     if (retryConstraint) {
       // Only a bounded, independently explained correction. Never repeat a paid call by default.
-      const correction = required.kind === 'pocket'
+      const correction = allowSimpleCarrierPrompt
+        ? 'Return a plan with ONLY the uncut carrier body, a single convex cuboid or cylinder, not a difference. '
+          + 'The local CAD compiler will cut the only circular seat afterwards. For this ' + required.diameter
+          + ' mm seat both carrier width and depth must be at least ' + (required.diameter + 4)
+          + ' mm and height at least 5 mm. Keep any relevant request dimensions, and clarify rather than use an incompatible body.'
+        : required.kind === 'pocket'
         ? 'The design must have a shallow seat subtracting material from the top, leaving a solid floor.'
           + (required.diameter == null ? '' : ' The seat must have diameter ' + required.diameter + ' mm.')
         : required.diameter == null
