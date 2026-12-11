@@ -50,6 +50,7 @@ jobs:
           grep -q 'OutputBaseFilename=AI-Orchestrator-Setup-x64' windows/installer/ai_orchestrator.iss
           grep -Eq '^version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+(\+[0-9]+)?[[:space:]]*$' pubspec.yaml
           python3 scripts/check_android_release_gate.py .github/workflows/build.yml .github/workflows/macos-release-publish.yml .github/workflows/linux-release-publish.yml .github/workflows/windows-release-publish.yml
+          python3 -m unittest discover -s test/scripts -p 'test_coordinated_windows_signing.py'
           echo 'Windows release publisher contract is valid.'
 
   publish-windows:
@@ -206,6 +207,21 @@ jobs:
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Attaching desktop asset to $tag"
+
+      - name: Require trusted Windows signing identity
+        id: signing_profile
+        shell: pwsh
+        env:
+          AIVEXUS_WINDOWS_SIGNING_PFX_B64: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_B64 }}
+          AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ steps.publish_tag.outputs.tag }}'
+          $required = $tag -notmatch '^v1\.0\.16-dev\+[0-9]+$'
+          if ($required) {
+            & (Join-Path $PWD 'tool\windows_trusted_signing.ps1') -Mode Prepare
+          }
+          "required=$($required.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Verify release-bound HYBRID beta consent attestation
         id: hybrid_gate
@@ -403,20 +419,49 @@ jobs:
             $defines += '#define AivexusWin81UnsignedQABuild 1'
             Write-Host 'Windows 8.1-only unsigned QA with mandatory recovery.'
           }
+          if (-not $isWin81OnlyDev) {
+            if ('${{ steps.signing_profile.outputs.required }}' -ne 'true') { throw 'Trusted signing profile missing.' }
+            $defines += '#define AivexusTrustedSignedBuild 1'
+          }
           $defines | Set-Content -Path $generatedDefines -Encoding ASCII
 
           "iscc=$iscc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "output_dir=$outputDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Sign and verify complete Windows payload and recovery helper
+        if: steps.signing_profile.outputs.required == 'true'
+        shell: pwsh
+        env:
+          AIVEXUS_WINDOWS_SIGNING_PFX_B64: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_B64 }}
+          AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signer = Join-Path $PWD 'tool\windows_trusted_signing.ps1'
+          & $signer -Mode Bundle -ReleaseDir (Join-Path $PWD 'build\windows\x64\runner\Release')
+          & $signer -Mode Sign -FilePath '${{ steps.recovery.outputs.helper }}'
+          & $signer -Mode Verify -FilePath '${{ steps.recovery.outputs.helper }}'
+
       - name: Build versioned Windows Setup.exe
         id: installer
         shell: pwsh
+        env:
+          AIVEXUS_WINDOWS_SIGNING_PFX_B64: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_B64 }}
+          AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD }}
         run: |
           $iscc = '${{ steps.payload.outputs.iscc }}'
           $outputDir = '${{ steps.payload.outputs.output_dir }}'
           $script = Join-Path $PWD 'windows\installer\ai_orchestrator.iss'
 
-          & $iscc $script
+          $ErrorActionPreference = 'Stop'
+          $signer = Join-Path $PWD 'tool\windows_trusted_signing.ps1'
+          if ('${{ steps.signing_profile.outputs.required }}' -eq 'true') {
+            $innoSignTool = '/Saivexus_ci=pwsh.exe -NoProfile -File $q' + $signer + '$q -Mode Sign -FilePath $f'
+            & $iscc $innoSignTool $script
+          } elseif ('${{ steps.publish_tag.outputs.tag }}' -match '^v1\.0\.16-dev\+[0-9]+$') {
+            & $iscc $script
+          } else {
+            throw 'Refusing unsigned Windows installer.'
+          }
           if ($LASTEXITCODE -ne 0) {
             throw "Inno Setup compilation failed with exit code $LASTEXITCODE."
           }
@@ -430,6 +475,11 @@ jobs:
             throw "Generated Setup.exe is unexpectedly small: $setupSize bytes"
           }
 
+          if ('${{ steps.signing_profile.outputs.required }}' -eq 'true') {
+            & $signer -Mode Verify -FilePath $setupPath
+          } elseif ('${{ steps.publish_tag.outputs.tag }}' -notmatch '^v1\.0\.16-dev\+[0-9]+$') {
+            throw 'Refusing unsigned Windows release.'
+          }
           $hash = Get-FileHash -Path $setupPath -Algorithm SHA256
           $hashPath = "$setupPath.sha256"
           "$($hash.Hash.ToLowerInvariant())  AI-Orchestrator-Setup-x64.exe" | Set-Content -Path $hashPath -Encoding ASCII
@@ -477,6 +527,14 @@ jobs:
           if ($assetNames -notcontains 'AI-Orchestrator-Setup-x64.exe.sha256') {
             throw 'Published release is missing the Windows installer SHA-256 file.'
           }
+          $tag = [Uri]::EscapeDataString('${{ steps.publish_tag.outputs.tag }}')
+          $remote = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify published release digest.' }
+          $asset = @($remote.assets | Where-Object { $_.name -ceq 'AI-Orchestrator-Setup-x64.exe' })
+          if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or
+              $asset[0].digest -ne 'sha256:${{ steps.installer.outputs.setup_sha256 }}') {
+            throw 'Published Windows installer digest does not match verified build.'
+          }
           Write-Host "Windows release assets published on ${{ steps.publish_tag.outputs.tag }}"
 
       - name: Preserve published installer artifact
@@ -488,3 +546,11 @@ jobs:
             ${{ steps.installer.outputs.hash_path }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Erase ephemeral signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:AIVEXUS_WINDOWS_SIGNING_PFX_PATH -and (Test-Path -LiteralPath $env:AIVEXUS_WINDOWS_SIGNING_PFX_PATH)) {
+            Remove-Item -LiteralPath $env:AIVEXUS_WINDOWS_SIGNING_PFX_PATH -Force
+          }
