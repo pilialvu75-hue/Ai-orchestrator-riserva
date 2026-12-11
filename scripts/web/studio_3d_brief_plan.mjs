@@ -84,7 +84,43 @@ const circleDiameterBefore = /([0-9]+(?:[.,][0-9]{1,2})?)\s*(mm|cm)\s*(?:di\s+|d
 const pocketMention = /(?:fondo pieno|fond plein|solid floor|fondo macizo)/iu;
 
 const needsFit = /(?:\bsupporto\b.{0,30}\bper\b|\bsupport\b.{0,30}\bpour\b|\b(?:holder|mount|stand)\b.{0,30}\bfor\b|\bsoporte\b.{0,30}\bpara\b)/iu;
-const millimetres = /[0-9]+(?:[.,][0-9]+)?\s*(?:mm|cm)\b/iu;
+const contactNoun = /\b(?:base|fond|empreinte|appui|footprint|contact(?:\s+(?:area|surface))?|appoggio|apoyo|huella)\b/iu;
+const roundName = /(?:\b(?:diametro|diam[eè]tre|diameter|di[aá]metro)\b|[Øø])/iu;
+const contactPair = /[0-9]+(?:[.,][0-9]{1,2})?\s*(?:mm|cm)?\s*[x×]\s*[0-9]+(?:[.,][0-9]{1,2})?\s*(?:mm|cm)\b/iu;
+const notContact = /\b(?:alto|alta|altezza|haut|haute|hauteur|height|tall|altura|sup[eé]rieur[e]?|superiore|top|bocca|rim|rebord)\b/iu;
+const clearanceWords = /\b(?:gioco|jeu|clearance|holgura)\b/iu;
+function contactDimensions(text) {
+  // A contact dimension must be attached to a base/footprint phrase. Object
+  // height, outer body diameter and holder thickness are not fit evidence.
+  for (const phrase of text.split(/(?<=[.!?;])\s+|,\s+(?=\D)/u)) {
+    const contact = contactNoun.exec(phrase);
+    if (!contact) continue;
+    const tail = phrase.slice(contact.index + contact[0].length, contact.index + contact[0].length + 92);
+    const head = phrase.slice(Math.max(0, contact.index - 60), contact.index);
+    const dimension = circleDiameter.exec(tail) ?? circleDiameterBefore.exec(tail);
+    if (dimension && !clearanceWords.test(tail.slice(0, dimension.index)) && !notContact.test(tail.slice(0, dimension.index))) {
+      return { diameter: millimeterValue(dimension) };
+    }
+    const before = circleDiameter.exec(head) ?? circleDiameterBefore.exec(head);
+    if (before && /^(?:\s+|à\s+la\s+|de\s+la\s+|alla\s+|at\s+the\s+|en\s+la\s+|del(?:la)?\s+)*$/iu.test(head.slice(before.index + before[0].length))) {
+      return { diameter: millimeterValue(before) };
+    }
+    const pair = contactPair.exec(tail);
+    if (pair && !notContact.test(tail.slice(0, pair.index))) return { rectangular: true };
+  }
+  return null;
+}
+function givenContactDimension(request, answer) {
+  const stated = contactDimensions(request) ?? (answer && contactDimensions(answer));
+  if (stated) return stated;
+  if (!answer || clearanceWords.test(answer)) return null;
+  const standaloneDiameter = /^(?:(?:il\s+)?diametro|diam[eè]tre|diameter|di[aá]metro|[Øø])\s*(?:[:=]\s*)?[0-9]+(?:[.,][0-9]{1,2})?\s*(?:mm|cm)[.!]?$/iu;
+  if (standaloneDiameter.test(answer) && roundName.test(answer)) {
+    const match = circleDiameter.exec(answer);
+    if (match) return { diameter: millimeterValue(match) };
+  }
+  return null;
+}
 const fitQuestions = {
   it: 'Quanto misura la base dell’oggetto da sostenere? Se è tonda, basta il diametro in millimetri.',
   fr: 'Quelles sont les dimensions de la base ? Si elle est ronde, donne son diamètre en millimètres.',
@@ -95,13 +131,15 @@ const fitQuestions = {
 const clearanceOnDiameter = /([0-9]+(?:[.,][0-9]{1,2})?)\s*(mm|cm)\s+(?:di gioco sul diametro|de jeu sur le diam[eè]tre|of diametral clearance|de holgura en el di[aá]metro)/iu;
 const millimeterValue = match => Number(match[1].replace(',', '.')) * (match[2].toLowerCase() === 'cm' ? 10 : 1);
 
-function fitConstraint(text) {
+function fitConstraint(text, contact) {
   const match = boreMention.exec(text);
   if (!match) {
     if (!pocketMention.test(text)) return null;
-    const base = circleDiameter.exec(text) ?? circleDiameterBefore.exec(text);
     const clearance = clearanceOnDiameter.exec(text);
-    return { kind: 'pocket', diameter: base && clearance ? millimeterValue(base) + millimeterValue(clearance) : null };
+    const shallow = /(?:sede poco profonda|si[eè]ge peu profond|logement peu profond|shallow (?:seat|socket|recess)|(?:asiento|rebaje) poco profundo)/iu.test(text);
+    // Exact diameter always comes from the contact dimension, not another Ø in the brief.
+    return { kind: 'pocket', diameter: contact?.diameter && clearance
+      ? contact.diameter + millimeterValue(clearance) : null, shallow };
   }
   const before = text.slice(Math.max(0, match.index - 14), match.index);
   if (/(?:senza|sans|without|sin|no)\s+(?:un[eo]?\s+|a\s+)?$/iu.test(before)) return null;
@@ -125,7 +163,8 @@ function checkCut(geometry, required) {
   const [[cx, cy, cz], [dx, dy, dz]] = bounds(shape.cut);
   let hole = shape.cut;
   while (hole.op === 'translate') hole = hole.child;
-  if (required.kind === 'pocket') return cz > sz + 0.1 && cz < ez - 0.1 && dz > ez &&
+  if (required.kind === 'pocket') return cz >= sz + (required.shallow ? 2 : 0.1) && cz < ez - 0.1 && dz > ez &&
+    (!required.shallow || ez - cz <= 4) &&
     cx > sx && dx < ex && cy > sy && dy < ey &&
     (required.diameter == null || (hole.op === 'cylinder' && distance(hole.diameter, required.diameter)));
   if (required.diameter == null || hole.op !== 'cylinder' || !distance(hole.diameter, required.diameter)
@@ -157,26 +196,62 @@ function reconcileCenteredBore(draft, required) {
   return { ...draft, geometry, boundsMm, assumptions: [] };
 }
 
+
+const shallowSeatAssumption = {
+  it: 'Sede centrata profonda 3 mm; conferma la profondità prima di esportare.',
+  fr: 'Logement centré de 3 mm de profondeur, à confirmer avant l’export.',
+  en: 'Centered seat 3 mm deep; confirm depth before exporting.',
+  es: 'Rebaje centrado de 3 mm de profundidad; confírmalo antes de exportar.',
+};
+function reconcileShallowSeat(draft, required, locale) {
+  // Apply a numeric cut to a model-proposed simple solid. Do not remove
+  // an existing feature or invent carrier dimensions for an undersized body.
+  if (!required.shallow || !(required.diameter >= 1 && required.diameter <= 495)) return null;
+  const solid = JSON.parse(draft.geometry).shape;
+  if (!['cuboid', 'cylinder'].includes(solid.op)) return null;
+  const bounds = node => compileStudio3dGeometryPlan(JSON.stringify({version: 1, shape: node})).boundsMm;
+  const [[sx, sy, sz], [ex, ey, ez]] = bounds(solid);
+  if (Math.min(ex - sx, ey - sy) < required.diameter + 4 || ez - sz < 5) return null;
+  const round = x => Math.round(x * 100) / 100;
+  const cut = { op: 'translate', offset: [round((sx + ex) / 2), round((sy + ey) / 2), round(ez - 3)],
+    child: { op: 'cylinder', diameter: round(required.diameter), height: 4 } };
+  const geometry = JSON.stringify({ version: 1, shape: { op: 'difference', solid, cut } });
+  if (!checkCut(geometry, required)) return null;
+  return { ...draft, geometry, boundsMm: bounds(solid), assumptions: [shallowSeatAssumption[locale]] };
+}
+
 export async function planStudio3dBrief({ description, followUp, locale = 'it', complete, retryConstraint = false, applyCenteredBore = false }) {
   const request = clean(description, 700);
   const answer = followUp === undefined ? undefined : clean(followUp, 360);
   if (!request || (followUp !== undefined && !answer) || !Object.hasOwn(locales, locale)
     || typeof complete !== 'function') return { state: 'invalid_request' };
-  // A holder with no measurements cannot be called a fit: clarify before spending a model call.
-  if (needsFit.test(request) && !millimetres.test([request, answer].filter(Boolean).join(' '))) {
+  const requiresContact = needsFit.test(request);
+  const contact = givenContactDimension(request, answer);
+  if (requiresContact && !contact) {
     return { state: 'clarify', question: fitQuestions[locale] };
   }
+  const required = fitConstraint([request, answer].filter(Boolean).join(' '), contact);
+  const socketHint = required?.kind === 'pocket' && required.diameter != null
+    ? ' The explicitly calculated top seat diameter is ' + required.diameter
+      + ' mm. Keep a solid floor and at least 2 mm of material around the seat. A simple solid for this seat must already be big enough.'
+    : '';
   const messages = [
-    { role: 'system', content: prefix + 'Write questions and assumptions in ' + locales[locale] + '.' },
+    { role: 'system', content: prefix + 'Write questions and assumptions in ' + locales[locale] + '.' + socketHint },
     { role: 'user', content: JSON.stringify({ description: request, followUp: answer }) },
   ];
   try {
     const result = acceptStudio3dBriefReply(await complete(messages));
-    const required = fitConstraint([request, answer].filter(Boolean).join(' '));
     if (result.state !== 'draft' || checkCut(result.geometry, required)) return result;
     if (applyCenteredBore && required.kind === 'bore'
       && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres|double|second)\b|\d+\s*(?:fori|trous|holes|agujeros)\b)/iu.test(request)) {
       const reconciled = reconcileCenteredBore(result, required);
+      if (reconciled) return reconciled;
+    }
+    const requestWithAnswer = [request, answer].filter(Boolean).join(' ');
+    const canApplySeat = required.kind === 'pocket' && required.shallow
+      && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres)\b|\d+\s*(?:sedi|logements|seats|rebajes)\b|\b(?:profond[oa]|profondeur|depth|profundidad)\s*(?:di\s+|de\s+|of\s+)?\d)/iu.test(requestWithAnswer);
+    if (canApplySeat) {
+      const reconciled = reconcileShallowSeat(result, required, locale);
       if (reconciled) return reconciled;
     }
     if (retryConstraint) {
@@ -193,6 +268,10 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
         messages[1],
       ]));
       if (revised.state === 'clarify' || (revised.state === 'draft' && checkCut(revised.geometry, required))) return revised;
+      if (canApplySeat && revised.state === 'draft') {
+        const reconciled = reconcileShallowSeat(revised, required, locale);
+        if (reconciled) return reconciled;
+      }
     }
     return { state: 'constraint_mismatch', constraint: required.kind };
   } catch {

@@ -122,3 +122,58 @@ test('optional reconciliation applies the same explicit bore to two different mo
   });
   assert.equal(rejected.state, 'constraint_mismatch');
 });
+
+test('unrelated object heights and diameters cannot stand in for the contact dimensions', async () => {
+  for (const [locale, description, followUp, question] of [
+    ['it', 'Fai un supporto per un vaso alto 120 mm.', undefined, /base.*diametro/],
+    ['fr', 'Fais un support pour un pot de 120 mm de haut.', undefined, /base.*diamètre/],
+    ['it', 'Fai un supporto per un sensore.', 'Alto 30 mm, foro passante di diametro 5 mm.', /base/],
+    ['en', 'Make a holder for a cup.', 'It is 80 mm tall.', /base/],
+    ['es', 'Haz un soporte para una maceta de 120 mm de altura.', undefined, /base/],
+    ['it', 'Fai un supporto per un vaso con diametro superiore 100 mm.', undefined, /base/],
+  ]) {
+    let calls = 0;
+    const d = await planStudio3dBrief({ description, followUp, locale,
+      complete() { calls++; return response(cuboid([70, 50, 8])); },
+    });
+    assert.equal(d.state, 'clarify', description);
+    assert.match(d.question, question);
+    assert.equal(calls, 0);
+    assert.equal(Object.hasOwn(d, 'geometry'), false);
+  }
+});
+
+test('accepts a measured contact footprint or a clear diameter answer to the fit question', async () => {
+  for (const [description, followUp] of [
+    ['Fai un supporto per il mio sensore.', 'Ingombro di appoggio 40 × 22 mm.'],
+    ['Fai un supporto per il mio sensore.', 'Diametro 25 mm'],
+    ['Fais un support pour un pot avec une base de diamètre 8 cm.'],
+    ['Fai un supporto per un vaso. La base ha diametro 80 mm.'],
+  ]) {
+    let calls = 0;
+    const d = await planStudio3dBrief({ description, followUp,
+      complete() { calls++; return response(cuboid([90, 90, 8])); },
+    });
+    assert.equal(d.state, 'draft', description);
+    assert.equal(calls, 1);
+  }
+});
+
+test('adds an explicitly measured shallow seat only to a compatible plain body', {
+  skip: process.env.VERIFY_OPENSCAD !== '1',
+}, async () => {
+  const request = 'Fai un supporto per un vaso.';
+  const followUp = 'Base tonda con diametro 80 mm. Voglio 2 mm di gioco sul diametro e una sede poco profonda, con fondo pieno.';
+  const make = shape => planStudio3dBrief({ description: request, followUp, complete: () => response(shape) });
+  const result = await make(cylinder(92, 8));
+  assert.equal(result.state, 'draft');
+  assert.match(result.assumptions[0], /3 mm/);
+  assert.equal(result.requiresConfirmation, true);
+  assert.deepEqual(JSON.parse(result.geometry).shape.cut, translate([0, 0, 5], cylinder(82, 4)));
+  const { manifest } = await runStudio3dGeometryJob(result.geometry);
+  assert.ok(Math.abs(manifest.verification.volumeMm3 - Math.PI * (46 ** 2 * 8 - 41 ** 2 * 3)) < 100);
+  assert.equal(manifest.fitAndPrintabilityVerified, false);
+  assert.equal((await make(cylinder(83, 8))).state, 'constraint_mismatch');
+  assert.equal((await make(cylinder(92, 4))).state, 'constraint_mismatch');
+  assert.equal((await make(difference(cylinder(92, 8), translate([0, 0, 2], cylinder(70, 8))))).state, 'constraint_mismatch');
+});
