@@ -114,6 +114,49 @@ jobs:
             throw 'Windows beta release disabled: a trusted Authenticode certificate must be configured.'
           }
 
+      - name: Require trusted code-signing identity (fail closed)
+        shell: pwsh
+        env:
+          AIVEXUS_WINDOWS_SIGNING_PFX_B64: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_B64 }}
+          AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          & (Join-Path $PWD 'tool\windows_trusted_signing.ps1') -Mode Prepare
+
+      # Git for Windows runners can lack Info-ZIP even when Flutter's cache misses.
+      # The pinned action calls unzip -q -o ARCHIVE -d DEST; use Windows bsdtar
+      # only for this exact contract and verify it before downloading Flutter.
+      - name: Ensure ZIP extraction for Flutter SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -v
+            exit 0
+          fi
+          tools_dir="$(cygpath -u "$RUNNER_TEMP")/flutter-zip-tools"
+          mkdir -p "$tools_dir"
+          cat > "$tools_dir/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# != 5 || "$1" != -q || "$2" != -o || "$4" != -d ]]; then
+            echo "Unsupported unzip invocation" >&2
+            exit 2
+          fi
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          test -x "$bsdtar"
+          mkdir -p "$5"
+          "$bsdtar" -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          SH
+          chmod +x "$tools_dir/unzip"
+          sample="$tools_dir/probe"
+          mkdir -p "$sample/input" "$sample/output"
+          printf 'flutter-zip-probe\n' > "$sample/input/probe.txt"
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          "$bsdtar" -a -cf "$(cygpath -w "$sample/probe.zip")" -C "$(cygpath -w "$sample/input")" probe.txt
+          "$tools_dir/unzip" -q -o "$sample/probe.zip" -d "$sample/output"
+          cmp "$sample/input/probe.txt" "$sample/output/probe.txt"
+          cygpath -w "$tools_dir" >> "$GITHUB_PATH"
+
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
@@ -183,9 +226,16 @@ jobs:
           --dart-define=AIVEXUS_EXPECT_COMPUTER_USE_QA_ENABLED=true
           test/features/computer_use
 
+      - name: Test CPU-only modern routing and protected HYBRID beta profile
+        shell: pwsh
+        run: |
+          flutter test --reporter expanded --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true --dart-define=AIVEXUS_EXPECT_HYBRID_QA_ENABLED=true test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart test/app/runtime_bootstrap_cloud_consent_flag_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'CPU routing or HYBRID beta contract failed.' }
+
       - name: Build AIVEXUS Windows with Computer Use, CUDA and ChatGPT local test menu
         run: >-
           flutter build windows --release
+          --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true
           --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
           --dart-define=AIVEXUS_WINDOWS_CUDA_QA=true
           --dart-define=AIVEXUS_LOCAL_TEST_BRIDGE=true
@@ -225,6 +275,7 @@ jobs:
           & (Join-Path $PWD 'tool\bundle_windows_modern_runtime.ps1') -ReleaseDir $dir
           & (Join-Path $PWD 'tool\bundle_windows_cuda_runtime.ps1') -ReleaseDir $dir
           if ($LASTEXITCODE -ne 0) { throw 'Pinned CUDA bundle download failed.' }
+          if (-not (Test-Path (Join-Path $dir 'runtime-modern\llama-server.exe') -PathType Leaf)) { throw 'Modern CPU resident server is missing.' }
           & (Join-Path $PWD 'tool\test_windows_cuda_bundle.ps1') -ReleaseDir $dir
           if ($LASTEXITCODE -ne 0) { throw 'Pinned CUDA dependencies failed audit.' }
 
@@ -239,14 +290,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows compatibility bundle failed.' }
           if (-not (Test-Path (Join-Path $dir 'ai_orchestrator.exe'))) { throw 'Missing app EXE.' }
           if (-not (Test-Path (Join-Path $dir 'data'))) { throw 'Missing Flutter data.' }
-
-      - name: Require trusted code-signing identity (fail closed)
-        shell: pwsh
-        env:
-          AIVEXUS_WINDOWS_SIGNING_PFX_B64: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_B64 }}
-          AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.AIVEXUS_WINDOWS_SIGNING_PFX_PASSWORD }}
-        run: |
-          & (Join-Path $PWD 'tool\windows_trusted_signing.ps1') -Mode Prepare
 
       - name: Authenticode-sign all bundled Windows PE files
         shell: pwsh
@@ -350,7 +393,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = '${{ steps.version.outputs.tag }}'
-          gh release create $tag '${{ steps.installer.outputs.exe }}' '${{ steps.installer.outputs.digest }}' --repo $env:GITHUB_REPOSITORY --target '${{ steps.source.outputs.main_sha }}' --title "AIVEXUS Windows CUDA + Computer Use $tag" --notes "Same AIVEXUS application; ASUS NVIDIA CUDA resident inference, Vulkan/CPU fallbacks and Computer Use QA. Physical RTX 4060 verification pending. Install via Settings > Updates (Beta). No Android installer." --prerelease
+          gh release create $tag '${{ steps.installer.outputs.exe }}' '${{ steps.installer.outputs.digest }}' --repo $env:GITHUB_REPOSITORY --target '${{ steps.source.outputs.main_sha }}' --title "AIVEXUS Windows CUDA + Computer Use $tag" --notes "Same AIVEXUS application; Solo CPU selects the modern CPU resident server. Auto preserves CUDA/Vulkan/CPU routes, protected HYBRID and Computer Use QA. Physical RTX 4060 verification pending. Install via Settings > Updates (Beta). No Android installer." --prerelease
           if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
           $release = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets | ConvertFrom-Json
           $names = @($release.assets | ForEach-Object { $_.name })
