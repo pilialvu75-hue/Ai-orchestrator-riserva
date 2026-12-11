@@ -5,6 +5,12 @@ on:
     paths:
       - '.github/workflows/web-studio-3d.yml'
       - 'scripts/web/studio_3d_open_box.mjs'
+      - 'scripts/web/studio_3d_geometry_plan.mjs'
+      - 'scripts/web/studio_3d_brief_plan.mjs'
+      - 'scripts/web/run_studio_3d_geometry_job.mjs'
+      - 'scripts/web/qualify_studio_3d_brief_local.mjs'
+      - 'test/airlab/web_studio_3d_geometry_plan.mjs'
+      - 'test/airlab/web_studio_3d_brief_plan.mjs'
       - 'scripts/web/studio_3d_tapered_box.mjs'
       - 'scripts/web/build_studio_3d_box_result.mjs'
       - 'scripts/web/run_studio_3d_box_job.mjs'
@@ -60,6 +66,9 @@ jobs:
           export AIVEXUS_WEB_CHROMIUM="$(command -v google-chrome)"
           test -x "$AIVEXUS_WEB_CHROMIUM"
           node --test test/airlab/web_studio_3d_open_box.mjs
+
+      - name: Validate description protocol and declarative CAD STL
+        run: VERIFY_OPENSCAD=1 node --test test/airlab/web_studio_3d_brief_plan.mjs test/airlab/web_studio_3d_geometry_plan.mjs
 
       - name: Render the measured tapered container
         run: |
