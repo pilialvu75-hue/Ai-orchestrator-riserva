@@ -191,12 +191,57 @@ final class WorkshopWebProjectStorage {
     return WorkshopWebProjectStorage._(preferences, accountScope);
   }
 
-  Future<List<WorkshopWebProject>> loadAll() async {
+  Future<List<WorkshopWebProject>> loadAll() async =>
+      (await loadProjectLists()).active;
+
+  /// Both lists come from the same account-scoped storage snapshot.
+  Future<({List<WorkshopWebProject> active, List<WorkshopWebProject> trash})>
+      loadProjectLists() async {
     await _preferences.reload();
     final envelope = _readEnvelope();
-    final projects = _projects(envelope)
-      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return List<WorkshopWebProject>.unmodifiable(projects);
+    List<WorkshopWebProject> sorted(String key) =>
+        List<WorkshopWebProject>.unmodifiable(
+          _projects(envelope, key: key)
+            ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
+        );
+    return (active: sorted('projects'), trash: sorted('trashedProjects'));
+  }
+
+  /// Move a saved project out of the list without deleting its files or history.
+  Future<void> trashProject(WorkshopWebProject project) => _mutate((envelope) {
+    _moveProject(envelope, project, from: 'projects', to: 'trashedProjects');
+  });
+
+  Future<void> restoreProject(WorkshopWebProject project) => _mutate((envelope) {
+    _moveProject(envelope, project, from: 'trashedProjects', to: 'projects');
+  });
+
+  void _moveProject(
+    Map<String, dynamic> envelope,
+    WorkshopWebProject snapshot, {
+    required String from,
+    required String to,
+  }) {
+    final source = _projects(envelope, key: from);
+    final target = _projects(envelope, key: to);
+    final index = source.indexWhere((project) => project.id == snapshot.id);
+    if (index < 0 ||
+        source[index].storageRevision != snapshot.storageRevision ||
+        target.any((project) => project.id == snapshot.id)) {
+      throw const WorkshopWebProjectConflict();
+    }
+    final project = source[index];
+    if (project.isReadOnly ||
+        (from == 'projects' &&
+          project.status == WorkshopWebProjectStatus.inProgress)) {
+      throw StateError('Il progetto non può essere spostato.');
+    }
+    // Preserve the original JSON, including future fields and artefact refs.
+    final row = (envelope[from] as List).removeAt(index) as Map<String, dynamic>;
+    (envelope.putIfAbsent(to, () => <Object?>[]) as List).add({
+      ...row,
+      'storageRevision': project.storageRevision + 1,
+    });
   }
 
   Map<String, dynamic> _readEnvelope() {
@@ -208,7 +253,9 @@ final class WorkshopWebProjectStorage {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic> ||
           decoded['version'] != 1 ||
-          decoded['projects'] is! List) {
+          decoded['projects'] is! List ||
+          (decoded.containsKey('trashedProjects') &&
+            decoded['trashedProjects'] is! List)) {
         throw const FormatException('Unsupported project envelope');
       }
       return decoded;
@@ -219,10 +266,13 @@ final class WorkshopWebProjectStorage {
     }
   }
 
-  List<WorkshopWebProject> _projects(Map<String, dynamic> envelope) {
+  List<WorkshopWebProject> _projects(
+    Map<String, dynamic> envelope, {
+    String key = 'projects',
+  }) {
     final projects = <WorkshopWebProject>[];
     final ids = <String>{};
-    for (final raw in envelope['projects'] as List) {
+    for (final raw in (envelope[key] as List? ?? const <Object?>[])) {
       final project = WorkshopWebProject.fromJson(raw);
       if (project == null || !ids.add(project.id)) {
         throw const FormatException(
@@ -253,6 +303,10 @@ final class WorkshopWebProjectStorage {
     Map<String, dynamic> envelope,
     WorkshopWebProject project,
   ) {
+    if (_projects(envelope, key: 'trashedProjects')
+        .any((item) => item.id == project.id)) {
+      throw const WorkshopWebProjectConflict();
+    }
     final projects = _projects(envelope);
     final index = projects.indexWhere((item) => item.id == project.id);
     final previous = index < 0 ? null : projects[index];
