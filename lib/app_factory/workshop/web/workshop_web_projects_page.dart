@@ -881,6 +881,16 @@ proposta breve, concreta e approvabile.
                       ),
                     ),
                   ),
+                  if (!project.isReadOnly &&
+                      project.status != WorkshopWebProjectStatus.inProgress)
+                    IconButton(
+                      key: const ValueKey('project-delete'),
+                      onPressed: _busy ? null : () => _moveProject(project),
+                      icon: const Icon(Icons.delete_outline),
+                      tooltip: _tr(project.status == WorkshopWebProjectStatus.draft
+                          ? 'Elimina bozza'
+                          : 'Elimina progetto'),
+                    ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -912,19 +922,6 @@ proposta breve, concreta e approvabile.
                 _tr(_currentItem(project)),
               ),
               _infoRow('Stato progetto', _tr(_statusLabel(project.status))),
-              if (!project.isReadOnly &&
-                  project.status != WorkshopWebProjectStatus.inProgress)
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('project-delete'),
-                    onPressed: _busy ? null : () => _moveProject(project),
-                    icon: const Icon(Icons.delete_outline),
-                    label: Text(_tr(project.status == WorkshopWebProjectStatus.draft
-                        ? 'Elimina bozza'
-                        : 'Elimina progetto')),
-                  ),
-                ),
               const SizedBox(height: 16),
               Text(
                 _tr('Cosa deve fare'),
