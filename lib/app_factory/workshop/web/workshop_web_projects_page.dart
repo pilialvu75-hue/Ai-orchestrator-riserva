@@ -44,6 +44,7 @@ final class _WorkshopWebProjectsPageState
   final TextEditingController _goalController = TextEditingController();
 
   List<WorkshopWebProject> _projects = const <WorkshopWebProject>[];
+  List<WorkshopWebProject> _trash = const <WorkshopWebProject>[];
   WorkshopWebProject? _selectedProject;
   WorkshopWebProject? _editingProject;
   String? _loadError;
@@ -65,6 +66,16 @@ final class _WorkshopWebProjectsPageState
   @override
   void didUpdateWidget(covariant WorkshopWebProjectsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.storage, oldWidget.storage)) {
+      _projects = const <WorkshopWebProject>[];
+      _trash = const <WorkshopWebProject>[];
+      _selectedProject = null;
+      _editingProject = null;
+      _showNewProject = false;
+      _loading = true;
+      _busy = false;
+      _reload();
+    }
     if (widget.newProjectRequest != oldWidget.newProjectRequest) {
       _startNewProject();
     }
@@ -93,25 +104,29 @@ final class _WorkshopWebProjectsPageState
   }
 
   Future<void> _reload() async {
-    List<WorkshopWebProject> projects;
+    final storage = widget.storage;
+    late final (
+      {List<WorkshopWebProject> active, List<WorkshopWebProject> trash}
+    ) lists;
     try {
-      projects = await widget.storage.loadAll();
+      lists = await storage.loadProjectLists();
     } catch (error) {
-      if (mounted)
+      if (mounted && identical(widget.storage, storage))
         setState(() {
           _loading = false;
           _loadError = error.toString();
         });
       return;
     }
-    if (!mounted) return;
+    if (!mounted || !identical(widget.storage, storage)) return;
     setState(() {
-      _projects = projects;
+      _projects = lists.active;
+      _trash = lists.trash;
       _loading = false;
       _loadError = null;
       final selectedId = _selectedProject?.id;
       if (selectedId != null) {
-        _selectedProject = _projectById(projects, selectedId);
+        _selectedProject = _projectById(lists.active, selectedId);
       }
     });
   }
@@ -125,6 +140,69 @@ final class _WorkshopWebProjectsPageState
         _selectedProject = saved;
       });
     return saved;
+  }
+
+  Future<void> _moveProject(WorkshopWebProject project, {bool restore = false}) async {
+    if (_busy || project.isReadOnly ||
+        (!restore && project.status == WorkshopWebProjectStatus.inProgress)) {
+      return;
+    }
+    final storage = widget.storage;
+    if (!restore) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(_tr('Spostare nel cestino?')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(project.title),
+              const SizedBox(height: 8),
+              Text(_tr('Puoi ripristinarlo dal cestino. I file non vengono cancellati.')),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(_tr('Annulla')),
+            ),
+            FilledButton(
+              key: const ValueKey('confirm-project-trash'),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(_tr('Sposta nel cestino')),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    if (!mounted || _busy || !identical(widget.storage, storage)) return;
+    setState(() => _busy = true);
+    try {
+      if (restore) {
+        await storage.restoreProject(project);
+      } else {
+        await storage.trashProject(project);
+      }
+      await _reload();
+      if (!mounted || !identical(widget.storage, storage)) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(_tr(restore ? 'Progetto ripristinato.' : 'Spostato nel cestino.')),
+      ));
+    } catch (error) {
+      if (!mounted || !identical(widget.storage, storage)) return;
+      final message = _tr(error is WorkshopWebProjectConflict
+          ? 'Il progetto è cambiato. Controlla la versione aggiornata e riprova.'
+          : 'Operazione non riuscita. Il progetto non è stato spostato.');
+      await _reload();
+      if (!mounted || !identical(widget.storage, storage)) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted && identical(widget.storage, storage)) {
+        setState(() => _busy = false);
+      }
+    }
   }
 
   void _storageError(Object error) {
@@ -476,7 +554,7 @@ proposta breve, concreta e approvabile.
                     ),
                   ),
                   FilledButton.icon(
-                    onPressed: _startNewProject,
+                    onPressed: _busy ? null : _startNewProject,
                     icon: const Icon(Icons.add),
                     label: Text(_tr('Nuovo progetto')),
                   ),
@@ -500,6 +578,25 @@ proposta breve, concreta e approvabile.
                 const _EmptyProjectCard(text: 'Nessun progetto completato.')
               else
                 ...completed.map(_projectCard),
+              const SizedBox(height: 18),
+              if (_trash.isNotEmpty)
+                ExpansionTile(
+                  key: const ValueKey('project-trash-list'),
+                  leading: const Icon(Icons.delete_outline),
+                  title: Text(_tr('Cestino progetti')),
+                  children: [
+                    for (final project in _trash)
+                      ListTile(
+                        title: Text(project.title),
+                        trailing: TextButton(
+                          onPressed: _busy || project.isReadOnly
+                              ? null
+                              : () => _moveProject(project, restore: true),
+                          child: Text(_tr('Ripristina progetto')),
+                        ),
+                      ),
+                  ],
+                ),
             ],
           ),
         ),
@@ -784,6 +881,16 @@ proposta breve, concreta e approvabile.
                       ),
                     ),
                   ),
+                  if (!project.isReadOnly &&
+                      project.status != WorkshopWebProjectStatus.inProgress)
+                    IconButton(
+                      key: const ValueKey('project-delete'),
+                      onPressed: _busy ? null : () => _moveProject(project),
+                      icon: const Icon(Icons.delete_outline),
+                      tooltip: _tr(project.status == WorkshopWebProjectStatus.draft
+                          ? 'Elimina bozza'
+                          : 'Elimina progetto'),
+                    ),
                 ],
               ),
               const SizedBox(height: 8),
