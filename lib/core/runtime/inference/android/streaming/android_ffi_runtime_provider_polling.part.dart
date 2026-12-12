@@ -627,6 +627,17 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
           final completedElapsed = DateTime.now().difference(state.startedAt);
           recordVerificationSuccess(modelPath: modelPath, source: 'eos');
           
+          final stopReason = switch (bindings.sessionCompletionReason(nativeSessionId)) {
+            1 => 'eos',
+            2 => 'token_limit',
+            3 => 'template_stop',
+            _ => 'unknown',
+          };
+          AndroidFfiRuntimeProvider._log(
+            '[NATIVE_GENERATION_STOP] reason=$stopReason '
+            'generated_tokens=${attemptState.estimatedTokens} '
+            'requested_max_tokens=${startup.maxTokens}',
+          );
           AndroidFfiRuntimeProvider._log('[FFI_EOS] session=$nativeSessionId');
           AndroidFfiRuntimeProvider._log(
             '[GENERATION_END] state=success generated_tokens=${attemptState.estimatedTokens}'

@@ -26,6 +26,7 @@ int64_t llb_create_session_ex(const char* model_path, int32_t n_ctx,
 // 0=context, 1=batch, 2=microbatch, 3=observed offloaded layers,
 // 4=successful decode calls (CPU or GPU), 5=reused prompt/KV tokens,
 // 6=prefilled prompt tokens, 7=last successful prompt-prefill milliseconds.
+// 8=completion reason (1=EOS, 2=token limit, 3=template stop; -1=unknown).
 // Unknown/session absent returns -1.
 int64_t llb_session_metric(int64_t session_id, int32_t metric);
 
