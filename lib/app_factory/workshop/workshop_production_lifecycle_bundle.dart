@@ -247,7 +247,7 @@ abstract final class WorkshopProductionLifecycleBundleFactory {
 
     final resolvedBuildProviders = buildLab != null || buildProviders.isNotEmpty
         ? buildProviders
-        : _defaultPrivateBuildProviders();
+        : await _defaultPrivateBuildProviders();
 
     return createForWorkspace(
       sourcePromptPolicy: sourcePromptPolicy,
@@ -273,16 +273,40 @@ abstract final class WorkshopProductionLifecycleBundleFactory {
     );
   }
 
-  static Iterable<WorkshopBuildProvider> _defaultPrivateBuildProviders() {
+  static Future<Iterable<WorkshopBuildProvider>>
+      _defaultPrivateBuildProviders() async {
+    final config = ModuleLibraryGitHubConfigStore();
+    String? repository;
+    try {
+      repository = await config.loadBuildRepository();
+    } catch (_) {
+      // Secure storage errors must not block opening Cantiere or local builds.
+      return const <WorkshopBuildProvider>[
+        UnavailableWorkshopBuildProvider(
+          mode: WorkshopBuildExecutionMode.remote,
+          detail: 'Configurazione GitHub privata non leggibile. '
+              'La compilazione locale resta disponibile.',
+        ),
+      ];
+    }
+    if (repository == null) {
+      return const <WorkshopBuildProvider>[
+        UnavailableWorkshopBuildProvider(
+          mode: WorkshopBuildExecutionMode.remote,
+          detail: 'Configura un repository GitHub privato in '
+              'Module Library > Repository build Cantiere.',
+        ),
+      ];
+    }
     final tokenProvider = WorkshopGitHubUserTokenProvider(
-      clientIdProvider: ModuleLibraryGitHubConfigStore().loadClientId,
+      clientIdProvider: config.loadClientId,
     );
 
     return <WorkshopBuildProvider>[
       WorkshopStableBuildRequestProvider(
         inner: WorkshopPrivateGitHubBuildProvider(
-          configuration: const WorkshopPrivateGitHubBuildConfiguration(
-            repository: 'pilialvu75-hue/AI-Orchestrator-Module-Library',
+          configuration: WorkshopPrivateGitHubBuildConfiguration(
+            repository: repository,
             workflowFile: 'build-cantiere-android.yml',
             baseBranch: 'main',
             requirePrivateRepository: true,
