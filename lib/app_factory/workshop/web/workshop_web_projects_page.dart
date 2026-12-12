@@ -261,8 +261,8 @@ final class _WorkshopWebProjectsPageState
     final kind = _newProjectKind;
     if (title.isEmpty || goal.isEmpty || kind == AivexusProjectKind.software) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Inserisci titolo e descrizione del progetto.'),
+        SnackBar(
+          content: Text(_tr('Inserisci titolo e descrizione del progetto.')),
         ),
       );
       return;
@@ -985,7 +985,7 @@ proposta breve, concreta e approvabile.
                     ),
                   ),
                   icon: const Icon(Icons.view_in_ar_outlined),
-                  label: const Text('Apri Studio Stampa 3D'),
+                  label: Text(_tr('Apri Studio Stampa 3D')),
                 ),
               if (!project.isReadOnly &&
                   project.projectKind == AivexusProjectKind.game &&

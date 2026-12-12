@@ -118,6 +118,13 @@ const Map<String, Map<String, String>> _translations = {
     'Spostato nel cestino.': 'Déplacé dans la corbeille.',
     'Il progetto è cambiato. Controlla la versione aggiornata e riprova.': 'Le projet a changé. Vérifiez la version actuelle et réessayez.',
     'Operazione non riuscita. Il progetto non è stato spostato.': 'L’opération a échoué. Le projet n’a pas été déplacé.',
+    'Studio Stampa 3D': 'Studio d’impression 3D',
+    'Apri Studio Stampa 3D': 'Ouvrir le studio d’impression 3D',
+    'Apri Studio Stampa 3D per generare il modello': 'Ouvrez le studio d’impression 3D pour générer le modèle',
+    'Apri Studio Stampa 3D dopo aver salvato il progetto.': 'Une fois le projet enregistré, ouvrez le studio pour générer le modèle sans ressaisir la description.',
+    'Salva il progetto per aprire Studio Stampa 3D e generare il modello.': 'Enregistrez le projet, puis ouvrez le studio d’impression 3D pour générer le modèle.',
+    'Inserisci titolo e descrizione del progetto.': 'Saisissez le titre et la description du projet.',
+
     'Lavori in corso': 'Travaux en cours',
     'Funzione non disponibile': 'Indisponible',
     'Operazione non completata. Controlla la sessione e riprova.': 'Opération non terminée. Vérifiez la session et réessayez.',
