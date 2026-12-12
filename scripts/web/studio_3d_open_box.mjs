@@ -99,11 +99,11 @@ export async function renderOpenBox(parameters, { executable = 'openscad' } = {}
 }
 
 // Internal only: source comes from fixed templates using validated numeric inputs.
-export async function renderFixedCadSource(source, { executable = 'openscad' } = {}) {
+export async function renderFixedCadSource(source, { executable = 'openscad', forceAscii = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'aivexus-open-box-'));
   try {
     await writeFile(join(directory, 'box.scad'), source);
-    await run(executable, ['-o', 'box.stl', 'box.scad'], {
+    await run(executable, [...(forceAscii ? ['--export-format', 'asciistl'] : []), '-o', 'box.stl', 'box.scad'], {
       cwd: directory,
       env: {
         PATH: process.env.PATH,
