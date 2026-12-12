@@ -280,6 +280,54 @@ void main() {
       ownerId: 'owner1', sessionId: 'chat1', taskId: 'task1'), isNull);
   });
 
+  test('H59 catalog records pending registration and fenced deletion', () async {
+    final store = journal();
+    Future<List<HybridManagedCheckpointTask>> list() => journal().listManagedTasks(
+      ownerId: 'owner1', sessionId: 'chat1');
+    await store.registerManagedTask(ownerId: 'owner1', sessionId: 'chat1',
+      taskId: 'managed', totalSteps: 2);
+    expect((await list()).single.state, HybridManagedTaskState.creating);
+    await expectLater(store.markManagedTaskReady(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed'), throwsStateError);
+    await store.begin(ownerId: 'owner1', sessionId: 'chat1',
+      taskId: 'managed', totalSteps: 2);
+    await store.markManagedTaskReady(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed');
+    expect((await list()).single.state, HybridManagedTaskState.ready);
+    await store.markManagedTaskDeleting(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed');
+    await expectLater(store.requireManagedDeletion(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed'), throwsStateError);
+    await store.remove(ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed');
+    expect((await store.requireManagedDeletion(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed')).totalSteps, 2);
+    await store.finishManagedDeletion(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed');
+    expect(await list(), isEmpty);
+  });
+
+  test('H59 damaged or unauthorized catalog fails closed', () async {
+    final store = journal();
+    await store.registerManagedTask(ownerId: 'owner1', sessionId: 'chat1',
+      taskId: 'managed', totalSteps: 2);
+    final key = backend.entries.keys.singleWhere(
+      (key) => key.startsWith('aivexus.hybrid.catalog.h59.'));
+    final saved = backend.entries[key]!;
+    backend.entries[key] = 'damaged';
+    await expectLater(store.listManagedTasks(
+      ownerId: 'owner1', sessionId: 'chat1'), throwsStateError);
+    await expectLater(store.registerManagedTask(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'other', totalSteps: 1),
+      throwsStateError);
+    expect(backend.entries[key], 'damaged');
+    backend.entries[key] = saved;
+    authorized = false;
+    await expectLater(store.listManagedTasks(
+      ownerId: 'owner1', sessionId: 'chat1'), throwsStateError);
+    await expectLater(store.markManagedTaskDeleting(
+      ownerId: 'owner1', sessionId: 'chat1', taskId: 'managed'), throwsStateError);
+  });
+
   test('H48 rejects non-opaque ids and impossible step counts', () async {
     final store = journal();
     await expectLater(store.begin(
