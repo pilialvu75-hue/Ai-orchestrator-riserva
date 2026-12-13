@@ -109,7 +109,7 @@ void main() {
           'phoneFit':{'state':'opening_checked','openingMm':[81,12]},
         }},
       };
-      return http.Response(jsonEncode(reply), 200);
+      return http.Response.bytes(utf8.encode(jsonEncode(reply)), 200);
     });
     final language = WorkshopWebLanguage(initialCode:'fr');
     addTearDown(language.dispose);
