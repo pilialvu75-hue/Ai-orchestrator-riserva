@@ -29,6 +29,7 @@ import { generateWebApplication } from '../../scripts/web/generate_web_applicati
 import { onRequest as cloudCapabilities } from '../../functions/api/cantiere/capabilities.js';
 import { createAuthenticatedWebProjectOperation } from
   '../../scripts/web/authenticated_web_project_operation.mjs';
+import { planStudio3dBrief } from '../../scripts/web/studio_3d_brief_plan.mjs';
 import { existingWebOwnerSubject } from '../../scripts/web/web_owner_role.mjs';
 import { runWebCounterAttempt } from '../../scripts/web/run_web_counter_attempt.mjs';
 import { buildAndTestCounter } from '../../scripts/web/build_verified_counter_zip.mjs';
@@ -1494,4 +1495,50 @@ test('CAD phone stand lookup is owner-only, disabled by default and does not inv
   assert.deepEqual((await body(ok)).draft, { state: 'clarify', fields: ['model', 'mode', 'cover'] });
   assert.equal(calls, 1);
   assert.equal(f.prepares, 0);
+});
+
+// Exercise the same signed Access boundary the live CAD route already uses,
+// with a synthetic planner. No external provider, runner or database write.
+test('natural CAD only plans for the verified owner with an explicit server binding', async () => {
+  const signing = await signer();
+  const fixture = d1Fixture();
+  const token = await signing.sign();
+  const stranger = await signing.sign({ sub: 'other-person' });
+  const path = '/api/cantiere/cad/job';
+  const base = { action:'natural_brief', description:'Un pallone pieno', locale:'it' };
+  const make = planNaturalCadBrief => setup(fixture, signing, 'cad_job', {
+    adminSubject: subject, planNaturalCadBrief,
+  }).handler;
+  const seen = [];
+  const handler = make(input => {
+    seen.push(input);
+    return planStudio3dBrief({
+      ...input,
+      complete: () => input.followUp
+        ? JSON.stringify({ state:'plan', assumptions:[], shape:{ op:'sphere', diameter:40 } })
+        : JSON.stringify({ state:'clarify', question:'Qual è il diametro?' }),
+    });
+  });
+  const post = (handler, body, who = token) => handler(webRequest(who, body, { path }));
+  assert.equal((await post(make(), base)).status, 404);
+  assert.equal((await post(handler, base, stranger)).status, 403);
+  assert.equal((await post(handler, base, 'not-a-token')).status, 401);
+  assert.equal((await handler(webRequest(token, base, { path, requestOrigin: 'https://other.invalid' }))).status, 403);
+  assert.equal((await post(handler, { ...base, sourceUrl:'https://example.test' })).status, 400);
+  assert.equal((await post(handler, { ...base, description:'   ' })).status, 400);
+  assert.equal((await post(handler, { ...base, followUp:'x'.repeat(361) })).status, 400);
+  assert.equal((await post(handler, { ...base, locale:['it'] })).status, 400);
+  assert.equal(seen.length, 0);
+  assert.deepEqual(await body(await post(handler, {action:'natural_brief_capability'})), {
+    version:1, ok:true, enabled:true,
+  });
+  assert.deepEqual((await body(await post(handler, base))).brief, {
+    state:'clarify', question:'Qual è il diametro?',
+  });
+  const planned = (await body(await post(handler, { ...base, followUp:'40 mm' }))).brief;
+  assert.equal(planned.state, 'draft');
+  assert.equal(planned.requiresConfirmation, true);
+  assert.deepEqual(planned.boundsMm,[[-20,-20,-20],[20,20,20]]);
+  assert.equal(seen.length, 2);
+  assert.equal(fixture.prepares, 0);
 });
