@@ -37,6 +37,10 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+
       - name: Install pinned Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
