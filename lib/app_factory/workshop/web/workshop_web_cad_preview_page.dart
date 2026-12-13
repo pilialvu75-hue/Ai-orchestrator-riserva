@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_status_ribbon.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/link.dart';
@@ -48,6 +49,10 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
     super.didChangeDependencies();
     if (_checked) return;
     _checked = true;
+    if (!kIsWeb && widget.client == null) {
+      _checking = false;
+      return;
+    }
     final locale = WorkshopWebLanguageScope.maybeOf(context)?.code ?? 'it';
     _check(locale);
   }
@@ -145,7 +150,7 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
             const LinearProgressIndicator()
           else if (!_available || _manual)
             Expanded(
-              child: HtmlElementView.fromTagName(
+              child: !kIsWeb ? const SizedBox.shrink() : HtmlElementView.fromTagName(
                 key: ValueKey(locale),
                 tagName: 'aivexus-stl-preview',
                 onElementCreated: (element) =>
