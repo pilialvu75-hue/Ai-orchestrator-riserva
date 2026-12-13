@@ -383,6 +383,30 @@ class _ImageRegionDialog extends StatefulWidget {
 class _ImageRegionDialogState extends State<_ImageRegionDialog> {
   late final _regions = List<Rect>.of(widget.regions);
   Offset? _first;
+  final _transform = TransformationController();
+
+  void _zoom(double factor, Size size) {
+    final current = _transform.value.getMaxScaleOnAxis();
+    final next = (current * factor).clamp(1.0, 6.0).toDouble();
+    if (next == 1) {
+      _transform.value = Matrix4.identity();
+      return;
+    }
+    final center = size.center(Offset.zero);
+    final scene = _transform.toScene(center);
+    _transform.value = Matrix4.identity()
+      ..setEntry(0, 0, next)
+      ..setEntry(1, 1, next)
+      ..setEntry(2, 2, next)
+      ..setEntry(0, 3, center.dx - scene.dx * next)
+      ..setEntry(1, 3, center.dy - scene.dy * next);
+  }
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
 
   void _pick(Offset local, Size size) {
     final next = Offset(
@@ -415,39 +439,53 @@ class _ImageRegionDialogState extends State<_ImageRegionDialog> {
             final ratio = widget.prepared.width / widget.prepared.height;
             final w = min(constraints.maxWidth, 410.0 * ratio);
             final size = Size(w, w / ratio);
-            return Center(
-              child: SizedBox.fromSize(
+            return Column(mainAxisSize: MainAxisSize.min, children: [
+              Wrap(alignment: WrapAlignment.center, children: [
+                IconButton(tooltip: widget.translate('Ingrandisci anteprima'),
+                  icon: const Icon(Icons.zoom_in), onPressed: () => _zoom(1.6, size)),
+                IconButton(tooltip: widget.translate('Riduci anteprima'),
+                  icon: const Icon(Icons.zoom_out), onPressed: () => _zoom(1 / 1.6, size)),
+                IconButton(tooltip: widget.translate('Ripristina dimensione'),
+                  icon: const Icon(Icons.fit_screen),
+                  onPressed: () => _transform.value = Matrix4.identity()),
+              ]),
+              SizedBox.fromSize(
                 size: size,
-                child: GestureDetector(
-                  key: const ValueKey('image-region-hit-area'),
-                  behavior: HitTestBehavior.opaque,
-                  onTapUp: (details) => _pick(details.localPosition, size),
-                  child: Stack(fit: StackFit.expand, children: [
-                    Image.memory(widget.source, fit: BoxFit.fill),
-                    for (final region in _regions)
-                      Positioned.fromRect(
-                        rect: Rect.fromLTRB(region.left * w, region.top * size.height,
-                            region.right * w, region.bottom * size.height),
-                        child: IgnorePointer(
-                          child: DecoratedBox(decoration: BoxDecoration(
-                            color: const Color(0x3022ffff),
-                            border: Border.all(color: const Color(0xff00f0ff), width: 2),
-                          )),
+                child: InteractiveViewer(
+                  transformationController: _transform,
+                  minScale: 1,
+                  maxScale: 6,
+                  child: GestureDetector(
+                    key: const ValueKey('image-region-hit-area'),
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: (details) => _pick(details.localPosition, size),
+                    child: Stack(fit: StackFit.expand, children: [
+                      Image.memory(widget.source, fit: BoxFit.fill),
+                      for (final region in _regions)
+                        Positioned.fromRect(
+                          rect: Rect.fromLTRB(region.left * w, region.top * size.height,
+                              region.right * w, region.bottom * size.height),
+                          child: IgnorePointer(
+                            child: DecoratedBox(decoration: BoxDecoration(
+                              color: const Color(0x3022ffff),
+                              border: Border.all(color: const Color(0xff00f0ff), width: 2),
+                            )),
+                          ),
                         ),
-                      ),
-                    if (_first case final point?)
-                      Positioned(
-                        left: point.dx * w - 4,
-                        top: point.dy * size.height - 4,
-                        child: const IgnorePointer(
-                          child: SizedBox(width: 8, height: 8,
-                              child: ColoredBox(color: Color(0xff00f0ff))),
+                      if (_first case final point?)
+                        Positioned(
+                          left: point.dx * w - 4,
+                          top: point.dy * size.height - 4,
+                          child: const IgnorePointer(
+                            child: SizedBox(width: 8, height: 8,
+                                child: ColoredBox(color: Color(0xff00f0ff))),
+                          ),
                         ),
-                      ),
-                  ]),
+                    ]),
+                  ),
                 ),
               ),
-            );
+            ]);
           }),
         ]),
       ),

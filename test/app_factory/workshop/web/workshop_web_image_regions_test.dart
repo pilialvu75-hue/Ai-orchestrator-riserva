@@ -68,7 +68,14 @@ void main() {
     final area = find.byKey(const ValueKey('image-region-hit-area'));
     await _until(tester, area);
     await tester.pump(const Duration(milliseconds: 350));
+    final initial = tester.getRect(area);
+    await tester.tap(find.byTooltip('Ingrandisci anteprima'));
+    await tester.pump();
+    expect(tester.getRect(area).width, greaterThan(initial.width * 1.5));
+    await tester.tap(find.byTooltip('Ripristina dimensione'));
+    await tester.pump();
     final r = tester.getRect(area);
+    expect(r.width, closeTo(initial.width, 0.1));
     for (final point in const [Offset(.08,.08), Offset(.32,.43), Offset(.66,.62), Offset(.94,.94)]) {
       await tester.tapAt(r.topLeft + Offset(point.dx * r.width, point.dy * r.height));
       await tester.pump();
