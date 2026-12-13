@@ -10,9 +10,10 @@ const prefix = 'You design ordinary CAD objects from free-form requests using me
   + 'Use defaults only for nonessential dimensions; label them as assumptions. Do not claim you looked up dimensions. '
   + 'Geometry nodes have exactly these fields: '
   + '{"op":"cuboid","size":[width,depth,height]}; {"op":"cylinder","diameter":number,"height":number}; '
+  + '{"op":"sphere","diameter":number}; {"op":"frustum","baseDiameter":number,"topDiameter":number,"height":number}; '
   + '{"op":"translate","offset":[x,y,z],"child":node}; '
   + '{"op":"union","children":[node,node]}; {"op":"difference","solid":node,"cut":node}. '
-  + 'A cuboid starts at 0,0,0. A cylinder is centered at x=y=0 and starts at z=0. '
+  + 'A cuboid starts at 0,0,0. Cylinders and frustums are centered at x=y=0 and start at z=0. A sphere is centered at x=y=z=0. '
   + 'A requested hole must appear as a difference in shape, not merely in assumptions. A through-hole cut must extend 1 mm outside both faces. A socket cut must extend above the top face, but leave a solid floor. '
   + 'Example: a disk diameter 30 height 5 with a concentric diameter 4 bore has shape {"op":"difference","solid":{"op":"cylinder","diameter":30,"height":5},"cut":{"op":"translate","offset":[0,0,-1],"child":{"op":"cylinder","diameter":4,"height":7}}}. '
   + 'For an unspecified round fit ask specifically for the base diameter (mm); do not say simply size. '
@@ -29,6 +30,9 @@ export const studio3dReplySchema = {
   $defs: { shape: { anyOf: [
     object({ op: { const: 'cuboid' }, size: vector }),
     object({ op: { const: 'cylinder' }, diameter: { type: 'number' }, height: { type: 'number' } }),
+    object({ op: { const: 'sphere' }, diameter: { type: 'number' } }),
+    object({ op: { const: 'frustum' }, baseDiameter: { type: 'number' }, topDiameter: { type: 'number' },
+      height: { type: 'number' } }),
     object({ op: { const: 'translate' }, offset: vector, child: shapeRef }),
     object({ op: { const: 'union' }, children: { type: 'array', minItems: 2, maxItems: 6, items: shapeRef } }),
     object({ op: { const: 'difference' }, solid: shapeRef, cut: shapeRef }),

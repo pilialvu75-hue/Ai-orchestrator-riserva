@@ -193,3 +193,26 @@ test('optional retry lets the model choose a simple uncut carrier and independen
   assert.equal(d.state, 'draft');
   assert.equal(JSON.parse(d.geometry).shape.cut.child.diameter, 82);
 });
+
+test('closed sphere and tapered vessel from the same natural-language planner and export', {
+  skip: process.env.VERIFY_OPENSCAD !== '1',
+}, async () => {
+  const shape = { op: 'sphere', diameter: 40 };
+  const frustum = (baseDiameter, topDiameter, height) => ({ op: 'frustum', baseDiameter, topDiameter, height });
+  const fixtures = [
+    ['Crea un pallone pieno.', 'Diametro 40 mm', translate([0, 0, 20], shape), [[-20, -20, 0], [20, 20, 40]]],
+    ['Crea un vaso aperto e svasato, alto 80 mm, diametro 40 mm alla base, bocca 60 mm, fondo 4 mm.', undefined,
+      difference(frustum(40, 60, 80), translate([0, 0, 4], frustum(36, 56, 80))), [[-30, -30, 0], [30, 30, 80]]],
+  ];
+  for (const [description, followUp, fixture, bounds] of fixtures) {
+    const draft = await planStudio3dBrief({ description, followUp, complete(messages) {
+      assert.deepEqual(JSON.parse(messages[1].content), (followUp === undefined ? { description } : { description, followUp }));
+      return response(fixture);
+    } });
+    assert.equal(draft.state, 'draft');
+    const { manifest } = await runStudio3dGeometryJob(draft.geometry);
+    assert.deepEqual(manifest.boundsMm, bounds);
+    assert.equal(manifest.verification.closed, true);
+    assert.equal(manifest.fitAndPrintabilityVerified, false);
+  }
+});

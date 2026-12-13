@@ -8,6 +8,9 @@ import { compileStudio3dGeometryPlan as compile } from '../../scripts/web/studio
 
 const plan = shape => JSON.stringify({ version: 1, shape });
 const cylinder = (diameter, height) => ({ op: 'cylinder', diameter, height });
+const sphere = diameter => ({ op: 'sphere', diameter });
+const frustum = (baseDiameter, topDiameter, height) => ({ op: 'frustum', baseDiameter, topDiameter, height });
+const frustumVolume = (d, D, h) => Math.PI * h * (d ** 2 + d * D + D ** 2) / 12;
 const cuboid = (...size) => ({ op: 'cuboid', size });
 const move = (offset, child) => ({ op: 'translate', offset, child });
 const subtract = (solid, cut) => ({ op: 'difference', solid, cut });
@@ -20,12 +23,25 @@ test('arbitrary nested shapes share one compiler', () => {
   assert.match(out.scad, /union\(\).*translate/);
 });
 
+test('spheres and tapered bodies have finite bounds and typed output', () => {
+  const globe = compile(plan(move([0, 0, 20], sphere(40))));
+  assert.deepEqual(globe.boundsMm, [[-20, -20, 0], [20, 20, 40]]);
+  assert.match(globe.scad, /sphere\(d=40\)/);
+  const tapered = compile(plan(frustum(36, 60, 85)));
+  assert.deepEqual(tapered.boundsMm, [[-30, -30, 0], [30, 30, 85]]);
+  assert.match(tapered.scad, /cylinder\(d1=36,d2=60,h=85\)/);
+});
+
 test('rejects unknown instructions, raw source, and nonnumeric data', () => {
   for (const invalid of [
     'cube(80);', plan({ op: 'include', path: 'random.scad' }),
     plan({ ...cuboid(16, 8, 2), name: 'include' }),
     plan(cuboid('10', 10, 10)),
     plan(cylinder(0.005, 10)),
+    plan(sphere('50')),
+    plan(sphere(0)),
+    plan(frustum(20, -10, 30)),
+    plan(frustum(20, 30, 0)),
     plan(cuboid(20.001, 10, 10)),
     '{"version":1,"shape":{"op":"cylinder","diameter":1e309,"height":3}}',
   ]) assert.throws(() => compile(invalid));
@@ -48,6 +64,9 @@ test('OpenSCAD produces closed positive-volume meshes for different designs', {
   const dir = mkdtempSync(join(tmpdir(), 'aivexus-cad-'));
   try {
     const fixtures = [
+      ['sphere', move([0, 0, 20], sphere(40)), 4 * Math.PI * 20 ** 3 / 3],
+      ['tapered-vase', subtract(frustum(40, 60, 80), move([0, 0, 4], frustum(36, 56, 80))),
+        frustumVolume(40, 60, 80) - frustumVolume(36, 55, 76)],
       ['round-holder', subtract(cylinder(84, 12), move([0, 0, 4], cylinder(80, 10))), Math.PI * (42 ** 2 * 12 - 40 ** 2 * 8)],
       ['desk-cable-base', subtract(cuboid(40, 30, 8), move([20, 15, -1], cylinder(12, 10))), 40 * 30 * 8 - Math.PI * 6 ** 2 * 8],
     ];

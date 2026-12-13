@@ -4,6 +4,8 @@ const PREFIX = '$fn=64;\n';
 const keys = {
   cuboid: ['op', 'size'],
   cylinder: ['op', 'diameter', 'height'],
+  sphere: ['op', 'diameter'],
+  frustum: ['op', 'baseDiameter', 'topDiameter', 'height'],
   translate: ['op', 'offset', 'child'],
   union: ['op', 'children'],
   difference: ['op', 'solid', 'cut'],
@@ -57,6 +59,20 @@ export function compileStudio3dGeometryPlan(json) {
       const r = diameter / 2;
       return { bounds: extent([add(position, [-r, -r, 0]), add(position, [r, r, height])]),
         code: 'cylinder(d=' + diameter + ',h=' + height + ');' };
+    }
+    if (node.op === 'sphere') {
+      const diameter = metric(node.diameter, 0.2, LIMIT);
+      const r = diameter / 2;
+      return { bounds: extent([add(position, [-r, -r, -r]), add(position, [r, r, r])]),
+        code: 'sphere(d=' + diameter + ');' };
+    }
+    if (node.op === 'frustum') {
+      const base = metric(node.baseDiameter, 0.2, LIMIT);
+      const top = metric(node.topDiameter, 0.2, LIMIT);
+      const height = metric(node.height, 0.1, LIMIT);
+      const r = Math.max(base, top) / 2;
+      return { bounds: extent([add(position, [-r, -r, 0]), add(position, [r, r, height])]),
+        code: 'cylinder(d1=' + base + ',d2=' + top + ',h=' + height + ');' };
     }
     if (node.op === 'translate') {
       const offset = triple(node.offset, -LIMIT, LIMIT);
