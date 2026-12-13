@@ -368,7 +368,9 @@ final class IsolatedKokoroVoiceEngine
           _androidSpeaking = false;
           final assets = await _assetsProvider();
           if (_disposed || generation != _lifecycleGeneration ||
-              !_liveSequenceActive) return;
+              !_liveSequenceActive) {
+            return;
+          }
           if (assets == null) rethrow;
           _liveUsingOfflineFallback = true;
           _usingSystemTts = false;
