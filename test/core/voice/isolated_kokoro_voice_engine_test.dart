@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ai_orchestrator/core/voice/voice_tts_preference.dart';
 
 import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/read_aloud_transport.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   const assets = <String, String>{
     'model': '/test/model.onnx',
     'voices': '/test/voices.bin',
@@ -15,6 +20,58 @@ void main() {
     'data': '/test/espeak-ng-data',
   };
 
+
+  for (final hasAssets in [true, false]) {
+    test('Live missing Italian system voice; installed Kokoro: $hasAssets',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      SharedPreferences.setMockInitialValues({
+        VoiceTtsPreference.key: TtsBackend.androidSystem.name,
+      });
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var androidCalls = 0;
+      messenger.setMockMethodCallHandler(VoiceTtsPreference.channel, (call) async {
+        if (call.method != 'speak') return true;
+        androidCalls++;
+        throw PlatformException(code: 'OFFLINE_VOICE_MISSING');
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(VoiceTtsPreference.channel, null);
+        SharedPreferences.setMockInitialValues({});
+        debugDefaultTargetPlatformOverride = null;
+      });
+      final sink = _FakeReadAloudSink();
+      final engine = IsolatedKokoroVoiceEngine(
+        delegate: _FakeVoiceEngine(),
+        assetsProvider: () async => hasAssets ? assets : null,
+        languageCode: () => 'it',
+        audioSink: sink,
+        generationRunner: (_) async => KokoroTtsGeneratedAudio(
+          samples: Float32List.fromList(<double>[0.1]),
+          sampleRate: 24000,
+        ),
+      );
+      addTearDown(engine.dispose);
+      engine.beginLiveSpeechSequence();
+      if (hasAssets) {
+        await engine.speak('Prima frase in italiano.');
+        await engine.speak('Seconda frase.');
+        await engine.endLiveSpeechSequence(completed: true);
+        expect(sink.beginCount, 1);
+        expect(sink.pushCount, 2);
+        expect(sink.finishCount, 1);
+      } else {
+        await expectLater(engine.speak('Prima frase in italiano.'),
+            throwsA(isA<PlatformException>()
+                .having((error) => error.code, 'code', 'OFFLINE_VOICE_MISSING')));
+        await engine.endLiveSpeechSequence(completed: false);
+        expect(sink.beginCount, 0);
+      }
+      expect(androidCalls, 1);
+      expect(await VoiceTtsPreference.read(), TtsBackend.androidSystem);
+    });
+  }
 
   test('native PCM prepare failure releases service and permits replay',
       () async {
