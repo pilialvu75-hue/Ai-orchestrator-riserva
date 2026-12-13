@@ -8,6 +8,11 @@ import { authorizedStudioTester, reserveStudioImage, studioTesterGlobalLimit, va
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const MAX_INPUT_BYTES = 5_500_000;
 const MAX_OUTPUT_BASE64 = 4_000_000;
+// Allowlisted compositions stay within the existing 512px per-side budget.
+const STUDIO_SIZES = Object.freeze({
+  '1:1': [512, 512], '4:3': [512, 384], '3:4': [384, 512],
+  '16:9': [512, 288], '9:16': [288, 512],
+});
 
 function json(data, status = 200) {
   return Response.json(data, {
@@ -35,7 +40,12 @@ async function boundedJson(request) {
   }
 }
 
-export async function editReferenceImage(ai, input, { reserve } = {}) {
+export async function editReferenceImage(ai, input, { reserve, allowAspectRatio = false } = {}) {
+  const aspectRatio = input?.aspectRatio;
+  if (aspectRatio !== undefined && (!allowAspectRatio || typeof aspectRatio !== 'string' ||
+      !Object.hasOwn(STUDIO_SIZES, aspectRatio))) {
+    return json({ error: 'invalid_image_aspect_ratio' }, 400);
+  }
   const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
   const references = input?.references === undefined
     ? [input?.reference] : input.references;
@@ -69,8 +79,11 @@ export async function editReferenceImage(ai, input, { reserve } = {}) {
   const outputSide = side => Math.max(256, Math.ceil(side / 8) * 8);
   const form = new FormData();
   form.set('prompt', prompt);
-  form.set('width', String(outputSide(images[0].width)));
-  form.set('height', String(outputSide(images[0].height)));
+  const [outputWidth, outputHeight] = aspectRatio === undefined
+    ? [outputSide(images[0].width), outputSide(images[0].height)]
+    : STUDIO_SIZES[aspectRatio];
+  form.set('width', String(outputWidth));
+  form.set('height', String(outputHeight));
   images.forEach(({ png }, i) => {
     form.set('input_image_' + i,
       new Blob([png], { type: 'image/png' }), 'reference-' + i + '.png');
@@ -85,13 +98,23 @@ export async function editReferenceImage(ai, input, { reserve } = {}) {
       if (reservation !== 'reserved') return json({ error: 'studio_daily_quota_exceeded' }, 429);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
   }
+  // Only provider-declared, structured BFL statuses are diagnostic. Do not
+  // infer moderation from HTTP status, free-text errors or the user's prompt.
+  const explicitlyModerated = status =>
+    status === 'Request Moderated' || status === 'Content Moderated';
   let image;
   try {
     const result = await ai.run(MODEL, {
       multipart: { body: serialized.body, contentType: serialized.headers.get('content-type') },
     });
+    if (explicitlyModerated(result?.status)) {
+      return json({ error: 'image_moderated' }, 422);
+    }
     image = result?.image;
-  } catch {
+  } catch (error) {
+    if (explicitlyModerated(error?.status)) {
+      return json({ error: 'image_moderated' }, 422);
+    }
     return json({ error: 'image_provider_unavailable' }, 503);
   }
   if (typeof image !== 'string' || !image.length ||
@@ -155,5 +178,5 @@ async function handleImageRequest({ request, env }, studioOnly) {
   catch { return json({ error: 'invalid_image_request' }, 400); }
   // The pilot is limited to Image Studio's single-reference operation.
   if (reserve && input?.references !== undefined) return json({ error: 'invalid_image_request' }, 400);
-  return editReferenceImage(ai, input, { reserve });
+  return editReferenceImage(ai, input, { reserve, allowAspectRatio: studioOnly });
 }
