@@ -116,6 +116,31 @@ void main() {
   }
 
 
+  test('technical mention and a negative request keep same-session chat history', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    const history = <ChatTurn>[
+      ChatTurn(role: ChatRole.user, content: 'Usiamo il nome Rame per il progetto.'),
+      ChatTurn(role: ChatRole.assistant, content: 'Va bene, il nome è Rame.'),
+    ];
+    const question = 'Niente debug per ora, ripetimi quel nome';
+    final answer = await build().handleStream(
+      question,
+      sessionId: 'technical-followup',
+      context: history,
+      isOffline: true,
+    ).toList();
+
+    expect(answer.single.text, 'ok');
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.prompt, question);
+    expect(request.sessionId, 'technical-followup');
+    expect(request.context, history);
+    expect(request.isOffline, isTrue);
+    verifyNever(() => executor.execute(any()));
+    verifyNever(() => webSearch.execute(any()));
+  });
+
   test('S24 name and description stay in LOCAL across repeat questions', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
     const declaration = 'il nome del mio collega è Mika';

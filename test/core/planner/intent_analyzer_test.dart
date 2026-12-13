@@ -128,6 +128,43 @@ void main() {
     });
   });
 
+  group('Only direct plan/coding action requests leave conversational chat', () {
+    test('mentions, questions and negative instructions stay chat', () {
+      for (final prompt in [
+        'Niente debug per ora, salutami e basta',
+        'Debug significa cercare un errore?',
+        'Debug is a technical term, can you explain it?',
+        'Per favore, non implementare nulla: dimmi come stai',
+        'Non fare refactor di questo modulo, spiegami il perché',
+        'Spiegami la differenza tra un script e un programma',
+        'Ho finito la pianificazione ieri, come stai?',
+        'Nel mio script ci sono due funzioni, quale delle due ti sembra più chiara?',
+        'Cosa significa implementare una funzione?',
+        'Please do not debug it yet; explain the error',
+        'Évite le script pour le moment, explique-moi seulement',
+      ]) {
+        expect(analyzer.analyze(prompt), TaskType.chat, reason: prompt);
+      }
+    });
+
+    test('explicit polite actions and script requests retain task routing', () {
+      expect(analyzer.analyze('Per favore, pianifica il progetto'), TaskType.plan);
+      expect(analyzer.analyze('Puoi pianificare il progetto?'), TaskType.plan);
+      expect(analyzer.analyze('Vorrei che tu decomponessi il task'), TaskType.plan);
+      expect(analyzer.analyze('Per favore, implementa la funzione'), TaskType.coding);
+      expect(analyzer.analyze('Puoi implementare la funzione?'), TaskType.coding);
+      expect(analyzer.analyze('Mi scrivi uno script per riordinare i file?'), TaskType.coding);
+      expect(analyzer.analyze('Can you refactor this class?'), TaskType.coding);
+      expect(analyzer.analyze('Écris un script qui affiche un texte'), TaskType.coding);
+    });
+
+    test('independent device commands and explicit web searches are unchanged', () {
+      expect(analyzer.analyze('apri la fotocamera'), TaskType.command);
+      expect(analyzer.analyze('cerca Arlecchino'), TaskType.webSearch);
+      expect(analyzer.analyze('notizie di oggi'), TaskType.webSearch);
+    });
+  });
+
   group('IntentAnalyzer – command takes precedence over plan', () {
     test('apri + pianifica → command', () {
       // command keywords are checked first
