@@ -1,3 +1,5 @@
+import 'package:ai_orchestrator/core/runtime/inference/qwen3_vl_reference.dart';
+
 class LocalInferenceModelIds {
   LocalInferenceModelIds._();
 
@@ -289,6 +291,8 @@ class LocalInferenceModelIds {
 
   /// Indica se il modello supporta `/no_think`.
   static bool isQwen3Thinking(String modelId) {
+    // Qwen3-VL Instruct is not the Qwen3 thinking protocol.
+    if (Qwen3VlReference.isInstruct(modelId)) return false;
     final exactId = modelId.trim();
 
     if (qwen3ThinkingModels.contains(exactId)) {
