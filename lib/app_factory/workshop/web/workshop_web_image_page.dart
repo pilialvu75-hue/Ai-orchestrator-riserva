@@ -14,7 +14,9 @@ import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
 
 class WorkshopWebImagePage extends StatefulWidget {
-  const WorkshopWebImagePage({super.key});
+  const WorkshopWebImagePage({super.key, this.loadPhoto, this.cloudClient});
+  final Future<Uint8List?> Function()? loadPhoto;
+  final http.Client Function()? cloudClient;
 
   @override
   State<WorkshopWebImagePage> createState() => _WorkshopWebImagePageState();
@@ -46,32 +48,40 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     _regions = const [];
   }
 
+  Future<Uint8List?> _loadPhoto() async {
+    final selection = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+      withReadStream: true,
+      withData: false,
+    );
+    if (selection == null || !mounted) return null;
+    final file = selection.files.single;
+    final stream = file.readStream;
+    if (file.size > ImageStudioEngine.maxImageBytes || stream == null) {
+      throw const FormatException('Image input exceeds budget');
+    }
+    final contents = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      if (contents.length + chunk.length > ImageStudioEngine.maxImageBytes) {
+        throw const FormatException('Image input exceeds budget');
+      }
+      contents.add(chunk);
+    }
+    return contents.takeBytes();
+  }
+
   Future<void> _pick() async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final selection = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
-        withReadStream: true,
-        withData: false,
-      );
-      if (selection == null || !mounted) return;
-      final file = selection.files.single;
-      final stream = file.readStream;
-      if (file.size > ImageStudioEngine.maxImageBytes || stream == null) {
+      final bytes = await (widget.loadPhoto ?? _loadPhoto)();
+      if (bytes == null || !mounted) return;
+      if (bytes.length > ImageStudioEngine.maxImageBytes) {
         throw const FormatException('Image input exceeds budget');
       }
-      final contents = BytesBuilder(copy: false);
-      await for (final chunk in stream) {
-        if (contents.length + chunk.length > ImageStudioEngine.maxImageBytes) {
-          throw const FormatException('Image input exceeds budget');
-        }
-        contents.add(chunk);
-      }
-      final bytes = contents.takeBytes();
       ImageStudioEngine.extension(bytes);
       if (mounted)
         setState(() {
@@ -194,7 +204,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       _busy = true;
       _error = null;
     });
-    final client = http.Client();
+    final client = (widget.cloudClient ?? http.Client.new)();
     var errorMessage = 'Impossibile preparare la foto per la modifica.';
     try {
       final reference = localEdit.reference;
@@ -409,6 +419,7 @@ class _ImageRegionDialogState extends State<_ImageRegionDialog> {
               child: SizedBox.fromSize(
                 size: size,
                 child: GestureDetector(
+                  key: const ValueKey('image-region-hit-area'),
                   behavior: HitTestBehavior.opaque,
                   onTapUp: (details) => _pick(details.localPosition, size),
                   child: Stack(fit: StackFit.expand, children: [
