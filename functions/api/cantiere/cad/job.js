@@ -1,4 +1,5 @@
 import { createAuthenticatedWebProjectOperation } from '../../../../scripts/web/authenticated_web_project_operation.mjs';
+import { createStudio3dOwnerPlanner } from '../../../../scripts/web/studio_3d_owner_planner.mjs';
 import { studioTesterGlobalLimit } from '../../../../scripts/web/web_tester_studio_access.mjs';
 
 export function onRequest({ request, env }) {
@@ -9,6 +10,7 @@ export function onRequest({ request, env }) {
     accessAudience: env.AIVEXUS_WEB_ACCESS_AUDIENCE,
     db: env.AIVEXUS_WEB_D1,
     ownerOnly: true,
+    planNaturalCadBrief: request.method === 'POST' ? createStudio3dOwnerPlanner(env) : null,
     cadPhoneStandPilotEnabled: env.AIVEXUS_WEB_CAD_PHONE_STAND_PILOT === 'true',
     cadTesterEnabled: studioTesterGlobalLimit(env, 'cad') > 0,
     cadTesterDailyCap: studioTesterGlobalLimit(env, 'cad'),
