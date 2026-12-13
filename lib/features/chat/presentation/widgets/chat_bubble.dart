@@ -84,9 +84,11 @@ class ChatBubble extends StatelessWidget {
                               .map(
                                 (attachment) => Padding(
                                   padding: const EdgeInsets.only(bottom: 6),
-                                  child: _AttachmentBubbleCard(
-                                    attachment: attachment,
-                                  ),
+                                  child: !_isUser &&
+                                          message.provider == 'image-studio-local' &&
+                                          attachment.isImage
+                                      ? _GeneratedImagePreview(attachment: attachment)
+                                      : _AttachmentBubbleCard(attachment: attachment),
                                 ),
                               )
                               .toList(growable: false),
@@ -164,6 +166,26 @@ String? _cloudProviderDisplayName(String? provider) {
   }
 
   return null;
+}
+
+/// Render generated images inline rather than as a tiny file thumbnail.
+class _GeneratedImagePreview extends StatelessWidget {
+  const _GeneratedImagePreview({required this.attachment});
+  final ChatAttachment attachment;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 480),
+        child: Image.file(
+          File(attachment.path), fit: BoxFit.contain, cacheWidth: 1024,
+          errorBuilder: (_, __, ___) => const Text('Image unavailable'),
+        ),
+      ),
+    );
+  }
 }
 
 class _AttachmentBubbleCard extends StatelessWidget {
