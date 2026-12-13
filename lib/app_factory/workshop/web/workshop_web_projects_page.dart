@@ -216,6 +216,15 @@ final class _WorkshopWebProjectsPageState
         setState(() {
           _showNewProject = false;
         });
+        if (kind == AivexusProjectKind.cad) {
+          Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => WorkshopWebCadPreviewPage(
+              projectId: project.id,
+              description: project.goal,
+              title: project.title,
+            ),
+          ));
+        }
       }
     } catch (error) {
       _storageError(error);
@@ -709,12 +718,12 @@ proposta breve, concreta e approvabile.
                   labelText: _newProjectKind == AivexusProjectKind.software
                       ? _tr('Cosa deve fare?')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? _tr('Descrivi il modello 3D')
+                          ? _tr('Cosa vuoi creare?')
                           : _tr('Descrivi il gioco'),
                   hintText: _newProjectKind == AivexusProjectKind.software
                       ? _tr('Descrivi il comportamento e il risultato desiderato.')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? _tr('Descrivi una scatola aperta con larghezza, profondità, altezza, pareti e fondo in mm.')
+                          ? _tr('Per esempio: voglio creare un vaso o un supporto per il telefono.')
                           : _tr('Descrivi regole, obiettivo e controlli desiderati.'),
                   alignLabelWithHint: true,
                   border: const OutlineInputBorder(),
@@ -736,7 +745,7 @@ proposta breve, concreta e approvabile.
                       : _newProjectKind == AivexusProjectKind.software
                           ? _tr('Prepara proposta')
                           : _newProjectKind == AivexusProjectKind.cad
-                              ? _tr('Crea bozza Stampa 3D')
+                              ? _tr('Continua nello Studio 3D')
                               : _tr('Crea bozza Videogioco'),
                 ),
               ),
@@ -746,7 +755,7 @@ proposta breve, concreta e approvabile.
                     ? 'La creazione non parte da questo pulsante. Prima vedrai '
                         'la proposta e dovrai approvarla esplicitamente.'
                     : _newProjectKind == AivexusProjectKind.cad
-                        ? 'Apri Studio Stampa 3D dopo aver salvato il progetto.'
+                        ? 'La richiesta verrà ripresa nello Studio 3D senza riscriverla.'
                         : 'Apri AIVEXUS Studio dopo aver salvato il progetto.'),
                 style: const TextStyle(color: Colors.white54, height: 1.4),
               ),
