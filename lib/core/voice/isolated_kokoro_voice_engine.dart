@@ -158,6 +158,7 @@ final class IsolatedKokoroVoiceEngine
   int _queuedRequestSequence = 0;
   bool _liveSequenceActive = false;
   bool _liveTimelinePrepared = false;
+  bool _liveUsingOfflineFallback = false;
   bool _androidSpeaking = false;
   bool _usingSystemTts = false;
 
@@ -168,6 +169,7 @@ final class IsolatedKokoroVoiceEngine
     }
     _liveSequenceActive = true;
     _liveTimelinePrepared = false;
+    _liveUsingOfflineFallback = false;
     logEvent(_tag, '[LIVE_PCM_SEQUENCE_BEGIN]');
   }
 
@@ -177,6 +179,7 @@ final class IsolatedKokoroVoiceEngine
     _liveSequenceActive = false;
     final prepared = _liveTimelinePrepared;
     _liveTimelinePrepared = false;
+    _liveUsingOfflineFallback = false;
     if (!prepared) return;
     if (completed && !_disposed) {
       await _readAloudSink?.finishReadAloud();
@@ -340,7 +343,8 @@ final class IsolatedKokoroVoiceEngine
       // Both TTS backends share the same no-overlap and Stop/Replay contract.
       final backend = await VoiceTtsPreference.read();
       if (_disposed || generation != _lifecycleGeneration) return;
-      _usingSystemTts = backend == TtsBackend.androidSystem;
+      _usingSystemTts = backend == TtsBackend.androidSystem &&
+          !(_liveSequenceActive && _liveUsingOfflineFallback);
       if (_usingSystemTts) {
         _androidSpeaking = true;
         try {
@@ -354,7 +358,21 @@ final class IsolatedKokoroVoiceEngine
           }
         } on PlatformException catch (error) {
           logEvent(_tag, '[TTS_FAIL] reason=android_system_${error.code}');
-          rethrow;
+          // The native bridge rejects this error before scheduling playback.
+          // Reuse installed Kokoro for Live only, with no download, network
+          // speech, or permanent change to the user's selected voice.
+          if (!_liveSequenceActive ||
+              error.code != 'OFFLINE_VOICE_MISSING') {
+            rethrow;
+          }
+          _androidSpeaking = false;
+          final assets = await _assetsProvider();
+          if (_disposed || generation != _lifecycleGeneration ||
+              !_liveSequenceActive) return;
+          if (assets == null) rethrow;
+          _liveUsingOfflineFallback = true;
+          _usingSystemTts = false;
+          await _speakRequest(sanitized, generation, installedAssets: assets);
         } finally {
           _androidSpeaking = false;
         }
@@ -369,7 +387,11 @@ final class IsolatedKokoroVoiceEngine
     }
   }
 
-  Future<void> _speakRequest(String sanitized, int generation) async {
+  Future<void> _speakRequest(
+    String sanitized,
+    int generation, {
+    Map<String, String>? installedAssets,
+  }) async {
     // A normal tap gets a fresh timeline; all Live chunks for the SAME
     // assistant response share one timeline until the manager calls end.
     final readAloud = _readAloudSink;
@@ -384,7 +406,7 @@ final class IsolatedKokoroVoiceEngine
       if (liveChunk && _liveSequenceActive) _liveTimelinePrepared = true;
     }
     final preparation = Stopwatch()..start();
-    final assets = await _assetsProvider();
+    final assets = installedAssets ?? await _assetsProvider();
     logEvent(_tag, '[TTS_PREPARE_TIMING] asset_ms=${preparation.elapsedMilliseconds}');
     if (_disposed || generation != _lifecycleGeneration) return;
 
@@ -426,6 +448,7 @@ final class IsolatedKokoroVoiceEngine
         // A failed chunk invalidates the whole Live sequence.
         _liveSequenceActive = false;
         _liveTimelinePrepared = false;
+        _liveUsingOfflineFallback = false;
         try {
           await readAloud?.stopReadAloud();
         } catch (error) {
@@ -524,6 +547,7 @@ final class IsolatedKokoroVoiceEngine
     _lifecycleGeneration++;
     _liveSequenceActive = false;
     _liveTimelinePrepared = false;
+    _liveUsingOfflineFallback = false;
     if (_usingSystemTts && !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
       try {
@@ -553,6 +577,7 @@ final class IsolatedKokoroVoiceEngine
     _lifecycleGeneration++;
     _liveSequenceActive = false;
     _liveTimelinePrepared = false;
+    _liveUsingOfflineFallback = false;
     _worker?.close();
     _worker = null;
 
