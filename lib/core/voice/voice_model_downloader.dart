@@ -113,6 +113,16 @@ class VoiceModelDownloader with RuntimeEventEmitter {
   // Public download pipeline
   // ---------------------------------------------------------------------------
 
+  /// The Live input repair must not download or validate the optional voice.
+  Future<void> downloadRecognitionModel({
+    required Function(double) onProgress,
+  }) async {
+    final directory = await _ensureTargetDirectory();
+    onProgress(0);
+    await _downloadAndExtractSttTar(targetDir: directory, onProgress: onProgress);
+    onProgress(1);
+  }
+
   Future<void> downloadModels({
     required Function(double) onProgress,
   }) async {

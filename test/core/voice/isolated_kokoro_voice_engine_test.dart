@@ -16,6 +16,38 @@ void main() {
   };
 
 
+  test('Live opens input without checking optional voice synthesis assets', () async {
+    var optionalAssetChecks = 0;
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async {
+        optionalAssetChecks++;
+        throw StateError('Optional TTS unavailable');
+      },
+      audioSink: _FakeReadAloudSink(),
+    );
+    final status = await initializeLiveVoiceInput(engine);
+    expect(status.readyForInput, isTrue);
+    expect(optionalAssetChecks, 0);
+    await engine.dispose();
+  });
+
+  test('Live asset repair is independent of TTS and requires confirmed ASR files', () {
+    final status = _FakeVoiceEngine().status.copyWith(
+      offlineAsrAvailable: false,
+      offlineTtsAvailable: true,
+      sttAssetsMissing: true,
+    );
+    expect(status.readyForInput, isFalse);
+    expect(status.canRecoverLiveInputAssets, isTrue);
+    expect(status.copyWith(microphonePermissionGranted: false)
+        .canRecoverLiveInputAssets, isFalse);
+    expect(status.copyWith(nativeLibrariesLoaded: false)
+        .canRecoverLiveInputAssets, isFalse);
+    expect(status.copyWith(sttAssetsMissing: false)
+        .canRecoverLiveInputAssets, isFalse);
+  });
+
   test('native PCM prepare failure releases service and permits replay',
       () async {
     final sink = _FakeReadAloudSink()..failBegin = true;

@@ -62,7 +62,9 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
 
   bool _isListening = false;
   bool _initialized = false;
-  bool _initializing = false;
+  Future<VoiceEngineStatus>? _initialization;
+  bool get _initializing => _initialization != null;
+  bool _sttAssetsMissing = false;
   bool _disposed = false;
 
   Future<bool>? _bindingsInitFuture;
@@ -329,6 +331,7 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
       }
 
       if (invalid.isNotEmpty) {
+        _sttAssetsMissing = true;
         logEvent(
           _tag,
           '[STT_ASSETS_INVALID] ${invalid.join(", ")}',
@@ -493,18 +496,33 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
   // ---------------------------------------------------------------------------
 
   @override
-  Future<VoiceEngineStatus> initialize() async {
+  Future<VoiceEngineStatus> initialize() {
     if (_disposed) {
-      return VoiceEngineStatus.unsupported(
+      return Future.value(VoiceEngineStatus.unsupported(
         details: 'Voice engine has been disposed.',
-      );
+      ));
     }
 
-    if (_initialized) return _status;
-    if (_initializing) return _status;
+    // Startup may be requested by dictation and the Live overlay at the same
+    // time. Share the actual result, not a stale uninitialized snapshot.
+    return _initialization ??= _initializeOrRefresh().whenComplete(() {
+      _initialization = null;
+    });
+  }
 
-    _initializing = true;
+  Future<VoiceEngineStatus> _initializeOrRefresh() async {
+    // A previous denial must not be cached after the user grants access.
+    if (_initialized) {
+      final micReady = await _initializeMic();
+      if (!_disposed) {
+        _status = _status.copyWith(
+          microphonePermissionGranted: micReady, audioSessionReady: micReady,
+        );
+      }
+      return _status;
+    }
 
+    _sttAssetsMissing = false;
     try {
       final nativeReady = await _ensureNativeBindings();
       if (!nativeReady || _disposed) return _status;
@@ -529,8 +547,10 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
         offlineAsrAvailable: sttReady,
         offlineTtsAvailable: false,
         isVoiceDownloaded: sttReady,
-        details:
-            initOk ? null : 'Risorse vocali STT non disponibili.',
+        sttAssetsMissing: _sttAssetsMissing,
+        details: initOk ? null : _sttAssetsMissing
+            ? 'Risorse vocali STT non disponibili.'
+            : 'Riconoscimento STT non inizializzato.',
       );
 
       logEvent(
@@ -556,8 +576,6 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
       );
 
       return _status;
-    } finally {
-      _initializing = false;
     }
   }
 
