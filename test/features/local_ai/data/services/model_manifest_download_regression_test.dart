@@ -17,6 +17,8 @@ void main() {
     test('Qwen3-VL reference assets share a pinned revision and exact LFS sizes', () {
       final entry = manifest[Qwen3VlReference.modelId] as Map<String, dynamic>;
       final companion = entry['projector'] as Map<String, dynamic>;
+      expect(entry['platformTarget'], isNull,
+          reason: 'Shared Downloads entry; S24 is the first qualification target only.');
       for (final pair in [(entry, Qwen3VlReference.model),
           (companion, Qwen3VlReference.projector)]) {
         expect(pair.$1['fileName'], pair.$2.fileName);
