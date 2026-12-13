@@ -41,7 +41,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   bool _cloudEdit = false;
   String? _error;
   ImageStudioLocalEdit? _localEdit;
-  List<Rect> _regions = const [];
+  List<ImageStudioSelection> _regions = const [];
 
   void _clearRegions() {
     _localEdit = null;
@@ -149,7 +149,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     try {
       final prepared = _localEdit ?? await ImageStudioLocalEdit.prepare(source);
       if (!mounted) return;
-      final result = await showDialog<List<Rect>>(
+      final result = await showDialog<List<ImageStudioSelection>>(
         context: context,
         builder: (_) => _ImageRegionDialog(
           source: source,
@@ -179,7 +179,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     if (_busy || source == null || prompt.isEmpty || prompt.length > 500)
       return;
     final localEdit = _localEdit;
-    final regions = List<Rect>.of(_regions);
+    final regions = List<ImageStudioSelection>.of(_regions);
     if (localEdit == null || regions.isEmpty) {
       setState(() => _error = 'Indica almeno una zona da modificare.');
       return;
@@ -373,7 +373,7 @@ class _ImageRegionDialog extends StatefulWidget {
 
   final Uint8List source;
   final ImageStudioLocalEdit prepared;
-  final List<Rect> regions;
+  final List<ImageStudioSelection> regions;
   final String Function(String) translate;
 
   @override
@@ -381,8 +381,9 @@ class _ImageRegionDialog extends StatefulWidget {
 }
 
 class _ImageRegionDialogState extends State<_ImageRegionDialog> {
-  late final _regions = List<Rect>.of(widget.regions);
+  late final _regions = List<ImageStudioSelection>.of(widget.regions);
   Offset? _first;
+  bool _oval = false;
   final _transform = TransformationController();
 
   void _zoom(double factor, Size size) {
@@ -419,7 +420,7 @@ class _ImageRegionDialogState extends State<_ImageRegionDialog> {
         final region = Rect.fromPoints(first, next);
         _first = null;
         if (region.width * widget.prepared.width >= 1 &&
-            region.height * widget.prepared.height >= 1) _regions.add(region);
+            region.height * widget.prepared.height >= 1) _regions.add(ImageStudioSelection(region, oval: _oval));
       } else {
         _first = next;
       }
@@ -441,6 +442,10 @@ class _ImageRegionDialogState extends State<_ImageRegionDialog> {
             final size = Size(w, w / ratio);
             return Column(mainAxisSize: MainAxisSize.min, children: [
               Wrap(alignment: WrapAlignment.center, children: [
+                ChoiceChip(label: Text(widget.translate('Rettangolo')), selected: !_oval,
+                  onSelected: _first == null ? (_) => setState(() => _oval = false) : null),
+                ChoiceChip(label: Text(widget.translate('Ovale')), selected: _oval,
+                  onSelected: _first == null ? (_) => setState(() => _oval = true) : null),
                 IconButton(tooltip: widget.translate('Ingrandisci anteprima'),
                   icon: const Icon(Icons.zoom_in), onPressed: () => _zoom(1.6, size)),
                 IconButton(tooltip: widget.translate('Riduci anteprima'),
@@ -461,17 +466,9 @@ class _ImageRegionDialogState extends State<_ImageRegionDialog> {
                     onTapUp: (details) => _pick(details.localPosition, size),
                     child: Stack(fit: StackFit.expand, children: [
                       Image.memory(widget.source, fit: BoxFit.fill),
-                      for (final region in _regions)
-                        Positioned.fromRect(
-                          rect: Rect.fromLTRB(region.left * w, region.top * size.height,
-                              region.right * w, region.bottom * size.height),
-                          child: IgnorePointer(
-                            child: DecoratedBox(decoration: BoxDecoration(
-                              color: const Color(0x3022ffff),
-                              border: Border.all(color: const Color(0xff00f0ff), width: 2),
-                            )),
-                          ),
-                        ),
+                      IgnorePointer(
+                        child: CustomPaint(painter: _ImageRegionPainter(List.of(_regions))),
+                      ),
                       if (_first case final point?)
                         Positioned(
                           left: point.dx * w - 4,
@@ -511,4 +508,35 @@ class _ImageRegionDialogState extends State<_ImageRegionDialog> {
       ),
     ],
   );
+}
+
+class _ImageRegionPainter extends CustomPainter {
+  const _ImageRegionPainter(this.regions);
+  final List<ImageStudioSelection> regions;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fill = Paint()..color = const Color(0x3022ffff);
+    final edge = Paint()
+      ..color = const Color(0xff00f0ff)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    for (final selection in regions) {
+      final r = selection.bounds;
+      final pixels = Rect.fromLTRB(
+        r.left * size.width, r.top * size.height,
+        r.right * size.width, r.bottom * size.height,
+      );
+      if (selection.oval) {
+        canvas.drawOval(pixels, fill);
+        canvas.drawOval(pixels, edge);
+      } else {
+        canvas.drawRect(pixels, fill);
+        canvas.drawRect(pixels, edge);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ImageRegionPainter oldDelegate) => true;
 }

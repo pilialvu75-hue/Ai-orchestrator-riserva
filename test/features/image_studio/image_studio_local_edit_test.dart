@@ -35,13 +35,19 @@ void main() {
 
   test('two disjoint regions do not include pixels between them', () {
     expect(ImageStudioLocalEdit.coverageFor(4, 2, const [
-      ui.Rect.fromLTRB(0, 0, 0.25, 0.5),
-      ui.Rect.fromLTRB(0.75, 0.5, 1, 1),
+      ImageStudioSelection(ui.Rect.fromLTRB(0, 0, 0.25, 0.5)),
+      ImageStudioSelection(ui.Rect.fromLTRB(0.75, 0.5, 1, 1)),
     ]), [255, 0, 0, 0, 0, 0, 0, 255]);
     expect(() => ImageStudioLocalEdit.coverageFor(4, 2, const []), throwsFormatException);
     expect(() => ImageStudioLocalEdit.coverageFor(4, 2, const [
-      ui.Rect.fromLTRB(-0.1, 0, 0.5, 1),
+      ImageStudioSelection(ui.Rect.fromLTRB(-0.1, 0, 0.5, 1)),
     ]), throwsFormatException);
+  });
+
+  test('an oval preserves the corners of its containing rectangle', () {
+    expect(ImageStudioLocalEdit.coverageFor(4, 4, const [
+      ImageStudioSelection(ui.Rect.fromLTRB(0, 0, 1, 1), oval: true),
+    ]), [0,255,255,0, 255,255,255,255, 255,255,255,255, 0,255,255,0]);
   });
 
   test('letterboxed cloud output cannot change other source pixels', () async {
@@ -61,8 +67,8 @@ void main() {
           ui.Paint()..color = const ui.Color(0xff1133dd));
     });
     const regions = [
-      ui.Rect.fromLTRB(0, 0, 0.25, 0.5),
-      ui.Rect.fromLTRB(0.75, 0.5, 1, 1),
+      ImageStudioSelection(ui.Rect.fromLTRB(0, 0, 0.25, 0.5)),
+      ImageStudioSelection(ui.Rect.fromLTRB(0.75, 0.5, 1, 1)),
     ];
     final after = await _raw(await edit.apply(original, output, regions));
     final before = await _raw(original);

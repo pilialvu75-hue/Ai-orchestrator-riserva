@@ -6,6 +6,12 @@ import 'image_studio_edit_mask.dart';
 import 'image_studio_engine.dart';
 import 'image_studio_raster.dart';
 
+final class ImageStudioSelection {
+  const ImageStudioSelection(this.bounds, {this.oval = false});
+  final ui.Rect bounds;
+  final bool oval;
+}
+
 /// The reference and result use one square provider canvas, with letterboxing
 /// rather than stretching. No result with unexpected dimensions is accepted.
 final class ImageStudioLocalEdit {
@@ -41,9 +47,9 @@ final class ImageStudioLocalEdit {
     }
   }
 
-  /// Rectangles are normalized against the source photo, never the UI or
+  /// Selections are normalized against the source photo, never the UI or
   /// letterboxed provider canvas. Multiple selections are OR-ed together.
-  Future<Uint8List> apply(Uint8List original, Uint8List result, List<ui.Rect> regions) async {
+  Future<Uint8List> apply(Uint8List original, Uint8List result, List<ImageStudioSelection> regions) async {
     final coverage = coverageFor(width, height, regions);
     final source = await _decode(original);
     try {
@@ -97,7 +103,7 @@ final class ImageStudioLocalEdit {
     }
   }
 
-  static Uint8List coverageFor(int width, int height, List<ui.Rect> regions) {
+  static Uint8List coverageFor(int width, int height, List<ImageStudioSelection> regions) {
     if (width < 1 || height < 1 || width > 4096 || height > 4096 ||
         width * height > ImageStudioRaster.maxPixels ||
         regions.isEmpty || regions.length > maxRegions) {
@@ -105,7 +111,8 @@ final class ImageStudioLocalEdit {
     }
     final mask = Uint8List(width * height);
     bool selected = false;
-    for (final region in regions) {
+    for (final selection in regions) {
+      final region = selection.bounds;
       if (!region.isFinite || region.isEmpty || region.left < 0 || region.top < 0 ||
           region.right > 1 || region.bottom > 1) {
         throw const FormatException('Region outside the source photo.');
@@ -117,9 +124,20 @@ final class ImageStudioLocalEdit {
       final bottom = (region.bottom * height - 0.5).ceil();
       if (left >= right || top >= bottom) continue;
       for (var y = top; y < bottom; y++) {
-        mask.fillRange(y * width + left, y * width + right, 255);
+        if (!selection.oval) {
+          mask.fillRange(y * width + left, y * width + right, 255);
+          selected = true;
+          continue;
+        }
+        final dy = ((y + 0.5) / height - region.center.dy) / (region.height / 2);
+        final rx = region.width * math.sqrt(math.max(0.0, 1 - dy * dy)) / 2;
+        final rowLeft = math.max(left, ((region.center.dx - rx) * width - 0.5).ceil());
+        final rowRight = math.min(right, ((region.center.dx + rx) * width - 0.5).ceil());
+        if (rowLeft < rowRight) {
+          mask.fillRange(y * width + rowLeft, y * width + rowRight, 255);
+          selected = true;
+        }
       }
-      selected = true;
     }
     if (!selected) throw const FormatException('Selected region is smaller than one pixel.');
     return mask;

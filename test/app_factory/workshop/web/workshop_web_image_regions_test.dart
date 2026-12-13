@@ -78,10 +78,18 @@ void main() {
     await tester.pump();
     final r = tester.getRect(area);
     expect(r.width, closeTo(initial.width, 0.1));
-    for (final point in const [Offset(.08,.08), Offset(.32,.43), Offset(.66,.62), Offset(.94,.94)]) {
-      await tester.tapAt(r.topLeft + Offset(point.dx * r.width, point.dy * r.height));
+    Future<void> tapArea(Offset point) async {
+      final current = tester.getRect(area);
+      await tester.tapAt(current.topLeft + Offset(point.dx * current.width, point.dy * current.height));
       await tester.pump();
     }
+    await tapArea(const Offset(.08,.08));
+    await tapArea(const Offset(.32,.43));
+    await tester.tap(find.text('Ovale'));
+    await tester.pump();
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Ovale')).selected, isTrue);
+    await tapArea(const Offset(.66,.62));
+    await tapArea(const Offset(.94,.94));
     await tester.tap(find.text('Conferma zone'));
     await _until(tester, find.text('Rivedi le zone selezionate'));
     await tester.pump(const Duration(milliseconds: 350));
