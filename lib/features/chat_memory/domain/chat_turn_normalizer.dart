@@ -19,14 +19,11 @@ class ChatTurnNormalizer {
     }
   }
 
+  /// A structured turn already has authoritative role metadata. Keep words
+  /// like "User" and "System:" as content, not legacy role separators.
   ChatTurn normalize(ChatTurn turn) {
-    return ChatTurn(
-      role: turn.role,
-      content: normalizeContent(
-        turn.content,
-        fallbackRole: turn.role,
-      ),
-    );
+    final trimmed = turn.content.trim();
+    return trimmed == turn.content ? turn : turn.copyWith(content: trimmed);
   }
 
   ChatTurn fromLegacyText(
