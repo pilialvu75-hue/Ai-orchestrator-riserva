@@ -41,6 +41,7 @@ String? publicLogProjection(String line) {
     'INFERENCE_BEGIN',
     'INFERENCE_FINISHED',
     'GENERATION_END',
+    'NATIVE_GENERATION_STOP',
     'GENERATION_ERROR',
     'RUNTIME_FAILURE_DIAGNOSTIC',
     'FIRST_TOKEN_TIMEOUT',
@@ -257,6 +258,21 @@ String? publicLogProjection(String line) {
 
   // Keep the existing event-only fallback for arbitrary errors. Export only
   // the closed Android stage prefix; never retain the message or details.
+  if (event == 'NATIVE_GENERATION_STOP') {
+    final match = RegExp(
+      r'^reason=(eos|token_limit|template_stop|unknown) '
+      r'generated_tokens=(\d{1,9}) requested_max_tokens=(\d{1,9})$',
+    ).firstMatch(rest);
+    if (match == null || match.end != rest.length) return null;
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'reason': match[1]!,
+      'generated_tokens': int.parse(match[2]!),
+      'requested_max_tokens': int.parse(match[3]!),
+    });
+  }
+
   if (event == 'GENERATION_ERROR') {
     final stage = RegExp(
       r'^stage=(request_validation|model_guard|model_validation|library_load|'

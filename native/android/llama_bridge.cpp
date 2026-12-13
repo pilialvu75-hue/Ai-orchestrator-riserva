@@ -61,6 +61,12 @@ constexpr int kStateCompleted = 1;
 constexpr int kStateCancelled = 2;
 constexpr int kStateFailed = -1;
 
+// Completion reason telemetry is independent of the existing poll/status ABI.
+constexpr int kCompletionUnknown = -1;
+constexpr int kCompletionEos = 1;
+constexpr int kCompletionTokenLimit = 2;
+constexpr int kCompletionTemplateStop = 3;
+
 bool is_valid_state(const int state) {
     return state == kStateGenerating || state == kStateCompleted ||
            state == kStateCancelled || state == kStateFailed;
@@ -263,6 +269,7 @@ struct RuntimeSession {
     std::atomic<int64_t> telemetry_reused_tokens{0};
     std::atomic<int64_t> telemetry_prefilled_tokens{0};
     std::atomic<int64_t> telemetry_prefill_ms{-1};
+    std::atomic<int> telemetry_completion_reason{kCompletionUnknown};
 
     mutable std::mutex generation_mutex;
     mutable std::mutex queue_mutex;
@@ -926,6 +933,7 @@ void run_generation(
     int32_t n_cur = n_tokens;
     int32_t n_decode = 0;
     bool eos_reached = false;
+    int completion_reason = kCompletionTokenLimit;
 
     while (n_decode < std::min(max_tokens, kMaxGeneratedTokens)) {
         if (session->epoch.load(std::memory_order_acquire) != owner_epoch) {
@@ -999,6 +1007,7 @@ void run_generation(
                 return;
             }
             eos_reached = true;
+            completion_reason = kCompletionEos;
             LOGI("[DECODE] session=%" PRId64 " epoch=%" PRIu64 " eos_reached=true generated=%d",
                  session->id,
                  owner_epoch,
@@ -1008,6 +1017,7 @@ void run_generation(
 
         if (is_chat_template_control_token(chat_template_control_tokens, next_token)) {
             eos_reached = true;
+            completion_reason = kCompletionTemplateStop;
             LOGI("[DECODE] session=%" PRId64 " epoch=%" PRIu64
                  " eos_reached=true generated=%d reason=chat_template_control_token token_id=%d",
                  session->id,
@@ -1035,6 +1045,7 @@ void run_generation(
             piece_buf[piece_len] = '\0';
             if (looks_like_chat_template_control_piece(piece_buf, piece_len)) {
                 eos_reached = true;
+                completion_reason = kCompletionTemplateStop;
                 LOGI("[DECODE] session=%" PRId64 " epoch=%" PRIu64
                      " eos_reached=true generated=%d reason=chat_template_control_piece token_id=%d piece=%s",
                      session->id,
@@ -1146,6 +1157,9 @@ void run_generation(
              kv_sequence_tokens.size());
     }
 
+    // The restart path joins the old worker before advancing the epoch.
+    // Publish the reason before completion becomes visible to the poller.
+    session->telemetry_completion_reason.store(completion_reason, std::memory_order_release);
     set_state_if_epoch(session, kStateCompleted, owner_epoch, "generation_completed");
     LOGI("[DECODE] session=%" PRId64 " epoch=%" PRIu64 " decode_loop_end eos=%s generated=%d",
          session->id,
@@ -1431,6 +1445,7 @@ int32_t llb_session_start_gen_scoped(
     session->clear_error();
 
     const uint64_t owner_epoch = session->epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+    session->telemetry_completion_reason.store(kCompletionUnknown, std::memory_order_release);
     session->gen_state.store(kStateGenerating, std::memory_order_release);
     notify_first_token_waiters(session);
 
@@ -1695,6 +1710,7 @@ int64_t llb_session_metric(int64_t session_id, int32_t metric) {
         case 5: return session->telemetry_reused_tokens.load(std::memory_order_relaxed);
         case 6: return session->telemetry_prefilled_tokens.load(std::memory_order_relaxed);
         case 7: return session->telemetry_prefill_ms.load(std::memory_order_relaxed);
+        case 8: return session->telemetry_completion_reason.load(std::memory_order_acquire);
         default: return -1;
     }
 }
