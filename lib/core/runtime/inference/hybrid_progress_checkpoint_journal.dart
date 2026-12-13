@@ -25,6 +25,7 @@ final class HybridProgressCheckpoint {
     required this.lastExecutor,
     required this.status,
     required this.updatedAt,
+    this.localAttemptId,
   });
 
   final String ownerId;
@@ -36,6 +37,10 @@ final class HybridProgressCheckpoint {
   final HybridCheckpointExecutor lastExecutor;
   final HybridCheckpointStatus status;
   final DateTime updatedAt;
+
+  /// Unresolved durable LOCAL dispatch intent, not an assertion of running.
+  /// Null on legacy records and after a confirmed commit or reviewed retry.
+  final String? localAttemptId;
 
   bool get canContinue =>
       status == HybridCheckpointStatus.paused &&
@@ -62,6 +67,7 @@ final class HybridProgressCheckpointJournal {
   static const String _keyPrefix = 'aivexus.hybrid.progress.v1.';
   static const String _secretKey = 'aivexus.hybrid.progress.hmac.v1';
   static final RegExp _identifier = RegExp(r'^[A-Za-z0-9_:.-]{1,128}$');
+  static final _attemptFormat = RegExp(r'^[A-Za-z0-9_-]{22}$');
   static Future<void> _mutationTail = Future<void>.value();
 
   final HybridCloudConsentStorage _storage;
@@ -110,6 +116,62 @@ final class HybridProgressCheckpointJournal {
         return _read(ownerId, sessionId, taskId);
       });
 
+  /// Persist the intent before entering LOCAL inference. Never dispatches.
+  /// A restart retains this marker until a verified commit or explicit retry.
+  Future<HybridProgressCheckpoint> reserveLocalAttempt({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int expectedRevision,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, taskId);
+    final current = await _read(ownerId, sessionId, taskId);
+    if (current == null || !current.canContinue ||
+        current.revision != expectedRevision || current.localAttemptId != null) {
+      throw StateError('Missing, stale or unresolved LOCAL checkpoint attempt');
+    }
+    final random = Random.secure();
+    final attemptId = base64UrlEncode(
+      List<int>.generate(16, (_) => random.nextInt(256)),
+    ).replaceAll('=', '');
+    final updated = _withAttempt(current, attemptId);
+    await _write(updated);
+    return updated;
+  });
+
+  /// Storage primitive for a known-ended, uncommitted attempt or an explicit
+  /// reviewed retry. The evidence coordinator must first rule out a receipt
+  /// and active runtime. Exact attempt ID fences stale acknowledgements.
+  Future<HybridProgressCheckpoint> clearLocalAttempt({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int expectedRevision,
+    required String expectedAttemptId,
+  }) => _serialize(() async {
+    await _requireAuthorized(ownerId, sessionId, taskId);
+    final current = await _read(ownerId, sessionId, taskId);
+    if (current == null || !current.canContinue ||
+        current.revision != expectedRevision ||
+        current.localAttemptId != expectedAttemptId ||
+        !_attemptFormat.hasMatch(expectedAttemptId)) {
+      throw StateError('Missing or stale LOCAL checkpoint attempt');
+    }
+    final updated = _withAttempt(current, null);
+    await _write(updated);
+    return updated;
+  });
+
+  HybridProgressCheckpoint _withAttempt(
+      HybridProgressCheckpoint current, String? attemptId) =>
+      HybridProgressCheckpoint(
+        ownerId: current.ownerId, sessionId: current.sessionId,
+        taskId: current.taskId, totalSteps: current.totalSteps,
+        completedSteps: current.completedSteps, revision: current.revision,
+        lastExecutor: current.lastExecutor, status: current.status,
+        updatedAt: _now().toUtc(), localAttemptId: attemptId,
+      );
+
   /// Commits exactly one completed local/Cloud stage.
   ///
   /// The caller must have already finished that stage and independently
@@ -120,6 +182,7 @@ final class HybridProgressCheckpointJournal {
     required String taskId,
     required int expectedRevision,
     required HybridCheckpointExecutor executor,
+    String? expectedAttemptId,
   }) => _serialize(() async {
         await _requireAuthorized(ownerId, sessionId, taskId);
         if (executor == HybridCheckpointExecutor.none) {
@@ -127,7 +190,10 @@ final class HybridProgressCheckpointJournal {
         }
         final current = await _read(ownerId, sessionId, taskId);
         if (current == null || !current.canContinue ||
-            current.revision != expectedRevision) {
+            current.revision != expectedRevision ||
+            current.localAttemptId != expectedAttemptId ||
+            (current.localAttemptId != null &&
+             executor != HybridCheckpointExecutor.local)) {
           throw StateError('Missing, corrupt, finished or stale checkpoint');
         }
         final next = current.completedSteps + 1;
@@ -227,6 +293,7 @@ final class HybridProgressCheckpointJournal {
       'executor': entry.lastExecutor.name,
       'status': entry.status.name,
       'updatedAt': entry.updatedAt.toUtc().toIso8601String(),
+      if (entry.localAttemptId != null) 'localAttemptId': entry.localAttemptId!,
     });
     final envelope = jsonEncode(<String, String>{
       'payload': payload,
@@ -262,6 +329,9 @@ final class HybridProgressCheckpointJournal {
       final executorValue = data['executor'];
       final statusValue = data['status'];
       final timestamp = data['updatedAt'];
+      final attemptId = data['localAttemptId'];
+      if (data.containsKey('localAttemptId') &&
+          (attemptId is! String || !_attemptFormat.hasMatch(attemptId))) return null;
       if (total is! int || total < 1 || total > 1000 ||
           complete is! int || complete < 0 || complete > total ||
           revision is! int || revision != complete ||
@@ -273,7 +343,8 @@ final class HybridProgressCheckpointJournal {
           .where((value) => value.name == statusValue).firstOrNull;
       if (executor == null || status == null ||
           (complete == 0) != (executor == HybridCheckpointExecutor.none) ||
-          (complete == total) != (status == HybridCheckpointStatus.completed)) {
+          (complete == total) != (status == HybridCheckpointStatus.completed) ||
+          (attemptId != null && complete == total)) {
         return null;
       }
       final updatedAt = DateTime.tryParse(timestamp);
@@ -288,6 +359,7 @@ final class HybridProgressCheckpointJournal {
         lastExecutor: executor,
         status: status,
         updatedAt: updatedAt,
+        localAttemptId: attemptId as String?,
       );
     } catch (_) {
       // Never recover progress from a malformed, tampered or partial record.
