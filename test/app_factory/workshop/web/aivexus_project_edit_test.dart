@@ -15,6 +15,50 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'aivexus_test_fixtures.dart';
 
 void main() {
+  testWidgets('draft removal is confirmed and the same draft can be restored',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final store = await WorkshopWebProjectStorage.open();
+    final original = await store.saveProject(aivexusProject('draft to keep'));
+    final provider = _ProposalProvider();
+    final controller = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: WorkshopWebProjectsPage(controller: controller, storage: store)),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('draft to keep'));
+    await tester.pumpAndSettle();
+    final remove = find.byKey(const ValueKey('project-delete'));
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(find.text('Spostare nel cestino?'), findsOneWidget);
+    await tester.tap(find.text('Annulla'));
+    await tester.pumpAndSettle();
+    expect((await store.loadAll()).single.id, original.id);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-project-trash')));
+    await tester.pumpAndSettle();
+    expect(await store.loadAll(), isEmpty);
+    expect((await store.loadProjectLists()).trash.single.id, original.id);
+    final trash = find.byKey(const ValueKey('project-trash-list'));
+    await tester.scrollUntilVisible(trash, 150);
+    await tester.tap(find.text('Cestino progetti'));
+    await tester.pumpAndSettle();
+    final restore = find.text('Ripristina progetto');
+    await tester.scrollUntilVisible(restore, 150);
+    await tester.tap(restore);
+    await tester.pumpAndSettle();
+    expect((await store.loadAll()).single.id, original.id);
+    expect((await store.loadProjectLists()).trash, isEmpty);
+    expect(provider.calls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final withExtension in [false, true]) {
     testWidgets(
       'editing software keeps identity and response revision (extension: $withExtension)',

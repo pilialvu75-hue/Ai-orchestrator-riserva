@@ -201,7 +201,7 @@ export function extrudePhotoProfile(points, widthMm, thicknessMm) {
   return `solid sagoma\n${faces.join('\n')}\nendsolid sagoma\n`;
 }
 
-export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile) {
+export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile, t = text => text) {
   const input = panel.querySelector('[data-photo-file]');
   const canvas = panel.querySelector('canvas');
   const status = panel.querySelector('output');
@@ -217,7 +217,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   const view = panel.querySelector('[data-photo-view]');
   const guide = panel.querySelector('[data-photo-guide]');
   const measured = new Set();
-  guide.textContent = nextPhotoView(measured);
+  guide.textContent = t(nextPhotoView(measured));
   let image;
   let imageView;
   let points = [];
@@ -229,7 +229,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (!profileMode.checked && imageView !== view.value) {
       apply.disabled = true;
       canvas.hidden = true;
-      status.textContent = 'Carica una foto per la nuova angolazione selezionata.';
+      status.textContent = t("Carica una foto per la nuova angolazione selezionata.");
       return;
     }
     canvas.hidden = false;
@@ -250,20 +250,20 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       context.fill();
     }
     if (profileMode.checked) {
-      status.textContent = `${points.length} punti. Segna il contorno esterno in ordine.`;
+      status.textContent = `${points.length} ${t("punti. Segna il contorno esterno in ordine.")}`;
       return;
     }
     const prompts = [
-      'Segna il primo estremo del riferimento.',
-      'Segna il secondo estremo del riferimento.',
-      'Segna il primo estremo dell’oggetto.',
-      'Segna il secondo estremo dell’oggetto.',
+      t("Segna il primo estremo del riferimento."),
+      t("Segna il secondo estremo del riferimento."),
+      t("Segna il primo estremo dell’oggetto."),
+      t("Segna il secondo estremo dell’oggetto."),
     ];
     estimate = estimatePhotoDimension(points, reference.valueAsNumber);
     apply.disabled = estimate === null;
     status.textContent = estimate === null
-      ? prompts[points.length] ?? 'Controlla i due segmenti e la misura di riferimento.'
-      : `Stima sul piano della foto: ${estimate} mm. Verifica prima di usare la misura.`;
+      ? prompts[points.length] ?? t("Controlla i due segmenti e la misura di riferimento.")
+      : `${t("Stima sul piano della foto: ")}${estimate} mm. ${t("Verifica prima di usare la misura.")}`;
   }
 
   input.addEventListener('change', async () => {
@@ -298,7 +298,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       redraw();
     } catch {
       if (!signal.aborted && version === imageVersion) {
-        status.textContent = 'Apri una foto JPG, PNG o WebP fino a 8 MB e 24 megapixel.';
+        status.textContent = t("Apri una foto JPG, PNG o WebP fino a 8 MB e 24 megapixel.");
       }
     } finally {
       bitmap?.close();
@@ -325,19 +325,19 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   }, { signal });
   profile.querySelector('[data-profile-detect]').addEventListener('click', () => {
     if (!image) {
-      status.textContent = 'Carica una foto prima di rilevare la sagoma.';
+      status.textContent = t('Carica una foto prima di rilevare la sagoma.');
       return;
     }
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const detected = tracePhotoProfile(context.getImageData(0, 0, canvas.width, canvas.height));
     if (!detected) {
       redraw();
-      status.textContent = 'Contorno incerto o complesso. Usa uno sfondo uniforme oppure traccia il bordo a mano.';
+      status.textContent = t("Contorno incerto o complesso. Usa uno sfondo uniforme oppure traccia il bordo a mano.");
       return;
     }
     points = detected;
     redraw();
-    status.textContent = 'Sagoma rilevata. Controlla il bordo e inserisci le misure.';
+    status.textContent = t("Sagoma rilevata. Controlla il bordo e inserisci le misure.");
   }, { signal });
   profile.querySelector('[data-profile-generate]').addEventListener('click', () => {
     try {
@@ -345,9 +345,9 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       const width = profile.querySelector('[data-profile-width]').valueAsNumber;
       const thickness = profile.querySelector('[data-profile-thickness]').valueAsNumber;
       onProfile(extrudePhotoProfile(points, width, thickness));
-      status.textContent = 'Sagoma estrusa. Controlla il modello nell’anteprima 3D.';
+      status.textContent = t("Sagoma estrusa. Controlla il modello nell’anteprima 3D.");
     } catch (error) {
-      status.textContent = error instanceof RangeError ? error.message : 'Impossibile generare la sagoma.';
+      status.textContent = error instanceof RangeError ? t(error.message) : t("Impossibile generare la sagoma.");
     }
   }, { signal });
   reference.addEventListener('input', redraw, { signal });
@@ -364,7 +364,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   }, { signal });
   panel.querySelector('[data-photo-detect]').addEventListener('click', () => {
     if (!image || imageView !== view.value || points.length < 2) {
-      status.textContent = 'Segna prima i due estremi del riferimento.';
+      status.textContent = t("Segna prima i due estremi del riferimento.");
       return;
     }
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
@@ -372,13 +372,13 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     const bounds = detectPhotoSilhouette(pixels);
     if (!bounds) {
       redraw();
-      status.textContent = 'Contorno incerto. Usa uno sfondo uniforme o segna gli estremi a mano.';
+      status.textContent = t("Contorno incerto. Usa uno sfondo uniforme o segna gli estremi a mano.");
       return;
     }
     if (!isRectangularPhotoSilhouette(bounds)) {
       points = points.slice(0, 2);
       redraw();
-      status.textContent = 'La sagoma non è abbastanza rettangolare. Riprova con una foto perpendicolare all’oggetto.';
+      status.textContent = t("La sagoma non è abbastanza rettangolare. Riprova con una foto perpendicolare all’oggetto.");
       return;
     }
     const { left, top, right, bottom } = bounds;
@@ -388,7 +388,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       const cavity = detectPhotoCavity(pixels, bounds);
       if (!cavity) {
         redraw();
-        status.textContent = 'Cavità non distinguibile. Prova una vista superiore con bordi ben visibili.';
+        status.textContent = t("Cavità non distinguibile. Prova una vista superiore con bordi ben visibili.");
         return;
       }
       points = [...points.slice(0, 2), { x: left, y }, { x: left + cavity.wallPixels, y }];
@@ -406,7 +406,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (imageView !== view.value || estimate === null || axis.selectedOptions[0]?.disabled) return;
     if (onApply(axis.value, estimate) === false) return;
     measured.add(axis.value);
-    guide.textContent = nextPhotoView(measured);
+    guide.textContent = t(nextPhotoView(measured));
   }, { signal });
   signal.addEventListener('abort', () => image?.close(), { once: true });
 }

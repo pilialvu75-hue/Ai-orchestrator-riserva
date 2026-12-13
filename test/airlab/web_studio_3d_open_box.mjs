@@ -795,3 +795,41 @@ test('Fold brief understands French words ending in an accented letter', async (
       { state: 'clarify', fields: ['mode'] });
   }
 });
+
+test('Chromium Studio owner pilot menus follow the site language instead of the browser',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+      'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const assets = new Map(await Promise.all(names.map(async name =>
+      [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
+    assets.set('index.html', '<!doctype html><html lang="it"><output id="result"></output><script type="module" src="locale.mjs"></script>');
+    assets.set('locale.mjs', `
+      import './studio_3d_preview_element.mjs';
+      globalThis.fetch = async () => ({ ok: true, json: async () => ({ revisions: [], activeJob: null }) });
+      for (const language of ['fr', 'it']) {
+        const viewer = document.createElement('aivexus-stl-preview');
+        viewer.setAttribute('project-id', 'web-project:1795000000000000');
+        viewer.setAttribute('project-lang', language);
+        document.body.append(viewer);
+        const root = viewer.shadowRoot;
+        const expectations = language === 'fr'
+          ? ['Boîte ouverte · dimensions en mm', 'Mesure d’après une photographie', 'Tracer un contour et lui donner de l’épaisseur', 'Contrôles d’impression FDM', 'Utilisez une photo de face pour la largeur et la hauteur.']
+          : ['Scatola aperta · misure in mm', 'Stima da fotografia', 'Traccia ed estrudi una sagoma', 'Controlli di stampa FDM', 'Usa una foto frontale per larghezza e altezza.'];
+        if (root.querySelector('section').lang !== language) throw Error('Language was not propagated');
+        const content = root.querySelector('section').textContent;
+        for (const text of expectations) {
+          if (!content.includes(text)) throw Error('Missing essential localized text: ' + text);
+        }
+        if (language === 'fr' && root.querySelector('canvas').getAttribute('aria-label') !== 'Aperçu 3D') {
+          throw Error('Viewer accessibility text remains Italian');
+        }
+        viewer.remove();
+      }
+      document.querySelector('#result').textContent = 'FR and IT menus passed';
+    `);
+    const result = await createChromiumWebVerifier({ executable: chromium })({
+      assets,
+      checks: [{ action: 'text', selector: '#result', value: 'FR and IT menus passed' }],
+    });
+    assert.equal(result.status, 'passed', JSON.stringify(result));
+  });

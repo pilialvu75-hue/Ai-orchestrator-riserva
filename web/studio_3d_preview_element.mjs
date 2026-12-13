@@ -3,9 +3,136 @@ import { checkOpenBoxFdm } from './studio_3d_fdm.mjs';
 import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
+const french = Object.freeze({
+  "Carica una foto per la nuova angolazione selezionata.": "Chargez une photo prise sous le nouvel angle sélectionné.",
+  "punti. Segna il contorno esterno in ordine.": "points. Tracez le contour extérieur dans l’ordre.",
+  "Segna il primo estremo del riferimento.": "Marquez la première extrémité de la référence.",
+  "Segna il secondo estremo del riferimento.": "Marquez la deuxième extrémité de la référence.",
+  "Segna il primo estremo dell’oggetto.": "Marquez la première extrémité de l’objet.",
+  "Segna il secondo estremo dell’oggetto.": "Marquez la deuxième extrémité de l’objet.",
+  "Controlla i due segmenti e la misura di riferimento.": "Vérifiez les deux segments et la dimension de référence.",
+  "Stima sul piano della foto: ": "Mesure estimée dans le plan de la photo : ",
+  "Verifica prima di usare la misura.": "Vérifiez la mesure avant de l’utiliser.",
+  "Apri una foto JPG, PNG o WebP fino a 8 MB e 24 megapixel.": "Ouvrez une photo JPG, PNG ou WebP de 8 Mo et 24 mégapixels maximum.",
+  "Carica una foto prima di rilevare la sagoma.": "Chargez une photo avant de détecter le contour.",
+  "Contorno incerto o complesso. Usa uno sfondo uniforme oppure traccia il bordo a mano.": "Contour incertain ou complexe. Choisissez un fond uni ou tracez le bord à la main.",
+  "Sagoma rilevata. Controlla il bordo e inserisci le misure.": "Contour détecté. Vérifiez le bord et saisissez les dimensions.",
+  "Sagoma estrusa. Controlla il modello nell’anteprima 3D.": "Contour extrudé. Vérifiez le modèle dans l’aperçu 3D.",
+  "Impossibile generare la sagoma.": "Impossible de générer le modèle à partir du contour.",
+  "Segna prima i due estremi del riferimento.": "Marquez d’abord les deux extrémités de la référence.",
+  "Contorno incerto. Usa uno sfondo uniforme o segna gli estremi a mano.": "Contour incertain. Choisissez un fond uni ou marquez les extrémités à la main.",
+  "La sagoma non è abbastanza rettangolare. Riprova con una foto perpendicolare all’oggetto.": "Le contour n’est pas assez rectangulaire. Réessayez avec une photo prise bien de face.",
+  "Cavità non distinguibile. Prova una vista superiore con bordi ben visibili.": "La cavité n’est pas visible. Essayez une vue de dessus avec des bords bien visibles.",
+  "Usa una foto frontale per larghezza e altezza.": "Utilisez une photo de face pour la largeur et la hauteur.",
+  "Aggiungi una foto laterale per stimare la profondità.": "Ajoutez une photo de côté pour estimer la profondeur.",
+  "Aggiungi una foto superiore per stimare le pareti.": "Ajoutez une photo de dessus pour estimer l’épaisseur des parois.",
+  "Controlla le stime e inserisci lo spessore del fondo misurato.": "Vérifiez les estimations et saisissez l’épaisseur mesurée du fond.",
+  "Servono da 3 a 64 punti, larghezza e spessore da 0,1 a 500 mm.": "Il faut de 3 à 64 points, ainsi qu’une largeur et une épaisseur de 0,1 à 500 mm.",
+  "La sagoma deve avere dimensioni comprese tra 0,1 e 500 mm.": "Les dimensions du contour doivent être comprises entre 0,1 et 500 mm.",
+  "Rimuovi i punti duplicati o allineati sullo stesso lato.": "Supprimez les points en double ou alignés sur le même côté.",
+  "Il contorno si incrocia. Segna i punti seguendo il bordo in ordine.": "Le contour se croise. Marquez les points dans l’ordre en suivant le bord.",
+  "Impossibile chiudere la sagoma. Controlla i punti.": "Impossible de fermer le contour. Vérifiez les points.",
+  "Carica una foto prima di tracciare la sagoma.": "Chargez une photo avant de tracer le contour.",
+  "Scatola aperta · misure in mm": "Boîte ouverte · dimensions en mm",
+  "Forma": "Forme",
+  "Scatola dritta": "Boîte droite",
+  "Contenitore rastremato": "Bac évasé",
+  "Base esterna e angoli": "Base extérieure et angles",
+  "Larghezza base": "Largeur de la base",
+  "Profondità base": "Profondeur de la base",
+  "Raggio angoli": "Rayon des angles",
+  "Larghezza": "Largeur",
+  "Profondità": "Profondeur",
+  "Altezza": "Hauteur",
+  "Parete": "Paroi",
+  "Fondo": "Fond",
+  "Genera revisione CAD": "Générer avec ces dimensions",
+  "Descrizione quotata": "Description du modèle",
+  "Genera da descrizione": "Générer à partir de la description",
+  "Confermo le quote della scatola": "Je confirme les dimensions de la boîte",
+  "Aggiorna generazione": "Actualiser la génération",
+  "Avanzamento generazione CAD": "Progression de la génération 3D",
+  "Revisione salvata": "Version enregistrée",
+  "Revisione ": "Version ",
+  "Imposta come revisione attiva": "Définir comme version active",
+  "Scarica STL": "Télécharger le STL",
+  "Scarica SCAD": "Télécharger le SCAD",
+  "Scarica STL della sagoma": "Télécharger le STL du contour",
+  "File STL": "Fichier STL",
+  "Anteprima 3D": "Aperçu 3D",
+  "Stima da fotografia": "Mesure d’après une photographie",
+  "Angolazione": "Angle de vue",
+  "Frontale": "De face",
+  "Laterale": "De côté",
+  "Superiore": "De dessus",
+  "Usa una foto frontale e un riferimento sullo stesso piano. La foto resta nel browser.": "Utilisez une photo de face et une référence dans le même plan. La photo reste dans le navigateur.",
+  "Foto": "Photo",
+  "Riferimento (mm)": "Référence (mm)",
+  "Dimensione": "Dimension",
+  "Foto da misurare": "Photo à mesurer",
+  "Rileva contorno": "Détecter le contour",
+  "Azzera punti": "Effacer les points",
+  "Usa stima nel progetto": "Utiliser la mesure dans le projet",
+  "Rileva sagoma": "Détecter la silhouette",
+  "Larghezza reale (mm)": "Largeur réelle (mm)",
+  "Spessore (mm)": "Épaisseur (mm)",
+  "Genera STL da sagoma": "Générer le STL du contour",
+  "Controlli di stampa FDM": "Contrôles d’impression FDM",
+  "Volume X": "Volume X",
+  "Ugello": "Buse",
+  "Altezza strato": "Hauteur de couche",
+  "Materiale": "Matériau",
+  "Trascina per ruotare, usa Maiusc per spostare la vista. Usa la rotella o i tasti + e − per lo zoom.": "Faites glisser pour faire pivoter le modèle. Maintenez Maj pour déplacer la vue. Utilisez la molette ou les touches + et − pour zoomer.",
+  "Compatibile con il volume scelto.": "Compatible avec le volume choisi.",
+  "La scatola supera il volume scelto.": "La boîte dépasse le volume choisi.",
+  "Pareti compatibili con la soglia di due diametri ugello.": "Parois d’au moins deux diamètres de buse.",
+  "Pareti sotto la soglia di due diametri ugello.": "Parois de moins de deux diamètres de buse.",
+  "Fondo compatibile con la soglia di tre strati.": "Fond d’au moins trois couches.",
+  "Fondo sotto la soglia di tre strati.": "Fond de moins de trois couches.",
+  "Caricamento della revisione…": "Chargement de la version…",
+  "Impossibile aprire la revisione CAD.": "Impossible d’ouvrir cette version.",
+  "Modifica della revisione": "Modifier cette version",
+  "Applica modifica": "Appliquer la modification",
+  "Allarga la scatola di 10 mm": "Élargis la boîte de 10 mm",
+  "Scatola aperta 80×60×30 mm, pareti 2 mm, fondo 3 mm": "Boîte ouverte 80 × 60 × 30 mm, parois 2 mm, fond 3 mm",
+  "larghezza": "largeur",
+  "profondità": "profondeur",
+  "altezza": "hauteur",
+  "spessore delle pareti": "épaisseur des parois",
+  "spessore del fondo": "épaisseur du fond",
+  "parete": "paroi",
+  "Puoi indicare queste misure in millimetri? ": "Indiquez ces dimensions en millimètres : ",
+  "Puoi confermare le quote qui sopra prima che generi il modello?": "Confirmez les dimensions avant de générer le modèle.",
+  " (stima da foto)": " (estimation sur photo)",
+  "Riprova a caricare le revisioni": "Recharger les versions",
+  "Quota CAD giornaliera esaurita. Riprova dopo mezzanotte (ora di Parigi).": "Quota 3D quotidien atteint. Réessayez après minuit, heure de Paris.",
+  "Generazione CAD non autorizzata per questo account.": "Ce compte n’est pas autorisé à générer des modèles 3D.",
+  "Modifica non riconosciuta. Prova «Allarga la scatola di 10 mm».": "Modification non reconnue. Essayez « Élargis la boîte de 10 mm ».",
+  "Revisione CAD verificata.": "Version 3D vérifiée.",
+  "Revisione verificata. Impossibile impostarla come attiva.": "Version vérifiée, mais impossible de la définir comme active.",
+  "Generazione CAD in corso. Usa Aggiorna generazione per verificarne l’esito.": "Génération en cours. Sélectionnez Actualiser la génération pour vérifier le résultat.",
+  "Generazione CAD non riuscita.": "Échec de la génération 3D.",
+  "Impossibile confermare l’avvio della generazione.": "Impossible de confirmer le démarrage de la génération.",
+  "Generazione CAD non disponibile. Riprova tra poco.": "Génération 3D indisponible. Réessayez dans un instant.",
+  "Generazione CAD recuperata. Usa Aggiorna generazione per verificarne l’esito.": "Génération retrouvée. Sélectionnez Actualiser la génération pour vérifier le résultat.",
+  "Revisione attiva salvata.": "Version active enregistrée.",
+  "Impossibile salvare la revisione attiva.": "Impossible d’enregistrer la version active.",
+  "Completa e conferma le quote della fotografia.": "Complétez et confirmez les dimensions mesurées sur la photo.",
+  "Inserisci le quote del contenitore e scegli Genera revisione CAD.": "Saisissez les dimensions du bac, puis sélectionnez Générer avec ces dimensions.",
+  "Per usare le quote della fotografia, scegli Genera revisione CAD.": "Pour utiliser les mesures de la photo, sélectionnez Générer avec ces dimensions.",
+  "Inserisci una descrizione quotata o una modifica della revisione.": "Saisissez une description avec les dimensions ou une modification de la version.",
+  "Cronologia delle revisioni non disponibile. Verifica accesso e connessione, poi riprova.": "Historique indisponible. Vérifiez votre accès et votre connexion, puis réessayez.",
+  "Impossibile leggere il file STL ASCII.": "Impossible de lire le fichier STL ASCII.",
+  "Traccia ed estrudi una sagoma": "Tracer un contour et lui donner de l’épaisseur",
+  "Carica una foto perpendicolare alla sagoma. Rileva o segna il bordo esterno e inserisci la larghezza reale e lo spessore desiderato. I fori interni e le parti nascoste richiedono una ricostruzione separata.": "Chargez une photo prise bien de face. Détectez ou tracez le bord extérieur, puis indiquez la largeur réelle et l’épaisseur souhaitée. Les trous intérieurs et les parties cachées nécessitent une reconstruction séparée.",
+  "Indica larghezza, profondità, altezza, pareti e fondo in millimetri.": "Indiquez en millimètres la largeur, la profondeur, la hauteur et l’épaisseur des parois et du fond."
+});
+
 class AivexusStlPreview extends HTMLElement {
   connectedCallback() {
     const root = this.shadowRoot ?? this.attachShadow({ mode: 'open' });
+    const language = (this.getAttribute('project-lang') ?? navigator.language ?? 'it').toLowerCase().split('-')[0];
+    const t = text => language === 'fr' && Object.hasOwn(french, text) ? french[text] : text;
     root.innerHTML = `
       <style>
         :host { display: block; overflow: auto; color: #e5edf5; background: #111822; font: 16px system-ui; }
@@ -104,6 +231,21 @@ class AivexusStlPreview extends HTMLElement {
           Usa la rotella o i tasti + e − per lo zoom.</p>
       </section>
     `;
+    const section = root.querySelector('section');
+    section.lang = language;
+    if (language === 'fr') {
+      const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const key = node.nodeValue.trim().replace(/\s+/g, ' ');
+        if (key && t(key) !== key) node.nodeValue = node.nodeValue.replace(node.nodeValue.trim(), t(key));
+      }
+      for (const element of section.querySelectorAll('[aria-label], [placeholder]')) {
+        for (const name of ['aria-label', 'placeholder']) {
+          if (element.hasAttribute(name)) element.setAttribute(name, t(element.getAttribute(name)));
+        }
+      }
+    }
     const input = root.querySelector('input[accept=".stl,model/stl"]');
     const status = root.querySelector('output:not([data-job]):not([data-photo-status])');
     const canvas = root.querySelector('canvas');
@@ -136,9 +278,9 @@ class AivexusStlPreview extends HTMLElement {
       const material = printForm.querySelector('[data-material]').value;
       const result = checkOpenBoxFdm(printParameters, { bedMm, nozzleMm, layerMm, material });
       for (const message of [
-        result.fitsVolume ? 'Compatibile con il volume scelto.' : 'La scatola supera il volume scelto.',
-        result.wallMeetsMinimum ? 'Pareti compatibili con la soglia di due diametri ugello.' : 'Pareti sotto la soglia di due diametri ugello.',
-        result.floorMeetsMinimum ? 'Fondo compatibile con la soglia di tre strati.' : 'Fondo sotto la soglia di tre strati.',
+        result.fitsVolume ? t("Compatibile con il volume scelto.") : t("La scatola supera il volume scelto."),
+        result.wallMeetsMinimum ? t("Pareti compatibili con la soglia di due diametri ugello.") : t("Pareti sotto la soglia di due diametri ugello."),
+        result.floorMeetsMinimum ? t("Fondo compatibile con la soglia di tre strati.") : t("Fondo sotto la soglia di tre strati."),
       ]) {
         const item = document.createElement('li');
         item.textContent = message;
@@ -196,7 +338,7 @@ class AivexusStlPreview extends HTMLElement {
       for (const field of fields.querySelectorAll('input[name]')) {
         if (Number.isFinite(parameters?.[field.name])) field.value = parameters[field.name];
       }
-      status.textContent = 'Caricamento della revisione…';
+      status.textContent = t("Caricamento della revisione…");
       try {
         const response = await read('stl', revisionId);
         const source = await response.text();
@@ -212,7 +354,7 @@ class AivexusStlPreview extends HTMLElement {
         }
       } catch {
         if (version === loadNumber && !requests.signal.aborted) {
-          status.textContent = 'Impossibile aprire la revisione CAD.';
+          status.textContent = t("Impossibile aprire la revisione CAD.");
         }
       }
     };
@@ -233,11 +375,11 @@ class AivexusStlPreview extends HTMLElement {
     const projectDescription = this.getAttribute('project-description') ?? '';
     function setTextCommand(hasRevision) {
       edit.hidden = false;
-      edit.querySelector('[data-instruction-label]').textContent = hasRevision ? 'Modifica della revisione' : 'Descrizione quotata';
-      edit.querySelector('[data-apply]').textContent = hasRevision ? 'Applica modifica' : 'Genera da descrizione';
+      edit.querySelector('[data-instruction-label]').textContent = hasRevision ? t("Modifica della revisione") : t("Descrizione quotata");
+      edit.querySelector('[data-apply]').textContent = hasRevision ? t("Applica modifica") : t("Genera da descrizione");
       instructionField.placeholder = hasRevision
-        ? 'Allarga la scatola di 10 mm'
-        : 'Scatola aperta 80×60×30 mm, pareti 2 mm, fondo 3 mm';
+        ? t("Allarga la scatola di 10 mm")
+        : t("Scatola aperta 80×60×30 mm, pareti 2 mm, fondo 3 mm");
     }
     const refresh = form.querySelector('[data-refresh]');
     const jobStatus = form.querySelector('[data-job]');
@@ -249,18 +391,18 @@ class AivexusStlPreview extends HTMLElement {
     const review = form.querySelector('[data-photo-review]');
     const question = review.querySelector('[data-photo-question]');
     const confirmed = review.querySelector('[data-photo-confirm]');
-    const dimensionLabels = { width: 'larghezza', depth: 'profondità', height: 'altezza',
-      wall: 'spessore delle pareti', floor: 'spessore del fondo' };
+    const dimensionLabels = { width: t("larghezza"), depth: t("profondità"), height: t("altezza"),
+      wall: t("spessore delle pareti"), floor: t("spessore del fondo") };
     function reviewPhotoDimensions() {
       const missing = Object.keys(dimensionLabels).filter(axis =>
         !estimatedFields.has(axis) && !manuallyEntered.has(axis));
       question.textContent = missing.length
-        ? 'Puoi indicare queste misure in millimetri? ' + missing.map(axis => dimensionLabels[axis]).join(', ') + '.'
-        : 'Puoi confermare le quote qui sopra prima che generi il modello?';
+        ? t("Puoi indicare queste misure in millimetri? ") + missing.map(axis => dimensionLabels[axis]).join(', ') + '.'
+        : t("Puoi confermare le quote qui sopra prima che generi il modello?");
       confirmed.disabled = missing.length > 0;
       return missing.length === 0 && confirmed.checked;
     }
-    const axisLabels = { width: 'larghezza', depth: 'profondità', height: 'altezza', wall: 'parete' };
+    const axisLabels = { width: t("larghezza"), depth: t("profondità"), height: t("altezza"), wall: t("parete") };
     const storageKey = 'aivexus.cad.pending.' + projectId;
     let pending;
     let busy = false;
@@ -298,7 +440,7 @@ class AivexusStlPreview extends HTMLElement {
       fields.disabled = busy || resuming || Boolean(pending) || !historyReady;
       refresh.hidden = !pending && historyReady;
       refresh.disabled = busy || resuming;
-      refresh.textContent = pending ? 'Aggiorna generazione' : 'Riprova a caricare le revisioni';
+      refresh.textContent = pending ? t("Aggiorna generazione") : t("Riprova a caricare le revisioni");
       jobProgress.hidden = !(busy || pending?.submitted || verifiedJob);
       if (verifiedJob) jobProgress.value = 1;
       else jobProgress.removeAttribute('value');
@@ -323,19 +465,19 @@ class AivexusStlPreview extends HTMLElement {
           if ([400, 401, 403, 404, 409, 429].includes(response.status)) remember(null);
           const { error } = await response.json().catch(() => ({}));
           if (error === 'studio_daily_quota_exceeded') {
-            jobStatus.textContent = 'Quota CAD giornaliera esaurita. Riprova dopo mezzanotte (ora di Parigi).';
+            jobStatus.textContent = t("Quota CAD giornaliera esaurita. Riprova dopo mezzanotte (ora di Parigi).");
             return;
           }
           if (response.status === 401 || response.status === 403) {
-            jobStatus.textContent = 'Generazione CAD non autorizzata per questo account.';
+            jobStatus.textContent = t("Generazione CAD non autorizzata per questo account.");
             return;
           }
           if (error === 'unsupported_cad_description') {
-            jobStatus.textContent = 'Indica larghezza, profondità, altezza, pareti e fondo in millimetri.';
+            jobStatus.textContent = t("Indica larghezza, profondità, altezza, pareti e fondo in millimetri.");
             return;
           }
           if (error === 'unsupported_cad_instruction') {
-            jobStatus.textContent = 'Modifica non riconosciuta. Prova «Allarga la scatola di 10 mm».';
+            jobStatus.textContent = t("Modifica non riconosciuta. Prova «Allarga la scatola di 10 mm».");
             return;
           }
           throw new Error('CAD job unavailable');
@@ -345,30 +487,30 @@ class AivexusStlPreview extends HTMLElement {
           case 'verified':
             remember(null);
             verifiedJob = true;
-            jobStatus.textContent = 'Revisione CAD verificata.';
+            jobStatus.textContent = t("Revisione CAD verificata.");
             instructionField.value = '';
             try { await persistRevision(revisionId); } catch {
               if (requests.signal.aborted) return;
-              jobStatus.textContent = 'Revisione verificata. Impossibile impostarla come attiva.';
+              jobStatus.textContent = t("Revisione verificata. Impossibile impostarla come attiva.");
             }
             await loadHistory(revisionId);
             break;
           case 'submitted':
           case 'dispatching':
             remember({ ...pending, submitted: true });
-            jobStatus.textContent = 'Generazione CAD in corso. Usa Aggiorna generazione per verificarne l’esito.';
+            jobStatus.textContent = t("Generazione CAD in corso. Usa Aggiorna generazione per verificarne l’esito.");
             break;
           case 'failed':
           case 'review_required':
             remember(null);
             jobStatus.textContent = state === 'failed'
-              ? 'Generazione CAD non riuscita.' : 'Impossibile confermare l’avvio della generazione.';
+              ? t("Generazione CAD non riuscita.") : t("Impossibile confermare l’avvio della generazione.");
             break;
           default:
             throw new Error('Invalid CAD job status');
         }
       } catch {
-        if (!requests.signal.aborted) jobStatus.textContent = 'Generazione CAD non disponibile. Riprova tra poco.';
+        if (!requests.signal.aborted) jobStatus.textContent = t("Generazione CAD non disponibile. Riprova tra poco.");
       } finally {
         busy = false;
         updateControls();
@@ -389,7 +531,7 @@ class AivexusStlPreview extends HTMLElement {
         const { activeJob } = await response.json();
         if (!activeJob || requests.signal.aborted || pending) return;
         remember({ revisionId: activeJob.revisionId, submitted: true });
-        jobStatus.textContent = 'Generazione CAD recuperata. Usa Aggiorna generazione per verificarne l’esito.';
+        jobStatus.textContent = t("Generazione CAD recuperata. Usa Aggiorna generazione per verificarne l’esito.");
       } catch { /* a temporary read error must not submit a new job */ }
       finally {
         resuming = false;
@@ -413,7 +555,7 @@ class AivexusStlPreview extends HTMLElement {
       activeRevisionId = revisions.find(revision => revision.selected)?.revisionId ?? revisions[0]?.revisionId;
       revisionsById = new Map(revisions.map(revision => [revision.revisionId, revision]));
       history.replaceChildren(...revisions.map(({ revisionId, revisionNumber }) =>
-        new Option('Revisione ' + revisionNumber, revisionId)));
+        new Option(t("Revisione ") + revisionNumber, revisionId)));
       history.parentElement.hidden = !revisions.length;
       historyReady = true;
       setTextCommand(Boolean(revisions.length));
@@ -431,7 +573,7 @@ class AivexusStlPreview extends HTMLElement {
 
     if (projectId) {
       void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
-        projectDescription, this.getAttribute('project-lang') ?? navigator.language?.slice(0, 2), requests.signal);
+        projectDescription, language, requests.signal);
       form.hidden = false;
       const photoPanel = root.querySelector('[data-photo]');
       photoPanel.hidden = false;
@@ -453,7 +595,7 @@ class AivexusStlPreview extends HTMLElement {
         show(source);
         profileDownload.href = URL.createObjectURL(new Blob([source], { type: 'model/stl' }));
         profileDownload.hidden = false;
-      });
+      }, t);
       try { pending = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* browser storage optional */ }
       updateControls();
       history.addEventListener('change', selectRevision);
@@ -464,9 +606,9 @@ class AivexusStlPreview extends HTMLElement {
         try {
           await persistRevision(revisionId);
           useRevision.hidden = history.value === revisionId;
-          jobStatus.textContent = 'Revisione attiva salvata.';
+          jobStatus.textContent = t("Revisione attiva salvata.");
         } catch {
-          if (!requests.signal.aborted) jobStatus.textContent = 'Impossibile salvare la revisione attiva.';
+          if (!requests.signal.aborted) jobStatus.textContent = t("Impossibile salvare la revisione attiva.");
         } finally {
           useRevision.disabled = false;
         }
@@ -476,21 +618,21 @@ class AivexusStlPreview extends HTMLElement {
         if (busy || resuming || pending || !historyReady) return;
         const baseRevisionId = history.value || history.options[0]?.value || null;
         if (!review.hidden && !reviewPhotoDimensions()) {
-          jobStatus.textContent = 'Completa e conferma le quote della fotografia.';
+          jobStatus.textContent = t("Completa e conferma le quote della fotografia.");
           return;
         }
         const isEdit = event.submitter?.hasAttribute('data-apply');
         const instruction = instructionField.value.trim();
         if (isEdit && shape.value === 'tapered' && !baseRevisionId) {
-          jobStatus.textContent = 'Inserisci le quote del contenitore e scegli Genera revisione CAD.';
+          jobStatus.textContent = t("Inserisci le quote del contenitore e scegli Genera revisione CAD.");
           return;
         }
         if (isEdit && !review.hidden) {
-          jobStatus.textContent = 'Per usare le quote della fotografia, scegli Genera revisione CAD.';
+          jobStatus.textContent = t("Per usare le quote della fotografia, scegli Genera revisione CAD.");
           return;
         }
         if (isEdit && !instruction) {
-          jobStatus.textContent = 'Inserisci una descrizione quotata o una modifica della revisione.';
+          jobStatus.textContent = t("Inserisci una descrizione quotata o una modifica della revisione.");
           return;
         }
         const input = isEdit ? { instruction } : {
@@ -504,7 +646,7 @@ class AivexusStlPreview extends HTMLElement {
         try {
           await loadHistory();
         } catch {
-          if (!loadNumber && !requests.signal.aborted) status.textContent = 'Cronologia delle revisioni non disponibile. Verifica accesso e connessione, poi riprova.';
+          if (!loadNumber && !requests.signal.aborted) status.textContent = t("Cronologia delle revisioni non disponibile. Verifica accesso e connessione, poi riprova.");
         } finally { updateControls(); }
       }
       refresh.addEventListener('click', () => {
@@ -527,7 +669,7 @@ class AivexusStlPreview extends HTMLElement {
         if (version !== loadNumber || requests.signal.aborted) return;
         show(source);
       } catch {
-        if (version === loadNumber && !requests.signal.aborted) status.textContent = 'Impossibile leggere il file STL ASCII.';
+        if (version === loadNumber && !requests.signal.aborted) status.textContent = t("Impossibile leggere il file STL ASCII.");
       }
     });
   }

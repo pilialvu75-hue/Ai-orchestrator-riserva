@@ -50,6 +50,10 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -99,6 +103,10 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
+
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
 
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2

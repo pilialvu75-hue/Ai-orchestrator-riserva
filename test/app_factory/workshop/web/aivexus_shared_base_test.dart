@@ -82,6 +82,46 @@ void main() {
     },
   );
 
+  test('trash and restore affect only the selected account and row', () async {
+    final owner = await WorkshopWebProjectStorage.open(accountScope: 'owner');
+    final tester = await WorkshopWebProjectStorage.open(accountScope: 'tester');
+    final draft = await owner.saveProject(aivexusProject('same-id'));
+    await owner.saveProject(aivexusProject('keep'));
+    await tester.saveProject(aivexusProject('same-id'));
+    await owner.trashProject(draft);
+    final lists = await owner.loadProjectLists();
+    expect(lists.active.map((project) => project.id), ['keep']);
+    final trashed = lists.trash.single;
+    expect(trashed.id, draft.id);
+    expect(trashed.storageRevision, draft.storageRevision + 1);
+    expect((await tester.loadAll()).single.id, draft.id);
+    expect((await tester.loadProjectLists()).trash, isEmpty);
+    await expectLater(owner.saveProject(draft),
+        throwsA(isA<WorkshopWebProjectConflict>()));
+    await owner.restoreProject(trashed);
+    final restored = (await owner.loadAll()).firstWhere((p) => p.id == draft.id);
+    expect(restored.createdAt, draft.createdAt);
+    expect(restored.goal, draft.goal);
+    expect(restored.storageRevision, trashed.storageRevision + 1);
+    expect((await owner.loadProjectLists()).trash, isEmpty);
+    await expectLater(owner.trashProject(draft),
+        throwsA(isA<WorkshopWebProjectConflict>()));
+  });
+
+  test('trash rejects changes made after confirmation and running projects', () async {
+    final store = await WorkshopWebProjectStorage.open();
+    final stale = await store.saveProject(aivexusProject('changed'));
+    await store.saveProject(stale.copyWith(title: 'New title'));
+    await expectLater(store.trashProject(stale),
+        throwsA(isA<WorkshopWebProjectConflict>()));
+    final running = await store.saveProject(aivexusProject('running').copyWith(
+      status: WorkshopWebProjectStatus.inProgress,
+    ));
+    await expectLater(store.trashProject(running), throwsStateError);
+    expect((await store.loadProjectLists()).active, hasLength(2));
+    expect((await store.loadProjectLists()).trash, isEmpty);
+  });
+
   test('retrying the same creation is idempotent', () async {
     final store = await WorkshopWebProjectStorage.open();
     final draft = aivexusProject('same');

@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:ai_orchestrator/core/runtime/inference/qwen3_vl_reference.dart';
+
 import 'package:ai_orchestrator/features/local_ai/data/services/bundled_model_registry_service.dart';
 import 'package:ai_orchestrator/features/local_ai/data/services/model_download_service.dart';
 import 'package:ai_orchestrator/features/local_ai/domain/entities/ai_model.dart';
@@ -59,6 +61,16 @@ void main() {
   tearDown(() async {
     PathProviderPlatform.instance = originalProvider;
     if (await root.exists()) await root.delete(recursive: true);
+  });
+
+  test('custom URLs cannot register a pinned projector or bypass the pair', () async {
+    for (final asset in [Qwen3VlReference.projector, Qwen3VlReference.model]) {
+      await expectLater(service.downloadModelFromUrl(
+        asset.downloadUrl, modelId: 'custom_reference',
+        displayName: 'Reference', fileName: asset.fileName,
+      ), throwsException);
+    }
+    expect(await service.loadCustomModelEntries(), isEmpty);
   });
 
   test('removing imported GGUF unregisters but preserves original bytes', () async {

@@ -146,9 +146,10 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
           else if (!_available || _manual)
             Expanded(
               child: HtmlElementView.fromTagName(
+                key: ValueKey(locale),
                 tagName: 'aivexus-stl-preview',
                 onElementCreated: (element) =>
-                    setCadPreviewProject(element, widget.projectId, widget.description),
+                    setCadPreviewProject(element, widget.projectId, widget.description, locale),
               ),
             )
           else
