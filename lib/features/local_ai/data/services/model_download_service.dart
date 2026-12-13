@@ -111,9 +111,7 @@ class ModelDownloadService {
   Future<List<AiModel>> getAvailableModels() async {
     final modelsDir = await _modelsDirectory();
 
-    final catalog = (await _bundledModelRegistryService.loadCatalog()).where(
-      (entry) => Platform.isAndroid || entry['id'] != Qwen3VlReference.modelId,
-    );
+    final catalog = await _bundledModelRegistryService.loadCatalog();
 
     final builtIn = await Future.wait(
       catalog.map(
@@ -219,9 +217,6 @@ class ModelDownloadService {
     }
 
     if (model.id == Qwen3VlReference.modelId) {
-      if (!Platform.isAndroid) {
-        throw const DownloadException('Qwen3-VL reference download is Android-only.');
-      }
       if (model.fileName != Qwen3VlReference.model.fileName ||
           model.downloadUrl != Qwen3VlReference.model.downloadUrl ||
           model.sizeBytes != Qwen3VlReference.model.sizeBytes) {
@@ -2177,7 +2172,6 @@ class ModelDownloadService {
       case 'llama3_2_3b':
       case 'qwen3_1_7b':
       case 'qwen3_4b':
-      case Qwen3VlReference.modelId:
       case 'qwen2_5_3b_instruct':
       case 'starcoder2_3b':
         return 'android';
