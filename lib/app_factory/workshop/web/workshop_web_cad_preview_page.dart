@@ -72,7 +72,7 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
     try {
       final result = await _post({'action': 'natural_brief_capability'},
           timeout: const Duration(seconds: 5));
-      final decoded = result.statusCode == 200 ? jsonDecode(result.body) : null;
+      final decoded = result.statusCode == 200 ? jsonDecode(utf8.decode(result.bodyBytes)) : null;
       if (!mounted) return;
       setState(() {
         _checking = false;
@@ -105,7 +105,7 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
         if (next.isNotEmpty) 'followUp': next,
       });
       if (response.statusCode != 200) throw const FormatException('CAD unavailable');
-      final decoded = jsonDecode(response.body);
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map || decoded['brief'] is! Map<String, dynamic>) {
         throw const FormatException('Missing CAD brief');
       }
