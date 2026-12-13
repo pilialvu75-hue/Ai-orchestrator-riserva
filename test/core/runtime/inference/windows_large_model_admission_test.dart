@@ -71,6 +71,8 @@ void main() {
   });
   test('native layer request preserves defaults and rejects inconsistent bounds', () {
     expect(ResidentCompletionRuntime.resolveGpuLayers(null, null), 0);
+    expect(ResidentCompletionRuntime.resolveGpuLayers(null, 0), 0);
+    expect(() => ResidentCompletionRuntime.resolveGpuLayers(null, -1), throwsArgumentError);
     expect(ResidentCompletionRuntime.resolveGpuLayers('CUDA0', null), 99);
     expect(ResidentCompletionRuntime.resolveGpuLayers('CUDA0', 5), 5);
     expect(() => ResidentCompletionRuntime.resolveGpuLayers(null, 5), throwsArgumentError);
