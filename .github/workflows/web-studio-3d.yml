@@ -7,6 +7,8 @@ on:
       - 'scripts/web/studio_3d_open_box.mjs'
       - 'scripts/web/studio_3d_geometry_plan.mjs'
       - 'scripts/web/studio_3d_brief_plan.mjs'
+      - 'scripts/web/studio_3d_phone_evidence.mjs'
+      - 'test/airlab/web_studio_3d_phone_evidence.mjs'
       - 'scripts/web/run_studio_3d_geometry_job.mjs'
       - 'scripts/web/qualify_studio_3d_brief_local.mjs'
       - 'test/airlab/web_studio_3d_geometry_plan.mjs'
@@ -68,7 +70,7 @@ jobs:
           node --test test/airlab/web_studio_3d_open_box.mjs
 
       - name: Validate description protocol and declarative CAD STL
-        run: VERIFY_OPENSCAD=1 node --test test/airlab/web_studio_3d_brief_plan.mjs test/airlab/web_studio_3d_geometry_plan.mjs
+        run: VERIFY_OPENSCAD=1 node --test test/airlab/web_studio_3d_brief_plan.mjs test/airlab/web_studio_3d_geometry_plan.mjs test/airlab/web_studio_3d_phone_evidence.mjs
 
       - name: Render the measured tapered container
         run: |

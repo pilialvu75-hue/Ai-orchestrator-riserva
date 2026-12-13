@@ -224,13 +224,18 @@ function reconcileShallowSeat(draft, required, locale) {
   return { ...draft, geometry, boundsMm: bounds(solid), assumptions: [shallowSeatAssumption[locale]] };
 }
 
-export async function planStudio3dBrief({ description, followUp, locale = 'it', complete, retryConstraint = false, applyCenteredBore = false }) {
+export async function planStudio3dBrief({ description, followUp, locale = 'it', complete, retryConstraint = false, applyCenteredBore = false, resolvePhoneEvidence }) {
   const request = clean(description, 700);
   const answer = followUp === undefined ? undefined : clean(followUp, 360);
   if (!request || (followUp !== undefined && !answer) || !Object.hasOwn(locales, locale)
     || typeof complete !== 'function') return { state: 'invalid_request' };
+  const evidence = resolvePhoneEvidence ? await resolvePhoneEvidence({
+    description: request, followUp: answer, locale,
+  }) : null;
+  if (evidence?.state === 'clarify') return { state: 'clarify', question: evidence.question };
   const requiresContact = needsFit.test(request);
-  const contact = givenContactDimension(request, answer);
+  const contact = evidence?.state === 'dimensions' ? { rectangular: true }
+    : givenContactDimension(request, answer);
   if (requiresContact && !contact) {
     return { state: 'clarify', question: fitQuestions[locale] };
   }
@@ -245,12 +250,19 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
       + ' mm. Keep a solid floor and at least 2 mm of material around the seat. A simple solid for this seat must already be big enough.'
     : '';
   const messages = [
-    { role: 'system', content: prefix + 'Write questions and assumptions in ' + locales[locale] + '.' + socketHint },
-    { role: 'user', content: JSON.stringify({ description: request, followUp: answer }) },
+    { role: 'system', content: prefix + 'Write questions and assumptions in ' + locales[locale] + '.' + socketHint +
+      (evidence ? ' The supplied phone dimensions apply to the phone, not the stand. Use them for fit and label any clearance assumptions.' : '') },
+    { role: 'user', content: JSON.stringify({
+      description: request, followUp: answer,
+      ...(evidence ? { verifiedPhoneDimensionsMm: { width: evidence.width, depth: evidence.depth, height: evidence.height } } : {}),
+    }) },
   ];
   try {
     const result = acceptStudio3dBriefReply(await complete(messages));
-    if (result.state !== 'draft' || checkCut(result.geometry, required)) return result;
+    if (result.state !== 'draft') return result;
+    if (checkCut(result.geometry, required)) {
+      return evidence ? { ...result, phoneDimensions: evidence } : result;
+    }
     if (applyCenteredBore && required.kind === 'bore'
       && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres|double|second)\b|\d+\s*(?:fori|trous|holes|agujeros)\b)/iu.test(request)) {
       const reconciled = reconcileCenteredBore(result, required);
