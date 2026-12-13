@@ -57,7 +57,7 @@ void main() {
     expect((await _raw(edit.reference)).length, side * side * 4);
     final output = await _paint(side, side, (c) {
       c.drawColor(const ui.Color(0xfff00000), ui.BlendMode.src);
-      c.drawRect(const ui.Rect.fromLTRB(0, 126, 504, 378),
+      c.drawRect(ui.Rect.fromLTRB(0, side / 4, side.toDouble(), side * 0.75),
           ui.Paint()..color = const ui.Color(0xff1133dd));
     });
     const regions = [

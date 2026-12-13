@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
+import 'package:ai_orchestrator/features/image_studio/image_studio_local_edit.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -40,7 +41,8 @@ void main() {
     const originalColor = Color(0xff824231);
     const editColor = Color(0xff0044dd);
     final original = (await tester.runAsync(() => _solid(12, 6, originalColor)))!;
-    final edited = (await tester.runAsync(() => _solid(504, 504, editColor)))!;
+    const side = ImageStudioLocalEdit.canvasSide;
+    final edited = (await tester.runAsync(() => _solid(side, side, editColor)))!;
     var requests = 0;
     await tester.pumpWidget(MaterialApp(
       home: WorkshopWebImagePage(

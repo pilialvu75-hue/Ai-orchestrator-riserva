@@ -11,7 +11,7 @@ import 'image_studio_raster.dart';
 final class ImageStudioLocalEdit {
   const ImageStudioLocalEdit._(this.reference, this.width, this.height, this._placement);
 
-  static const canvasSide = 504; // Multiple of eight, below the route's limit.
+  static const canvasSide = 480; // Multiple of 16, below the route's 512 px limit.
   static const maxRegions = 12;
   final Uint8List reference;
   final int width;
