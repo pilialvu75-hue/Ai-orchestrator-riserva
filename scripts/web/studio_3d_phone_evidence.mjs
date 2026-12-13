@@ -7,9 +7,9 @@ const specs = [
     url: 'https://www.samsung.com/uk/business/smartphones/galaxy-s/galaxy-s24-fe-blue-128gb-sm-s721blbdeub/',
     vendor: 'samsung' },
 ];
-const support = /\b(?:supporto|support|stand|holder|mount|soporte)\b[^.!?\n]{0,55}\b(?:telefon[oa]|smartphone|t[eé]l[eé]phone|portable|phone|mobile|m[oó]vil|iphone|galaxy|s24|pixel)\b/iu;
-const coverWithout = /\b(?:senza|sans|without|sin)\s+(?:(?:la|una|a|the|une|housse|any)\s+)*(?:cover|custodia|coque|case|funda)\b/giu;
-const coverMentions = /\b(?:cover|custodia|coque|case|funda)\b/iu;
+const support = /\b(?:supporto|support|socle|stand|holder|mount|soporte)\b[^.!?\n]{0,55}\b(?:telefon[oa]|smartphone|t[eé]l[eé]phone|portable|phone|mobile|m[oó]vil|iphone|galaxy|s24|pixel)\b/iu;
+const coverWithout = /\b(?:senza|sans|without|sin)\s+(?:(?:la|una|a|the|une|any)\s+)*(?:cover|custodia|coque|housse|case|funda)\b/giu;
+const coverMentions = /\b(?:cover|custodia|coque|housse|case|funda)\b/iu;
 const hasModel = /\b(?:iphone|galaxy|pixel|samsung|xiaomi|redmi|motorola|oneplus|honor|oppo|sony|asus|s\d\d)\b[^.!?\n]{0,35}\d|\bs\d\d(?:\s*fe)?\b/iu;
 const locales = {
   it: ['Qual è il modello esatto del telefono?', 'Quanto è largo e spesso il telefono, in millimetri, con la custodia se la usi?'],

@@ -135,6 +135,59 @@ const fitQuestions = {
 const clearanceOnDiameter = /([0-9]+(?:[.,][0-9]{1,2})?)\s*(mm|cm)\s+(?:di gioco sul diametro|de jeu sur le diam[eè]tre|of diametral clearance|de holgura en el di[aá]metro)/iu;
 const millimeterValue = match => Number(match[1].replace(',', '.')) * (match[2].toLowerCase() === 'cm' ? 10 : 1);
 
+// Fit evidence is not a fit test. Only a requested full-width, upright
+// rectangular slot is verified here; don't apply handset width to partial supports.
+// A proof is supported only for two actual rectangular solids (not their AABBs).
+const fullPhoneSlot = /\b(?:slot|fente|rainure|scanalatura|fessura|ranura)\b.{0,48}(?:full[\s-]*width|toute la largeur|pleine largeur|tutta la larghezza|toda la anchura|ancho completo)|(?:full[\s-]*width|pleine largeur|toute la largeur|tutta la larghezza|toda la anchura|ancho completo).{0,32}\b(?:slot|fente|rainure|scanalatura|fessura|ranura)\b/iu;
+const angledPhoneSlot = /\b(?:angled|tilted|slanted|inclin[eé][eas]?|inclinato|inclinata|angolato|angolata|inclinado|inclinada)\b/iu;
+function phoneSlotConstraint(text, evidence) {
+  if (evidence?.state !== 'dimensions' || !fullPhoneSlot.test(text)) return null;
+  if (angledPhoneSlot.test(text)) return { unsupported: true };
+  const n = '([0-9]+(?:[.,][0-9]{1,2})?)\\s*(mm|cm)';
+  const perSide = '(?:per (?:each )?side|par c[oô]t[eé]|per lato|por lado)';
+  const total = '(?:total(?:e)?|global(?:e)?|overall|complessiv[oa])';
+  const fitGap = '(?:gioco|jeu|clearance|holgura)';
+  const after = new RegExp(n + '\\s*(?:di |de |of )?' + fitGap + '\\s*(' + perSide + '|' + total + ')', 'giu');
+  const before = new RegExp(fitGap + '\\s*(' + perSide + '|' + total + ')\\s*(?:di |de |of |:\\s*)?' + n, 'giu');
+  const options = [
+    ...[...text.matchAll(after)].map(m => [m[1], m[2], m[3]]),
+    ...[...text.matchAll(before)].map(m => [m[2], m[3], m[1]]),
+  ].map(([value, unit, mode]) => Number(value.replace(',', '.')) * (unit.toLowerCase() === 'cm' ? 10 : 1)
+    * (new RegExp(perSide, 'iu').test(mode) ? 2 : 1));
+  if ((clearanceWords.test(text) && options.length !== 1)
+    || options.some(x => !Number.isFinite(x) || x < 0 || x > 10)) return { clarify: true };
+  const clearance = options[0] ?? 0.4;
+  return { width: evidence.width + clearance, depth: evidence.depth + clearance, clearance };
+}
+const slotClearanceQuestions = {
+  it: 'Quale gioco vuoi lasciare, in millimetri, e lo intendi totale o per lato?',
+  fr: 'Quel jeu faut-il prévoir, en millimètres au total ou par côté ?',
+  en: 'What clearance do you want, in millimetres total or per side?',
+  es: '¿Qué holgura quieres, en milímetros en total o por lado?',
+};
+function inspectPhoneSlot(geometry, required) {
+  let shape = JSON.parse(geometry).shape;
+  const untranslate = node => {
+    while (node.op === 'translate') node = node.child;
+    return node;
+  };
+  shape = untranslate(shape);
+  if (shape.op !== 'difference' || untranslate(shape.solid).op !== 'cuboid'
+    || untranslate(shape.cut).op !== 'cuboid') return null;
+  const bounds = node => compileStudio3dGeometryPlan(JSON.stringify({version: 1, shape: node})).boundsMm;
+  const [[sx, sy, sz], [ex, ey, ez]] = bounds(shape.solid);
+  const [[cx, cy, cz], [dx, dy, dz]] = bounds(shape.cut);
+  const w = dx - cx, d = dy - cy;
+  const epsilon = 1e-8;
+  const clearanceOk = (w + epsilon >= required.width && d + epsilon >= required.depth)
+    || (d + epsilon >= required.width && w + epsilon >= required.depth);
+  if (!clearanceOk || cx < sx + 1 - epsilon || dx > ex - 1 + epsilon
+    || cy < sy + 1 - epsilon || dy > ey - 1 + epsilon || cz < sz + 1 - epsilon
+    || ez - cz < 1 - epsilon || dz - ez < 0.1 - epsilon) return null;
+  return { state: 'opening_checked', openingMm: [Math.max(w, d), Math.min(w, d)].map(x => Number(x.toFixed(2))),
+    requestedClearanceMm: required.clearance };
+}
+
 function fitConstraint(text, contact) {
   const match = boreMention.exec(text);
   if (!match) {
@@ -241,6 +294,17 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
   }
   const required = fitConstraint([request, answer].filter(Boolean).join(' '), contact);
   const requestWithAnswer = [request, answer].filter(Boolean).join(' ');
+  const phoneSlot = phoneSlotConstraint(requestWithAnswer, evidence);
+  if (phoneSlot?.clarify) return { state: 'clarify', question: slotClearanceQuestions[locale] };
+  if (phoneSlot?.unsupported) return { state: 'constraint_mismatch', constraint: 'phone_slot' };
+  const phoneSlotHint = phoneSlot ? ' Create the requested full-width upright phone slot as one rectangular cut opening above the top face, with solid floor and walls. Minimum clear opening in mm: '
+    + Number(phoneSlot.width.toFixed(3)) + ' by ' + Number(phoneSlot.depth.toFixed(3)) + '.' : '';
+  const attachPhoneEvidence = draft => {
+    if (!evidence) return draft;
+    const phoneFit = phoneSlot ? inspectPhoneSlot(draft.geometry, phoneSlot) : { state: 'dimensions_only' };
+    return phoneFit ? { ...draft, phoneDimensions: evidence, phoneFit }
+      : { state: 'constraint_mismatch', constraint: 'phone_slot' };
+  };
   const canApplySeat = required?.kind === 'pocket' && required.shallow && required.diameter >= 1 && required.diameter <= 495
     && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres)\b|\d+\s*(?:sedi|logements|seats|rebajes)\b|\b(?:profond[oa]|profondeur|depth|profundidad)\s*(?:di\s+|de\s+|of\s+)?\d)/iu.test(requestWithAnswer);
   const allowSimpleCarrierPrompt = canApplySeat
@@ -250,7 +314,7 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
       + ' mm. Keep a solid floor and at least 2 mm of material around the seat. A simple solid for this seat must already be big enough.'
     : '';
   const messages = [
-    { role: 'system', content: prefix + 'Write questions and assumptions in ' + locales[locale] + '.' + socketHint +
+    { role: 'system', content: prefix + 'Write questions and assumptions in ' + locales[locale] + '.' + socketHint + phoneSlotHint +
       (evidence ? ' The supplied phone dimensions apply to the phone, not the stand. Use them for fit and label any clearance assumptions.' : '') },
     { role: 'user', content: JSON.stringify({
       description: request, followUp: answer,
@@ -261,16 +325,16 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
     const result = acceptStudio3dBriefReply(await complete(messages));
     if (result.state !== 'draft') return result;
     if (checkCut(result.geometry, required)) {
-      return evidence ? { ...result, phoneDimensions: evidence } : result;
+      return attachPhoneEvidence(result);
     }
     if (applyCenteredBore && required.kind === 'bore'
       && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres|double|second)\b|\d+\s*(?:fori|trous|holes|agujeros)\b)/iu.test(request)) {
       const reconciled = reconcileCenteredBore(result, required);
-      if (reconciled) return reconciled;
+      if (reconciled) return attachPhoneEvidence(reconciled);
     }
     if (canApplySeat) {
       const reconciled = reconcileShallowSeat(result, required, locale);
-      if (reconciled) return reconciled;
+      if (reconciled) return attachPhoneEvidence(reconciled);
     }
     if (retryConstraint) {
       // Only a bounded, independently explained correction. Never repeat a paid call by default.
@@ -290,10 +354,11 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
         { role: 'system', content: messages[0].content + ' Independent requirement check: ' + correction },
         messages[1],
       ]));
-      if (revised.state === 'clarify' || (revised.state === 'draft' && checkCut(revised.geometry, required))) return revised;
+      if (revised.state === 'clarify') return revised;
+      if (revised.state === 'draft' && checkCut(revised.geometry, required)) return attachPhoneEvidence(revised);
       if (canApplySeat && revised.state === 'draft') {
         const reconciled = reconcileShallowSeat(revised, required, locale);
-        if (reconciled) return reconciled;
+        if (reconciled) return attachPhoneEvidence(reconciled);
       }
     }
     return { state: 'constraint_mismatch', constraint: required.kind };

@@ -168,6 +168,9 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
     final brief = _brief;
     final state = brief?['state'];
     final evidence = brief?['phoneDimensions'];
+    final fit = brief?['phoneFit'];
+    final opening = fit is Map && fit['state'] == 'opening_checked'
+        ? fit['openingMm'] : null;
     final rawSource = evidence is Map ? evidence['source'] : null;
     final source = rawSource is String ? Uri.tryParse(rawSource) : null;
     return ListView(padding: const EdgeInsets.all(16), children: [
@@ -191,13 +194,19 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
           for (final item in assumptions.whereType<String>()) Text(item),
         if (evidence is Map && evidence['width'] is num && evidence['depth'] is num)
           Text('${evidence['width']} × ${evidence['depth']} mm'),
+        if (opening is List && opening.length == 2 && opening.every((value) => value is num))
+          Text("${_tr('Apertura verificata nel disegno')}: ${opening[0]} × ${opening[1]} mm"),
+        if (evidence is Map && opening == null)
+          Text(_tr('Misure disponibili, inserimento non verificato.')),
         if (source != null && source.scheme == 'https' && source.host.isNotEmpty &&
             source.userInfo.isEmpty)
           Link(uri: source, target: LinkTarget.blank, builder: (context, follow) =>
             TextButton(onPressed: follow, child: Text(_tr('Fonte delle misure')))),
       ],
       if (state != null && state != 'draft' && state != 'clarify')
-        Text(_tr('Non è stato possibile preparare una bozza per questa richiesta.')),
+        Text(_tr(brief?['constraint'] == 'phone_slot'
+            ? 'Nel disegno non è stato possibile verificare l’apertura del supporto per il telefono.'
+            : 'Non è stato possibile preparare una bozza per questa richiesta.')),
       if (_error case final error?) Text(_tr(error)),
       if (state != 'draft')
         FilledButton(onPressed: _busy ? null : () => _plan(locale),

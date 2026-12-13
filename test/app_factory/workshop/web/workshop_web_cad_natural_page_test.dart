@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cad_preview_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -83,7 +84,58 @@ void main() {
     )));
     await tester.pumpAndSettle();
     expect(find.text('71.6 × 7.8 mm'), findsOneWidget);
+    expect(find.text('Misure disponibili, inserimento non verificato.'), findsOneWidget);
     expect(tester.widget<Link>(find.byType(Link)).uri, Uri.parse(source));
     expect(find.byType(TextField), findsNothing);
   });
+  testWidgets('French narrow view asks for case dimensions without the box wizard', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const description = 'Un socle pour mon téléphone Galaxy S24 FE avec une housse, avec une fente sur toute la largeur';
+    const question = 'Quelle est la largeur et l’épaisseur du téléphone en millimètres, avec la coque si vous en utilisez une ?';
+    final requests = <Map<String, dynamic>>[];
+    final client = MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      requests.add(body);
+      final reply = switch (body['action']) {
+        'natural_brief_capability' => {'ok':true, 'enabled':true},
+        'natural_brief' when body['followUp'] == null => {
+          'brief': {'state':'clarify', 'question':question},
+        },
+        _ => {'brief': {'state':'draft', 'assumptions':<String>[],
+          'phoneDimensions':{'width':80, 'depth':11, 'kind':'measured'},
+          'phoneFit':{'state':'opening_checked','openingMm':[81,12]},
+        }},
+      };
+      return http.Response(jsonEncode(reply), 200);
+    });
+    final language = WorkshopWebLanguage(initialCode:'fr');
+    addTearDown(language.dispose);
+    await tester.pumpWidget(WorkshopWebLanguageScope(language:language, child:MaterialApp(
+      home: WorkshopWebCadPreviewPage(
+        client:client, projectId:'holder-fr', title:'Socle', description:description, startOnOpen:true,
+      ),
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Socle'), findsOneWidget);
+    expect(find.text(description), findsOneWidget);
+    expect(find.text(question), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Rispondi'), findsNothing);
+    expect(find.textContaining('Boîte ouverte'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'largeur 80 mm, épaisseur 11 mm');
+    await tester.ensureVisible(find.text('Répondre'));
+    await tester.tap(find.text('Répondre'));
+    await tester.pumpAndSettle();
+    expect(requests.length, 3);
+    expect(requests.last, {'action':'natural_brief', 'description':description,
+      'locale':'fr', 'followUp':'largeur 80 mm, épaisseur 11 mm'});
+    expect(find.text('Ouverture vérifiée dans le dessin: 81 × 12 mm'), findsOneWidget);
+    expect(find.text('Brouillon proposé. Aucun STL n’a été généré.'), findsOneWidget);
+    expect(find.text('Fonte delle misure'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+  });
+
 }

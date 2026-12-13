@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStudio3dPhoneEvidence } from '../../scripts/web/studio_3d_phone_evidence.mjs';
 import { planStudio3dBrief } from '../../scripts/web/studio_3d_brief_plan.mjs';
+import { runStudio3dGeometryJob } from '../../scripts/web/run_studio_3d_geometry_job.mjs';
 
 const pages = {
   'support.apple.com': '<h1>iPhone 15 - Tech Specs</h1><p>Width: 2.82 inches (71.6 mm)</p><p>Height: 5.81 inches (147.6 mm)</p><p>Depth: 0.31 inch (7.80 mm)</p>',
@@ -67,4 +68,59 @@ test('planner consumes checked dimensions and returns provenance independently o
   assert.equal(result.state, 'draft');
   assert.equal(result.phoneDimensions.model, 'iPhone 15');
   assert.match(result.phoneDimensions.source, /support\.apple\.com/);
+});
+
+
+const s24 = () => createStudio3dPhoneEvidence({
+  fetchImpl: () => new Response(pages['www.samsung.com'], {headers:{'content-type':'text/html'}}),
+});
+const carrier = {op:'cuboid', size:[90,28,12]};
+const withSlot = (w, d, z = 4, cutHeight = 10) => ({op:'difference', solid:carrier,
+  cut:{op:'translate', offset:[5,9,z], child:{op:'cuboid', size:[w,d,cutHeight]}}});
+const planned = (description, shape, options = {}) => planStudio3dBrief({
+  description, resolvePhoneEvidence:s24(), locale:'fr', ...options,
+  complete: () => JSON.stringify({state:'plan',assumptions:[],shape}),
+});
+const fullSlot = 'Un socle pour mon téléphone Galaxy S24 FE sans housse, avec une fente sur toute la largeur';
+
+test('full-width S24 FE slot checks the opening independently of manufacturer provenance', async () => {
+  const valid = await planned(fullSlot, withSlot(78,9));
+  assert.equal(valid.state,'draft');
+  assert.equal(valid.phoneDimensions.width,77.3);
+  assert.deepEqual(valid.phoneFit,{state:'opening_checked',openingMm:[78,9],requestedClearanceMm:0.4});
+  for (const shape of [withSlot(50,5), carrier, withSlot(78,9,4,7), withSlot(78,9,-1,15), {
+    ...withSlot(78,9), cut:{...withSlot(78,9).cut, child:{op:'cylinder', diameter:78,height:10}},
+  }]) {
+    assert.deepEqual(await planned(fullSlot,shape),{state:'constraint_mismatch',constraint:'phone_slot'});
+  }
+  assert.equal((await planned(fullSlot.replace('toute la largeur','une partie de la largeur'),carrier)).phoneFit.state,'dimensions_only');
+});
+
+test('explicit total and per-side clearances override the baseline and ambiguity asks once', async () => {
+  assert.equal((await planned(fullSlot + '; 0,7 mm de jeu total',withSlot(78,9))).state,'draft');
+  assert.equal((await planned(fullSlot + '; 0,5 mm de jeu par côté',withSlot(78,9))).constraint,'phone_slot');
+  assert.equal((await planned(fullSlot + '; jeu par côté : 0,5 mm',withSlot(79,9))).state,'draft');
+  const clarify = await planned(fullSlot + '; 1 mm de jeu',withSlot(80,10));
+  assert.match(clarify.question,/au total ou par côté/);
+  assert.equal((await planned(fullSlot + '; fente inclinée',withSlot(80,10))).constraint,'phone_slot');
+});
+
+test('French phone stand asks for model or measurements over the case before calling the model', async () => {
+  const resolve = s24();
+  assert.match((await resolve({description:'Un socle pour mon téléphone',locale:'fr'})).question,/modèle exact/);
+  assert.match((await resolve({description:'Un socle pour mon téléphone Galaxy S24 FE avec une housse',locale:'fr'})).question,/largeur et l’épaisseur/);
+  const d = await resolve({description:'Un socle pour mon téléphone Galaxy S24 FE avec une housse',
+    followUp:'largeur 80 mm, épaisseur 11 mm',locale:'fr'});
+  assert.deepEqual(d,{state:'dimensions',width:80,depth:11,kind:'measured'});
+  assert.equal((await resolve({description:'Un socle pour mon téléphone Galaxy S24 FE sans housse',locale:'fr'})).kind,'manufacturer_bare_device');
+});
+
+test('OpenSCAD exports the checked rectangular recess, not a solid block', {
+  skip: process.env.VERIFY_OPENSCAD !== '1',
+}, async () => {
+  const valid = await planned(fullSlot,withSlot(78,9));
+  const {manifest} = await runStudio3dGeometryJob(valid.geometry);
+  assert.deepEqual(manifest.boundsMm, [[0,0,0],[90,28,12]]);
+  assert.ok(Math.abs(manifest.verification.volumeMm3 - (90*28*12 - 78*9*8)) < 0.1);
+  assert.equal(manifest.fitAndPrintabilityVerified,false);
 });
