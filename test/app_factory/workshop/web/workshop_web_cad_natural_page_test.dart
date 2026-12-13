@@ -22,7 +22,7 @@ void main() {
         },
         _ => {'brief': {'state':'draft', 'assumptions':<String>[]}},
       };
-      return http.Response(jsonEncode(reply), 200);
+      return http.Response.bytes(utf8.encode(jsonEncode(reply)), 200);
     });
     await tester.pumpWidget(MaterialApp(home: WorkshopWebCadPreviewPage(
       client:client, projectId:'ball', title:'Pallone', description:'Crea un pallone pieno',
