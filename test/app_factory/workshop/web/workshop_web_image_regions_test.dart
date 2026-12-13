@@ -9,9 +9,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
-Future<Uint8List> _solid(int w, int h, Color color) async {
+Future<Uint8List> _solid(int w, int h, Color color, {bool foreground = false}) async {
   final recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawColor(color, BlendMode.src);
+  final canvas = ui.Canvas(recorder)..drawColor(color, BlendMode.src);
+  if (foreground) {
+    canvas.drawRect(const Rect.fromLTWH(20, 18, 24, 28),
+        Paint()..color = const Color(0xff824231));
+  }
   final picture = recorder.endRecording();
   final image = await picture.toImage(w, h);
   try {
@@ -33,6 +37,66 @@ Future<void> _until(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  testWidgets('a local suggestion requires region review and separate consent',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const background = Color(0xfff0f0f0);
+    final original = (await tester.runAsync(
+        () => _solid(64, 64, background, foreground: true)))!;
+    const side = ImageStudioLocalEdit.canvasSide;
+    final edited =
+        (await tester.runAsync(() => _solid(side, side, const Color(0xff0044dd))))!;
+    var requests = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebImagePage(
+        loadPhoto: () async => original,
+        cloudClient: () => MockClient((request) async {
+          requests++;
+          return http.Response(jsonEncode({'image': base64Encode(edited)}), 200);
+        }),
+      ),
+    ));
+    await tester.tap(find.text('Carica fotografia'));
+    await _until(tester, find.text('Modifica generativa'));
+    await tester.tap(find.byType(Switch).first);
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'Make the main subject blue');
+    await tester.tap(find.text('Applica'));
+    await _until(tester, find.text('Zona proposta'));
+    expect(requests, 0);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Conferma zone'));
+    await _until(tester, find.text('Rivedi le zone selezionate'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(requests, 0);
+
+    // Reusing a region proposed for a different instruction is not allowed.
+    await tester.enterText(find.byType(TextField), 'Make the shirt red');
+    await tester.pump();
+    await tester.tap(find.text('Applica'));
+    await _until(tester, find.text('Indica almeno una zona da modificare.'));
+    expect(requests, 0);
+
+    await tester.enterText(find.byType(TextField), 'Make the main subject blue');
+    await tester.tap(find.text('Applica'));
+    await _until(tester, find.text('Zona proposta'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Conferma zone'));
+    await _until(tester, find.text('Rivedi le zone selezionate'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Applica'));
+    await _until(tester, find.text('Invia e modifica'));
+    expect(requests, 0);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Invia e modifica'));
+    await _until(tester, find.text('Revisione esportabile'));
+    expect(requests, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('phone-size Studio edits only selected areas and fails closed on wrong framing', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;

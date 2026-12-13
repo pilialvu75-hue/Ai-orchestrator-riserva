@@ -42,10 +42,12 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   String? _error;
   ImageStudioLocalEdit? _localEdit;
   List<ImageStudioSelection> _regions = const [];
+  String? _proposalPrompt;
 
   void _clearRegions() {
     _localEdit = null;
     _regions = const [];
+    _proposalPrompt = null;
   }
 
   Future<Uint8List?> _loadPhoto() async {
@@ -139,7 +141,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     }
   }
 
-  Future<void> _selectRegions() async {
+  Future<void> _selectRegions({String? proposedFor}) async {
     final source = _revision ?? _original;
     if (_busy || source == null) return;
     setState(() {
@@ -147,6 +149,14 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       _error = null;
     });
     try {
+      final suggestion = proposedFor == null
+          ? null
+          : await ImageStudioLocalEdit.suggestMainSubject(source, proposedFor);
+      if (!mounted) return;
+      if (proposedFor != null && suggestion == null) {
+        setState(() => _error = 'Indica almeno una zona da modificare.');
+        return;
+      }
       final prepared = _localEdit ?? await ImageStudioLocalEdit.prepare(source);
       if (!mounted) return;
       final result = await showDialog<List<ImageStudioSelection>>(
@@ -154,7 +164,8 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
         builder: (_) => _ImageRegionDialog(
           source: source,
           prepared: prepared,
-          regions: _regions,
+          regions: suggestion == null ? _regions : [suggestion],
+          proposed: suggestion != null,
           translate: _tr,
         ),
       );
@@ -165,6 +176,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       setState(() {
         _localEdit = prepared;
         _regions = result;
+        _proposalPrompt = proposedFor;
       });
     } catch (_) {
       if (mounted) setState(() => _error = 'Impossibile selezionare la zona della foto.');
@@ -181,7 +193,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     final localEdit = _localEdit;
     final regions = List<ImageStudioSelection>.of(_regions);
     if (localEdit == null || regions.isEmpty) {
-      setState(() => _error = 'Indica almeno una zona da modificare.');
+      await _selectRegions(proposedFor: prompt);
       return;
     }
     final approved = await showDialog<bool>(
@@ -302,6 +314,11 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
               enabled: !_busy,
               maxLength: _cloudEdit ? 500 : 100,
               onSubmitted: (_) => _cloudEdit ? _applyCloudEdit() : _apply(),
+              onChanged: (value) {
+                if (_proposalPrompt != null && value.trim() != _proposalPrompt) {
+                  setState(_clearRegions);
+                }
+              },
               decoration: InputDecoration(
                 labelText: _cloudEdit
                     ? _tr('Descrivi cosa cambiare nella foto')
@@ -369,11 +386,13 @@ class _ImageRegionDialog extends StatefulWidget {
     required this.prepared,
     required this.regions,
     required this.translate,
+    this.proposed = false,
   });
 
   final Uint8List source;
   final ImageStudioLocalEdit prepared;
   final List<ImageStudioSelection> regions;
+  final bool proposed;
   final String Function(String) translate;
 
   @override
@@ -429,11 +448,13 @@ class _ImageRegionDialogState extends State<_ImageRegionDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.translate('Indica le zone')),
+    title: Text(widget.translate(widget.proposed ? 'Zona proposta' : 'Indica le zone')),
     content: SizedBox(
       width: 580,
       child: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (widget.proposed)
+            Text(widget.translate('Verifica la zona proposta sul dispositivo. Confermala o correggila prima di applicare la modifica.')),
           Text(widget.translate('Tocca due angoli per ogni zona. Il resto della foto rimane invariato.')),
           const SizedBox(height: 8),
           LayoutBuilder(builder: (context, constraints) {

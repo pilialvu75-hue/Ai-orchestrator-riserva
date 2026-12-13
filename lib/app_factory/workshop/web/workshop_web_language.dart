@@ -107,6 +107,8 @@ const Map<String, Map<String, String>> _translations = {
     'Desktop only': 'Solo desktop',
   },
   'fr': {
+    'Zona proposta': 'Zone proposée',
+    'Verifica la zona proposta sul dispositivo. Confermala o correggila prima di applicare la modifica.': 'La zone est proposée sur votre appareil. Confirmez-la ou corrigez-la avant d’appliquer la modification.',
     'Elimina progetto': 'Supprimer le projet',
     'Elimina bozza': 'Supprimer le brouillon',
     'Spostare nel cestino?': 'Mettre à la corbeille ?',
@@ -458,6 +460,8 @@ const Map<String, Map<String, String>> _translations = {
     'Desktop only': 'Uniquement sur ordinateur',
   },
   'en': {
+    'Zona proposta': 'Suggested region',
+    'Verifica la zona proposta sul dispositivo. Confermala o correggila prima di applicare la modifica.': 'Check the region suggested on your device. Confirm or adjust it before applying the edit.',
     'Elimina progetto': 'Delete project',
     'Elimina bozza': 'Delete draft',
     'Spostare nel cestino?': 'Move to trash?',
@@ -762,6 +766,8 @@ const Map<String, Map<String, String>> _translations = {
     'Desktop only': 'Desktop only',
   },
   'es': {
+    'Zona proposta': 'Zona sugerida',
+    'Verifica la zona proposta sul dispositivo. Confermala o correggila prima di applicare la modifica.': 'Comprueba la zona sugerida en tu dispositivo. Confírmala o corrígela antes de aplicar el cambio.',
     'Elimina progetto': 'Eliminar proyecto',
     'Elimina bozza': 'Eliminar borrador',
     'Spostare nel cestino?': '¿Mover a la papelera?',

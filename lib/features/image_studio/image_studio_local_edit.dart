@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'image_studio_edit_mask.dart';
 import 'image_studio_engine.dart';
 import 'image_studio_raster.dart';
+import 'image_studio_region_proposal.dart';
 
 final class ImageStudioSelection {
   const ImageStudioSelection(this.bounds, {this.oval = false});
@@ -41,6 +42,37 @@ final class ImageStudioLocalEdit {
             await _bytes(centered, ui.ImageByteFormat.png), image.width, image.height, fit);
       } finally {
         centered.dispose();
+      }
+    } finally {
+      image.dispose();
+    }
+  }
+
+  /// Derive only a suggested local region; no service or network is called.
+  static Future<ImageStudioSelection?> suggestMainSubject(
+      Uint8List original, String prompt) async {
+    if (!ImageStudioRegionProposal.requestsMainSubject(prompt)) return null;
+    final image = await _decode(original);
+    try {
+      final scale = ImageStudioRegionProposal.sampleSide /
+          math.max(image.width, image.height);
+      final w = math.max(1, (image.width * scale).round());
+      final h = math.max(1, (image.height * scale).round());
+      final sample = await _render(
+        image, _full(image), ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), w, h,
+      );
+      try {
+        final box = ImageStudioRegionProposal.locate(
+          await _bytes(sample, ui.ImageByteFormat.rawRgba), w, h,
+        );
+        if (box == null) return null;
+        final selection = ImageStudioSelection(ui.Rect.fromLTRB(
+          box.left / w, box.top / h, box.right / w, box.bottom / h,
+        ));
+        coverageFor(image.width, image.height, [selection]);
+        return selection;
+      } finally {
+        sample.dispose();
       }
     } finally {
       image.dispose();
