@@ -367,8 +367,8 @@ void main() {
         expect(failed, hasLength(1));
         expect(failed.single.isFinal, isTrue);
         expect(failed.single.isError, isTrue);
-        expect(failed.single.text, contains('CPU Modern'));
-        expect(failed.single.text, contains('The legacy engine was not used.'));
+        expect(failed.single.errorMessage, contains('CPU Modern'));
+        expect(failed.single.errorMessage, contains('The legacy engine was not used.'));
         expect(resident.calls, missing ? 0 : 1);
         expect(cli.calls, 0);
 
