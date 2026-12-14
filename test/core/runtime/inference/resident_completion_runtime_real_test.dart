@@ -140,6 +140,41 @@ void main() {
     } finally { await runtime.close(); }
   }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
 
+  test('Solo CPU starts the actual modern resident and never uses the CLI', () async {
+    final delegate = _NoCliProvider();
+    final runtime = ResidentCompletionRuntime();
+    final provider = AssistantResidentLocalRuntimeProvider(
+      delegate: delegate,
+      runtime: runtime,
+      executable: () => server,
+      isWindowsHost: () => true,
+      isModernWindowsHost: () => true,
+      windowsCpuOnly: () => true,
+    );
+    try {
+      // The tiny fixture is not a chat model. Verify the raw completion even
+      // when it uses its full token budget instead of giving a natural EOS.
+      final chunks = await provider.streamVerificationInference(
+        request: InferenceRequest(
+          sessionId: 'solo-cpu-smoke',
+          prompt: 'Once upon a time',
+          modelId: 'tinyllama',
+          modelPath: model,
+          maxTokens: 8,
+          temperature: 0,
+        ),
+        cancellationToken: CancellationToken(),
+      ).toList();
+      expect(chunks.any((chunk) => !chunk.isFinal && !chunk.isError &&
+          chunk.text.trim().isNotEmpty), isTrue);
+      expect(chunks.last.isFinal, isTrue);
+      expect(chunks.last.isError, isFalse);
+      expect(delegate.isRuntimeVerified(modelPath: model), isTrue);
+    } finally {
+      await provider.dispose();
+    }
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
   test('real Assistant wrapper reports a token cap without CLI fallback', () async {
     final delegate = _NoCliProvider();
     final provider = AssistantResidentLocalRuntimeProvider(delegate: delegate, executable: () => server);
