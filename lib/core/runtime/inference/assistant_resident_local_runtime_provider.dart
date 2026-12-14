@@ -35,7 +35,8 @@ import 'package:ai_orchestrator/native/runtime/windows/windows_gguf_block_sizes.
 import 'package:ai_orchestrator/native/runtime/windows/windows_large_model_admission.dart';
 
 /// Assistant-only warm desktop runtime. Workshop and diagnostics retain their
-/// canonical provider. Unsupported platforms and startup failures use the CLI.
+/// canonical provider. Automatic recovery may use the CLI; explicit Windows
+/// CPU Modern never uses the legacy engine.
 final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   AssistantResidentLocalRuntimeProvider({required LocalRuntimeProvider delegate,
       ResidentCompletionRuntime? runtime, String? Function()? executable,
@@ -254,9 +255,24 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     }
     try {
     // Use the ordinary resident CUDA/Vulkan/CPU route also for Qwen 2.5 3B.
-    // Existing guarded CLI recovery remains available on actual failures.
+    // Automatic routing retains guarded CLI recovery. Explicit Solo CPU on
+    // modern Windows requires the bundled modern CPU server.
     final executable = cpuOnly ? _cpuExecutable() : (_unavailable ? null : _executable());
     if (executable == null) {
+      if (cpuOnly) {
+        if (cancellationToken.isCancelled) {
+          yield InferenceResponse.error('Inference cancelled.', state: InferenceTerminalState.cancelled);
+        } else {
+          if (metricId != null) metrics?.selectRoute(metricId, 'resident_cpu');
+          RuntimeEventLog.instance.emit(
+            '[ASSISTANT_LOCAL_ROUTE] backend=resident_cpu reason=modern_cpu_server_missing action=stop_no_fallback',
+          );
+          yield InferenceResponse.error(
+            'Windows CPU Modern is missing from this installation. The legacy engine was not used.',
+          );
+        }
+        return;
+      }
       if (metricId != null) metrics?.selectRoute(metricId, 'process_cli');
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_LOCAL_ROUTE] backend=process_cli reason=resident_server_missing_or_unavailable',
@@ -586,6 +602,15 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         _largeRoute = null;
         RuntimeEventLog.instance.emit('[WINDOWS_MODEL_ADMISSION] result=failed action=stop_no_unsafe_fallback');
         yield InferenceResponse.error('Large model inference failed. No unbudgeted fallback was attempted.');
+      } else if (cpuOnly && chunks == 0) {
+        RuntimeEventLog.instance.emit(
+          '[ASSISTANT_LOCAL_ROUTE] backend=resident_cpu reason=modern_cpu_failed_before_output '
+          'error_type=${error.runtimeType} action=stop_no_fallback',
+        );
+        yield InferenceResponse.error(
+          'Windows CPU Modern could not generate a response. Retry with this or another compatible GGUF model. '
+          'The legacy engine was not used.',
+        );
       } else if (chunks == 0) {
         if (gpuExecutable != null) {
           if (gpuBackend == 'cuda') {
@@ -599,7 +624,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
               verification: verification, cpuOnlyOverride: cpuOnly);
           return;
         }
-        if (!cpuOnly) _unavailable = true;
+        _unavailable = true;
         if (metricId != null) metrics?.selectRoute(metricId, 'process_cli');
         RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_CACHE] status=unavailable action=cli_fallback');
         await for (final response in _delegate.streamInference(
