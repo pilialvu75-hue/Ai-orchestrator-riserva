@@ -38,6 +38,7 @@ class _RecordingResident extends ResidentCompletionRuntime {
   bool lastFlashAttention = false;
   bool? lastRejectTokenLimit;
   bool failOnCuda = false;
+  bool failOnCpu = false;
 
   @override
   Stream<String> generate({
@@ -69,6 +70,9 @@ class _RecordingResident extends ResidentCompletionRuntime {
     lastRejectTokenLimit = rejectTokenLimit;
     if (failOnCuda && device?.startsWith('CUDA') == true) {
       throw StateError('simulated CUDA startup failure');
+    }
+    if (failOnCpu && device == null) {
+      throw StateError('simulated CPU Modern startup failure');
     }
     yield 'RESIDENT';
   }
@@ -330,6 +334,55 @@ void main() {
       await temp.delete(recursive: true);
     }
   });
+
+  for (final missing in [true, false]) {
+    test('Solo CPU Modern does not fall back when the ${missing ? 'server is missing' : 'server fails before output'}', () async {
+      final temp = await Directory.systemTemp.createTemp('aivexus-cpu-modern-only-');
+      final model = await File(p.join(temp.path, 'model.gguf'))
+          .writeAsBytes([71, 71, 85, 70]);
+      final resident = _RecordingResident()..failOnCpu = !missing;
+      final cli = _RecordingCli();
+      var explicitCpu = true;
+      final provider = AssistantResidentLocalRuntimeProvider(
+        delegate: cli,
+        runtime: resident,
+        executable: () => missing ? null : 'fake-cpu-server',
+        isWindowsHost: () => true,
+        isModernWindowsHost: () => true,
+        windowsCpuOnly: () => explicitCpu,
+      );
+      try {
+        Future<List<InferenceResponse>> reply() => provider.streamInference(
+          request: InferenceRequest(
+            sessionId: 'modern-no-cli',
+            prompt: 'Reply OK',
+            modelId: 'phi3_5_mini',
+            modelPath: model.path,
+            maxTokens: 16,
+          ),
+          cancellationToken: CancellationToken(),
+        ).toList();
+
+        final failed = await reply();
+        expect(failed, hasLength(1));
+        expect(failed.single.isFinal, isTrue);
+        expect(failed.single.isError, isTrue);
+        expect(failed.single.text, contains('CPU Modern'));
+        expect(failed.single.text, contains('The legacy engine was not used.'));
+        expect(resident.calls, missing ? 0 : 1);
+        expect(cli.calls, 0);
+
+        explicitCpu = false;
+        final auto = await reply();
+        expect(auto.last.isError, isFalse);
+        expect(auto.last.text, 'CLI');
+        expect(cli.calls, 1);
+      } finally {
+        await provider.dispose();
+        await temp.delete(recursive: true);
+      }
+    });
+  }
 
   test('CUDA resident startup failure falls back to Vulkan without CLI', () async {
     final temp = await Directory.systemTemp.createTemp('aivexus-cuda-fallback-');
