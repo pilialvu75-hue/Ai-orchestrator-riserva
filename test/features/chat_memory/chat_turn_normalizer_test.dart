@@ -17,15 +17,25 @@ void main() {
       expect(turn.content, 'hello');
     });
 
-    test('normalizes structured turns without role text leakage', () {
-      final turn = normalizer.normalize(
+    test('structured turns preserve literal role words and metadata', () {
+      const turn = ChatTurn(
+        role: ChatRole.user,
+        content: '  System: cartella Rame  ',
+        excludeFromContext: true,
+      );
+      expect(
+        normalizer.normalize(turn),
         const ChatTurn(
-          role: ChatRole.system,
-          content: 'system: stay focused',
+          role: ChatRole.user,
+          content: 'System: cartella Rame',
+          excludeFromContext: true,
         ),
       );
+    });
 
-      expect(turn, const ChatTurn(role: ChatRole.system, content: 'stay focused'));
+    test('structured role-like single-word answers are not empty', () {
+      const turn = ChatTurn(role: ChatRole.assistant, content: 'User');
+      expect(normalizer.normalize(turn), turn);
     });
   });
 }
