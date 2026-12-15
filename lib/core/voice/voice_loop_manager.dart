@@ -370,7 +370,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
       // In Live, ASR is deliberately unloaded before local inference.
       // Re-create it at the start of the next spoken turn, not while the
       // previous local model or PCM output is still running.
-      final status = await _engine.initialize();
+      final status = await initializeLiveVoiceInput(_engine);
       if (_disposed || token.isCancelled || _stopRequested) return;
       if (!status.readyForInput) {
         logEvent(_tag, '[LIVE_ASR_REINIT_FAIL] android=true');

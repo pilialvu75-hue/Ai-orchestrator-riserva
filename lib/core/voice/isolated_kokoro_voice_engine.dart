@@ -123,7 +123,7 @@ final class AudioStreamTtsAudioSink implements TtsAudioSink {
 /// options and the generated Float32 PCM are transferred.
 final class IsolatedKokoroVoiceEngine
     with RuntimeEventEmitter
-    implements VoiceEngine, ReadAloudVoiceEngine, ReadAloudResumeTarget, VoiceRecognitionMemoryReclaimer, LiveSpeechSequenceEngine {
+    implements VoiceEngine, LiveVoiceInputInitializer, ReadAloudVoiceEngine, ReadAloudResumeTarget, VoiceRecognitionMemoryReclaimer, LiveSpeechSequenceEngine {
   IsolatedKokoroVoiceEngine({
     required VoiceEngine delegate,
     String Function()? languageCode,
@@ -265,6 +265,10 @@ final class IsolatedKokoroVoiceEngine
     final androidReady = androidSelected && await VoiceTtsPreference.hasOfflineVoice();
     return _withTtsAvailability(base, assets != null || androidReady);
   }
+
+  @override
+  Future<VoiceEngineStatus> initializeForLiveInput() =>
+      initializeLiveVoiceInput(_delegate);
 
   @override
   Future<VoiceEngineStatus> initialize() async {

@@ -138,7 +138,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
       VoiceEngineStatus status;
 
       try {
-        status = await widget.voiceEngine.initialize();
+        status = await initializeLiveVoiceInput(widget.voiceEngine);
       } catch (error) {
         if (!mounted || _closing) {
           return;
@@ -175,7 +175,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
        * We deliberately do NOT trigger the downloader merely because
        * inspect()/cached status says isVoiceDownloaded=false.
        */
-      if (_looksLikeMissingVoiceAssets(status)) {
+      if (status.canRecoverLiveInputAssets) {
         _log('[ASSETS_MISSING]');
 
         await _runModelDownloadPipeline();
@@ -190,7 +190,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
          */
         _log('[ENGINE_REINIT]');
 
-        status = await widget.voiceEngine.initialize();
+        status = await initializeLiveVoiceInput(widget.voiceEngine);
 
         if (!mounted || _closing) {
           return;
@@ -234,21 +234,6 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
     }
   }
 
-  bool _looksLikeMissingVoiceAssets(VoiceEngineStatus status) {
-    final details = (status.details ?? '').trim().toLowerCase();
-
-    if (status.offlineAsrAvailable || status.offlineTtsAvailable) {
-      return false;
-    }
-
-    return details.contains('risorse vocali mancanti') ||
-        details.contains('modelli vocali mancanti') ||
-        details.contains('modelli mancanti') ||
-        details.contains('risorse vocali') ||
-        details.contains('voice assets') ||
-        details.contains('missing');
-  }
-
   void _showStatusError(VoiceEngineStatus status) {
     if (!mounted || _closing) {
       return;
@@ -256,12 +241,13 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
 
     final detail = (status.details ?? '').trim();
 
+    if (!status.supportedPlatform || !status.nativeLibrariesLoaded) {
+      _showError(detail.isEmpty ? 'Motore vocale non disponibile.' : detail);
+      return;
+    }
+
     if (!status.microphonePermissionGranted) {
-      _showError(
-        detail.isEmpty
-            ? 'Live Mode richiede il permesso di usare il microfono.'
-            : 'Live Mode: $detail',
-      );
+      _showError('Live richiede il permesso di usare il microfono.');
       return;
     }
 
@@ -320,10 +306,10 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
       }
 
       setState(() {
-        _downloadStatus = 'Scaricamento modelli vocali: 0%';
+        _downloadStatus = 'Scaricamento del riconoscimento vocale: 0%';
       });
 
-      await widget.voiceModelDownloader.downloadModels(
+      await widget.voiceModelDownloader.downloadRecognitionModel(
         onProgress: (value) {
           if (!mounted || _closing) {
             return;
