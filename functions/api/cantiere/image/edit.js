@@ -8,6 +8,8 @@ import { authorizedStudioTester, recordStudioImageFailure, reserveStudioImage, s
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const MAX_INPUT_BYTES = 5_500_000;
 const MAX_OUTPUT_BASE64 = 4_000_000;
+const MAX_PROVIDER_ERROR_BYTES = 16_384;
+const MAX_PROVIDER_RESULT_BYTES = MAX_OUTPUT_BASE64 + 16_384;
 
 function json(data, status = 200) {
   return Response.json(data, {
@@ -16,8 +18,8 @@ function json(data, status = 200) {
   });
 }
 
-async function boundedJson(request) {
-  const reader = request.body.getReader();
+async function boundedJson(message, maxBytes = MAX_INPUT_BYTES) {
+  const reader = message.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let length = 0;
   let text = '';
@@ -26,7 +28,7 @@ async function boundedJson(request) {
       const { value, done } = await reader.read();
       if (done) return JSON.parse(text + decoder.decode());
       length += value.length;
-      if (length > MAX_INPUT_BYTES) throw new RangeError('Image request too large');
+      if (length > maxBytes) throw new RangeError('Image JSON exceeds byte limit');
       text += decoder.decode(value, { stream: true });
     }
   } finally {
@@ -35,11 +37,46 @@ async function boundedJson(request) {
   }
 }
 
-// The binding may expose the code directly or include it in its error message.
-function providerFailureCode(error) {
-  const match = String(error?.message ?? '').match(/\b(3003|3007|3036|3040)\b/);
-  const code = Number(error?.code);
-  return [3003, 3007, 3036, 3040].includes(code) ? code : Number(match?.[1]) || null;
+// Only carry numeric metadata and fixed labels across the diagnostic boundary.
+function providerFailureMetadata(error, upstreamStatus) {
+  const values = [error, error?.cause, error?.errors?.[0], error?.cause?.errors?.[0]];
+  const numeric = (value, min, max) => {
+    if (typeof value !== 'number' &&
+        (typeof value !== 'string' || !/^\d{3,4}$/.test(value))) return null;
+    const n = Number(value);
+    return Number.isInteger(n) && n >= min && n <= max ? n : null;
+  };
+  const declared = values.flatMap(value => [value?.internalCode, value?.code])
+    .map(value => numeric(value, 3000, 5999))
+    .find(value => value !== null);
+  const wrapped = values.map(value => {
+    const message = typeof value?.message === 'string' ? value.message.slice(0, 240) : '';
+    // Match only the structured prefix, not arbitrary numbers in provider prose.
+    const match = /^(?:(?:Error|AiError|InferenceUpstreamError|AiGatewayError):\s*)?(?:\[([345]\d{3})\]|([345]\d{3})\s*:)/.exec(message);
+    return numeric(match?.[1] ?? match?.[2], 3000, 5999);
+  }).find(value => value !== null);
+  const status = numeric(upstreamStatus, 400, 599) ?? values
+    .flatMap(value => [value?.httpCode, value?.status, value?.statusCode])
+    .map(value => numeric(value, 400, 599)).find(value => value !== null);
+  const code = declared ?? wrapped ?? null;
+  const reason = ({
+    3003: 'image_provider_input_rejected',
+    3006: 'image_provider_input_rejected',
+    3007: 'image_provider_timeout',
+    3008: 'image_provider_timeout',
+    3021: 'image_provider_busy',
+    3036: 'image_provider_free_quota_exhausted',
+    3040: 'image_provider_busy',
+    5004: 'image_provider_input_rejected',
+  })[code] ?? ({
+    400: 'image_provider_input_rejected',
+    408: 'image_provider_timeout',
+    413: 'image_provider_input_rejected',
+    415: 'image_provider_input_rejected',
+    422: 'image_provider_input_rejected',
+    504: 'image_provider_timeout',
+  })[status] ?? 'image_provider_unavailable';
+  return { reason, code, providerStatus: status ?? null };
 }
 
 export async function editReferenceImage(ai, input, { reserve, recordFailure, requestId } = {}) {
@@ -92,9 +129,10 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
       if (reservation !== 'reserved') return json({ error: 'studio_daily_quota_exceeded' }, 429);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
   }
-  const failed = async (reason, status, code = null) => {
+  const failed = async (reason, status, { code = null, providerStatus = null } = {}) => {
     // Don't log provider error strings: they may contain request data.
-    console.warn(JSON.stringify({ event: 'web_image_failure', reason, code, requestId,
+    console.warn(JSON.stringify({ event: 'web_image_failure', reason, code, providerStatus, requestId,
+      inputDimensions: images.map(({width, height}) => [width, height]),
       width: Number(form.get('width')), height: Number(form.get('height')) }));
     if (recordFailure) {
       try { await recordFailure(); }
@@ -102,22 +140,31 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
     }
     return json({ error: reason }, status);
   };
-  let image;
+  let result;
   try {
-    const result = await ai.run(MODEL, {
+    // Capture the status of this exact invocation, not mutable binding-wide
+    // lastRequest* fields that can be stale or belong to a concurrent call.
+    result = await ai.run(MODEL, {
       multipart: { body: serialized.body, contentType: serialized.headers.get('content-type') },
-    });
-    image = result?.image;
+    }, { returnRawResponse: true });
   } catch (error) {
-    const code = providerFailureCode(error);
-    const reason = {
-      3003: 'image_provider_input_rejected',
-      3007: 'image_provider_timeout',
-      3036: 'image_provider_free_quota_exhausted',
-      3040: 'image_provider_busy',
-    }[code] ?? 'image_provider_unavailable';
-    return failed(reason, 503, code);
+    const metadata = providerFailureMetadata(error);
+    return failed(metadata.reason, 503, metadata);
   }
+  if (result instanceof Response) {
+    const upstreamStatus = result.status;
+    if (!result.ok) {
+      // Upstream proxies sometimes return HTML or truncated JSON. Keep the
+      // authoritative status even when a bounded numeric code is unavailable.
+      let error;
+      try { error = await boundedJson(result, MAX_PROVIDER_ERROR_BYTES); } catch { /* status only */ }
+      const metadata = providerFailureMetadata(error, upstreamStatus);
+      return failed(metadata.reason, 503, metadata);
+    }
+    try { result = await boundedJson(result, MAX_PROVIDER_RESULT_BYTES); }
+    catch { return failed('invalid_image_result', 502); }
+  }
+  const image = result?.image;
   if (typeof image !== 'string' || !image.length ||
       image.length > MAX_OUTPUT_BASE64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
     return failed('invalid_image_result', 502);
