@@ -4,8 +4,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
@@ -13,7 +15,10 @@ import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
 
 class WorkshopWebImagePage extends StatefulWidget {
-  const WorkshopWebImagePage({super.key});
+  const WorkshopWebImagePage({super.key, this.capturePhoto});
+
+  /// Optional capture adapter for tests; production uses the mobile picker.
+  final Future<XFile?> Function()? capturePhoto;
 
   @override
   State<WorkshopWebImagePage> createState() => _WorkshopWebImagePageState();
@@ -38,26 +43,51 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   bool _cloudEdit = false;
   String? _error;
 
-  Future<void> _pick() async {
+  bool get _offersCamera =>
+      widget.capturePhoto != null ||
+      (kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS));
+
+  Future<void> _pick({bool camera = false}) async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final selection = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
-        withReadStream: true,
-        withData: false,
-      );
-      if (selection == null || !mounted) return;
-      final file = selection.files.single;
-      final stream = file.readStream;
-      if (file.size > ImageStudioEngine.maxImageBytes || stream == null) {
+      final int size;
+      final Stream<List<int>>? stream;
+      if (camera) {
+        final capture = widget.capturePhoto;
+        final photo = await (capture != null
+            ? capture()
+            : ImagePicker().pickImage(
+                source: ImageSource.camera,
+                preferredCameraDevice: CameraDevice.rear,
+              ));
+        if (photo == null || !mounted) return;
+        size = await photo.length();
+        stream = photo.openRead();
+      } else {
+        final selection = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+          withReadStream: true,
+          withData: false,
+        );
+        if (selection == null || !mounted) return;
+        final file = selection.files.single;
+        size = file.size;
+        stream = file.readStream;
+      }
+      if (!mounted) return;
+      if (size > ImageStudioEngine.maxImageBytes || stream == null) {
         throw const FormatException('Image input exceeds budget');
       }
       final contents = BytesBuilder(copy: false);
       await for (final chunk in stream) {
+        if (!mounted) return;
         if (contents.length + chunk.length > ImageStudioEngine.maxImageBytes) {
           throw const FormatException('Image input exceeds budget');
         }
@@ -65,15 +95,21 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       }
       final bytes = contents.takeBytes();
       ImageStudioEngine.extension(bytes);
-      if (mounted)
+      if (mounted) {
         setState(() {
           _original = bytes;
           _revision = null;
           _showOriginal = false;
         });
-    } catch (_) {
-      if (mounted)
-        setState(() => _error = 'Carica un file JPG, PNG o WebP fino a 20 MB.');
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = camera && error is! FormatException
+              ? 'Fotocamera non disponibile. Puoi scegliere una foto dalla galleria.'
+              : 'Carica un file JPG, PNG o WebP fino a 20 MB.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -246,10 +282,18 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             status: WorkshopWebRibbonStatus.inTrial,
           ),
           const SizedBox(height: 8),
+          if (_offersCamera)
+            FilledButton.tonalIcon(
+              onPressed: _busy ? null : () => _pick(camera: true),
+              icon: const Icon(Icons.photo_camera_outlined),
+              label: Text(_tr('Scatta una foto')),
+            ),
           TextButton.icon(
-            onPressed: _busy ? null : _pick,
+            onPressed: _busy ? null : () => _pick(),
             icon: const Icon(Icons.upload_file),
-            label: Text(_tr('Carica fotografia')),
+            label: Text(
+              _tr(_offersCamera ? 'Scegli dalla galleria' : 'Carica fotografia'),
+            ),
           ),
           if (_original != null) ...[
             SwitchListTile(
