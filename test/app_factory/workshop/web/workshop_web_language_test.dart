@@ -82,8 +82,11 @@ void main() {
       }
       expect(language.text('Elaborare la foto con Cloudflare?'),
         isNot('Elaborare la foto con Cloudflare?'));
-      expect(language.text('La rotta gratuita per le immagini non è disponibile.'),
-        isNot('La rotta gratuita per le immagini non è disponibile.'));
+      const disabled = 'La modifica generativa gratuita è disattivata.';
+      const providerFailed =
+          'Workers AI non ha completato la modifica. La foto è stata conservata.';
+      expect(language.text(disabled), isNot(disabled));
+      expect(language.text(providerFailed), isNot(providerFailed));
     }
   });
 
