@@ -211,6 +211,10 @@ const Map<String, Map<String, String>> _translations = {
     'Immagine non generata': 'Image non générée',
     'Scarica PNG': 'Télécharger le PNG',
     'Carica fotografia': 'Importer une photo',
+    'Scatta una foto': 'Prendre une photo',
+    'Scegli dalla galleria': 'Choisir dans la galerie',
+    'Fotocamera non disponibile. Puoi scegliere una foto dalla galleria.':
+        'Appareil photo indisponible. Vous pouvez choisir une photo dans la galerie.',
     'Cambia fotografia': 'Changer la photo',
     'Creazione in corso…': 'Création en cours…',
     'Trasforma e aggiungi': 'Transformer et ajouter',
@@ -548,6 +552,10 @@ const Map<String, Map<String, String>> _translations = {
     'Immagine non generata': 'Image not generated',
     'Scarica PNG': 'Download PNG',
     'Carica fotografia': 'Upload photo',
+    'Scatta una foto': 'Take a photo',
+    'Scegli dalla galleria': 'Choose from gallery',
+    'Fotocamera non disponibile. Puoi scegliere una foto dalla galleria.':
+        'Camera unavailable. You can choose a photo from your gallery.',
     'Cambia fotografia': 'Change photo',
     'Creazione in corso…': 'Creating…',
     'Trasforma e aggiungi': 'Transform and add',
@@ -845,6 +853,10 @@ const Map<String, Map<String, String>> _translations = {
     'Immagine non generata': 'Imagen no generada',
     'Scarica PNG': 'Descargar PNG',
     'Carica fotografia': 'Subir foto',
+    'Scatta una foto': 'Hacer una foto',
+    'Scegli dalla galleria': 'Elegir de la galería',
+    'Fotocamera non disponibile. Puoi scegliere una foto dalla galleria.':
+        'Cámara no disponible. Puedes elegir una foto de la galería.',
     'Cambia fotografia': 'Cambiar foto',
     'Creazione in corso…': 'Creando…',
     'Trasforma e aggiungi': 'Transformar y añadir',
