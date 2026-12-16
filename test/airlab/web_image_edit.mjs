@@ -109,3 +109,41 @@ test('outgoing dimensions align to 16 without changing the source PNG bounds', a
   } }, { prompt: 'Edit', reference: bytes.toString('base64') });
   assert.equal(response.status, 200);
 });
+
+test('provider failures keep nested numeric details without logging the actual exception', async (context) => {
+  const warn = context.mock.method(console, 'warn', () => {});
+  const privateMarker = 'PRIVATE_MARKER_NOT_FOR_LOGS';
+  const failureCases = [
+    [{ cause: { errors: [{ code: '5004', message: privateMarker }], status: 400 } },
+      'image_provider_input_rejected', 5004, 400],
+    [new Error('InferenceUpstreamError: [3040] ' + privateMarker),
+      'image_provider_busy', 3040, null],
+    [{ code: 5000, statusCode: 502, message: privateMarker },
+      'image_provider_unavailable', 5000, 502],
+    [{ message: privateMarker + ' mentioned 3036 in prose' },
+      'image_provider_unavailable', null, null],
+  ];
+  for (const [failure, reason, code, providerStatus] of failureCases) {
+    let calls = 0;
+    let credits = 0;
+    const response = await editReferenceImage({ run: async () => {
+      calls++;
+      throw failure;
+    } }, { prompt: privateMarker, reference }, {
+      reserve: async () => 'reserved',
+      recordFailure: async () => { credits++; },
+      requestId: 'test-request-id',
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: reason });
+    assert.equal(calls, 1);
+    assert.equal(credits, 1);
+    const raw = warn.mock.calls.at(-1).arguments[0];
+    assert.equal(raw.includes(privateMarker), false);
+    assert.equal(raw.includes(reference), false);
+    assert.deepEqual(JSON.parse(raw), {
+      event: 'web_image_failure', reason, code, providerStatus,
+      requestId: 'test-request-id', inputDimensions: [[1, 1]], width: 256, height: 256,
+    });
+  }
+});
