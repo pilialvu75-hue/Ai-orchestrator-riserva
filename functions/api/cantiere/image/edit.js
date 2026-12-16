@@ -37,6 +37,26 @@ async function boundedJson(message, maxBytes = MAX_INPUT_BYTES) {
   }
 }
 
+// Workers AI reuses 3030 for validation and safety refusals. Inspect known
+// provider wording only to derive a fixed label; never forward or log the text.
+function ambiguousInputReason(values) {
+  for (const value of values) {
+    for (const field of [value?.description, value?.message]) {
+      if (typeof field !== 'string') continue;
+      const description = field.slice(0, 240).trim().replace(
+        /^(?:(?:AiError|InferenceUpstreamError|Error|3030):\s*)+/i, '',
+      );
+      if (/^(?:Input prompt contains NSFW content|Your output has been flagged)(?:[.!:;]|$)/i.test(description)) {
+        return 'image_provider_content_refused';
+      }
+      if (/^(?:Model input is not valid|Prompt is required)(?:[.!:;]|$)/i.test(description)) {
+        return 'image_provider_input_rejected';
+      }
+    }
+  }
+  return 'image_provider_request_rejected';
+}
+
 // Only carry numeric metadata and fixed labels across the diagnostic boundary.
 function providerFailureMetadata(error, upstreamStatus) {
   const values = [error, error?.cause, error?.errors?.[0], error?.cause?.errors?.[0]];
@@ -59,7 +79,7 @@ function providerFailureMetadata(error, upstreamStatus) {
     .flatMap(value => [value?.httpCode, value?.status, value?.statusCode])
     .map(value => numeric(value, 400, 599)).find(value => value !== null);
   const code = declared ?? wrapped ?? null;
-  const reason = ({
+  const reason = (code === 3030 ? ambiguousInputReason(values) : undefined) ?? ({
     3003: 'image_provider_input_rejected',
     3006: 'image_provider_input_rejected',
     3007: 'image_provider_timeout',
@@ -149,7 +169,7 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
     }, { returnRawResponse: true });
   } catch (error) {
     const metadata = providerFailureMetadata(error);
-    return failed(metadata.reason, 503, metadata);
+    return failed(metadata.reason, metadata.code === 3030 ? 422 : 503, metadata);
   }
   if (result instanceof Response) {
     const upstreamStatus = result.status;
@@ -159,7 +179,7 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
       let error;
       try { error = await boundedJson(result, MAX_PROVIDER_ERROR_BYTES); } catch { /* status only */ }
       const metadata = providerFailureMetadata(error, upstreamStatus);
-      return failed(metadata.reason, 503, metadata);
+      return failed(metadata.reason, metadata.code === 3030 ? 422 : 503, metadata);
     }
     try { result = await boundedJson(result, MAX_PROVIDER_RESULT_BYTES); }
     catch { return failed('invalid_image_result', 502); }

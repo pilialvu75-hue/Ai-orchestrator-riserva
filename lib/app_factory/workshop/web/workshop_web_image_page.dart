@@ -169,7 +169,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       ).timeout(const Duration(seconds: 20));
       if (response.statusCode != 200) {
         String? code;
-        if (response.statusCode == 503) {
+        if (response.statusCode == 422 || response.statusCode == 503) {
           try {
             final body = jsonDecode(response.body);
             if (body is Map && body['error'] is String) {
@@ -192,6 +192,12 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
                 'Cloudflare ha esaurito la sua quota gratuita. La foto è stata conservata.',
               (503, 'image_provider_busy' || 'image_provider_timeout') =>
                 'Workers AI è temporaneamente occupato. La foto è stata conservata.',
+              (422, 'image_provider_content_refused') =>
+                'Il filtro di Cloudflare ha rifiutato il ritocco. La foto è stata conservata.',
+              (422 || 503, 'image_provider_input_rejected') =>
+                'Cloudflare non ha accettato il formato della richiesta. La foto è stata conservata.',
+              (422, _) =>
+                'Cloudflare ha rifiutato questa richiesta di ritocco. La foto è stata conservata.',
               (503, 'image_provider_unavailable') =>
                 'Workers AI non ha completato la modifica. La foto è stata conservata.',
               _ => 'Cloudflare non ha completato la modifica.',
