@@ -7,7 +7,8 @@ const reference = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgA
 test('private image edit pins FLUX and sends the source as multipart', async () => {
   const prompt = 'Make the red object blue.';
   let calls = 0;
-  const ai = { run: async (model, { multipart }) => {
+  const ai = { run: async (model, { multipart }, options) => {
+    assert.deepEqual(options, { returnRawResponse: true });
     calls++;
     assert.equal(model, '@cf/black-forest-labs/flux-2-klein-4b');
     const form = await new Response(multipart.body, {
@@ -18,7 +19,7 @@ test('private image edit pins FLUX and sends the source as multipart', async () 
     assert.equal(form.get('height'), '256');
     assert.deepEqual(Buffer.from(await form.get('input_image_0').arrayBuffer()),
       Buffer.from(reference, 'base64'));
-    return { image: reference };
+    return Response.json({ image: reference });
   } };
   const response = await editReferenceImage(ai, { prompt, reference });
   assert.equal(response.status, 200);
@@ -144,6 +145,43 @@ test('provider failures keep nested numeric details without logging the actual e
     assert.deepEqual(JSON.parse(raw), {
       event: 'web_image_failure', reason, code, providerStatus,
       requestId: 'test-request-id', inputDimensions: [[1, 1]], width: 256, height: 256,
+    });
+  }
+});
+
+test('raw Workers AI responses preserve HTTP status and structured codes without exposing contents', async (context) => {
+  const warn = context.mock.method(console, 'warn', () => {});
+  const privateMarker = 'PRIVATE_MARKER_NOT_FOR_LOGS';
+  const cases = [
+    [Response.json({ internalCode: 3040, httpCode: 400, description: privateMarker }, { status: 429 }),
+      503, 'image_provider_busy', 3040, 429],
+    [Response.json({ errors: [{ code: '5004', message: privateMarker }] }, { status: 400 }),
+      503, 'image_provider_input_rejected', 5004, 400],
+    [new Response('<html>' + privateMarker, { status: 502 }),
+      503, 'image_provider_unavailable', null, 502],
+    [new Response(privateMarker.repeat(2_000), { status: 429 }),
+      503, 'image_provider_unavailable', null, 429],
+    [new Response(privateMarker.repeat(200_000)),
+      502, 'invalid_image_result', null, null],
+  ];
+  for (const [result, status, reason, code, providerStatus] of cases) {
+    let calls = 0;
+    let credits = 0;
+    const response = await editReferenceImage({ run: async () => { calls++; return result; } },
+      { prompt: privateMarker, reference }, {
+        reserve: async () => 'reserved',
+        recordFailure: async () => { credits++; },
+      });
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { error: reason });
+    assert.equal(calls, 1);
+    assert.equal(credits, 1);
+    const raw = warn.mock.calls.at(-1).arguments[0];
+    assert.equal(raw.includes(privateMarker), false);
+    assert.equal(raw.includes(reference), false);
+    assert.deepEqual(JSON.parse(raw), {
+      event: 'web_image_failure', reason, code, providerStatus,
+      inputDimensions: [[1, 1]], width: 256, height: 256,
     });
   }
 });

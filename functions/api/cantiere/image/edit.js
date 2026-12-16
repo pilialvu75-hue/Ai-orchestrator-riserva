@@ -8,6 +8,8 @@ import { authorizedStudioTester, recordStudioImageFailure, reserveStudioImage, s
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const MAX_INPUT_BYTES = 5_500_000;
 const MAX_OUTPUT_BASE64 = 4_000_000;
+const MAX_PROVIDER_ERROR_BYTES = 16_384;
+const MAX_PROVIDER_RESULT_BYTES = MAX_OUTPUT_BASE64 + 16_384;
 
 function json(data, status = 200) {
   return Response.json(data, {
@@ -16,8 +18,8 @@ function json(data, status = 200) {
   });
 }
 
-async function boundedJson(request) {
-  const reader = request.body.getReader();
+async function boundedJson(message, maxBytes = MAX_INPUT_BYTES) {
+  const reader = message.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let length = 0;
   let text = '';
@@ -26,7 +28,7 @@ async function boundedJson(request) {
       const { value, done } = await reader.read();
       if (done) return JSON.parse(text + decoder.decode());
       length += value.length;
-      if (length > MAX_INPUT_BYTES) throw new RangeError('Image request too large');
+      if (length > maxBytes) throw new RangeError('Image JSON exceeds byte limit');
       text += decoder.decode(value, { stream: true });
     }
   } finally {
@@ -36,7 +38,7 @@ async function boundedJson(request) {
 }
 
 // Only carry numeric metadata and fixed labels across the diagnostic boundary.
-function providerFailureMetadata(error) {
+function providerFailureMetadata(error, upstreamStatus) {
   const values = [error, error?.cause, error?.errors?.[0], error?.cause?.errors?.[0]];
   const numeric = (value, min, max) => {
     if (typeof value !== 'number' &&
@@ -44,7 +46,8 @@ function providerFailureMetadata(error) {
     const n = Number(value);
     return Number.isInteger(n) && n >= min && n <= max ? n : null;
   };
-  const declared = values.map(value => numeric(value?.code, 3000, 5999))
+  const declared = values.flatMap(value => [value?.internalCode, value?.code])
+    .map(value => numeric(value, 3000, 5999))
     .find(value => value !== null);
   const wrapped = values.map(value => {
     const message = typeof value?.message === 'string' ? value.message.slice(0, 240) : '';
@@ -52,7 +55,8 @@ function providerFailureMetadata(error) {
     const match = /^(?:(?:Error|AiError|InferenceUpstreamError|AiGatewayError):\s*)?(?:\[([345]\d{3})\]|([345]\d{3})\s*:)/.exec(message);
     return numeric(match?.[1] ?? match?.[2], 3000, 5999);
   }).find(value => value !== null);
-  const status = values.flatMap(value => [value?.status, value?.statusCode])
+  const status = numeric(upstreamStatus, 400, 599) ?? values
+    .flatMap(value => [value?.httpCode, value?.status, value?.statusCode])
     .map(value => numeric(value, 400, 599)).find(value => value !== null);
   const code = declared ?? wrapped ?? null;
   const reason = ({
@@ -60,6 +64,7 @@ function providerFailureMetadata(error) {
     3006: 'image_provider_input_rejected',
     3007: 'image_provider_timeout',
     3008: 'image_provider_timeout',
+    3021: 'image_provider_busy',
     3036: 'image_provider_free_quota_exhausted',
     3040: 'image_provider_busy',
     5004: 'image_provider_input_rejected',
@@ -135,16 +140,31 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
     }
     return json({ error: reason }, status);
   };
-  let image;
+  let result;
   try {
-    const result = await ai.run(MODEL, {
+    // Capture the status of this exact invocation, not mutable binding-wide
+    // lastRequest* fields that can be stale or belong to a concurrent call.
+    result = await ai.run(MODEL, {
       multipart: { body: serialized.body, contentType: serialized.headers.get('content-type') },
-    });
-    image = result?.image;
+    }, { returnRawResponse: true });
   } catch (error) {
     const metadata = providerFailureMetadata(error);
     return failed(metadata.reason, 503, metadata);
   }
+  if (result instanceof Response) {
+    const upstreamStatus = result.status;
+    if (!result.ok) {
+      // Upstream proxies sometimes return HTML or truncated JSON. Keep the
+      // authoritative status even when a bounded numeric code is unavailable.
+      let error;
+      try { error = await boundedJson(result, MAX_PROVIDER_ERROR_BYTES); } catch { /* status only */ }
+      const metadata = providerFailureMetadata(error, upstreamStatus);
+      return failed(metadata.reason, 503, metadata);
+    }
+    try { result = await boundedJson(result, MAX_PROVIDER_RESULT_BYTES); }
+    catch { return failed('invalid_image_result', 502); }
+  }
+  const image = result?.image;
   if (typeof image !== 'string' || !image.length ||
       image.length > MAX_OUTPUT_BASE64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
     return failed('invalid_image_result', 502);
