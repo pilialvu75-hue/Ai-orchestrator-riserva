@@ -2,7 +2,7 @@ import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
-import { authorizedStudioTester, reserveStudioImage, studioTesterGlobalLimit, validStudioImageRequestId } from
+import { authorizedStudioTester, recordStudioImageFailure, reserveStudioImage, studioTesterGlobalLimit, validStudioImageRequestId } from
   '../../../../scripts/web/web_tester_studio_access.mjs';
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
@@ -35,7 +35,14 @@ async function boundedJson(request) {
   }
 }
 
-export async function editReferenceImage(ai, input, { reserve } = {}) {
+// The binding may expose the code directly or include it in its error message.
+function providerFailureCode(error) {
+  const match = String(error?.message ?? '').match(/\b(3003|3007|3036|3040)\b/);
+  const code = Number(error?.code);
+  return [3003, 3007, 3036, 3040].includes(code) ? code : Number(match?.[1]) || null;
+}
+
+export async function editReferenceImage(ai, input, { reserve, recordFailure, requestId } = {}) {
   const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
   const references = input?.references === undefined
     ? [input?.reference] : input.references;
@@ -66,7 +73,7 @@ export async function editReferenceImage(ai, input, { reserve } = {}) {
     }
     images.push({ png, width, height });
   }
-  const outputSide = side => Math.max(256, Math.ceil(side / 8) * 8);
+  const outputSide = side => Math.max(256, Math.ceil(side / 16) * 16);
   const form = new FormData();
   form.set('prompt', prompt);
   form.set('width', String(outputSide(images[0].width)));
@@ -85,18 +92,35 @@ export async function editReferenceImage(ai, input, { reserve } = {}) {
       if (reservation !== 'reserved') return json({ error: 'studio_daily_quota_exceeded' }, 429);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
   }
+  const failed = async (reason, status, code = null) => {
+    // Don't log provider error strings: they may contain request data.
+    console.warn(JSON.stringify({ event: 'web_image_failure', reason, code, requestId,
+      width: Number(form.get('width')), height: Number(form.get('height')) }));
+    if (recordFailure) {
+      try { await recordFailure(); }
+      catch { console.warn(JSON.stringify({ event: 'web_image_credit_restore_failed', requestId })); }
+    }
+    return json({ error: reason }, status);
+  };
   let image;
   try {
     const result = await ai.run(MODEL, {
       multipart: { body: serialized.body, contentType: serialized.headers.get('content-type') },
     });
     image = result?.image;
-  } catch {
-    return json({ error: 'image_provider_unavailable' }, 503);
+  } catch (error) {
+    const code = providerFailureCode(error);
+    const reason = {
+      3003: 'image_provider_input_rejected',
+      3007: 'image_provider_timeout',
+      3036: 'image_provider_free_quota_exhausted',
+      3040: 'image_provider_busy',
+    }[code] ?? 'image_provider_unavailable';
+    return failed(reason, 503, code);
   }
   if (typeof image !== 'string' || !image.length ||
       image.length > MAX_OUTPUT_BASE64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
-    return json({ error: 'invalid_image_result' }, 502);
+    return failed('invalid_image_result', 502);
   }
   return json({ image, model: MODEL });
 }
@@ -129,7 +153,10 @@ async function handleImageRequest({ request, env }, studioOnly) {
     configuredSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     configuredEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
   });
+  const rawId = request.headers.get('x-aivexus-image-request-id');
+  const requestId = validStudioImageRequestId(rawId) ? rawId : undefined;
   let reserve;
+  let recordFailure;
   if (!owner) {
     if (!studioOnly) return json({ error: 'owner_required' }, 403);
     const globalLimit = studioTesterGlobalLimit(env, 'image');
@@ -139,9 +166,10 @@ async function handleImageRequest({ request, env }, studioOnly) {
         enabled: globalLimit > 0,
       })) return json({ error: 'owner_required' }, 403);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
-    const requestId = request.headers.get('x-aivexus-image-request-id');
-    if (!validStudioImageRequestId(requestId)) return json({ error: 'invalid_image_request' }, 400);
-    reserve = () => reserveStudioImage({ db: env.AIVEXUS_WEB_D1, principal: verified.principal, requestId, globalLimit });
+    if (!requestId) return json({ error: 'invalid_image_request' }, 400);
+    const reservation = { db: env.AIVEXUS_WEB_D1, principal: verified.principal, requestId, globalLimit };
+    reserve = () => reserveStudioImage(reservation);
+    recordFailure = () => recordStudioImageFailure(reservation);
   }
   const ai = env.AIVEXUS_WEB_BUILDER_AI;
   if (env.AIVEXUS_WEB_IMAGE_FREE_ENABLED !== 'true' || typeof ai?.run !== 'function') {
@@ -155,5 +183,5 @@ async function handleImageRequest({ request, env }, studioOnly) {
   catch { return json({ error: 'invalid_image_request' }, 400); }
   // The pilot is limited to Image Studio's single-reference operation.
   if (reserve && input?.references !== undefined) return json({ error: 'invalid_image_request' }, 400);
-  return editReferenceImage(ai, input, { reserve });
+  return editReferenceImage(ai, input, { reserve, recordFailure, requestId });
 }

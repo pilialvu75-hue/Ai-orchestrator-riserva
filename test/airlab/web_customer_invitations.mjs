@@ -17,7 +17,7 @@ const origin = 'https://aivexus.pages.dev';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql']) {
+  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql', '019_web_tester_image_failures.sql']) {
     sqlite.exec(readFileSync('scripts/web/sql/' + file, 'utf8'));
   }
   const db = {

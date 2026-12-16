@@ -77,3 +77,35 @@ test('invalid images and foreign origins fail before running inference', async (
   });
   assert.equal(foreign.status, 403);
 });
+
+test('provider quota failure is distinguished, the reservation is released personally, and it is not retried', async () => {
+  let calls = 0;
+  let failures = 0;
+  const response = await editReferenceImage({ run: async () => {
+    calls++;
+    throw new Error('3036: free capacity used');
+  } }, { prompt: 'Edit', reference }, {
+    reserve: async () => 'reserved',
+    recordFailure: async () => { failures++; },
+  });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, 'image_provider_free_quota_exhausted');
+  assert.equal(calls, 1);
+  assert.equal(failures, 1);
+});
+
+test('outgoing dimensions align to 16 without changing the source PNG bounds', async () => {
+  const bytes = Buffer.from(reference, 'base64');
+  bytes.writeUInt32BE(500, 16);
+  bytes.writeUInt32BE(300, 20);
+  const response = await editReferenceImage({ run: async (_model, { multipart }) => {
+    const form = await new Response(multipart.body, { headers: {
+      'content-type': multipart.contentType,
+    } }).formData();
+    assert.equal(form.get('width'), '512');
+    assert.equal(form.get('height'), '304');
+    assert.deepEqual(Buffer.from(await form.get('input_image_0').arrayBuffer()), bytes);
+    return { image: reference };
+  } }, { prompt: 'Edit', reference: bytes.toString('base64') });
+  assert.equal(response.status, 200);
+});

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { authorizedStudioTester, reserveStudioImage, studioQuotaDay, studioTesterGlobalLimit } from '../../scripts/web/web_tester_studio_access.mjs';
+import { authorizedStudioTester, recordStudioImageFailure, reserveStudioImage, studioQuotaDay, studioTesterGlobalLimit } from '../../scripts/web/web_tester_studio_access.mjs';
 import { editReferenceImage } from '../../functions/api/cantiere/image/edit.js';
 
 test('Paris midnight, winter and summer', () => {
@@ -19,7 +19,10 @@ const migrateLegacy = sqlite => {
     sqlite.exec(migration(name));
   }
 };
-const migrateProfiles = sqlite => sqlite.exec(migration('018_web_tester_studio_profiles'));
+const migrateProfiles = sqlite => {
+  sqlite.exec(migration('018_web_tester_studio_profiles'));
+  sqlite.exec(migration('019_web_tester_image_failures'));
+};
 const acceptedInvitation = (sqlite, subject, email = subject + '@example.test') => {
   const id = crypto.randomUUID();
   sqlite.prepare(`INSERT INTO web_client_invitations
@@ -116,5 +119,27 @@ test('atomic image quota 10, reset and no provider call on invalid or denied inp
     assert.equal((await editReferenceImage(ai, { prompt: 'Edit', reference }, { reserve })).status, 429);
     assert.equal(reservations, 1);
     assert.equal((await editReferenceImage(ai, { prompt: 'Edit', reference }, { reserve: async () => 'duplicate' })).status, 409);
+  } finally { sqlite.close(); }
+});
+
+test('provider failure returns a personal credit without reopening the global cap or duplicate request', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    migrateLegacy(sqlite);
+    migrateProfiles(sqlite);
+    grant(sqlite, 'tester');
+    const db = asD1(sqlite);
+    const base = { db, principal: tester('tester'), globalLimit: 11 };
+    const first = { ...base, requestId: crypto.randomUUID() };
+    assert.equal(await reserveStudioImage(first), 'reserved');
+    await recordStudioImageFailure(first);
+    await recordStudioImageFailure(first);
+    assert.equal(await reserveStudioImage(first), 'duplicate');
+    for (let i=0; i<10; i++) {
+      assert.equal(await reserveStudioImage({ ...base, requestId: crypto.randomUUID() }), 'reserved');
+    }
+    assert.equal(await reserveStudioImage({ ...base, requestId: crypto.randomUUID() }), 'quota');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM web_tester_image_usage').get().n, 11);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM web_tester_image_failures').get().n, 1);
   } finally { sqlite.close(); }
 });
