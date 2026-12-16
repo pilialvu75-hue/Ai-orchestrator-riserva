@@ -82,6 +82,19 @@ void main() {
     expect(decoded.$3, [255, 0, 0, 255, 0, 0, 255, 255]);
   });
 
+  test('upscales a small FLUX reference without changing its proportions', () async {
+    final source = await fixture(scale: 40);
+    final ordinary = await ImageStudioRaster.apply(
+        source, ImageStudioRasterOperation.resize, maxSide: 511);
+    final reference = await ImageStudioRaster.apply(
+        source, ImageStudioRasterOperation.resize,
+        minLongSide: 496, maxSide: 511);
+    final (originalWidth, originalHeight, _) = await decode(ordinary);
+    final (width, height, _) = await decode(reference);
+    expect((originalWidth, originalHeight), (80, 40));
+    expect((width, height), (496, 248));
+  });
+
   test('rejects invalid exposure and image data', () async {
     expect(() => ImageStudioRaster.exposurePixels(Uint8List(4), double.nan),
         throwsFormatException);

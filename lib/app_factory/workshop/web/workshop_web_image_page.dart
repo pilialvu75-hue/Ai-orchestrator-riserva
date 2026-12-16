@@ -128,7 +128,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(_tr('Elaborare la foto con Cloudflare?')),
-        content: Text(_tr('Il testo e una copia ridotta della foto saranno inviati a Workers AI.')),
+        content: Text(_tr('Il testo e una copia ridimensionata della foto saranno inviati a Workers AI.')),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -147,8 +147,11 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     final client = http.Client();
     var errorMessage = 'Impossibile preparare la foto per la modifica.';
     try {
+      // FLUX rejected small references in production. Scale only the copy
+      // sent to Workers AI, staying below its 512-pixel input limit.
       final reference = await ImageStudioRaster.apply(
-          source, ImageStudioRasterOperation.resize, maxSide: 511);
+          source, ImageStudioRasterOperation.resize,
+          minLongSide: 496, maxSide: 511);
       if (!mounted) return;
       errorMessage = 'Connessione a Image Studio interrotta. Verifica la sessione e riprova.';
       final requestId = base64UrlEncode(List<int>.generate(
@@ -165,15 +168,28 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
         await client.send(request).timeout(const Duration(seconds: 90)),
       ).timeout(const Duration(seconds: 20));
       if (response.statusCode != 200) {
+        String? code;
+        if (response.statusCode == 503) {
+          try {
+            final body = jsonDecode(response.body);
+            if (body is Map && body['error'] is String) {
+              code = body['error'] as String;
+            }
+          } on FormatException {
+            // An upstream error can return HTML instead of Image Studio JSON.
+          }
+        }
         if (mounted)
           setState(() {
-            _error = switch (response.statusCode) {
-              401 ||
-              403 =>
+            _error = switch ((response.statusCode, code)) {
+              (401 || 403, _) =>
                 'La modifica generativa richiede un account autorizzato.',
-              409 => 'Richiesta immagini già inviata.',
-              429 => 'Quota immagini giornaliera esaurita. Riprova dopo mezzanotte.',
-              503 => 'La rotta gratuita per le immagini non è disponibile.',
+              (409, _) => 'Richiesta immagini già inviata.',
+              (429, _) => 'Quota immagini giornaliera esaurita. Riprova dopo mezzanotte.',
+              (503, 'free_image_route_disabled') =>
+                'La modifica generativa gratuita è disattivata.',
+              (503, 'image_provider_unavailable') =>
+                'Workers AI non ha completato la modifica. La foto è stata conservata.',
               _ => 'Cloudflare non ha completato la modifica.',
             };
           });
