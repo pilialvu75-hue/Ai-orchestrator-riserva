@@ -83,7 +83,10 @@ export async function reserveStudioImage({ db, principal, requestId, globalLimit
   const row = await db.prepare(`INSERT INTO web_tester_image_usage (quota_day, subject, request_id)
     SELECT ?1, ?2, ?3
     WHERE ${studioTesterGrantExists('?2', '?4')}
-      AND (SELECT COUNT(*) FROM web_tester_image_usage WHERE subject = ?2 AND quota_day = ?1) < ?5
+      AND (SELECT COUNT(*) FROM web_tester_image_usage AS u
+        WHERE u.subject = ?2 AND u.quota_day = ?1
+        AND NOT EXISTS (SELECT 1 FROM web_tester_image_failures AS f
+          WHERE f.subject = u.subject AND f.request_id = u.request_id)) < ?5
       AND (SELECT COUNT(*) FROM web_tester_image_usage WHERE quota_day = ?1) < ?6
     ON CONFLICT(subject, request_id) DO NOTHING RETURNING request_id`)
     .bind(day, subject, requestId, email, STUDIO_TESTER_DAILY_LIMIT, globalLimit).first();
@@ -92,4 +95,16 @@ export async function reserveStudioImage({ db, principal, requestId, globalLimit
   const existing = await db.prepare('SELECT 1 AS seen FROM web_tester_image_usage WHERE subject = ?1 AND request_id = ?2')
     .bind(subject, requestId).first();
   return existing?.seen === 1 ? 'duplicate' : 'quota';
+}
+
+// Keep failed provider attempts in the global spend cap and in idempotency
+// history, but exclude them from the customer's personal generation quota.
+export async function recordStudioImageFailure({ db, principal, requestId }) {
+  const subject = principal?.subject;
+  if (!subject || !studioTesterEmail(principal) || !validStudioImageRequestId(requestId)) return;
+  await db.prepare(`INSERT INTO web_tester_image_failures (subject, request_id)
+    SELECT subject, request_id FROM web_tester_image_usage
+    WHERE subject = ?1 AND request_id = ?2
+    ON CONFLICT(subject, request_id) DO NOTHING RETURNING request_id`)
+    .bind(subject, requestId).first();
 }

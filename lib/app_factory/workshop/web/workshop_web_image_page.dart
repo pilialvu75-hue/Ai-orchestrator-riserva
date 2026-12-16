@@ -188,6 +188,10 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
               (429, _) => 'Quota immagini giornaliera esaurita. Riprova dopo mezzanotte.',
               (503, 'free_image_route_disabled') =>
                 'La modifica generativa gratuita è disattivata.',
+              (503, 'image_provider_free_quota_exhausted') =>
+                'Cloudflare ha esaurito la sua quota gratuita. La foto è stata conservata.',
+              (503, 'image_provider_busy' || 'image_provider_timeout') =>
+                'Workers AI è temporaneamente occupato. La foto è stata conservata.',
               (503, 'image_provider_unavailable') =>
                 'Workers AI non ha completato la modifica. La foto è stata conservata.',
               _ => 'Cloudflare non ha completato la modifica.',

@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 mode="${1:-}"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
-[[ "$mode" == apply || "$mode" == check ]] || fail 'Use an explicit apply or check mode.'
+[[ "$mode" == apply || "$mode" == check || "$mode" == apply-image-failures ]] || fail 'Use an explicit apply or check mode.'
 [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" && -n "${CLOUDFLARE_API_TOKEN:-}" && -n "${CLOUDFLARE_PAGES_PROJECT:-}" ]] ||
   fail 'Protected Pages configuration is incomplete.'
 [[ -n "${CLOUDFLARE_D1_MIGRATION_TOKEN:-}" ]] || fail 'The protected D1 token is required.'
@@ -149,9 +149,29 @@ counts() {
     fail 'Could not verify existing quota ledger counts.'
 }
 
+verify_image_failure_schema() {
+  query "PRAGMA table_info('web_tester_image_failures')" "$tmp/image_failures"
+  jq -e '.result[0].results | length == 2 and
+    .[0].name == "subject" and .[0].pk == 1 and .[0].notnull == 1 and
+    .[1].name == "request_id" and .[1].pk == 2 and .[1].notnull == 1' "$tmp/image_failures" >/dev/null ||
+    fail 'Protected migration 019 is required before uploading this Web build.'
+}
+
 schema
+if [[ "$mode" == apply-image-failures ]]; then
+  [[ "$state" == 1 ]] || fail 'Migration 018 must be verified before 019.'
+  check_pages
+  [[ "$bound_db" == "$db" ]] || fail 'Production D1 binding changed. No migration.'
+  query "$(cat scripts/web/sql/019_web_tester_image_failures.sql)" "$tmp/create_image_failures"
+  verify_image_failure_schema
+  echo 'Verified additive image failure schema 019. No Pages upload.'
+  exit 0
+fi
 if [[ "$state" == 1 ]]; then
   echo 'Verified migration 018 already present.'
+  if [[ "${REQUIRE_IMAGE_FAILURE_SCHEMA:-false}" == true ]]; then
+    verify_image_failure_schema
+  fi
   exit 0
 fi
 [[ "$mode" == apply ]] || fail 'Migration 018 is required before uploading this Web build.'
