@@ -185,3 +185,40 @@ test('raw Workers AI responses preserve HTTP status and structured codes without
     });
   }
 });
+
+test('3030 is treated as a final rejection, but only known wording confirms a filter', async (context) => {
+  const warn = context.mock.method(console, 'warn', () => {});
+  const privateMarker = 'PRIVATE_MARKER_NOT_FOR_LOGS';
+  const cases = [
+    [{ internalCode: 3030, description: 'Input prompt contains NSFW content. ' + privateMarker },
+      'image_provider_content_refused'],
+    [{ errors: [{ code: 3030, message: 'AiError: Your output has been flagged. ' + privateMarker }] },
+      'image_provider_content_refused'],
+    [{ internalCode: 3030, description: 'Model input is not valid: ' + privateMarker },
+      'image_provider_input_rejected'],
+    [{ internalCode: 3030, description: 'prompt is required. ' + privateMarker },
+      'image_provider_input_rejected'],
+    [{ internalCode: 3030, description: privateMarker + ' Your output has been flagged.' },
+      'image_provider_request_rejected'],
+  ];
+  for (const [body, reason] of cases) {
+    let calls = 0;
+    let credits = 0;
+    const ai = { run: async () => { calls++; return Response.json(body, { status: 400 }); } };
+    const response = await editReferenceImage(ai, { prompt: privateMarker, reference }, {
+      reserve: async () => 'reserved',
+      recordFailure: async () => { credits++; },
+    });
+    assert.equal(response.status, 422);
+    assert.deepEqual(await response.json(), { error: reason });
+    assert.equal(calls, 1);
+    assert.equal(credits, 1);
+    const raw = warn.mock.calls.at(-1).arguments[0];
+    assert.equal(raw.includes(privateMarker), false);
+    assert.equal(raw.includes(reference), false);
+    assert.deepEqual(JSON.parse(raw), {
+      event: 'web_image_failure', reason, code: 3030, providerStatus: 400,
+      inputDimensions: [[1, 1]], width: 256, height: 256,
+    });
+  }
+});
