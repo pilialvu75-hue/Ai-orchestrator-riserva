@@ -13,6 +13,7 @@ import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
+import 'workshop_web_image_viewer.dart';
 
 class WorkshopWebImagePage extends StatefulWidget {
   const WorkshopWebImagePage({super.key, this.capturePhoto});
@@ -264,6 +265,24 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     }
   }
 
+  void _openPreview() {
+    final original = _original;
+    if (original == null) return;
+    final revision = _revision;
+    final showOriginal = _showOriginal;
+    final language = WorkshopWebLanguageScope.maybeOf(context);
+    showDialog<void>(
+      context: context,
+      useSafeArea: false,
+      builder: (_) => WorkshopWebImageViewer(
+        original: original,
+        revision: revision,
+        showOriginal: showOriginal,
+        translate: language?.text ?? (source) => source,
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _prompt.dispose();
@@ -338,12 +357,18 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             LinearProgressIndicator(
                 semanticsLabel: _tr('Elaborazione immagine')),
           if (_error case final error?) Text(_tr(error)),
-          if (preview != null)
+          if (preview != null) ...[
             Image.memory(preview,
                 height: 360,
                 fit: BoxFit.contain,
                 errorBuilder: (context, error, stackTrace) =>
                     Text(_tr('Anteprima non disponibile.'))),
+            TextButton.icon(
+              onPressed: _openPreview,
+              icon: const Icon(Icons.fullscreen),
+              label: Text(_tr('Ingrandisci foto')),
+            ),
+          ],
           if (_revision case final revision?) ...[
             Text(_tr('Revisione esportabile')),
             SwitchListTile(
