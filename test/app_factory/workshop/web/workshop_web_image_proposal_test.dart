@@ -35,6 +35,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Modifica generativa'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Modifica tutta la foto'));
+    await tester.pumpAndSettle();
     await tester.enterText(
         find.byType(TextField), 'Cambia lo stile del ritratto');
 
