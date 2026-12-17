@@ -5,6 +5,7 @@ import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.
 const MODEL = '@cf/google/gemma-4-26b-a4b-it';
 const MAX_BYTES = 5000;
 const STYLES = new Set(['chibi', 'storybook_doll', 'manga', 'cartoon', 'watercolor']);
+const LANGUAGES = Object.freeze({ it: 'Italian', fr: 'French', en: 'English', es: 'Spanish' });
 const MODE = new Set(['photo', 'described', 'automatic']);
 
 function json(data, status = 200) {
@@ -24,7 +25,12 @@ function safeInput(raw) {
   const where = clean(raw.where, 180);
   const event = clean(raw.event, 600);
   const panelCount = raw.panelCount ?? 3;
-  if (!Number.isInteger(panelCount) || panelCount < 3 || panelCount > 6 ||
+  const version = raw.version ?? 1;
+  const storyStyle = raw.storyStyle;
+  const language = raw.language ?? 'it';
+  if ((version !== 1 && version !== 2) ||
+      (version === 2 && (!STYLES.has(storyStyle) || !Object.hasOwn(LANGUAGES, language)))) return null;
+  if (!Number.isInteger(panelCount) || panelCount < 3 || panelCount > (version === 2 ? 12 : 6) ||
       !where || !event || !Array.isArray(raw.characters) ||
       raw.characters.length < 1 || raw.characters.length > 4) return null;
   const characters = [];
@@ -35,10 +41,10 @@ function safeInput(raw) {
     if (!name) return null;
     characters.push({ name, style: rawCharacter.style, mode: rawCharacter.mode });
   }
-  return { where, event, characters, panelCount };
+  return { where, event, characters, panelCount, version, storyStyle, language };
 }
 
-function extractStory(raw, expectedCount) {
+function extractStory(raw, { panelCount: expectedCount, version, characters }) {
   if (typeof raw !== 'string' || raw.length > 18000) return null;
   let cleaned = raw.trim()
     .replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '');
@@ -63,7 +69,15 @@ function extractStory(raw, expectedCount) {
       (typeof rawPanel.dialogue === 'string' && rawPanel.dialogue.length <= 160 ?
         rawPanel.dialogue.trim() : null);
     if (!scene || caption === null || dialogue === null) return null;
-    panels.push({ scene, caption, dialogue });
+    if (version === 2) {
+      const cast = rawPanel?.cast;
+      if (!Array.isArray(cast) || cast.length < 1 || cast.length > characters.length ||
+          cast.some(id => !Number.isInteger(id) || id < 1 || id > characters.length) ||
+          new Set(cast).size !== cast.length) return null;
+      panels.push({ scene, caption, dialogue: dialogue.replace(/\s+/gu, ' '), cast });
+    } else {
+      panels.push({ scene, caption, dialogue });
+    }
   }
   return panels;
 }
@@ -92,9 +106,17 @@ export async function planComicStory(ai, input) {
     'Write an original, family-friendly comic with exactly ' + valid.panelCount + ' consecutive panels.',
     'Use ONLY the named cast; keep the same character names and appearances.',
     'Make a complete beginning, middle and ending.',
-    'Invent expressive actions, framing and concise Italian speech balloons.',
+    'Invent expressive actions, framing and concise ' +
+      (valid.version === 2 ? LANGUAGES[valid.language] : 'Italian') + ' speech balloons.',
     'Return ONLY a JSON object with exactly ' + valid.panelCount +
       ' panels and each panel containing scene, caption and dialogue strings.',
+    ...(valid.version === 2 ? [
+      'Each panel must also contain cast: an array of the numeric cast IDs actually visible, without duplicates.',
+      'Include at least one approved character in every panel. No invented people, crowds, substitutions or cameos, even in the final panel.',
+      'Use the same art style, outfits and recurring props throughout; never describe age, gender, clothing or appearance changes.',
+      'Tie each action to the original cast names and show the result of the previous action in the next panel.',
+      'Keep each scene to one concise sentence (at most 150 characters); use one short spoken line per panel.',
+    ] : []),
     'scene is a visual prompt describing environment, character actions and framing.',
     'caption is a brief caption. dialogue can be an empty string.',
     'Do not copy copyrighted existing characters or stories.',
@@ -108,10 +130,15 @@ export async function planComicStory(ai, input) {
           cast, location: valid.where, event: valid.event,
           panelCount: valid.panelCount,
           styles: valid.characters.map(c => c.style),
+          ...(valid.version === 2 ? {
+            cast: valid.characters.map((c, i) => ({ id: i + 1, name: c.name })),
+            storyStyle: valid.storyStyle,
+          } : {}),
         }) },
       ],
-      max_completion_tokens: Math.min(2900, 1000 + valid.panelCount * 300),
-      temperature: 0.5, top_p: 0.9,
+      max_completion_tokens: Math.min(valid.version === 2 ? 4600 : 2900,
+        1000 + valid.panelCount * 300),
+      temperature: valid.version === 2 ? 0.25 : 0.5, top_p: 0.9,
       chat_template_kwargs: { enable_thinking: false },
       response_format: { type: 'json_object' },
       stream: false, store: false,
@@ -121,8 +148,8 @@ export async function planComicStory(ai, input) {
   }
   const completion = readCompletion(reply);
   if (completion.error) return json({ error: completion.error }, 502);
-  const panels = extractStory(completion.text, valid.panelCount);
-  return panels ? json({ version: 1, panels, model: MODEL }) :
+  const panels = extractStory(completion.text, valid);
+  return panels ? json({ version: valid.version, panels, model: MODEL }) :
     json({ error: 'comic_story_invalid' }, 502);
 }
 

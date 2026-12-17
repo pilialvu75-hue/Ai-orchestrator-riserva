@@ -122,3 +122,41 @@ test('origin mismatch is rejected before identity verification or inference', as
   });
   assert.equal(response.status, 403);
 });
+
+test('v2 supports twelve panels while locking the story style, language and visible cast', async () => {
+  const request = { ...input, version: 2, language: 'fr', storyStyle: 'manga', panelCount: 12 };
+  const ai = { run: async (_model, params) => {
+    const prompt = JSON.parse(params.messages[1].content);
+    assert.deepEqual(prompt.cast, [{ id: 1, name: 'Luna' }, { id: 2, name: 'Milo' }]);
+    assert.equal(prompt.storyStyle, 'manga');
+    assert.match(params.messages[0].content, /French speech balloons/);
+    assert.match(params.messages[0].content, /No invented people/);
+    assert.ok(params.max_completion_tokens <= 4600);
+    const panels = Array.from({ length: 12 }, (_, i) =>
+      ({ scene: 'La porte bouge.', cast: i < 11 ? [1] : [2, 1], dialogue: 'Allons-y !' }));
+    return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ panels }) } }] };
+  } };
+  const reply = await planComicStory(ai, request);
+  assert.equal(reply.status, 200);
+  const output = await reply.json();
+  assert.equal(output.version, 2);
+  assert.equal(output.panels.length, 12);
+  assert.deepEqual(output.panels[11].cast, [2, 1]);
+});
+
+test('rejects invented, omitted or duplicated visible cast before drawing', async () => {
+  const request = { ...input, version: 2, storyStyle: 'manga' };
+  for (const cast of [undefined, [], [3], [1, 1], ['2'], [0]]) {
+    const panels = [{scene:'Open the door', cast:[1]}, {scene:'Go inside', cast:[2]},
+      {scene:'Close the door', cast}];
+    const reply = await planComicStory({ run: async () => ({
+      choices: [{ finish_reason:'stop', message:{ content: JSON.stringify({panels}) } }],
+    }) }, request);
+    assert.equal(reply.status, 502);
+    assert.equal((await reply.json()).error, 'comic_story_invalid');
+  }
+  for (const extra of [{panelCount:13}, {storyStyle:'unknown'}, {language:'toString'}]) {
+    const reply = await planComicStory({run:()=>assert.fail('unexpected inference')}, {...request,...extra});
+    assert.equal(reply.status, 400);
+  }
+});
