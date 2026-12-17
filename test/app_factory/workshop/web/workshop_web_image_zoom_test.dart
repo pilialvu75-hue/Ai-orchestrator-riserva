@@ -32,7 +32,16 @@ void main() {
     ));
     final open = find.text('Agrandir la photo');
     expect(open, findsNothing);
-    await tester.tap(find.text('Prendre une photo'));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Prendre une photo'));
+      await tester.pump();
+      // Chrome reads a real Blob asynchronously; allow its FileReader event.
+      for (var i = 0; i < 80; i++) {
+        if (find.byType(LinearProgressIndicator).evaluate().isEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await tester.pump();
+      }
+    });
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(open, 220,
         scrollable: find.byType(Scrollable).first);
