@@ -16,7 +16,10 @@ import 'workshop_web_language.dart';
 import 'workshop_web_image_viewer.dart';
 
 class WorkshopWebImagePage extends StatefulWidget {
-  const WorkshopWebImagePage({super.key, this.capturePhoto});
+  const WorkshopWebImagePage({super.key, this.capturePhoto, this.makeCloudClient});
+
+  /// Optional adapter for a simulated provider transport in widget tests.
+  final http.Client Function()? makeCloudClient;
 
   /// Optional capture adapter for tests; production uses the mobile picker.
   final Future<XFile?> Function()? capturePhoto;
@@ -39,6 +42,8 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   final _prompt = TextEditingController();
   Uint8List? _original;
   Uint8List? _revision;
+  Uint8List? _proposal;
+  bool get _controlsLocked => _busy || _proposal != null;
   bool _busy = false;
   bool _showOriginal = false;
   bool _cloudEdit = false;
@@ -51,7 +56,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
               defaultTargetPlatform == TargetPlatform.iOS));
 
   Future<void> _pick({bool camera = false}) async {
-    if (_busy) return;
+    if (_controlsLocked) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -118,7 +123,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
 
   Future<void> _apply() async {
     final source = _revision ?? _original;
-    if (_busy || source == null) return;
+    if (_controlsLocked || source == null) return;
     final command =
         _prompt.text.toLowerCase().trim().replaceFirst(RegExp(r'[.!]$'), '');
     ImageStudioRasterOperation? operation = _commands[command];
@@ -159,7 +164,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   Future<void> _applyCloudEdit() async {
     final source = _revision ?? _original;
     final prompt = _prompt.text.trim();
-    if (_busy || source == null || prompt.isEmpty || prompt.length > 500)
+    if (_controlsLocked || source == null || prompt.isEmpty || prompt.length > 500)
       return;
     final approved = await showDialog<bool>(
       context: context,
@@ -176,12 +181,12 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
         ],
       ),
     );
-    if (approved != true || !mounted || _busy) return;
+    if (approved != true || !mounted || _controlsLocked) return;
     setState(() {
       _busy = true;
       _error = null;
     });
-    final client = http.Client();
+    final client = widget.makeCloudClient?.call() ?? http.Client();
     var errorMessage = 'Impossibile preparare la foto per la modifica.';
     try {
       // FLUX rejected small references in production. Scale only the copy
@@ -253,9 +258,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
           maxSide: 4096);
       if (mounted)
         setState(() {
-          _revision = png;
-          _showOriginal = false;
-          _prompt.clear();
+          _proposal = png;
         });
     } catch (_) {
       if (mounted) setState(() => _error = errorMessage);
@@ -265,11 +268,25 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
     }
   }
 
+  void _resolveProposal({required bool keep}) {
+    final proposal = _proposal;
+    if (_busy || proposal == null) return;
+    setState(() {
+      if (keep) {
+        _revision = proposal;
+        _showOriginal = false;
+        _prompt.clear();
+      }
+      _proposal = null;
+    });
+  }
+
   void _openPreview() {
     final original = _original;
     if (original == null) return;
-    final revision = _revision;
-    final showOriginal = _showOriginal;
+    final proposal = _proposal;
+    final revision = proposal ?? _revision;
+    final showOriginal = proposal == null && _showOriginal;
     final language = WorkshopWebLanguageScope.maybeOf(context);
     showDialog<void>(
       context: context,
@@ -291,7 +308,8 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
 
   @override
   Widget build(BuildContext context) {
-    final preview = _showOriginal ? _original : _revision ?? _original;
+    final proposal = _proposal;
+    final preview = proposal ?? (_showOriginal ? _original : _revision ?? _original);
     return Scaffold(
       appBar: AppBar(title: Text(_tr('Image Studio'))),
       body: ListView(
@@ -303,12 +321,12 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
           const SizedBox(height: 8),
           if (_offersCamera)
             FilledButton.tonalIcon(
-              onPressed: _busy ? null : () => _pick(camera: true),
+              onPressed: _controlsLocked ? null : () => _pick(camera: true),
               icon: const Icon(Icons.photo_camera_outlined),
               label: Text(_tr('Scatta una foto')),
             ),
           TextButton.icon(
-            onPressed: _busy ? null : () => _pick(),
+            onPressed: _controlsLocked ? null : () => _pick(),
             icon: const Icon(Icons.upload_file),
             label: Text(
               _tr(_offersCamera ? 'Scegli dalla galleria' : 'Carica fotografia'),
@@ -318,7 +336,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             SwitchListTile(
               title: Text(_tr('Modifica generativa')),
               value: _cloudEdit,
-              onChanged: _busy
+              onChanged: _controlsLocked
                   ? null
                   : (value) => setState(() {
                         _cloudEdit = value;
@@ -328,7 +346,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             ),
             TextField(
               controller: _prompt,
-              enabled: !_busy,
+              enabled: !_controlsLocked,
               maxLength: _cloudEdit ? 500 : 100,
               onSubmitted: (_) => _cloudEdit ? _applyCloudEdit() : _apply(),
               decoration: InputDecoration(
@@ -344,19 +362,35 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
                   for (final command in _commands.keys)
                     ActionChip(
                       label: Text(_tr(command)),
-                      onPressed: _busy ? null : () => _prompt.text = _tr(command),
+                      onPressed: _controlsLocked ? null : () => _prompt.text = _tr(command),
                     ),
                 ],
               ),
             FilledButton(
                 onPressed:
-                    _busy ? null : (_cloudEdit ? _applyCloudEdit : _apply),
+                    _controlsLocked ? null : (_cloudEdit ? _applyCloudEdit : _apply),
                 child: Text(_tr('Applica'))),
           ],
           if (_busy)
             LinearProgressIndicator(
                 semanticsLabel: _tr('Elaborazione immagine')),
           if (_error case final error?) Text(_tr(error)),
+          if (proposal != null) ...[
+            Text(_tr('Risultato da verificare')),
+            Text(_tr('Confronta con l’originale. Se la persona non è riconoscibile, scarta il risultato.')),
+            Wrap(
+              children: [
+                TextButton(
+                  onPressed: () => _resolveProposal(keep: false),
+                  child: Text(_tr('Scarta risultato')),
+                ),
+                FilledButton(
+                  onPressed: () => _resolveProposal(keep: true),
+                  child: Text(_tr('Usa risultato')),
+                ),
+              ],
+            ),
+          ],
           if (preview != null) ...[
             Image.memory(preview,
                 height: 360,
@@ -366,15 +400,15 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             TextButton.icon(
               onPressed: _openPreview,
               icon: const Icon(Icons.fullscreen),
-              label: Text(_tr('Ingrandisci foto')),
+              label: Text(_tr(proposal == null ? 'Ingrandisci foto' : 'Confronta con l’originale')),
             ),
           ],
-          if (_revision case final revision?) ...[
+          if (proposal == null && _revision != null) ...[
             Text(_tr('Revisione esportabile')),
             SwitchListTile(
               title: Text(_tr('Mostra originale')),
               value: _showOriginal,
-              onChanged: _busy
+              onChanged: _controlsLocked
                   ? null
                   : (value) => setState(() => _showOriginal = value),
             ),
@@ -382,7 +416,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
               onPressed: _busy
                   ? null
                   : () => downloadWorkshopFile(
-                      revision, 'foto-aivexus.png', 'image/png'),
+                      _revision!, 'foto-aivexus.png', 'image/png'),
               child: Text(_tr('Scarica PNG')),
             ),
           ],
