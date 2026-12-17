@@ -29,7 +29,8 @@ function safeInput(raw) {
   const storyStyle = raw.storyStyle;
   const language = raw.language ?? 'it';
   if ((version !== 1 && version !== 2) ||
-      (version === 2 && (!STYLES.has(storyStyle) || !Object.hasOwn(LANGUAGES, language)))) return null;
+      (version === 2 && (!STYLES.has(storyStyle) || typeof language !== 'string' ||
+        !Object.hasOwn(LANGUAGES, language)))) return null;
   if (!Number.isInteger(panelCount) || panelCount < 3 || panelCount > (version === 2 ? 12 : 6) ||
       !where || !event || !Array.isArray(raw.characters) ||
       raw.characters.length < 1 || raw.characters.length > 4) return null;

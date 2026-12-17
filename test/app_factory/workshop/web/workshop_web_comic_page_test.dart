@@ -120,8 +120,9 @@ void main() {
       if (finder.evaluate().isEmpty) {
         await tester.scrollUntilVisible(finder, 350, scrollable: find.byType(Scrollable).first);
       }
-      await tester.ensureVisible(finder);
-      await tester.tap(finder);
+      await Scrollable.ensureVisible(tester.element(finder), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(finder.hitTestable());
       await tester.pump();
     }
     Future<void> settleWhen(bool Function() finished) async {
@@ -175,6 +176,7 @@ void main() {
       await tester.scrollUntilVisible(firstBalloon, 350, scrollable: find.byType(Scrollable).first);
     }
     await tester.ensureVisible(firstBalloon);
+    await tester.pumpAndSettle();
     expect(firstBalloon, findsOneWidget);
     final redraw = find.byKey(const ValueKey('comic_redraw_0'));
     await tap(redraw);
