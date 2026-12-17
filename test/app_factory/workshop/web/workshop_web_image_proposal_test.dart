@@ -13,6 +13,8 @@ void main() {
       (tester) async {
     const png =
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const unrelatedResult =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4rxEFAAOrAYKTNZGsAAAAAElFTkSuQmCC';
     var calls = 0;
     final references = <String>[];
     await tester.pumpWidget(MaterialApp(
@@ -25,7 +27,7 @@ void main() {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           expect(body['prompt'], 'Cambia lo stile del ritratto');
           references.add(body['reference'] as String);
-          return http.Response(jsonEncode({'image': png}), 200);
+          return http.Response(jsonEncode({'image': unrelatedResult}), 200);
         }),
       ),
     ));
