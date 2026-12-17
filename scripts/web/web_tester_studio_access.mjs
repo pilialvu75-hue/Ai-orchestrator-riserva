@@ -72,6 +72,20 @@ export function studioQuotaDay(now = new Date()) {
 }
 export const validStudioImageRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{20,64}$/.test(id);
 
+const successfulOrPending = `NOT EXISTS (SELECT 1 FROM web_tester_image_failures AS f
+  WHERE f.subject = u.subject AND f.request_id = u.request_id)`;
+
+export async function readStudioImageBalance({ db, principal, globalLimit, now = new Date() }) {
+  const row = await db.prepare(`SELECT COUNT(*) AS used,
+    COUNT(CASE WHEN u.subject = ?2 AND ${successfulOrPending} THEN 1 END) AS personal
+    FROM web_tester_image_usage AS u WHERE u.quota_day = ?1`)
+    .bind(studioQuotaDay(now), principal.subject).first();
+  return {
+    remaining: Math.max(0, Math.min(STUDIO_TESTER_DAILY_LIMIT - row.personal, globalLimit - row.used)),
+    dailyLimit: STUDIO_TESTER_DAILY_LIMIT,
+  };
+}
+
 // Single atomic write enforces the active grant, personal cap, global cap and
 // idempotency before any provider dispatch, even under concurrent requests.
 export async function reserveStudioImage({ db, principal, requestId, globalLimit, now = new Date() }) {
@@ -85,8 +99,7 @@ export async function reserveStudioImage({ db, principal, requestId, globalLimit
     WHERE ${studioTesterGrantExists('?2', '?4')}
       AND (SELECT COUNT(*) FROM web_tester_image_usage AS u
         WHERE u.subject = ?2 AND u.quota_day = ?1
-        AND NOT EXISTS (SELECT 1 FROM web_tester_image_failures AS f
-          WHERE f.subject = u.subject AND f.request_id = u.request_id)) < ?5
+        AND ${successfulOrPending}) < ?5
       AND (SELECT COUNT(*) FROM web_tester_image_usage WHERE quota_day = ?1) < ?6
     ON CONFLICT(subject, request_id) DO NOTHING RETURNING request_id`)
     .bind(day, subject, requestId, email, STUDIO_TESTER_DAILY_LIMIT, globalLimit).first();

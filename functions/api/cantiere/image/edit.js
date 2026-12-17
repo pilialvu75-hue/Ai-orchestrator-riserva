@@ -2,7 +2,7 @@ import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
 
-import { authorizedStudioTester, recordStudioImageFailure, reserveStudioImage, studioTesterGlobalLimit, validStudioImageRequestId } from
+import { authorizedStudioTester, readStudioImageBalance, recordStudioImageFailure, reserveStudioImage, studioTesterGlobalLimit, validStudioImageRequestId } from
   '../../../../scripts/web/web_tester_studio_access.mjs';
 
 const MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
@@ -202,10 +202,11 @@ export async function onStudioImageRequest(context) {
 }
 
 async function handleImageRequest({ request, env }, studioOnly) {
-  if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+  const balanceRequest = studioOnly && request.method === 'GET';
+  if (!balanceRequest && request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
   const origin = env.AIVEXUS_WEB_ORIGIN;
   if (!origin || new URL(request.url).origin !== origin ||
-      request.headers.get('origin') !== origin ||
+      (!balanceRequest && request.headers.get('origin') !== origin) ||
       request.headers.get('sec-fetch-site') === 'cross-site') {
     return json({ error: 'origin_forbidden' }, 403);
   }
@@ -221,6 +222,7 @@ async function handleImageRequest({ request, env }, studioOnly) {
     configuredEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
   });
   const rawId = request.headers.get('x-aivexus-image-request-id');
+  if (owner && balanceRequest) return json({ quota: null });
   const requestId = validStudioImageRequestId(rawId) ? rawId : undefined;
   let reserve;
   let recordFailure;
@@ -232,6 +234,9 @@ async function handleImageRequest({ request, env }, studioOnly) {
         db: env.AIVEXUS_WEB_D1, principal: verified.principal,
         enabled: globalLimit > 0,
       })) return json({ error: 'owner_required' }, 403);
+      if (balanceRequest) return json({ quota: await readStudioImageBalance({
+        db: env.AIVEXUS_WEB_D1, principal: verified.principal, globalLimit,
+      }) });
     } catch { return json({ error: 'storage_unavailable' }, 503); }
     if (!requestId) return json({ error: 'invalid_image_request' }, 400);
     const reservation = { db: env.AIVEXUS_WEB_D1, principal: verified.principal, requestId, globalLimit };
