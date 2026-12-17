@@ -61,8 +61,8 @@ jobs:
           flutter test --platform chrome test/app_factory/workshop/web/workshop_web_cloud_broker_test.dart
           flutter test --platform chrome test/app_factory/workshop/web/aivexus_browser_storage_test.dart
           flutter test --platform chrome test/app_factory/workshop/web/workshop_web_generator_page_test.dart
-          flutter test --platform chrome test/app_factory/workshop/web/workshop_web_comic_page_test.dart
-          flutter test --platform chrome test/features/image_studio/image_studio_raster_test.dart
+          flutter test --platform chrome test/app_factory/workshop/web/workshop_web_comic_page_test.dart test/app_factory/workshop/web/workshop_web_image_regions_test.dart
+          flutter test --platform chrome test/features/image_studio/image_studio_raster_test.dart test/features/image_studio/image_studio_edit_mask_test.dart test/features/image_studio/image_studio_local_edit_test.dart test/features/image_studio/image_studio_region_proposal_test.dart
 
       - name: Validate Cloudflare Function module syntax
         shell: bash
