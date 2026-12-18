@@ -227,8 +227,9 @@ jobs:
               (SELECT COUNT(*) FROM web_cad_revisions) AS cad_revisions,
               (SELECT COUNT(*) FROM web_cad_project_selection) AS cad_selection,
               (SELECT COUNT(*) FROM web_cad_jobs) AS cad_jobs,
-              (SELECT COUNT(*) FROM web_tester_studio_grants) AS tester_studio_grants' \
-            | jq -e '.[0] | .success and (.results == [{"migrations":17,"approvals":0,"reservations":0,"journal":0,"receipts":0,"artifacts":0,"dispatches":0,"generations":0,"verifications":0,"client_invitations":0,"selected_versions":0,"app_records":0,"app_invites":0,"app_release_events":0,"cad_revisions":0,"cad_selection":0,"cad_jobs":0,"tester_studio_grants":0}])'
+              (SELECT COUNT(*) FROM web_tester_studio_grants) AS tester_studio_grants,
+              (SELECT COUNT(*) FROM web_tester_image_failures) AS tester_image_failures' \
+            | jq -e '.[0] | .success and (.results == [{"migrations":18,"approvals":0,"reservations":0,"journal":0,"receipts":0,"artifacts":0,"dispatches":0,"generations":0,"verifications":0,"client_invitations":0,"selected_versions":0,"app_records":0,"app_invites":0,"app_release_events":0,"cad_revisions":0,"cad_selection":0,"cad_jobs":0,"tester_studio_grants":0,"tester_image_failures":0}])'
       - name: Regression for verified Access JWT and D1 reservations
         run: |
           node --test test/airlab/web_access_jwt_verifier.mjs

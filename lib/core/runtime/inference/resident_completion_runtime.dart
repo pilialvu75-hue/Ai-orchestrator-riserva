@@ -318,11 +318,15 @@ class ResidentCompletionRuntime {
     await close();
   }
 
-  /// Legacy defaults remain identical. Explicit partial offload is bounded
-  /// and must name the selected device; CPU cannot accept GPU layers.
+  /// Legacy defaults remain identical. CPU-only may explicitly request zero
+  /// layers; a positive, bounded offload must name the selected GPU device.
   static int resolveGpuLayers(String? device, int? requested) {
-    if (requested == null) return device == null ? 0 : 99;
-    if (device == null || requested < 1 || requested > 513) {
+    if (device == null) {
+      if (requested == null || requested == 0) return 0;
+      throw ArgumentError.value(requested, 'gpuLayers');
+    }
+    if (requested == null) return 99;
+    if (requested < 1 || requested > 513) {
       throw ArgumentError.value(requested, 'gpuLayers');
     }
     return requested;

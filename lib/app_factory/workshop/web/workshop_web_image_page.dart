@@ -4,16 +4,25 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
+import 'workshop_web_image_viewer.dart';
 
 class WorkshopWebImagePage extends StatefulWidget {
-  const WorkshopWebImagePage({super.key});
+  const WorkshopWebImagePage({super.key, this.capturePhoto, this.makeCloudClient});
+
+  /// Optional adapter for a simulated provider transport in widget tests.
+  final http.Client Function()? makeCloudClient;
+
+  /// Optional capture adapter for tests; production uses the mobile picker.
+  final Future<XFile?> Function()? capturePhoto;
 
   @override
   State<WorkshopWebImagePage> createState() => _WorkshopWebImagePageState();
@@ -33,31 +42,58 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   final _prompt = TextEditingController();
   Uint8List? _original;
   Uint8List? _revision;
+  Uint8List? _proposal;
+  bool get _controlsLocked => _busy || _proposal != null;
   bool _busy = false;
   bool _showOriginal = false;
   bool _cloudEdit = false;
   String? _error;
 
-  Future<void> _pick() async {
+  bool get _offersCamera =>
+      widget.capturePhoto != null ||
+      (kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS));
+
+  Future<void> _pick({bool camera = false}) async {
+    if (_controlsLocked) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final selection = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
-        withReadStream: true,
-        withData: false,
-      );
-      if (selection == null || !mounted) return;
-      final file = selection.files.single;
-      final stream = file.readStream;
-      if (file.size > ImageStudioEngine.maxImageBytes || stream == null) {
+      final int size;
+      final Stream<List<int>>? stream;
+      if (camera) {
+        final capture = widget.capturePhoto;
+        final photo = await (capture != null
+            ? capture()
+            : ImagePicker().pickImage(
+                source: ImageSource.camera,
+                preferredCameraDevice: CameraDevice.rear,
+              ));
+        if (photo == null || !mounted) return;
+        size = await photo.length();
+        stream = photo.openRead();
+      } else {
+        final selection = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+          withReadStream: true,
+          withData: false,
+        );
+        if (selection == null || !mounted) return;
+        final file = selection.files.single;
+        size = file.size;
+        stream = file.readStream;
+      }
+      if (!mounted) return;
+      if (size > ImageStudioEngine.maxImageBytes || stream == null) {
         throw const FormatException('Image input exceeds budget');
       }
       final contents = BytesBuilder(copy: false);
       await for (final chunk in stream) {
+        if (!mounted) return;
         if (contents.length + chunk.length > ImageStudioEngine.maxImageBytes) {
           throw const FormatException('Image input exceeds budget');
         }
@@ -65,15 +101,21 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       }
       final bytes = contents.takeBytes();
       ImageStudioEngine.extension(bytes);
-      if (mounted)
+      if (mounted) {
         setState(() {
           _original = bytes;
           _revision = null;
           _showOriginal = false;
         });
-    } catch (_) {
-      if (mounted)
-        setState(() => _error = 'Carica un file JPG, PNG o WebP fino a 20 MB.');
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = camera && error is! FormatException
+              ? 'Fotocamera non disponibile. Puoi scegliere una foto dalla galleria.'
+              : 'Carica un file JPG, PNG o WebP fino a 20 MB.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -81,7 +123,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
 
   Future<void> _apply() async {
     final source = _revision ?? _original;
-    if (_busy || source == null) return;
+    if (_controlsLocked || source == null) return;
     final command =
         _prompt.text.toLowerCase().trim().replaceFirst(RegExp(r'[.!]$'), '');
     ImageStudioRasterOperation? operation = _commands[command];
@@ -122,13 +164,13 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   Future<void> _applyCloudEdit() async {
     final source = _revision ?? _original;
     final prompt = _prompt.text.trim();
-    if (_busy || source == null || prompt.isEmpty || prompt.length > 500)
+    if (_controlsLocked || source == null || prompt.isEmpty || prompt.length > 500)
       return;
     final approved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(_tr('Elaborare la foto con Cloudflare?')),
-        content: Text(_tr('Il testo e una copia ridotta della foto saranno inviati a Workers AI.')),
+        content: Text(_tr('Il testo e una copia ridimensionata della foto saranno inviati a Workers AI.')),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -139,16 +181,19 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
         ],
       ),
     );
-    if (approved != true || !mounted || _busy) return;
+    if (approved != true || !mounted || _controlsLocked) return;
     setState(() {
       _busy = true;
       _error = null;
     });
-    final client = http.Client();
+    final client = widget.makeCloudClient?.call() ?? http.Client();
     var errorMessage = 'Impossibile preparare la foto per la modifica.';
     try {
+      // FLUX rejected small references in production. Scale only the copy
+      // sent to Workers AI, staying below its 512-pixel input limit.
       final reference = await ImageStudioRaster.apply(
-          source, ImageStudioRasterOperation.resize, maxSide: 511);
+          source, ImageStudioRasterOperation.resize,
+          minLongSide: 496, maxSide: 511);
       if (!mounted) return;
       errorMessage = 'Connessione a Image Studio interrotta. Verifica la sessione e riprova.';
       final requestId = base64UrlEncode(List<int>.generate(
@@ -165,15 +210,38 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
         await client.send(request).timeout(const Duration(seconds: 90)),
       ).timeout(const Duration(seconds: 20));
       if (response.statusCode != 200) {
+        String? code;
+        if (response.statusCode == 422 || response.statusCode == 503) {
+          try {
+            final body = jsonDecode(response.body);
+            if (body is Map && body['error'] is String) {
+              code = body['error'] as String;
+            }
+          } on FormatException {
+            // An upstream error can return HTML instead of Image Studio JSON.
+          }
+        }
         if (mounted)
           setState(() {
-            _error = switch (response.statusCode) {
-              401 ||
-              403 =>
+            _error = switch ((response.statusCode, code)) {
+              (401 || 403, _) =>
                 'La modifica generativa richiede un account autorizzato.',
-              409 => 'Richiesta immagini già inviata.',
-              429 => 'Quota immagini giornaliera esaurita. Riprova dopo mezzanotte.',
-              503 => 'La rotta gratuita per le immagini non è disponibile.',
+              (409, _) => 'Richiesta immagini già inviata.',
+              (429, _) => 'Quota immagini giornaliera esaurita. Riprova dopo mezzanotte.',
+              (503, 'free_image_route_disabled') =>
+                'La modifica generativa gratuita è disattivata.',
+              (503, 'image_provider_free_quota_exhausted') =>
+                'Cloudflare ha esaurito la sua quota gratuita. La foto è stata conservata.',
+              (503, 'image_provider_busy' || 'image_provider_timeout') =>
+                'Workers AI è temporaneamente occupato. La foto è stata conservata.',
+              (422, 'image_provider_content_refused') =>
+                'Il filtro di Cloudflare ha rifiutato il ritocco. La foto è stata conservata.',
+              (422 || 503, 'image_provider_input_rejected') =>
+                'Cloudflare non ha accettato il formato della richiesta. La foto è stata conservata.',
+              (422, _) =>
+                'Cloudflare ha rifiutato questa richiesta di ritocco. La foto è stata conservata.',
+              (503, 'image_provider_unavailable') =>
+                'Workers AI non ha completato la modifica. La foto è stata conservata.',
               _ => 'Cloudflare non ha completato la modifica.',
             };
           });
@@ -190,9 +258,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
           maxSide: 4096);
       if (mounted)
         setState(() {
-          _revision = png;
-          _showOriginal = false;
-          _prompt.clear();
+          _proposal = png;
         });
     } catch (_) {
       if (mounted) setState(() => _error = errorMessage);
@@ -200,6 +266,38 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       client.close();
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _resolveProposal({required bool keep}) {
+    final proposal = _proposal;
+    if (_busy || proposal == null) return;
+    setState(() {
+      if (keep) {
+        _revision = proposal;
+        _showOriginal = false;
+        _prompt.clear();
+      }
+      _proposal = null;
+    });
+  }
+
+  void _openPreview() {
+    final original = _original;
+    if (original == null) return;
+    final proposal = _proposal;
+    final revision = proposal ?? _revision;
+    final showOriginal = proposal == null && _showOriginal;
+    final language = WorkshopWebLanguageScope.maybeOf(context);
+    showDialog<void>(
+      context: context,
+      useSafeArea: false,
+      builder: (_) => WorkshopWebImageViewer(
+        original: original,
+        revision: revision,
+        showOriginal: showOriginal,
+        translate: language?.text ?? (source) => source,
+      ),
+    );
   }
 
   @override
@@ -210,7 +308,8 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
 
   @override
   Widget build(BuildContext context) {
-    final preview = _showOriginal ? _original : _revision ?? _original;
+    final proposal = _proposal;
+    final preview = proposal ?? (_showOriginal ? _original : _revision ?? _original);
     return Scaffold(
       appBar: AppBar(title: Text(_tr('Image Studio'))),
       body: ListView(
@@ -220,16 +319,24 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             status: WorkshopWebRibbonStatus.inTrial,
           ),
           const SizedBox(height: 8),
+          if (_offersCamera)
+            FilledButton.tonalIcon(
+              onPressed: _controlsLocked ? null : () => _pick(camera: true),
+              icon: const Icon(Icons.photo_camera_outlined),
+              label: Text(_tr('Scatta una foto')),
+            ),
           TextButton.icon(
-            onPressed: _busy ? null : _pick,
+            onPressed: _controlsLocked ? null : () => _pick(),
             icon: const Icon(Icons.upload_file),
-            label: Text(_tr('Carica fotografia')),
+            label: Text(
+              _tr(_offersCamera ? 'Scegli dalla galleria' : 'Carica fotografia'),
+            ),
           ),
           if (_original != null) ...[
             SwitchListTile(
               title: Text(_tr('Modifica generativa')),
               value: _cloudEdit,
-              onChanged: _busy
+              onChanged: _controlsLocked
                   ? null
                   : (value) => setState(() {
                         _cloudEdit = value;
@@ -239,7 +346,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             ),
             TextField(
               controller: _prompt,
-              enabled: !_busy,
+              enabled: !_controlsLocked,
               maxLength: _cloudEdit ? 500 : 100,
               onSubmitted: (_) => _cloudEdit ? _applyCloudEdit() : _apply(),
               decoration: InputDecoration(
@@ -255,31 +362,53 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
                   for (final command in _commands.keys)
                     ActionChip(
                       label: Text(_tr(command)),
-                      onPressed: _busy ? null : () => _prompt.text = _tr(command),
+                      onPressed: _controlsLocked ? null : () => _prompt.text = _tr(command),
                     ),
                 ],
               ),
             FilledButton(
                 onPressed:
-                    _busy ? null : (_cloudEdit ? _applyCloudEdit : _apply),
+                    _controlsLocked ? null : (_cloudEdit ? _applyCloudEdit : _apply),
                 child: Text(_tr('Applica'))),
           ],
           if (_busy)
             LinearProgressIndicator(
                 semanticsLabel: _tr('Elaborazione immagine')),
           if (_error case final error?) Text(_tr(error)),
-          if (preview != null)
+          if (proposal != null) ...[
+            Text(_tr('Risultato da verificare')),
+            Text(_tr('Confronta con l’originale. Se la persona non è riconoscibile, scarta il risultato.')),
+            Wrap(
+              children: [
+                TextButton(
+                  onPressed: () => _resolveProposal(keep: false),
+                  child: Text(_tr('Scarta risultato')),
+                ),
+                FilledButton(
+                  onPressed: () => _resolveProposal(keep: true),
+                  child: Text(_tr('Usa risultato')),
+                ),
+              ],
+            ),
+          ],
+          if (preview != null) ...[
             Image.memory(preview,
                 height: 360,
                 fit: BoxFit.contain,
                 errorBuilder: (context, error, stackTrace) =>
                     Text(_tr('Anteprima non disponibile.'))),
-          if (_revision case final revision?) ...[
+            TextButton.icon(
+              onPressed: _openPreview,
+              icon: const Icon(Icons.fullscreen),
+              label: Text(_tr(proposal == null ? 'Ingrandisci foto' : 'Confronta con l’originale')),
+            ),
+          ],
+          if (proposal == null && _revision != null) ...[
             Text(_tr('Revisione esportabile')),
             SwitchListTile(
               title: Text(_tr('Mostra originale')),
               value: _showOriginal,
-              onChanged: _busy
+              onChanged: _controlsLocked
                   ? null
                   : (value) => setState(() => _showOriginal = value),
             ),
@@ -287,7 +416,7 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
               onPressed: _busy
                   ? null
                   : () => downloadWorkshopFile(
-                      revision, 'foto-aivexus.png', 'image/png'),
+                      _revision!, 'foto-aivexus.png', 'image/png'),
               child: Text(_tr('Scarica PNG')),
             ),
           ],

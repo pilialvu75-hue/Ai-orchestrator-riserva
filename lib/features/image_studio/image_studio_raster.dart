@@ -80,8 +80,9 @@ SOFTWARE.
   }
 
   static Future<Uint8List> apply(Uint8List source, ImageStudioRasterOperation operation,
-      {int maxSide = 1024}) async {
-    if (source.length > ImageStudioEngine.maxImageBytes || maxSide < 64 || maxSide > 4096) {
+      {int maxSide = 1024, int minLongSide = 1}) async {
+    if (source.length > ImageStudioEngine.maxImageBytes || maxSide < 64 ||
+        maxSide > 4096 || minLongSide < 1 || minLongSide > maxSide) {
       throw const FormatException('Raster input exceeds budget');
     }
     ImageStudioEngine.extension(source);
@@ -133,7 +134,8 @@ SOFTWARE.
         var width = rotate ? h : w;
         var height = rotate ? w : h;
         if (operation == ImageStudioRasterOperation.resize) {
-          final factor = math.min(1.0, maxSide / math.max(w, h));
+          final longest = math.max(w, h);
+          final factor = longest.clamp(minLongSide, maxSide) / longest;
           width = math.max(1, (w * factor).round());
           height = math.max(1, (h * factor).round());
         }
