@@ -17,15 +17,35 @@ class IntentAnalyzer {
     caseSensitive: false,
   );
 
-  static const Set<String> _planKeywords = {
-    'pianifica', 'decomponi', 'orchestrate',
-    'orchestrazione', 'pianificazione',
-  };
+  // Plan/coding bypass ordinary conversational inference, so a word appearing
+  // inside the topic (e.g. "spiegami questo script") is not enough. Match a
+  // direct action near the beginning, after a supported polite/request prefix.
+  static const _politePrefix =
+      r'^\s*(?:(?:per favore|per piacere|please)\s*[,;]?\s*)?';
+  static const _requestPrefix =
+      r'(?:(?:puoi|potresti|mi|can you|could you|would you|vorrei che tu)'
+      r'\s+)?';
 
-  static const Set<String> _codingKeywords = {
-    'implementa', 'implement', 'refactor', 'refactoring',
-    'debug', 'bugfix', 'debugga', 'script',
-  };
+  static final _planRequest = RegExp(
+    _politePrefix + '(?:' + _requestPrefix +
+    r'(?:pianifica|pianificare|pianificassi|decomponi|decomporre|'
+    r'decomponessi|orchestrate)\b|'
+    r'(?:ho bisogno di|voglio|vorrei|mi serve|prepara|fammi)\s+'
+    r'(?:(?:una|la)\s+)?(?:pianificazione|orchestrazione)\b)',
+    caseSensitive: false,
+  );
+
+  static final _codingRequest = RegExp(
+    _politePrefix + _requestPrefix + '(?:'
+    r'(?:implementa|implement|implementare|implementassi|refactor|refactora|'
+    r'debug|debugga|debuggare)\b(?!\s+(?:è|significa|vuol dire|is|means)\b)|'
+    r'(?:scrivi|scrivere|genera|generare|crea|creare|write|generate|'
+    r'create|écris|écrire|escribe|escribir)\s+'
+    r'(?:(?:del|il|un|uno|lo|a|the|le)\s+)?(?:codice|code|script)\b|'
+    r'(?:fai|fare|do|make)\s+(?:(?:un|uno|il|lo|a|the)\s+)?'
+    r'(?:debug|bugfix|refactoring|refactor)\b)',
+    caseSensitive: false,
+  );
 
   /// Keyword che da SOLE indicano con certezza una ricerca web.
   /// Non ambigue: nessun uso comune in chat normale.
@@ -53,14 +73,8 @@ class IntentAnalyzer {
     final tokens = input.toLowerCase().split(RegExp(r'\s+'));
 
     if (_deviceCommand.hasMatch(input)) return TaskType.command;
-    if (tokens.any(_planKeywords.contains)) return TaskType.plan;
-    if (tokens.any(_codingKeywords.contains)) return TaskType.coding;
-    // "codice" is often a product/document reference, not a coding task.
-    // Require an explicit write-code action before entering the planner.
-    if (RegExp(r'^\s*(?:scrivi|genera|crea)\s+(?:(?:del|il|un)\s+)?codice\b')
-        .hasMatch(input.toLowerCase())) {
-      return TaskType.coding;
-    }
+    if (_planRequest.hasMatch(input)) return TaskType.plan;
+    if (_codingRequest.hasMatch(input)) return TaskType.coding;
     if (_isWebSearch(tokens)) return TaskType.webSearch;
 
     return TaskType.chat;
