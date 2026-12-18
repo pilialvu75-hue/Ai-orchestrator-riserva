@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 mode="${1:-}"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
-[[ "$mode" == apply || "$mode" == check || "$mode" == apply-image-failures ]] || fail 'Use an explicit apply or check mode.'
+[[ "$mode" == apply || "$mode" == check || "$mode" == apply-image-failures || "$mode" == apply-cad-natural-budget ]] || fail 'Use an explicit apply or check mode.'
 [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" && -n "${CLOUDFLARE_API_TOKEN:-}" && -n "${CLOUDFLARE_PAGES_PROJECT:-}" ]] ||
   fail 'Protected Pages configuration is incomplete.'
 [[ -n "${CLOUDFLARE_D1_MIGRATION_TOKEN:-}" ]] || fail 'The protected D1 token is required.'
@@ -158,6 +158,16 @@ verify_image_failure_schema() {
 }
 
 schema
+if [[ "$mode" == apply-cad-natural-budget ]]; then
+  [[ "$state" == 1 ]] || fail 'Migration 018 must be verified before CAD budget.'
+  check_pages
+  [[ "$bound_db" == "$db" && "$live_id" == "$initial_live_id" ]] || fail 'Production binding or deployment changed.'
+  query "$(cat scripts/web/studio_3d_natural_owner_budget.sql)" "$tmp/cad_budget"
+  query "PRAGMA table_info('web_cad_natural_owner_attempts')" "$tmp/cad_budget_schema"
+  jq -e '.result[0].results | length == 2 and .[0].name == "utc_day" and .[0].pk == 1 and .[1].name == "attempts" and .[1].notnull == 1' "$tmp/cad_budget_schema" >/dev/null || fail 'CAD budget schema verification failed.'
+  echo 'Verified additive CAD owner budget. No Pages upload.'
+  exit 0
+fi
 if [[ "$mode" == apply-image-failures ]]; then
   [[ "$state" == 1 ]] || fail 'Migration 018 must be verified before 019.'
   check_pages
