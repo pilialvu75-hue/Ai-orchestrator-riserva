@@ -32,6 +32,9 @@ on:
       - 'test/features/chat_memory/**'
       - 'test/presentation/chat/**'
       - 'lib/native/runtime/windows/**'
+      - 'lib/features/cloud_ai/data/datasources/copilot_datasource.dart'
+      - 'lib/features/cloud_ai/data/repositories/ai_repository_impl.dart'
+      - 'test/features/cloud_ai/copilot_direct_transport_test.dart'
       - 'test/core/**'
       - 'pubspec.*'
       - '.github/workflows/owner-beta-checkpoint.yml'
@@ -74,6 +77,8 @@ jobs:
         run: |
           python3 scripts/check_owner_beta_checkpoint.py .github/workflows/owner-beta-checkpoint.yml
           python3 scripts/check_android_release_gate.py .github/workflows/build.yml .github/workflows/macos-release-publish.yml .github/workflows/linux-release-publish.yml .github/workflows/windows-release-publish.yml
+      - name: Verify Copilot manual-provider behavior without network
+        run: flutter test test/features/cloud_ai/copilot_direct_transport_test.dart
       - name: Verify shared Assistant behavior
         run: >-
           flutter test
@@ -87,6 +92,7 @@ jobs:
           test/app_factory/workshop/workshop_public_web_page_fetcher_test.dart
           test/core/orchestrator/assistant_web_aware_orchestrator_test.dart
           test/features/chat/presentation/hybrid_cloud_chat_consent_gateway_test.dart
+          test/features/chat/presentation/chat_runtime_app_bar_test.dart
           test/presentation/chat/components/chat_audio_playback_bar_test.dart
           test/features/settings/presentation/hybrid_cloud_consent_review_dialog_test.dart
           test/features/settings/presentation/hybrid_cloud_consent_settings_page_test.dart
