@@ -46,12 +46,14 @@ export function verifyStudio3dMesh(stl, boundsMm) {
   return { triangles: neighbors.length, volumeMm3: Math.round(volume6 / 6 * 100) / 100, closed: true };
 }
 
-export async function runStudio3dGeometryJob(geometry, { executable = 'openscad' } = {}) {
-  const { scad, boundsMm } = compileStudio3dGeometryPlan(geometry);
+export async function runStudio3dGeometryJob(geometry, { executable = 'openscad', compact = false } = {}) {
+  const compiled = compileStudio3dGeometryPlan(geometry);
+  const { boundsMm } = compiled;
+  const scad = compact ? compiled.scad.replace('$fn=64;', '$fn=24;') : compiled.scad;
   const stl = await renderFixedCadSource(scad, { executable, forceAscii: true });
   const verification = verifyStudio3dMesh(stl, boundsMm);
   return {
-    stl,
+    stl, scad,
     manifest: {
       version: 1, kind: 'cad_geometry_draft', units: 'mm', boundsMm, verification,
       fitAndPrintabilityVerified: false,

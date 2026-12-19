@@ -129,6 +129,10 @@ test('reserves one CAD dispatch and imports its ticket-bound result into private
       async dispatch({ ticket, input }) {
         dispatches++;
         const job = await decodeWebAppJob({ privateKey: sender.privateKey, authorizationKey, ticket, input });
+        if (job.source.kind === 'cad_geometry') {
+          packet = await runEncryptedStudioCadJob({ input, ticket, privateKey: sender.privateKey, authorizationKey });
+          return 123;
+        }
         const expected = dispatches === 1 ? parameters : { ...parameters, width: 90 };
         assert.deepEqual(job.source, { kind: 'cad_open_box', parameters: expected });
         packet = realRunner ? await runEncryptedStudioCadJob({
@@ -189,6 +193,21 @@ test('reserves one CAD dispatch and imports its ticket-bound result into private
     assert.equal(updated.manifest.parameters.width, 90);
     assert.deepEqual(updated.manifest.photoEstimates, ['width']);
     assert.equal((await readWebCadRevision({ ...options, projectId, revisionId })).manifest.parameters.width, 80);
+
+    if (realRunner) {
+      const sphere = { projectId: crypto.randomUUID(), revisionId: crypto.randomUUID(),
+        geometry: JSON.stringify({version: 1, shape: {op: 'sphere', diameter: 40}}) };
+      assert.equal((await startWebCadJob({ ...options, request: sphere })).reason, 'invalid_request');
+      assert.equal((await startWebCadJob({ ...options, allowGeometry: true, request: sphere })).status, 'submitted');
+      assert.equal((await collectWebCadJob({ ...options, request: {projectId: sphere.projectId, revisionId: sphere.revisionId} })).status, 'verified');
+      const savedSphere = await readWebCadRevision({ ...options, ...sphere });
+      assert.equal(savedSphere.manifest.shape, 'geometry');
+      assert.equal(savedSphere.manifest.geometry, sphere.geometry);
+      assert.ok(savedSphere.stl.length < 65536);
+      const mesh = readStudioStl(Uint8Array.from(savedSphere.stl).buffer);
+      assert.ok(mesh.faces.length > 100);
+      assert.ok(mesh.bounds.every(([min,max]) => max-min > 39 && max-min <= 40.1));
+    }
 
     assert.equal(applyOpenBoxInstruction(parameters, 'Porta il fondo a 3,5 mm').floor, 3.5);
     assert.throws(() => applyOpenBoxInstruction(parameters, 'Restringi la scatola di 79 mm'));

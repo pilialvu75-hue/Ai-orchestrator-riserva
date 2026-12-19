@@ -341,7 +341,7 @@ class AivexusStlPreview extends HTMLElement {
       status.textContent = t("Caricamento della revisione…");
       try {
         const response = await read('stl', revisionId);
-        const source = await response.text();
+        const source = await response.arrayBuffer();
         if (version !== loadNumber || requests.signal.aborted) return;
         show(source);
         useRevision.hidden = revisionId === activeRevisionId;
@@ -361,6 +361,8 @@ class AivexusStlPreview extends HTMLElement {
 
     const form = root.querySelector('form');
     const fields = form.querySelector('fieldset');
+    const approvedGeometry = this.getAttribute('approved-geometry');
+    if (approvedGeometry) fields.hidden = true;
     const shape = form.querySelector('[data-cad-shape]');
     const tapered = form.querySelector('[data-tapered]');
     function updateShape() {
@@ -408,6 +410,9 @@ class AivexusStlPreview extends HTMLElement {
     let busy = false;
     let historyReady = false;
     let resuming = false;
+    let autoPolls = 0;
+    let pollTimer;
+    requests.signal.addEventListener('abort', () => clearTimeout(pollTimer), { once: true });
 
     function showEstimateNote() {
       estimateNote.hidden = !estimatedFields.size;
@@ -452,9 +457,9 @@ class AivexusStlPreview extends HTMLElement {
       verifiedJob = false;
       updateControls();
       try {
-        const { revisionId, parameters, photoEstimates, instruction, baseRevisionId } = pending;
+        const { revisionId, parameters, photoEstimates, instruction, baseRevisionId, geometry } = pending;
         const request = action === 'start'
-          ? { action, projectId, revisionId, baseRevisionId, ...(instruction ? { instruction } : { parameters, photoEstimates }) }
+          ? { action, projectId, revisionId, baseRevisionId, ...(geometry ? { geometry } : instruction ? { instruction } : { parameters, photoEstimates }) }
           : { action, projectId, revisionId };
         const response = await fetch('/api/cantiere/cad/job', {
           method: 'POST', redirect: 'error', cache: 'no-store', signal: requests.signal,
@@ -572,7 +577,7 @@ class AivexusStlPreview extends HTMLElement {
     }
 
     if (projectId) {
-      void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
+      if (!approvedGeometry) void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
         projectDescription, language, requests.signal);
       form.hidden = false;
       const photoPanel = root.querySelector('[data-photo]');
@@ -653,8 +658,19 @@ class AivexusStlPreview extends HTMLElement {
         if (pending) void runJob(pending.submitted ? 'collect' : 'start');
         else void refreshHistory();
       });
-      void recoverCadJob();
-      void refreshHistory();
+      if (approvedGeometry) {
+        void (async () => {
+          await recoverCadJob();
+          await refreshHistory();
+          if (!pending && historyReady && !requests.signal.aborted) {
+            remember({ revisionId: crypto.randomUUID(), baseRevisionId: activeRevisionId ?? null, geometry: approvedGeometry });
+            await runJob('start');
+          }
+        })();
+      } else {
+        void recoverCadJob();
+        void refreshHistory();
+      }
     }
     canvas.hidden = true;
     input.addEventListener('change', async () => {
@@ -665,7 +681,7 @@ class AivexusStlPreview extends HTMLElement {
       if (!file) return;
       try {
         if (file.size > 131072) throw new Error('STL too large');
-        const source = await file.text();
+        const source = await file.arrayBuffer();
         if (version !== loadNumber || requests.signal.aborted) return;
         show(source);
       } catch {

@@ -1,9 +1,26 @@
 export function readStudioStl(source) {
+  if (source instanceof ArrayBuffer) {
+    const view = new DataView(source);
+    const count = source.byteLength >= 84 ? view.getUint32(80, true) : 0;
+    if (count > 0 && count <= 1310 && 84 + 50 * count === source.byteLength) {
+      const vertices = [];
+      for (let face = 0; face < count; face++) for (let vertex = 0; vertex < 3; vertex++) {
+        const offset = 84 + face * 50 + 12 + vertex * 12;
+        vertices.push([0,1,2].map(axis => view.getFloat32(offset + axis * 4, true)));
+      }
+      return studioStlVertices(vertices);
+    }
+    source = new TextDecoder().decode(source);
+  }
   if (typeof source !== 'string' || source.length > 131072) {
     throw new Error('Invalid STL size');
   }
   const vertices = [...source.matchAll(/\bvertex\s+(\S+)\s+(\S+)\s+(\S+)/g)]
     .map(match => match.slice(1).map(Number));
+  return studioStlVertices(vertices);
+}
+
+function studioStlVertices(vertices) {
   if (vertices.length < 12 || vertices.length % 3 ||
       vertices.some(vertex => vertex.some(value => !Number.isFinite(value)))) {
     throw new Error('Invalid ASCII STL vertices');
