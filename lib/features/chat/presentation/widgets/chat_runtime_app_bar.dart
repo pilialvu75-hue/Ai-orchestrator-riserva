@@ -53,10 +53,10 @@ class ChatRuntimeAppBar extends StatelessWidget implements PreferredSizeWidget {
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                runtimeSelector,
+                Flexible(flex: 2, child: runtimeSelector),
                 if (selector != null) ...[
                   const SizedBox(width: 6),
-                  selector,
+                  Flexible(child: selector),
                 ],
               ],
             ),
