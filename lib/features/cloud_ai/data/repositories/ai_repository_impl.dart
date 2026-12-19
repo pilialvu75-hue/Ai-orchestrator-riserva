@@ -255,10 +255,27 @@ class AiRepositoryImpl implements AiRepository {
       );
     }
     if (error.provider == 'copilot' && status == 400) {
+      final reason = error is CopilotBadRequestException
+          ? error.reason
+          : CopilotBadRequestReason.unknown;
+      final detail = switch (reason) {
+        CopilotBadRequestReason.modelNotAvailable =>
+          'GitHub Copilot reports that the selected model is unavailable. '
+              'Check the model list in the official Copilot client.',
+        CopilotBadRequestReason.temperatureRejected =>
+          'GitHub Copilot rejected the temperature option sent by this app. '
+              'Changing the token or spending settings will not fix this option.',
+        CopilotBadRequestReason.maxTokensRejected =>
+          'GitHub Copilot rejected the output-length option sent by this app. '
+              'Changing the token or spending settings will not fix this option.',
+        CopilotBadRequestReason.unknown =>
+          'Verify the model and account using the official Copilot client.',
+      };
       return CloudFailure(
-        'GitHub Copilot rejected the direct request (HTTP 400). '
-        'Verify the model and account using the official Copilot client.',
-        kind: CloudFailureKind.other,
+        'GitHub Copilot rejected the direct request (HTTP 400). $detail',
+        kind: reason == CopilotBadRequestReason.modelNotAvailable
+            ? CloudFailureKind.unsupported
+            : CloudFailureKind.other,
         statusCode: status,
       );
     }
