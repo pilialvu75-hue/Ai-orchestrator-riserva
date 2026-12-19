@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.ClipData
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -16,6 +17,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -27,6 +29,22 @@ import io.flutter.plugin.common.MethodChannel
  * Bridges Android [Intent] data to the Flutter layer via a [MethodChannel].
  */
 class MainActivity : FlutterActivity() {
+    private companion object {
+        const val STARTUP_TRACE_TAG = "AO_STARTUP_LOCAL"
+        val startupActivityCount = AtomicInteger()
+    }
+
+    private val startupTraceEnabled by lazy {
+        applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+    }
+    private val startupTraceActivity by lazy { startupActivityCount.incrementAndGet() }
+
+    // Local Logcat only, in a debuggable build. Never log intents or bundle data.
+    private fun traceStartup(event: String) {
+        if (startupTraceEnabled) {
+            Log.i(STARTUP_TRACE_TAG, "activity=$startupTraceActivity event=$event")
+        }
+    }
 
     private var resourceTelemetry: ResourceTelemetry? = null
     private var systemTtsBridge: AndroidSystemTtsBridge? = null
@@ -58,8 +76,24 @@ class MainActivity : FlutterActivity() {
 
     // ── Lifecycle ──────────────────────────────────────────────────────────
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        traceStartup(if (savedInstanceState == null) "create" else "create_restored")
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        traceStartup("resume")
+    }
+
+    override fun onStop() {
+        traceStartup("stop")
+        super.onStop()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        traceStartup("engine_configure")
         resourceTelemetry?.close()
         resourceTelemetry = ResourceTelemetry(applicationContext, flutterEngine)
         ProcessExitDiagnostics.register(this, flutterEngine)
@@ -85,10 +119,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        traceStartup("new_intent")
         extractIncomingIntent(intent)
     }
 
     override fun onDestroy() {
+        traceStartup(if (isChangingConfigurations) "destroy_configuration" else "destroy")
         resourceTelemetry?.close()
         resourceTelemetry = null
         systemTtsBridge?.close()
