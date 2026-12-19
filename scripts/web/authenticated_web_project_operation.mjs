@@ -182,6 +182,7 @@ export function createAuthenticatedWebProjectOperation({
   infer, integrationConfig, releasesEnabled = false, appMemberInvitesEnabled = false, adminSubject, ownerEmail, clientAccessEnabled = false,
   ownerOnly = false, cadTesterEnabled = false, cadTesterDailyCap = 0, fetchImpl, nowSeconds,
   cadPhoneStandPilotEnabled = false, lookupPhoneStandBrief = resolvePhoneStandBrief,
+  planNaturalCadBrief,
 } = {}) {
   const config = { operation, expectedOrigin, db };
   const readsStatus = operation === 'status';
@@ -474,6 +475,28 @@ export function createAuthenticatedWebProjectOperation({
         result = await changeWebApplicationRelease({ request: parsed.value, ownerSubject: principal.subject, db, releasesEnabled });
       } else if (operation === 'cad_job') {
         const { action, ...cadRequest } = parsed.value;
+        if (action === 'natural_brief_capability' || action === 'natural_brief') {
+          // The production route has no planner binding yet. It remains off
+          // until a reviewed server-side inference budget is available.
+          if (!authorizedOwnerSubject || typeof planNaturalCadBrief !== 'function') {
+            return reject(404, 'cad_unavailable');
+          }
+          if (action === 'natural_brief_capability') {
+            if (Object.keys(cadRequest).length !== 0) return reject(400, 'invalid_request');
+            return respond(200, { ok: true, enabled: true });
+          }
+          const { description, followUp, locale = 'it' } = cadRequest;
+          const validText = (value, limit) => typeof value === 'string' &&
+            value.trim().length > 0 && value.length <= limit &&
+            !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value);
+          if (Object.keys(cadRequest).some(key => !['description', 'followUp', 'locale'].includes(key)) ||
+              !validText(description, 700) || (followUp !== undefined && !validText(followUp, 360)) ||
+              !['it', 'fr', 'en', 'es'].includes(locale)) return reject(400, 'invalid_request');
+          const brief = await planNaturalCadBrief({
+            description: description.trim(), followUp: followUp?.trim(), locale,
+          });
+          return respond(200, { ok: true, brief });
+        }
         if (action === 'phone_stand_capability') {
           if (!authorizedOwnerSubject || !cadPhoneStandPilotEnabled) return reject(404, 'cad_unavailable');
           if (Object.keys(cadRequest).length !== 0) return reject(400, 'invalid_request');

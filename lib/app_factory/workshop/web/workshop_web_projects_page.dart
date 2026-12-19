@@ -288,12 +288,22 @@ final class _WorkshopWebProjectsPageState
         updatedAt: now,
         extension: AivexusProjectExtension.draft(kind),
       );
-      await _persist(project);
+      final saved = await _persist(project);
       widget.controller.clearConversation();
       if (mounted) {
         setState(() {
           _showNewProject = false;
         });
+        if (kind == AivexusProjectKind.cad) {
+          Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => WorkshopWebCadPreviewPage(
+              projectId: saved.id,
+              description: saved.goal,
+              title: saved.title,
+              startOnOpen: true,
+            ),
+          ));
+        }
       }
     } catch (error) {
       _storageError(error);
@@ -806,12 +816,12 @@ proposta breve, concreta e approvabile.
                   labelText: _newProjectKind == AivexusProjectKind.software
                       ? _tr('Cosa deve fare?')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? _tr('Descrivi il modello 3D')
+                          ? _tr('Cosa vuoi creare?')
                           : _tr('Descrivi il gioco'),
                   hintText: _newProjectKind == AivexusProjectKind.software
                       ? _tr('Descrivi il comportamento e il risultato desiderato.')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? _tr('Descrivi forma, misure e risultato desiderato.')
+                          ? _tr('Descrivi a parole l’oggetto che vuoi creare.')
                           : _tr('Descrivi regole, obiettivo e controlli desiderati.'),
                   alignLabelWithHint: true,
                   border: const OutlineInputBorder(),
@@ -833,7 +843,7 @@ proposta breve, concreta e approvabile.
                       : _newProjectKind == AivexusProjectKind.software
                           ? _tr('Prepara proposta')
                           : _newProjectKind == AivexusProjectKind.cad
-                              ? _tr('Crea bozza Stampa 3D')
+                              ? _tr('Continua nello Studio 3D')
                               : _tr('Crea bozza Videogioco'),
                 ),
               ),
@@ -843,7 +853,7 @@ proposta breve, concreta e approvabile.
                     ? 'La creazione non parte da questo pulsante. Prima vedrai '
                         'la proposta e dovrai approvarla esplicitamente.'
                     : _newProjectKind == AivexusProjectKind.cad
-                        ? 'Apri Studio Stampa 3D dopo aver salvato il progetto.'
+                        ? 'La richiesta si apre nello Studio 3D senza riscriverla.'
                         : 'Apri AIVEXUS Studio dopo aver salvato il progetto.'),
                 style: const TextStyle(color: Colors.white54, height: 1.4),
               ),
@@ -981,6 +991,7 @@ proposta breve, concreta e approvabile.
                       builder: (_) => WorkshopWebCadPreviewPage(
                         projectId: project.id,
                         description: project.goal,
+                        title: project.title,
                       ),
                     ),
                   ),

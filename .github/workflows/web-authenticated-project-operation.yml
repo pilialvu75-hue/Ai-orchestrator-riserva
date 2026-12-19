@@ -21,6 +21,9 @@ on:
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/studio_3d_owner_planner.mjs'
+      - 'scripts/web/studio_3d_natural_owner_budget.sql'
+      - 'test/airlab/web_studio_3d_owner_planner.mjs'
       - 'scripts/web/apply_studio_pilot_migration.sh'
       - 'scripts/web/apply_studio_profiles_migration.sh'
       - 'test/airlab/web_studio_profiles_migration.sh'
@@ -96,6 +99,9 @@ on:
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/studio_3d_owner_planner.mjs'
+      - 'scripts/web/studio_3d_natural_owner_budget.sql'
+      - 'test/airlab/web_studio_3d_owner_planner.mjs'
       - 'scripts/web/apply_studio_pilot_migration.sh'
       - 'test/airlab/web_studio_pilot_migration.sh'
       - 'test/airlab/web_tester_studio_access.mjs'
@@ -168,7 +174,7 @@ jobs:
           python-version: '3.11'
       - name: Verify authenticated HTTP-to-D1 operation contract
         run: |
-          node --test test/airlab/web_authenticated_project_operation.mjs
+          node --test test/airlab/web_authenticated_project_operation.mjs test/airlab/web_studio_3d_owner_planner.mjs
           node --test test/airlab/web_customer_invitations.mjs
           node --test test/airlab/web_tester_studio_access.mjs test/airlab/web_image_edit.mjs
           node --test test/airlab/web_counter_runner_envelope.mjs test/airlab/web_github_counter_runner_client.mjs

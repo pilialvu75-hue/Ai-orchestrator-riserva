@@ -1,4 +1,5 @@
 import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_project_extension.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cad_preview_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_projects_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
@@ -88,8 +89,8 @@ void main() {
   })>[
     (
       selector: '3D',
-      goalLabel: 'Descrivi il modello 3D',
-      button: 'Crea bozza Stampa 3D',
+      goalLabel: 'Cosa vuoi creare?',
+      button: 'Continua nello Studio 3D',
       title: 'Supporto telefono',
       detailLabel: 'Apri Studio Stampa 3D',
       kind: AivexusProjectKind.cad,
@@ -134,7 +135,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Tipo progetto'), findsOneWidget);
 
-        await tester.tap(find.text(testCase.selector));
+        final chip = find.byKey(Key('web_project_type_${testCase.kind.name}'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
         await tester.pumpAndSettle();
 
         await tester.enterText(find.byType(TextField).first, testCase.title);
@@ -155,6 +158,14 @@ void main() {
         await tester.tap(find.text(testCase.button));
         await tester.pumpAndSettle();
 
+        if (testCase.kind == AivexusProjectKind.cad) {
+          final preview = tester.widget<WorkshopWebCadPreviewPage>(find.byType(WorkshopWebCadPreviewPage));
+          expect(preview.title, testCase.title);
+          expect(preview.description, 'Descrizione dominio persistente');
+          expect(preview.startOnOpen, isTrue);
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+        }
         expect(provider.calls, 0);
         final studioButton = find.widgetWithText(FilledButton, testCase.detailLabel);
         expect(find.text(testCase.detailLabel), findsWidgets);
