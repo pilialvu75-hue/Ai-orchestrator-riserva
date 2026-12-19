@@ -92,6 +92,7 @@ jobs:
           test/features/settings/presentation/hybrid_cloud_consent_settings_page_test.dart
           test/features/settings/presentation/hybrid_cloud_consent_rekey_settings_test.dart
           test/core/runtime/inference/cloud_credential_store_test.dart
+          test/core/diagnostics/diagnostics_retry_backoff_test.dart
           test/core/runtime/inference/hybrid_cloud_disclosure_consent_test.dart
           test/core/runtime/inference/hybrid_cloud_native_wire_sender_test.dart
           test/core/runtime/inference/hybrid_cloud_runtime_consent_coordinator_test.dart

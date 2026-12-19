@@ -54,8 +54,7 @@ class GitHubDiagnostics extends ChangeNotifier {
   String _build = 'unknown';
   final List<String> _pending = [];
   int _pendingBytes = 0;
-  DateTime _nextAttempt = DateTime.fromMillisecondsSinceEpoch(0);
-  int _failures = 0;
+  final _retryBackoff = DiagnosticsRetryBackoff();
   static const _root = 'https://api.github.com/repos/$repository';
 
   Future<void> initialize() => _initializing ??= _initialize();
@@ -103,7 +102,12 @@ class GitHubDiagnostics extends ChangeNotifier {
   Future<void> configure(String token, bool value) async {
     await initialize();
     if (_directory == null) throw StateError('Archivio non disponibile');
-    if (token.trim().isNotEmpty) await _secure.write(key: _key, value: token.trim());
+    final replacement = token.trim();
+    if (replacement.isNotEmpty) {
+      await _secure.write(key: _key, value: replacement);
+      // The new credential should not inherit the previous one's failures.
+      _retryBackoff.reset();
+    }
     if (value && (await _secure.read(key: _key) ?? '').isEmpty) {
       throw StateError('Inserisci un token GitHub dedicato');
     }
@@ -255,7 +259,10 @@ class GitHubDiagnostics extends ChangeNotifier {
 
   Future<void> sync() async {
     await initialize();
-    if (!enabled || busy || _directory == null || DateTime.now().isBefore(_nextAttempt)) return;
+    if (!enabled || busy || _directory == null ||
+        !_retryBackoff.canAttempt(DateTime.now())) {
+      return;
+    }
     busy = true;
     notifyListeners();
     final client = http.Client();
@@ -331,19 +338,40 @@ class GitHubDiagnostics extends ChangeNotifier {
         });
         await file.delete();
       }
-      _failures = 0;
+      _retryBackoff.reset();
       lastUpload = DateTime.now();
       await _prefs!.setString('diagnostics.lastUpload', lastUpload!.toIso8601String());
       status = 'Caricamento riuscito: ${DateTime.now().toLocal()}';
     } catch (_) {
-      _failures++;
-        final minutes = (1 << _failures.clamp(0, 6).toInt()).clamp(1, 60).toInt();
-      _nextAttempt = DateTime.now().add(Duration(minutes: minutes));
+      final minutes = _retryBackoff.recordFailure(DateTime.now());
       status = 'Invio non riuscito: verifica rete, repository e token. Nuovo tentativo tra $minutes minuti.';
     } finally {
       client.close();
       busy = false;
       notifyListeners();
     }
+  }
+}
+
+@visibleForTesting
+class DiagnosticsRetryBackoff {
+  DateTime? _nextAttempt;
+  int _failures = 0;
+
+  bool canAttempt(DateTime now) {
+    final nextAttempt = _nextAttempt;
+    return nextAttempt == null || !now.isBefore(nextAttempt);
+  }
+
+  int recordFailure(DateTime now) {
+    if (_failures < 6) _failures++;
+    final minutes = (1 << _failures).clamp(1, 60).toInt();
+    _nextAttempt = now.add(Duration(minutes: minutes));
+    return minutes;
+  }
+
+  void reset() {
+    _failures = 0;
+    _nextAttempt = null;
   }
 }
