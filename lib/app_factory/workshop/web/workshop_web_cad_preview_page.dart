@@ -41,6 +41,7 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
   bool _checking = true;
   bool _busy = false;
   bool _manual = false;
+  String? _approvedGeometry;
 
   String _tr(String text) => WorkshopWebLanguageScope.tr(context, text);
 
@@ -154,7 +155,8 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
                 key: ValueKey(locale),
                 tagName: 'aivexus-stl-preview',
                 onElementCreated: (element) =>
-                    setCadPreviewProject(element, widget.projectId, widget.description, locale),
+                    setCadPreviewProject(element, widget.projectId, widget.description, locale,
+                        approvedGeometry: _approvedGeometry),
               ),
             )
           else
@@ -198,6 +200,11 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
           Text("${_tr('Apertura verificata nel disegno')}: ${opening[0]} × ${opening[1]} mm"),
         if (evidence is Map && opening == null)
           Text(_tr('Misure disponibili, inserimento non verificato.')),
+        if (brief?['geometry'] case final String geometry)
+          FilledButton(onPressed: _busy ? null : () => setState(() {
+            _approvedGeometry = geometry;
+            _manual = true;
+          }), child: Text(_tr('Approva e genera STL'))),
         if (source != null && source.scheme == 'https' && source.host.isNotEmpty &&
             source.userInfo.isEmpty)
           Link(uri: source, target: LinkTarget.blank, builder: (context, follow) =>

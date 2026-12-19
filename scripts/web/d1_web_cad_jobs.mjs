@@ -4,6 +4,7 @@ import {
 import { createGitHubStudioCadRunnerClient } from './github_counter_runner_client.mjs';
 import { readWebCadRevision, saveWebCadRevision, WEB_CAD_PROJECT_ID } from './d1_web_cad_revisions.mjs';
 import { applyOpenBoxInstruction, parseOpenBoxDescription, validateStudioCadParameters } from './studio_3d_box_parameters.mjs';
+import { compileStudio3dGeometryPlan } from './studio_3d_geometry_plan.mjs';
 import { WEB_RUNNER_TICKET } from './web_runner_envelope.mjs';
 import { decodeRunnerBase64, decodeWebAppResult, encodeWebAppJob, importWebAppAuthorizationKey,
   importWebAppPrivateKey, importWebAppPublicKey } from './web_application_runner_packet.mjs';
@@ -16,10 +17,10 @@ const whereJob = 'owner_subject = ?1 AND project_id = ?2 AND revision_id = ?3';
 const readJob = (db, args) => db.prepare('SELECT * FROM web_cad_jobs WHERE ' + whereJob).bind(...keys(args)).first();
 
 export async function startWebCadJob({ db, ownerSubject, request, runner,
-  githubClient = createGitHubStudioCadRunnerClient, testerQuota = null }) {
+  githubClient = createGitHubStudioCadRunnerClient, testerQuota = null, allowGeometry = false }) {
   const { projectId, revisionId, baseRevisionId = null } = request;
   if (!validIds(projectId, revisionId) || (baseRevisionId !== null && !WEB_RUNNER_TICKET.test(baseRevisionId)) ||
-      Object.keys(request).some(key => !['projectId', 'revisionId', 'baseRevisionId', 'parameters', 'instruction', 'photoEstimates'].includes(key))) {
+      Object.keys(request).some(key => !['projectId', 'revisionId', 'baseRevisionId', 'parameters', 'instruction', 'photoEstimates', 'geometry'].includes(key))) {
     return fail('invalid_request');
   }
   if (testerQuota !== null && (!testerQuota.email || !validStudioGlobalLimit(testerQuota.globalLimit))) {
@@ -33,9 +34,14 @@ export async function startWebCadJob({ db, ownerSubject, request, runner,
       requestedEstimates.some(axis => !photoAxes.includes(axis)) ||
       (hasInstruction && Object.hasOwn(request, 'photoEstimates'))) return fail('invalid_request');
   let photoEstimates = photoAxes.filter(axis => requestedEstimates.includes(axis));
-  if (hasInstruction === Object.hasOwn(request, 'parameters')) return fail('invalid_request');
+  const hasGeometry = Object.hasOwn(request, 'geometry');
+  if ([hasInstruction, hasGeometry, Object.hasOwn(request, 'parameters')].filter(Boolean).length !== 1) return fail('invalid_request');
   let parameters;
-  if (hasInstruction) {
+  if (hasGeometry) {
+    if (!allowGeometry || testerQuota || requestedEstimates.length || typeof request.geometry !== 'string' || request.geometry.length > 3000) return fail('invalid_request');
+    try { compileStudio3dGeometryPlan(request.geometry); } catch { return fail('invalid_request'); }
+    parameters = { geometry: request.geometry };
+  } else if (hasInstruction) {
     if (baseRevisionId === null) {
       try { parameters = parseOpenBoxDescription(request.instruction); } catch (_) {
         return fail('unsupported_cad_description');
@@ -76,7 +82,8 @@ export async function startWebCadJob({ db, ownerSubject, request, runner,
   ]);
   const job = await encodeWebAppJob({
     publicKey, authorizationKey, ticket: revisionId, resultPublicKeySpki: runner.resultPublicKey,
-    source: { kind: Object.hasOwn(parameters, 'baseWidth') ? 'cad_tapered_box' : 'cad_open_box', parameters }, checks: [],
+    source: hasGeometry ? {kind: 'cad_geometry', geometry: request.geometry} :
+      { kind: Object.hasOwn(parameters, 'baseWidth') ? 'cad_tapered_box' : 'cad_open_box', parameters }, checks: [],
   });
 
   const day = testerQuota ? studioQuotaDay() : null;
@@ -144,7 +151,10 @@ export async function collectWebCadJob({ db, ownerSubject, request, runner,
     const { manifest, scad, stl } = await decodeWebAppResult({
       privateKey, authorizationKey, ticket: revisionId, packet, jobSha256: row.job_sha256,
     });
-    const parameters = validateStudioCadParameters(manifest?.parameters);
+    const parameters = manifest?.shape === 'geometry' ? {geometry: manifest.geometry} : validateStudioCadParameters(manifest?.parameters);
+    if (manifest?.shape === 'geometry') {
+      try { compileStudio3dGeometryPlan(manifest.geometry); } catch { return fail('invalid_cad_result'); }
+    }
     if (JSON.stringify(parameters) !== row.parameters_json) return fail('invalid_cad_result');
     const stored = await saveWebCadRevision({
       db, ...args, baseRevisionId: row.base_revision_id,

@@ -412,7 +412,7 @@ export function createAuthenticatedWebProjectOperation({
         }
         return new Response(new Uint8Array(result[file]), { headers: {
           'Content-Type': file === 'stl' ? 'model/stl' : 'text/plain; charset=utf-8',
-          'Content-Disposition': `attachment; filename="box.${file}"`,
+          'Content-Disposition': `attachment; filename="${manifest.shape === 'geometry' ? 'modello' : 'box'}.${file}"`,
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
           'Referrer-Policy': 'no-referrer',
@@ -447,7 +447,7 @@ export function createAuthenticatedWebProjectOperation({
     }
 
     const modelInput = operation === 'generate_app' || operation === 'create_app_revision';
-    const maxBytes = operation === 'app_records' ? 24576 : modelInput ? MAX_GENERATION_JSON_BYTES : MAX_JSON_BYTES;
+    const maxBytes = operation === 'app_records' ? 24576 : operation === 'cad_job' ? 8192 : modelInput ? MAX_GENERATION_JSON_BYTES : MAX_JSON_BYTES;
     const parsed = await readJson(request, maxBytes);
     if (!parsed.ok) return reject(parsed.status, parsed.reason);
 
@@ -476,8 +476,7 @@ export function createAuthenticatedWebProjectOperation({
       } else if (operation === 'cad_job') {
         const { action, ...cadRequest } = parsed.value;
         if (action === 'natural_brief_capability' || action === 'natural_brief') {
-          // The production route has no planner binding yet. It remains off
-          // until a reviewed server-side inference budget is available.
+          // The owner planner is enabled only with the dedicated production budget.
           if (!authorizedOwnerSubject || typeof planNaturalCadBrief !== 'function') {
             return reject(404, 'cad_unavailable');
           }
@@ -528,6 +527,7 @@ export function createAuthenticatedWebProjectOperation({
         if (!Object.hasOwn(cadActions, action)) return reject(400, 'invalid_request');
         const runCad = cadActions[action];
         result = await runCad({ request: cadRequest, ownerSubject: principal.subject, db, runner,
+          allowGeometry: Boolean(authorizedOwnerSubject && typeof planNaturalCadBrief === 'function'),
           ...(cadTester && action === 'start' ? { testerQuota: {
             email: studioTesterEmail(principal), globalLimit: cadTesterDailyCap,
           } } : {}),

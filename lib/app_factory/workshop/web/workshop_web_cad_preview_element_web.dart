@@ -6,8 +6,9 @@ void setCadPreviewProject(
   Object element,
   String projectId,
   String description,
-  String language,
+  String language, {String? approvedGeometry}
 ) => (element as html.Element)
   ..setAttribute('project-id', projectId)
   ..setAttribute('project-description', description)
-  ..setAttribute('project-lang', language);
+  ..setAttribute('project-lang', language)
+  ..setAttribute('approved-geometry', approvedGeometry ?? '');

@@ -20,7 +20,7 @@ void main() {
         'natural_brief' when body['followUp'] == null => {
           'brief': {'state':'clarify', 'question':'Qual è il diametro?'},
         },
-        _ => {'brief': {'state':'draft', 'assumptions':<String>[]}},
+        _ => {'brief': {'state':'draft', 'assumptions':<String>[], 'geometry':'{"version":1,"shape":{"op":"sphere","diameter":40}}'}},
       };
       return http.Response.bytes(utf8.encode(jsonEncode(reply)), 200);
     });
