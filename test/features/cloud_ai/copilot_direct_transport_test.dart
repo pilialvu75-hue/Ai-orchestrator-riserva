@@ -65,6 +65,68 @@ void main() {
     }, (_) => fail('HTTP 400 must not report success.'));
   });
 
+  final structuredErrors = <(String, Object?, CloudFailureKind, String)>[
+    ('model_not_found', 'model', CloudFailureKind.unsupported,
+        'selected model is unavailable'),
+    ('unsupported_parameter', 'max_tokens', CloudFailureKind.other,
+        'rejected the output-length option'),
+    ('unsupported_value', 'temperature', CloudFailureKind.other,
+        'rejected the temperature option'),
+    ('unsupported_parameter', 'not-an-allowlisted-field', CloudFailureKind.other,
+        'official Copilot client'),
+    ('unverified_code', 'temperature', CloudFailureKind.other,
+        'official Copilot client'),
+  ];
+  for (final (code, param, kind, expected) in structuredErrors) {
+    test('Copilot 400 keeps only fixed diagnostic text: $code/$param',
+        () async {
+      const privateText = 'private text from the provider';
+      var requests = 0;
+      final repository = _repository(MockClient((_) async {
+        requests++;
+        return http.Response(
+          jsonEncode({
+            'error': {'code': code, 'param': param, 'message': privateText},
+          }),
+          400,
+        );
+      }));
+      final result = await repository.sendQueryWithProvider(
+        'copilot',
+        const AiRequest(prompt: 'hello', modelId: 'fixture-model'),
+      );
+      expect(requests, 1);
+      result.fold((failure) {
+        final cloud = failure as CloudFailure;
+        expect(cloud.kind, kind);
+        expect(cloud.statusCode, 400);
+        expect(cloud.retryable, isFalse);
+        expect(cloud.message, contains(expected));
+        expect(cloud.message, isNot(contains(privateText)));
+      }, (_) => fail('HTTP 400 must not report success.'));
+    });
+  }
+
+  test('oversized Copilot 400 body remains opaque', () async {
+    final repository = _repository(MockClient((_) async {
+      return http.Response(
+        jsonEncode({
+          'error': {'code': 'model_not_found', 'message': 's' * 8200},
+        }),
+        400,
+      );
+    }));
+    final result = await repository.sendQueryWithProvider(
+      'copilot',
+      const AiRequest(prompt: 'hello', modelId: 'fixture-model'),
+    );
+    result.fold((failure) {
+      final cloud = failure as CloudFailure;
+      expect(cloud.kind, CloudFailureKind.other);
+      expect(cloud.message, contains('official Copilot client'));
+    }, (_) => fail('HTTP 400 must not report success.'));
+  });
+
   test('a successful explicitly selected model is unchanged', () async {
     final repository = _repository(MockClient((request) async {
       expect((jsonDecode(request.body) as Map<String, dynamic>)['model'],
