@@ -1882,32 +1882,36 @@ class _ChatBodyState
                 ),
               ),
           ],
-          child: Container(
-            constraints: compact
-                ? const BoxConstraints(minHeight: 48)
-                : const BoxConstraints(maxWidth: 144),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: surfaceColor,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: 0.35)),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Flexible(
-                child: Text(
-                  compact ? 'LOCAL · $chipLabel' : chipLabel,
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1,
-                  style: const TextStyle(
-                    color: Color(0xFF4ADE80),
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
+          child: compact
+              ? ChatCompactRuntimeSelectorLabel(
+                  label: chipLabel,
+                  leadingIcon: Icons.memory_outlined,
+                  color: const Color(0xFF4ADE80),
+                )
+              : Container(
+                  constraints: const BoxConstraints(maxWidth: 144),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: surfaceColor,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: 0.35)),
                   ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Flexible(
+                      child: Text(
+                        chipLabel,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: const TextStyle(
+                          color: Color(0xFF4ADE80),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const Icon(Icons.arrow_drop_down, color: Color(0xFF4ADE80), size: 15),
+                  ]),
                 ),
-              ),
-              const Icon(Icons.arrow_drop_down, color: Color(0xFF4ADE80), size: 15),
-            ]),
-          ),
         );
       },
     );
@@ -2101,51 +2105,54 @@ class _ChatBodyState
           ),
         ),
       ],
-      child: Container(
-        constraints: compact ? const BoxConstraints(minHeight: 48) : null,
-        padding: const EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: 6,
-        ),
-        decoration: BoxDecoration(
-          color: surfaceColor,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: automatic
-                ? Colors.white12
-                : const Color(0xFF4ADE80).withValues(alpha: 0.45),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                compact
-                    ? 'CLOUD · ${_cloudProviderChipLabel(selectedProvider)}'
-                    : _cloudProviderChipLabel(selectedProvider),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+      child: compact
+          ? ChatCompactRuntimeSelectorLabel(
+              label: _cloudProviderChipLabel(selectedProvider),
+              leadingIcon: Icons.cloud_outlined,
+              color: automatic ? Colors.white70 : const Color(0xFF4ADE80),
+            )
+          : Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 6,
+              ),
+              decoration: BoxDecoration(
+                color: surfaceColor,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
                   color: automatic
-                      ? Colors.white60
-                      : const Color(0xFF4ADE80),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+                      ? Colors.white12
+                      : const Color(0xFF4ADE80).withValues(alpha: 0.45),
                 ),
               ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      _cloudProviderChipLabel(selectedProvider),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: automatic
+                            ? Colors.white60
+                            : const Color(0xFF4ADE80),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.arrow_drop_down,
+                    color: automatic
+                        ? Colors.white38
+                        : const Color(0xFF4ADE80),
+                    size: 15,
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.arrow_drop_down,
-              color: automatic
-                  ? Colors.white38
-                  : const Color(0xFF4ADE80),
-              size: 15,
-            ),
-          ],
-        ),
-      ),
     );
   }
 
