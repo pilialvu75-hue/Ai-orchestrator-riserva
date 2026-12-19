@@ -7,6 +7,11 @@ import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_request_model.d
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_response_model.dart';
 import 'package:http/http.dart' as http;
 
+/// The saved Copilot model is known to have been retired by GitHub.
+class CopilotModelRetiredException implements Exception {
+  const CopilotModelRetiredException();
+}
+
 class CopilotDataSource {
   CopilotDataSource({
     String apiKey = '',
@@ -31,6 +36,11 @@ class CopilotDataSource {
     }
 
     final resolvedModel = _modelFor(request);
+    // Do not guess or silently substitute another model. The replacement
+    // must be selected explicitly and be available to this Copilot account.
+    if (resolvedModel.trim().toLowerCase() == 'gpt-5.6-terra') {
+      throw const CopilotModelRetiredException();
+    }
     final uri = Uri.parse(AppConstants.copilotChatUrl);
     final body = jsonEncode(
       request.toOpenAiJson(model: resolvedModel),
@@ -53,7 +63,7 @@ class CopilotDataSource {
     throw CloudHttpException(
       provider: 'copilot',
       statusCode: response.statusCode,
-      message: response.body,
+      message: response.statusCode == 400 ? '' : response.body,
       retryAfter: _retryAfter(response),
     );
   }
