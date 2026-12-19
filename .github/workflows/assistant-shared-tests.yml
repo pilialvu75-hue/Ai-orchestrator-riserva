@@ -35,6 +35,7 @@ on:
       - 'lib/features/cloud_ai/data/datasources/copilot_datasource.dart'
       - 'lib/features/cloud_ai/data/repositories/ai_repository_impl.dart'
       - 'test/features/cloud_ai/copilot_direct_transport_test.dart'
+      - 'lib/features/cloud_ai/data/datasources/copilot_official_capability.dart'
       - 'test/core/**'
       - 'pubspec.*'
       - '.github/workflows/owner-beta-checkpoint.yml'
