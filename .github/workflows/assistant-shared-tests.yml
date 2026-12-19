@@ -74,6 +74,8 @@ jobs:
         run: |
           python3 scripts/check_owner_beta_checkpoint.py .github/workflows/owner-beta-checkpoint.yml
           python3 scripts/check_android_release_gate.py .github/workflows/build.yml .github/workflows/macos-release-publish.yml .github/workflows/linux-release-publish.yml .github/workflows/windows-release-publish.yml
+      - name: Verify Copilot manual-provider behavior without network
+        run: flutter test test/features/cloud_ai/copilot_direct_transport_test.dart
       - name: Verify shared Assistant behavior
         run: >-
           flutter test
