@@ -235,9 +235,11 @@ final class UnavailableWorkshopBuildProvider
     implements WorkshopBuildProvider {
   const UnavailableWorkshopBuildProvider({
     this.mode = WorkshopBuildExecutionMode.offlineLocal,
+    this.detail,
   });
 
   final WorkshopBuildExecutionMode mode;
+  final String? detail;
 
   @override
   WorkshopBuildExecutionMode get executionMode => mode;
@@ -249,7 +251,7 @@ final class UnavailableWorkshopBuildProvider
       target: target,
       status: WorkshopToolchainStatus.unavailable,
       executionMode: executionMode,
-      message:
+      message: detail ??
           'No build provider is currently connected for ${target.name}.',
     );
   }
@@ -266,7 +268,7 @@ final class UnavailableWorkshopBuildProvider
       status: WorkshopBuildStatus.failed,
       startedAt: now,
       finishedAt: now,
-      message:
+      message: detail ??
           'No build provider is available for ${request.target.name}.',
       errors: <String>[
         'build_provider_unavailable',
@@ -334,34 +336,13 @@ final class WorkshopBuildLab {
   }) async {
     _ensureAvailable();
 
-    final candidates = _providers.where(
-      (provider) =>
-          _modeMatches(
-            provider.executionMode,
-            mode,
-          ),
-    );
-
-    WorkshopToolchainInfo? firstResult;
-
-    for (final provider in candidates) {
-      final info =
-          await provider.inspectToolchain(target);
-
-      firstResult ??= info;
-
-      if (info.isAvailable) {
-        return info;
-      }
-    }
-
-    return firstResult ??
+    final selection = await _probeProviders(target, mode);
+    return selection.info ??
         WorkshopToolchainInfo(
           target: target,
           status: WorkshopToolchainStatus.unavailable,
           executionMode: mode,
-          message:
-              'No provider matches the requested build mode.',
+          message: 'No provider matches the requested build mode.',
         );
   }
 
@@ -376,8 +357,8 @@ final class WorkshopBuildLab {
 
     _activeRequests[request.id] = request;
 
-    final provider =
-        await _selectProvider(request);
+    final selection = await _probeProviders(request.target, request.mode);
+    final provider = selection.provider;
 
     if (provider == null) {
       final now = DateTime.now();
@@ -388,10 +369,11 @@ final class WorkshopBuildLab {
         status: WorkshopBuildStatus.failed,
         startedAt: now,
         finishedAt: now,
-        message:
+        message: selection.info?.message ??
             'No compatible build provider is available.',
         errors: <String>[
           'no_compatible_build_provider',
+          ...?selection.info?.missingComponents,
         ],
       );
 
@@ -457,27 +439,28 @@ final class WorkshopBuildLab {
     _activeRequests.remove(requestId);
   }
 
-  Future<WorkshopBuildProvider?> _selectProvider(
-    WorkshopBuildRequest request,
+  Future<({WorkshopBuildProvider? provider, WorkshopToolchainInfo? info})>
+      _probeProviders(
+    WorkshopBuildTarget target,
+    WorkshopBuildExecutionMode mode,
   ) async {
+    WorkshopToolchainInfo? first;
+    WorkshopToolchainInfo? local;
     for (final provider in _providers) {
-      if (!_modeMatches(
-        provider.executionMode,
-        request.mode,
-      )) {
-        continue;
-      }
-
-      final info = await provider.inspectToolchain(
-        request.target,
-      );
-
-      if (info.isAvailable) {
-        return provider;
+      if (!_modeMatches(provider.executionMode, mode)) continue;
+      final info = await provider.inspectToolchain(target);
+      if (info.isAvailable) return (provider: provider, info: info);
+      first ??= info;
+      if (info.executionMode != WorkshopBuildExecutionMode.remote) {
+        local ??= info;
       }
     }
 
-    return null;
+    // Keep availability ordering, but report the reason that can help the
+    // user. The current remote build runner is Android-only.
+    final preferLocalReason = mode == WorkshopBuildExecutionMode.automatic &&
+        target != WorkshopBuildTarget.android;
+    return (provider: null, info: preferLocalReason ? local ?? first : first);
   }
 
   bool _modeMatches(
