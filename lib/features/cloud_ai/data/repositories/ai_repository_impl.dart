@@ -172,6 +172,14 @@ class AiRepositoryImpl implements AiRepository {
       );
       _logFailure(requested, request.taskType, failure);
       return Left(failure);
+    } on CopilotModelRetiredException {
+      const failure = CloudFailure(
+        'GitHub Copilot retired GPT-5.6 Terra. Select a model available '
+        'to your account in Settings.',
+        kind: CloudFailureKind.unsupported,
+      );
+      _logFailure(requested, request.taskType, failure);
+      return const Left(failure);
     } on CloudHttpException catch (e) {
       CloudRoutingDiagnostics.httpFailure(
         providerId: requested,
@@ -243,6 +251,31 @@ class AiRepositoryImpl implements AiRepository {
       return CloudFailure(
         '$display authentication failed.',
         kind: CloudFailureKind.authentication,
+        statusCode: status,
+      );
+    }
+    if (error.provider == 'copilot' && status == 400) {
+      final reason = error is CopilotBadRequestException
+          ? error.reason
+          : CopilotBadRequestReason.unknown;
+      final detail = switch (reason) {
+        CopilotBadRequestReason.modelNotAvailable =>
+          'GitHub Copilot reports that the selected model is unavailable. '
+              'Check the model list in the official Copilot client.',
+        CopilotBadRequestReason.temperatureRejected =>
+          'GitHub Copilot rejected the temperature option sent by this app. '
+              'Changing the token or spending settings will not fix this option.',
+        CopilotBadRequestReason.maxTokensRejected =>
+          'GitHub Copilot rejected the output-length option sent by this app. '
+              'Changing the token or spending settings will not fix this option.',
+        CopilotBadRequestReason.unknown =>
+          'Verify the model and account using the official Copilot client.',
+      };
+      return CloudFailure(
+        'GitHub Copilot rejected the direct request (HTTP 400). $detail',
+        kind: reason == CopilotBadRequestReason.modelNotAvailable
+            ? CloudFailureKind.unsupported
+            : CloudFailureKind.other,
         statusCode: status,
       );
     }
