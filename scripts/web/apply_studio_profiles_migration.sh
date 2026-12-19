@@ -49,7 +49,9 @@ check_pages() {
         .latest_stage.status == "success" and has("env_vars") and
         (.env_vars // {} | flags_off))' "$tmp/project" >/dev/null ||
       fail 'Turn off the tester and zero-cost attestation flags on the production configuration and live deployment before applying 018.'
-    live_id="$(jq -er '.result.canonical_deployment.id | select(type == "string" and length > 0)' "$tmp/project")" ||
+  fi
+  if [[ "$mode" == apply || "$mode" == apply-cad-natural-budget ]]; then
+    live_id="$(jq -er '.result.canonical_deployment | select(.environment == "production" and .latest_stage.status == "success") | .id | select(type == "string" and length > 0)' "$tmp/project")" ||
       fail 'Cannot verify the active production deployment.'
   fi
 }
