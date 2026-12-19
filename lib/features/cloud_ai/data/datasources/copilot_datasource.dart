@@ -12,6 +12,21 @@ class CopilotModelRetiredException implements Exception {
   const CopilotModelRetiredException();
 }
 
+/// Only reasons we can surface without retaining untrusted provider text.
+enum CopilotBadRequestReason {
+  unknown,
+  modelNotAvailable,
+  temperatureRejected,
+  maxTokensRejected,
+}
+
+class CopilotBadRequestException extends CloudHttpException {
+  const CopilotBadRequestException(this.reason)
+      : super(provider: 'copilot', statusCode: 400, message: '');
+
+  final CopilotBadRequestReason reason;
+}
+
 class CopilotDataSource {
   CopilotDataSource({
     String apiKey = '',
@@ -60,12 +75,48 @@ class CopilotDataSource {
       return AiResponseModel.fromOpenAiJson(json);
     }
 
+    if (response.statusCode == 400) {
+      throw CopilotBadRequestException(_badRequestReason(response));
+    }
+
     throw CloudHttpException(
       provider: 'copilot',
       statusCode: response.statusCode,
-      message: response.statusCode == 400 ? '' : response.body,
+      message: response.body,
       retryAfter: _retryAfter(response),
     );
+  }
+
+  CopilotBadRequestReason _badRequestReason(http.Response response) {
+    // Limit parsing work and never use the upstream message or headers as
+    // instructions. Only exact structured tokens select fixed app text.
+    if (response.bodyBytes.length > 8192) {
+      return CopilotBadRequestReason.unknown;
+    }
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is! Map<String, dynamic>) {
+        return CopilotBadRequestReason.unknown;
+      }
+      final error = decoded['error'];
+      if (error is! Map<String, dynamic>) {
+        return CopilotBadRequestReason.unknown;
+      }
+      return switch ((error['code'], error['param'])) {
+        ('model_not_found', null) ||
+        ('model_not_found', 'model') =>
+          CopilotBadRequestReason.modelNotAvailable,
+        ('unsupported_parameter', 'temperature') ||
+        ('unsupported_value', 'temperature') =>
+          CopilotBadRequestReason.temperatureRejected,
+        ('unsupported_parameter', 'max_tokens') ||
+        ('unsupported_value', 'max_tokens') =>
+          CopilotBadRequestReason.maxTokensRejected,
+        _ => CopilotBadRequestReason.unknown,
+      };
+    } on FormatException {
+      return CopilotBadRequestReason.unknown;
+    }
   }
 
   String _modelFor(AiRequestModel request) {
