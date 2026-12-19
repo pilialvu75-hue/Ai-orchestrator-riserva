@@ -49,6 +49,7 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/debug_lab_contr
 import 'package:ai_orchestrator/features/chat/presentation/debug/debug_lab_tap_target.dart';
 import 'package:ai_orchestrator/features/chat/presentation/debug/debug_overlay.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_input_bar.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_runtime_app_bar.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_session_tile.dart';
 import 'package:ai_orchestrator/presentation/chat/components/high_performance_chat_list.dart';
 import 'package:ai_orchestrator/presentation/chat/components/chat_audio_playback_bar.dart';
@@ -1796,7 +1797,7 @@ class _ChatBodyState
     }
   }
 
-  Widget _buildLocalModelSelector(Color surfaceColor) {
+  Widget _buildLocalModelSelector(Color surfaceColor, {required bool compact}) {
     final l10n = context.l10n;
     final automatic = _runtimeSettingsService.localModelSelectionMode ==
         LocalModelSelectionMode.automatic;
@@ -1882,7 +1883,9 @@ class _ChatBodyState
               ),
           ],
           child: Container(
-            constraints: const BoxConstraints(maxWidth: 144),
+            constraints: compact
+                ? const BoxConstraints(minHeight: 48)
+                : const BoxConstraints(maxWidth: 144),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               color: surfaceColor,
@@ -1892,7 +1895,7 @@ class _ChatBodyState
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Flexible(
                 child: Text(
-                  chipLabel,
+                  compact ? 'LOCAL · $chipLabel' : chipLabel,
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1,
                   style: const TextStyle(
@@ -2037,11 +2040,12 @@ class _ChatBodyState
     );
   }
 
-  Widget _buildCloudProviderSelector(Color surfaceColor) {
+  Widget _buildCloudProviderSelector(Color surfaceColor, {required bool compact}) {
     final selectedProvider = _manualCloudProvider;
     final automatic = selectedProvider == null;
 
     return PopupMenuButton<String>(
+      key: const Key('chat-cloud-provider-selector'),
       tooltip: automatic
           ? 'Provider Cloud: Automatico'
           : 'Provider Cloud: ${CloudProviderCatalog.definitionFor(selectedProvider)?.displayName ?? selectedProvider}',
@@ -2086,9 +2090,11 @@ class _ChatBodyState
                         )
                       : null,
                 ),
-                Text(
-                  CloudProviderCatalog.definitionFor(provider)?.displayName ??
-                      provider,
+                Flexible(
+                  child: Text(
+                    CloudProviderCatalog.definitionFor(provider)?.displayName ??
+                        provider,
+                  ),
                 ),
               ],
             ),
@@ -2096,6 +2102,7 @@ class _ChatBodyState
         ),
       ],
       child: Container(
+        constraints: compact ? const BoxConstraints(minHeight: 48) : null,
         padding: const EdgeInsets.symmetric(
           horizontal: 10,
           vertical: 6,
@@ -2112,14 +2119,20 @@ class _ChatBodyState
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              _cloudProviderChipLabel(selectedProvider),
-              style: TextStyle(
-                color: automatic
-                    ? Colors.white60
-                    : const Color(0xFF4ADE80),
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
+            Flexible(
+              child: Text(
+                compact
+                    ? 'CLOUD · ${_cloudProviderChipLabel(selectedProvider)}'
+                    : _cloudProviderChipLabel(selectedProvider),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: automatic
+                      ? Colors.white60
+                      : const Color(0xFF4ADE80),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
             const SizedBox(width: 2),
@@ -2577,17 +2590,23 @@ class _ChatBodyState
           ],
         );
 
+        final textScaler = MediaQuery.textScalerOf(context);
+        final compactRuntimeToolbar = ChatRuntimeAppBar.useCompactLayout(
+          MediaQuery.sizeOf(context).width,
+          textScaler,
+        );
+        final mode = _runtimeSettingsService.runtimeMode;
+
         return Scaffold(
           backgroundColor:
               backgroundColor,
           // Android chat manages IME displacement in its composer, not the body.
           resizeToAvoidBottomInset: !Platform.isAndroid,
 
-          appBar: AppBar(
-            backgroundColor:
-                backgroundColor,
-            elevation: 0,
-
+          appBar: ChatRuntimeAppBar(
+            backgroundColor: backgroundColor,
+            compact: compactRuntimeToolbar,
+            textScaler: textScaler,
             leading:
                 widget.isWide
                     ? null
@@ -2609,24 +2628,17 @@ class _ChatBodyState
                         ),
                       ),
 
-            centerTitle: true,
-
-            title: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildRuntimeModePill(surfaceColor,
-                    latestResponseProvider: latestResponseProvider),
-                if (_runtimeSettingsService.runtimeMode == AiRuntimeMode.local) ...[
-                  const SizedBox(width: 6),
-                  _buildLocalModelSelector(surfaceColor),
-                ],
-                if (_runtimeSettingsService.runtimeMode == AiRuntimeMode.cloud) ...[
-                  const SizedBox(width: 6),
-                  _buildCloudProviderSelector(surfaceColor),
-                ],
-              ],
+            runtimeSelector: _buildRuntimeModePill(
+              surfaceColor,
+              latestResponseProvider: latestResponseProvider,
             ),
-
+            modelOrProviderSelector: switch (mode) {
+              AiRuntimeMode.local => _buildLocalModelSelector(
+                  surfaceColor, compact: compactRuntimeToolbar),
+              AiRuntimeMode.cloud => _buildCloudProviderSelector(
+                  surfaceColor, compact: compactRuntimeToolbar),
+              _ => null,
+            },
             actions: [
               DebugLabTapTarget(controller: _debugLabController),
               PopupMenuButton<int>(
