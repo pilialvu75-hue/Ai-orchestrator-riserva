@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 const packageName = '@microsoft/copilot-sdk';
 const testedVersion = '2.0.16';
 const tokenEnvironment = 'AIVEXUS_COPILOT_DIAGNOSTIC_TOKEN';
-const modelId = 'gpt-6.2-sol';
+const modelEnvironment = 'AIVEXUS_COPILOT_DIAGNOSTIC_MODEL';
+const defaultModelId = 'gpt-6.2-sol';
 
 async function loadPinnedSdk() {
   const entry = import.meta.resolve(packageName);
@@ -33,6 +34,7 @@ function childEnvironment(env) {
 
 export async function inspectCopilot({
   token,
+  modelId = defaultModelId,
   loadSdk = loadPinnedSdk,
   env = process.env,
   makeDirectory = () => mkdtemp(join(tmpdir(), 'aivexus-copilot-check-')),
@@ -41,6 +43,10 @@ export async function inspectCopilot({
   const credential = typeof token === 'string' ? token.trim() : '';
   if (!/^github_pat_[A-Za-z0-9_]+$/.test(credential)) {
     return { status: 'dedicated_token_required' };
+  }
+
+  if (typeof modelId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(modelId)) {
+    return { status: 'invalid_model_id' };
   }
 
   let sdk;
@@ -116,7 +122,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     const token = process.env[tokenEnvironment];
     delete process.env[tokenEnvironment];
-    const result = await inspectCopilot({ token });
+    const modelId = process.env[modelEnvironment];
+    delete process.env[modelEnvironment];
+    const result = await inspectCopilot({ token, modelId });
     console.log(JSON.stringify(result));
     if (result.status !== 'catalog_received') process.exitCode = 1;
   }
