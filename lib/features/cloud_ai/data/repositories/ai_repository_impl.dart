@@ -269,7 +269,11 @@ class AiRepositoryImpl implements AiRepository {
           'GitHub Copilot rejected the output-length option sent by this app. '
               'Changing the token or spending settings will not fix this option.',
         CopilotBadRequestReason.unknown =>
-          'Verify the model and account using the official Copilot client.',
+          'This app connection does not use Copilot SDK login. '
+              'Verify model availability in the official Copilot client; '
+              'working there does not confirm access through this connection. '
+              'For this chat, choose another provider already configured in the app. '
+              'Do not change tokens or spending settings based on this error alone.',
       };
       return CloudFailure(
         'GitHub Copilot rejected the direct request (HTTP 400). $detail',
