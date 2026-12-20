@@ -12,6 +12,11 @@ void main() {
   testWidgets('a new ball project goes straight to the indispensable question', (tester) async {
     final requests = <Map<String, dynamic>>[];
     final client = MockClient((request) async {
+      if (request.method == 'GET') {
+        expect(request.url.path, '/api/cantiere/cad/revision');
+        expect(request.url.queryParameters['file'], 'history');
+        return http.Response('{"ok":true,"revisions":[]}', 200);
+      }
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       requests.add(body);
       expect(request.url.path, '/api/cantiere/cad/job');
@@ -47,6 +52,11 @@ void main() {
     const description = 'Vaso alto 80 mm, diametro 40 alla base e 60 alla bocca, fondo 4 mm';
     final requests = <String>[];
     final client = MockClient((request) async {
+      if (request.method == 'GET') {
+        expect(request.url.path, '/api/cantiere/cad/revision');
+        expect(request.url.queryParameters['file'], 'history');
+        return http.Response('{"ok":true,"revisions":[]}', 200);
+      }
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       requests.add(body['action'] as String);
       if (body['action'] == 'natural_brief_capability') {
@@ -69,6 +79,11 @@ void main() {
   testWidgets('a proposed phone fit links to its manufacturer evidence', (tester) async {
     const source = 'https://support.apple.com/en-us/111831';
     final client = MockClient((request) async {
+      if (request.method == 'GET') {
+        expect(request.url.path, '/api/cantiere/cad/revision');
+        expect(request.url.queryParameters['file'], 'history');
+        return http.Response('{"ok":true,"revisions":[]}', 200);
+      }
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       if (body['action'] == 'natural_brief_capability') {
         return http.Response('{"ok":true,"enabled":true}', 200);
@@ -97,6 +112,11 @@ void main() {
     const question = 'Quelle est la largeur et l’épaisseur du téléphone en millimètres, avec la coque si vous en utilisez une ?';
     final requests = <Map<String, dynamic>>[];
     final client = MockClient((request) async {
+      if (request.method == 'GET') {
+        expect(request.url.path, '/api/cantiere/cad/revision');
+        expect(request.url.queryParameters['file'], 'history');
+        return http.Response('{"ok":true,"revisions":[]}', 200);
+      }
       final body = jsonDecode(request.body) as Map<String, dynamic>;
       requests.add(body);
       final reply = switch (body['action']) {
