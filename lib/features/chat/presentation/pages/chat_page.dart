@@ -1831,9 +1831,12 @@ class _ChatBodyState
 
         return PopupMenuButton<String>(
           key: const Key('chat-local-model-selector'),
-          tooltip: automatic
-              ? l10n.t('local_routing_last_successful')
-              : l10n.t('local_routing_manual'),
+          tooltip: [
+            automatic
+                ? l10n.t('local_routing_last_successful')
+                : l10n.t('local_routing_manual'),
+            if (compact && displayName != null) displayName,
+          ].join('\n'),
           color: surfaceColor,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
@@ -1991,20 +1994,24 @@ class _ChatBodyState
   }
 
   Widget _buildRuntimeModePill(Color surfaceColor, {
+    required bool compact,
     String? latestResponseProvider,
   }) {
     final current = _runtimeSettingsService.runtimeMode;
     final lastBackend = _actualLastResponseBackend(latestResponseProvider);
+    final modeLabel = 'Modalità IA: ${current.name.toUpperCase()}';
     return PopupMenuButton<AiRuntimeMode>(
       key: const Key('chat-runtime-mode-selector'),
-      tooltip: 'Modalità IA: ${current.name.toUpperCase()}',
+      tooltip: compact && lastBackend != null
+          ? '$modeLabel\n$lastBackend'
+          : modeLabel,
       color: surfaceColor,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
       ),
       onSelected: (mode) => unawaited(_switchRuntimeMode(mode)),
-      itemBuilder: (context) => AiRuntimeMode.values
-          .map((mode) => PopupMenuItem<AiRuntimeMode>(
+      itemBuilder: (context) => <PopupMenuEntry<AiRuntimeMode>>[
+        ...AiRuntimeMode.values.map((mode) => PopupMenuItem<AiRuntimeMode>(
                 value: mode,
                 child: Row(children: [
                   SizedBox(
@@ -2016,31 +2023,43 @@ class _ChatBodyState
                   ),
                   Text(mode.name.toUpperCase()),
                 ]),
-              ))
-          .toList(growable: false),
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 204),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
-          color: surfaceColor,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white12),
-        ),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            Text(current.name.toUpperCase(),
-                style: const TextStyle(color: Colors.white70,
-                    fontSize: 12, fontWeight: FontWeight.w600)),
-            const SizedBox(width: 4),
-            const Icon(Icons.arrow_drop_down,
-                color: Colors.white38, size: 16),
-          ]),
-          if (lastBackend != null)
-            Text(lastBackend, maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Color(0xFF8AB4F8),
-                    fontSize: 10, height: 1.1)),
-        ]),
-      ),
+              )),
+        if (compact && lastBackend != null) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem<AiRuntimeMode>(
+            enabled: false,
+            child: Text(lastBackend),
+          ),
+        ],
+      ],
+      child: compact
+          ? ChatCompactRuntimeSelectorLabel(
+              label: current.name.toUpperCase(),
+              color: Colors.white70,
+            )
+          : Container(
+                constraints: const BoxConstraints(maxWidth: 204),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                decoration: BoxDecoration(
+                  color: surfaceColor,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: Colors.white12),
+                ),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text(current.name.toUpperCase(),
+                        style: const TextStyle(color: Colors.white70,
+                            fontSize: 12, fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.arrow_drop_down,
+                        color: Colors.white38, size: 16),
+                  ]),
+                  if (lastBackend != null)
+                    Text(lastBackend, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Color(0xFF8AB4F8),
+                            fontSize: 10, height: 1.1)),
+                ]),
+              ),
     );
   }
 
@@ -2637,6 +2656,7 @@ class _ChatBodyState
 
             runtimeSelector: _buildRuntimeModePill(
               surfaceColor,
+              compact: compactRuntimeToolbar,
               latestResponseProvider: latestResponseProvider,
             ),
             modelOrProviderSelector: switch (mode) {
