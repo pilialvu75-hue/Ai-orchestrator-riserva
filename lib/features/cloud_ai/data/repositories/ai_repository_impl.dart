@@ -172,6 +172,14 @@ class AiRepositoryImpl implements AiRepository {
       );
       _logFailure(requested, request.taskType, failure);
       return Left(failure);
+    } on CopilotCredentialMissingException {
+      const failure = CloudFailure(
+        'No credential is configured for the direct Copilot connection. '
+        'Choose an already configured provider for this chat.',
+        kind: CloudFailureKind.authentication,
+      );
+      _logFailure(requested, request.taskType, failure);
+      return const Left(failure);
     } on CopilotModelRetiredException {
       const failure = CloudFailure(
         'GitHub Copilot retired GPT-5.6 Terra. Select a model available '
