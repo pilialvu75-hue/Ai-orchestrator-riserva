@@ -124,3 +124,23 @@ test('OpenSCAD exports the checked rectangular recess, not a solid block', {
   assert.ok(Math.abs(manifest.verification.volumeMm3 - (90*28*12 - 78*9*8)) < 0.1);
   assert.equal(manifest.fitAndPrintabilityVerified,false);
 });
+
+
+test('measured Italian vase and S24 support produce validated plans without model retries', async () => {
+  const complete = () => { throw new Error('inference must not run for fully measured geometry'); };
+  const resolvePhoneEvidence = createStudio3dPhoneEvidence({fetchImpl: async () => new Response('', {status:503})});
+  const vase = await planStudio3dBrief({description:'Crea un vaso cavo aperto in alto, alto 80 mm, diametro esterno alla base 40 mm e alla bocca 60 mm, pareti 3 mm e fondo pieno 4 mm.', complete});
+  assert.equal(vase.state,'draft');
+  const stand = await planStudio3dBrief({description:'Crea un supporto verticale da scrivania per Samsung Galaxy S24 senza cover, con fessura rettangolare su tutta la larghezza, gioco totale 0,4 mm, fondo pieno, base larga 90 mm profonda 70 mm e alta 25 mm.', complete, resolvePhoneEvidence});
+  assert.equal(stand.state,'draft');
+  assert.deepEqual(stand.phoneFit.openingMm,[71,8]);
+  assert.equal(stand.phoneDimensions.model,'Galaxy S24');
+  assert.match(stand.phoneDimensions.source,/samsung\.com/);
+  if (process.env.VERIFY_OPENSCAD === '1') {
+    for (const draft of [vase,stand]) {
+      const rendered = await runStudio3dGeometryJob(draft.geometry,{compact:true});
+      assert.equal(rendered.manifest.verification.closed,true);
+      assert.ok(rendered.manifest.verification.triangles * 50 + 84 <= 65536);
+    }
+  }
+});

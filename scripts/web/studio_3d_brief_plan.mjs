@@ -277,6 +277,42 @@ function reconcileShallowSeat(draft, required, locale) {
   return { ...draft, geometry, boundsMm: bounds(solid), assumptions: [shallowSeatAssumption[locale]] };
 }
 
+
+// Exact, explicitly dimensioned simple solids can be compiled without inference.
+// Unrecognized shapes and requests with extra features continue through the LLM.
+function measuredVessel(text, locale) {
+  if (locale !== 'it' || !/^(?:crea\s+)?(?:un\s+)?vaso cavo aperto in alto, alto [\d.,]+ mm, diametro esterno alla base [\d.,]+ mm e alla bocca [\d.,]+ mm, pareti [\d.,]+ mm e fondo pieno [\d.,]+ mm\.?$/iu.test(text)) return null;
+  const number = '(\\d+(?:[.,]\\d{1,2})?)\\s*mm';
+  const measure = label => { const match = new RegExp(label + '\\s*' + number, 'iu').exec(text); return Number(match?.[1]?.replace(',', '.')); };
+  const height = measure('(?:alto|altezza)');
+  const base = measure('diametro esterno alla base');
+  const top = measure('(?:e )?alla bocca');
+  const wall = measure('pareti');
+  const floor = measure('fondo pieno');
+  if (![height,base,top,wall,floor].every(Number.isFinite) ||
+      !(height > floor && floor >= 0.1 && Math.min(base,top) > 2*wall && wall >= 0.1)) return null;
+  const round = value => Math.round(value * 100) / 100;
+  const slope = (top-base)/height;
+  const shape = {op:'difference', solid:{op:'frustum',baseDiameter:base,topDiameter:top,height},
+    cut:{op:'translate',offset:[0,0,floor],child:{op:'frustum',baseDiameter:round(base+slope*floor-2*wall),
+      topDiameter:round(top+slope-2*wall),height:round(height-floor+1)}}};
+  return acceptStudio3dBriefReply(JSON.stringify({state:'plan',assumptions:[],shape}));
+}
+
+function measuredPhoneStand(text, evidence, slot, locale) {
+  if (locale !== 'it' || !slot || !evidence || !/^(?:crea\s+)?(?:un\s+)?supporto verticale da scrivania per [^,.]+ senza (?:cover|custodia), con fessura rettangolare su tutta la larghezza, gioco totale [\d.,]+ mm, fondo pieno, base larga [\d.,]+ mm profonda [\d.,]+ mm e alta [\d.,]+ mm\.?$/iu.test(text)) return null;
+  const dimensions = /base larga\s+(\d+(?:[.,]\d{1,2})?)\s*mm\s+profonda\s+(\d+(?:[.,]\d{1,2})?)\s*mm\s+(?:e\s+)?alta\s+(\d+(?:[.,]\d{1,2})?)\s*mm/iu.exec(text);
+  if (!dimensions) return null;
+  const [width,depth,height] = dimensions.slice(1).map(value => Number(value.replace(',', '.')));
+  if (width < slot.width + 2 || depth < slot.depth + 2 || height < 4) return null;
+  const round = value => Math.round(value * 100) / 100;
+  const floor = 3;
+  const shape = {op:'difference',solid:{op:'cuboid',size:[width,depth,height]},cut:{op:'translate',
+    offset:[round((width-slot.width)/2),round((depth-slot.depth)/2),floor],
+    child:{op:'cuboid',size:[round(slot.width),round(slot.depth),round(height-floor+1)]}}};
+  return acceptStudio3dBriefReply(JSON.stringify({state:'plan',assumptions:['Fondo della fessura 3 mm; fessura centrata.'],shape}));
+}
+
 export async function planStudio3dBrief({ description, followUp, locale = 'it', complete, retryConstraint = false, applyCenteredBore = false, resolvePhoneEvidence }) {
   const request = clean(description, 700);
   const answer = followUp === undefined ? undefined : clean(followUp, 360);
@@ -293,6 +329,8 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
     return { state: 'clarify', question: fitQuestions[locale] };
   }
   const required = fitConstraint([request, answer].filter(Boolean).join(' '), contact);
+  const vessel = measuredVessel(request, locale);
+  if (vessel?.state === 'draft' && checkCut(vessel.geometry, required)) return vessel;
   const requestWithAnswer = [request, answer].filter(Boolean).join(' ');
   const phoneSlot = phoneSlotConstraint(requestWithAnswer, evidence);
   if (phoneSlot?.clarify) return { state: 'clarify', question: slotClearanceQuestions[locale] };
@@ -305,6 +343,11 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
     return phoneFit ? { ...draft, phoneDimensions: evidence, phoneFit }
       : { state: 'constraint_mismatch', constraint: 'phone_slot' };
   };
+  const stand = measuredPhoneStand(request, evidence, phoneSlot, locale);
+  if (stand?.state === 'draft' && checkCut(stand.geometry, required)) {
+    const verified = attachPhoneEvidence(stand);
+    if (verified.state === 'draft') return verified;
+  }
   const canApplySeat = required?.kind === 'pocket' && required.shallow && required.diameter >= 1 && required.diameter <= 495
     && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres)\b|\d+\s*(?:sedi|logements|seats|rebajes)\b|\b(?:profond[oa]|profondeur|depth|profundidad)\s*(?:di\s+|de\s+|of\s+)?\d)/iu.test(requestWithAnswer);
   const allowSimpleCarrierPrompt = canApplySeat
