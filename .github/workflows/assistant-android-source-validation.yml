@@ -144,6 +144,8 @@ jobs:
         run: python3 scripts/check_android_read_aloud_service.py
       - name: Resolve locked dependencies
         run: flutter pub get --enforce-lockfile
+      - name: Verify native-to-Flutter Android startup surface
+        run: flutter test test/app/android_startup_visual_continuity_test.dart
       - name: Test Assistant resource policy and runtime
         run: flutter test test/core/runtime/inference test/core/orchestrator/assistant_web_aware_orchestrator_test.dart
       - name: Verify HYBRID consent gate for actual Android QA branch

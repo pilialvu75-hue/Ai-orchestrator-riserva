@@ -1,0 +1,82 @@
+import 'dart:io';
+
+import 'package:ai_orchestrator/app/splash_screen.dart';
+import 'package:ai_orchestrator/app/startup_transition_controller.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('Android continues the native splash without a second logo', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.android),
+        home: const SplashScreen(),
+      ),
+    );
+    expect(find.text('AI Orchestrator'), findsNothing);
+    expect(find.byIcon(Icons.auto_awesome), findsNothing);
+    expect(find.text('Initializing local intelligence...'), findsOneWidget);
+    final progress = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(progress.value, isNull);
+    expect(
+      tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+      SplashScreen.surfaceColor,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Desktop retains the existing decorated startup', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.windows),
+        home: const SplashScreen(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 1000));
+    expect(find.text('AI Orchestrator'), findsOneWidget);
+    expect(find.byIcon(Icons.auto_awesome), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('native themes and first Flutter frame use the same background', () {
+    final colorHex = SplashScreen.surfaceColor
+        .toARGB32()
+        .toRadixString(16)
+        .substring(2)
+        .toUpperCase();
+    const res = 'android/app/src/main/res';
+    expect(
+      File('$res/values/startup_colors.xml').readAsStringSync(),
+      contains('<color name="startup_surface">#$colorHex</color>'),
+    );
+    expect(
+      File('$res/drawable/launch_background.xml').readAsStringSync(),
+      contains('@color/startup_surface'),
+    );
+    expect(
+      File('$res/values/styles.xml').readAsStringSync(),
+      contains('name="android:windowBackground">@color/startup_surface'),
+    );
+    expect(
+      File('$res/values-v31/styles.xml').readAsStringSync(),
+      contains('name="android:windowSplashScreenBackground">@color/startup_surface'),
+    );
+  });
+
+  test('startup transition latches readiness and does not replay', () {
+    final transition = StartupTransitionController();
+    addTearDown(transition.dispose);
+    var notifications = 0;
+    transition.addListener(() => notifications++);
+    expect(transition.isReady, isFalse);
+    transition.markReady();
+    transition.markReady();
+    expect(transition.isReady, isTrue);
+    expect(notifications, 1);
+  });
+}
