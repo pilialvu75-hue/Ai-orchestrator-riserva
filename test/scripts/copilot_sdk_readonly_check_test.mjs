@@ -99,3 +99,19 @@ test('distinguishes no catalog from an unavailable requested model', async () =>
   assert.deepEqual(await inspectCopilot(other.dependencies),
     { status: 'catalog_received', requestedModelAvailable: false });
 });
+
+test('checks the exact requested catalog model without returning its name', async () => {
+  const cases = [['gpt-5.3-codex', true], ['gpt-5.3', false]];
+  for (const [modelId, requestedModelAvailable] of cases) {
+    const fake = fakeSdk({ models: [{ id: 'gpt-5.3-codex' }] });
+    const result = await inspectCopilot({ ...fake.dependencies, modelId });
+    assert.deepEqual(result, { status: 'catalog_received', requestedModelAvailable });
+    assert.deepEqual(fake.calls, ['stdio', 'auth', 'catalog', 'stop', 'remove']);
+  }
+});
+test('rejects unsafe model identifiers before any runtime or SDK access', async () => {
+  for (const modelId of ['', 'space here', '../model', 'a'.repeat(129), null]) {
+    const result = await inspectCopilot({ token: fixture, modelId, loadSdk: () => assert.fail() });
+    assert.deepEqual(result, { status: 'invalid_model_id' });
+  }
+});
