@@ -31,7 +31,7 @@ class ChatRuntimeAppBar extends StatelessWidget implements PreferredSizeWidget {
       ? math.max(kToolbarHeight, textScaler.scale(12) + textScaler.scale(10) + 24)
       : kToolbarHeight;
 
-  double get _selectorHeight => math.max(56, textScaler.scale(11) + 32);
+  double get _selectorHeight => math.max(48, textScaler.scale(12) * 1.4 + 8);
 
   @override
   Size get preferredSize => Size.fromHeight(
@@ -69,12 +69,60 @@ class ChatRuntimeAppBar extends StatelessWidget implements PreferredSizeWidget {
                 width: double.infinity,
                 height: _selectorHeight,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                  child: selector,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: selector,
+                  ),
                 ),
               ),
             )
           : null,
+    );
+  }
+}
+
+/// Text-style label for the compact popup; the popup owns the tap and tooltip.
+class ChatCompactRuntimeSelectorLabel extends StatelessWidget {
+  const ChatCompactRuntimeSelectorLabel({
+    super.key,
+    required this.label,
+    required this.leadingIcon,
+    required this.color,
+  });
+
+  final String label;
+  final IconData leadingIcon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(leadingIcon, size: 16, color: color),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.arrow_drop_down, size: 18, color: color),
+          ],
+        ),
+      ),
     );
   }
 }
