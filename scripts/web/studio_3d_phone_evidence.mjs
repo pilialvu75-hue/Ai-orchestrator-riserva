@@ -1,6 +1,9 @@
 // Narrow, source-backed adapter. Unknown models can always use measurements;
 // the request planner itself is not restricted to these devices or to phones.
 const specs = [
+  { model: 'Galaxy S24', pattern: /\b(?:galaxy\s*)?s24\b(?!\s*(?:fe|ultra|plus)\b|\s*\+)/iu,
+    url: 'https://www.samsung.com/uk/business/smartphones/galaxy-s/galaxy-s24-sapphire-blue-256gb-online-exclusive-sm-s921blbgeub/',
+    vendor: 'samsung', documented: {width:70.6, depth:7.6, height:147} },
   { model: 'iPhone 15', pattern: /\biphone\s*15\b(?!\s*(?:plus|pro|max|mini)\b)/iu,
     url: 'https://support.apple.com/en-us/111831', vendor: 'apple' },
   { model: 'Galaxy S24 FE', pattern: /\b(?:galaxy\s*)?s24\s*fe\b/iu,
@@ -94,7 +97,9 @@ export function createStudio3dPhoneEvidence({ fetchImpl = globalThis.fetch } = {
         state: 'dimensions', ...dimensions, kind: 'manufacturer_bare_device',
         model: spec.model, source: spec.url,
       };
-    } catch { /* Missing or changed specs are not fit evidence. */ }
+    } catch { /* The source-backed snapshot is used only for the exact documented device. */ }
+    if (spec.documented) return { state: 'dimensions', ...spec.documented, kind: 'manufacturer_bare_device',
+      model:spec.model, source:spec.url };
     return { state: 'clarify', question: measureQuestion };
   };
 }

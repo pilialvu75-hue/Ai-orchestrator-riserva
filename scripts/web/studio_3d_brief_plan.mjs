@@ -277,6 +277,77 @@ function reconcileShallowSeat(draft, required, locale) {
   return { ...draft, geometry, boundsMm: bounds(solid), assumptions: [shallowSeatAssumption[locale]] };
 }
 
+
+// Consume a whole correction in the restricted grammar, or leave it to the
+// existing planner. Never pick out one number and silently drop other edits.
+function measuredCorrection(initial, answer, labels) {
+  if (answer === undefined) return initial;
+  let remainder = answer.replace(/^(?:correzione|rettifica)\s*:\s*/iu, '').replace(/\.$/u, '').trim();
+  const updates = {};
+  while (remainder) {
+    let field, token;
+    for (const [key,label] of Object.entries(labels)) {
+      const match = new RegExp('^(?:' + label + ')\\s*[:=]?\\s*(\\d+(?:[.,]\\d{1,2})?)\\s*mm\\b', 'iu').exec(remainder);
+      if (match) { field = key; token = match; break; }
+    }
+    if (!token || Object.hasOwn(updates, field)) return null;
+    updates[field] = Number(token[1].replace(',', '.'));
+    remainder = remainder.slice(token[0].length);
+    if (!remainder) return { ...initial, ...updates };
+    const separator = /^(?:\s*[,;]\s*|\s+e\s+|\s+)/iu.exec(remainder);
+    if (!separator) return null;
+    remainder = remainder.slice(separator[0].length);
+  }
+  return null;
+}
+
+// Exact, explicitly dimensioned simple solids can be compiled without inference.
+// Unrecognized shapes and requests with extra features continue through the LLM.
+function measuredVessel(text, answer, locale) {
+  if (locale !== 'it' || !/^(?:crea\s+)?(?:un\s+)?vaso cavo aperto in alto, alto [\d.,]+ mm, diametro esterno alla base [\d.,]+ mm e alla bocca [\d.,]+ mm, pareti [\d.,]+ mm e fondo pieno [\d.,]+ mm\.?$/iu.test(text)) return null;
+  const number = '(\\d+(?:[.,]\\d{1,2})?)\\s*mm';
+  const measure = label => { const match = new RegExp(label + '\\s*' + number, 'iu').exec(text); return Number(match?.[1]?.replace(',', '.')); };
+  const corrected = measuredCorrection({
+    height: measure('(?:alto|altezza)'), base: measure('diametro esterno alla base'),
+    top: measure('(?:e )?alla bocca'), wall: measure('pareti'), floor: measure('fondo pieno'),
+  }, answer, {
+    height: 'altezza|alto', base: 'diametro esterno alla base',
+    top: 'diametro esterno alla bocca', wall: 'spessore delle pareti|pareti', floor: 'fondo pieno',
+  });
+  if (!corrected) return null;
+  const {height, base, top, wall, floor} = corrected;
+  if (![height,base,top,wall,floor].every(Number.isFinite) ||
+      !(height > floor && floor >= 0.1 && Math.min(base,top) > 2*wall && wall >= 0.1)) return null;
+  const round = value => Math.round(value * 100) / 100;
+  const slope = (top-base)/height;
+  const shape = {op:'difference', solid:{op:'frustum',baseDiameter:base,topDiameter:top,height},
+    cut:{op:'translate',offset:[0,0,floor],child:{op:'frustum',baseDiameter:round(base+slope*floor-2*wall),
+      topDiameter:round(top+slope-2*wall),height:round(height-floor+1)}}};
+  return acceptStudio3dBriefReply(JSON.stringify({state:'plan',assumptions:[],shape}));
+}
+
+function measuredPhoneStand(text, answer, evidence, slot, locale) {
+  if (locale !== 'it' || !slot || !evidence || !/^(?:crea\s+)?(?:un\s+)?supporto verticale da scrivania per [^,.]+ senza (?:cover|custodia), con fessura rettangolare su tutta la larghezza, gioco totale [\d.,]+ mm, fondo pieno, base larga [\d.,]+ mm profonda [\d.,]+ mm e alta [\d.,]+ mm\.?$/iu.test(text)) return null;
+  const dimensions = /base larga\s+(\d+(?:[.,]\d{1,2})?)\s*mm\s+profonda\s+(\d+(?:[.,]\d{1,2})?)\s*mm\s+(?:e\s+)?alta\s+(\d+(?:[.,]\d{1,2})?)\s*mm/iu.exec(text);
+  if (!dimensions) return null;
+  const [initialWidth,initialDepth,initialHeight] = dimensions.slice(1).map(value => Number(value.replace(',', '.')));
+  const corrected = measuredCorrection({
+    width: initialWidth, depth: initialDepth, height: initialHeight,
+  }, answer, {
+    width: 'base larga|larghezza della base', depth: '(?:base )?profonda|profondità della base',
+    height: '(?:base )?alta|altezza della base',
+  });
+  if (!corrected) return null;
+  const {width, depth, height} = corrected;
+  if (width < slot.width + 2 || depth < slot.depth + 2 || height < 4) return null;
+  const round = value => Math.round(value * 100) / 100;
+  const floor = 3;
+  const shape = {op:'difference',solid:{op:'cuboid',size:[width,depth,height]},cut:{op:'translate',
+    offset:[round((width-slot.width)/2),round((depth-slot.depth)/2),floor],
+    child:{op:'cuboid',size:[round(slot.width),round(slot.depth),round(height-floor+1)]}}};
+  return acceptStudio3dBriefReply(JSON.stringify({state:'plan',assumptions:['Fondo della fessura 3 mm; fessura centrata.'],shape}));
+}
+
 export async function planStudio3dBrief({ description, followUp, locale = 'it', complete, retryConstraint = false, applyCenteredBore = false, resolvePhoneEvidence }) {
   const request = clean(description, 700);
   const answer = followUp === undefined ? undefined : clean(followUp, 360);
@@ -293,6 +364,8 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
     return { state: 'clarify', question: fitQuestions[locale] };
   }
   const required = fitConstraint([request, answer].filter(Boolean).join(' '), contact);
+  const vessel = measuredVessel(request, answer, locale);
+  if (vessel?.state === 'draft' && checkCut(vessel.geometry, required)) return vessel;
   const requestWithAnswer = [request, answer].filter(Boolean).join(' ');
   const phoneSlot = phoneSlotConstraint(requestWithAnswer, evidence);
   if (phoneSlot?.clarify) return { state: 'clarify', question: slotClearanceQuestions[locale] };
@@ -305,6 +378,11 @@ export async function planStudio3dBrief({ description, followUp, locale = 'it', 
     return phoneFit ? { ...draft, phoneDimensions: evidence, phoneFit }
       : { state: 'constraint_mismatch', constraint: 'phone_slot' };
   };
+  const stand = measuredPhoneStand(request, answer, evidence, phoneSlot, locale);
+  if (stand?.state === 'draft' && checkCut(stand.geometry, required)) {
+    const verified = attachPhoneEvidence(stand);
+    if (verified.state === 'draft') return verified;
+  }
   const canApplySeat = required?.kind === 'pocket' && required.shallow && required.diameter >= 1 && required.diameter <= 495
     && !/(?:\b(?:due|tre|deux|trois|two|three|dos|tres)\b|\d+\s*(?:sedi|logements|seats|rebajes)\b|\b(?:profond[oa]|profondeur|depth|profundidad)\s*(?:di\s+|de\s+|of\s+)?\d)/iu.test(requestWithAnswer);
   const allowSimpleCarrierPrompt = canApplySeat

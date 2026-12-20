@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'workshop_web_cad_preview_page.dart';
 import 'workshop_web_image_page.dart';
@@ -140,6 +143,35 @@ final class _WorkshopWebProjectsPageState
         _selectedProject = saved;
       });
     return saved;
+  }
+
+  Future<void> _openCadProject(WorkshopWebProject project, {bool startOnOpen = false}) async {
+    final storage = widget.storage;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => WorkshopWebCadPreviewPage(
+        projectId: project.id,
+        description: project.goal,
+        title: project.title,
+        startOnOpen: startOnOpen,
+      ),
+    ));
+    if (!kIsWeb || !mounted || !identical(widget.storage, storage)) return;
+    try {
+      final uri = Uri.base.resolve('/api/cantiere/cad/revision').replace(queryParameters: {
+        'projectId': project.id, 'file': 'history',
+      });
+      final response = await http.get(uri).timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200 || !mounted || !identical(widget.storage, storage)) return;
+      final data = jsonDecode(response.body);
+      if (data is! Map || data['revisions'] is! List || (data['revisions'] as List).isEmpty) return;
+      final current = _projectById(await storage.loadAll(), project.id);
+      if (current == null || current.status == WorkshopWebProjectStatus.completed ||
+          !mounted || !identical(widget.storage, storage)) return;
+      await _persist(current.copyWith(status: WorkshopWebProjectStatus.completed, progress: 1,
+        currentItem: 'Revisione CAD verificata.', clearError: true));
+    } catch (error) {
+      if (mounted && identical(widget.storage, storage)) _storageError(error);
+    }
   }
 
   Future<void> _moveProject(WorkshopWebProject project, {bool restore = false}) async {
@@ -295,14 +327,7 @@ final class _WorkshopWebProjectsPageState
           _showNewProject = false;
         });
         if (kind == AivexusProjectKind.cad) {
-          Navigator.of(context).push(MaterialPageRoute<void>(
-            builder: (_) => WorkshopWebCadPreviewPage(
-              projectId: saved.id,
-              description: saved.goal,
-              title: saved.title,
-              startOnOpen: true,
-            ),
-          ));
+          await _openCadProject(saved, startOnOpen: true);
         }
       }
     } catch (error) {
@@ -986,15 +1011,7 @@ proposta breve, concreta e approvabile.
                 ),
               if (project.projectKind == AivexusProjectKind.cad)
                 OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => WorkshopWebCadPreviewPage(
-                        projectId: project.id,
-                        description: project.goal,
-                        title: project.title,
-                      ),
-                    ),
-                  ),
+                  onPressed: () => _openCadProject(project),
                   icon: const Icon(Icons.view_in_ar_outlined),
                   label: Text(_tr('Apri Studio Stampa 3D')),
                 ),

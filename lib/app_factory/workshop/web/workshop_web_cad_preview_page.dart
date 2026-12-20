@@ -71,6 +71,19 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
 
   Future<void> _check(String locale) async {
     try {
+      if (kIsWeb) {
+        final historyUri = Uri.base.resolve('/api/cantiere/cad/revision').replace(queryParameters: {
+          'projectId': widget.projectId, 'file': 'history',
+        });
+        final history = await _client.get(historyUri).timeout(const Duration(seconds: 5));
+        if (history.statusCode == 200) {
+          final data = jsonDecode(history.body);
+          if (data is Map && data['revisions'] is List && (data['revisions'] as List).isNotEmpty) {
+            if (mounted) setState(() { _checking = false; _manual = true; });
+            return;
+          }
+        }
+      }
       final result = await _post({'action': 'natural_brief_capability'},
           timeout: const Duration(seconds: 5));
       final decoded = result.statusCode == 200 ? jsonDecode(utf8.decode(result.bodyBytes)) : null;
@@ -213,7 +226,14 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
       if (state != null && state != 'draft' && state != 'clarify')
         Text(_tr(brief?['constraint'] == 'phone_slot'
             ? 'Nel disegno non è stato possibile verificare l’apertura del supporto per il telefono.'
-            : 'Non è stato possibile preparare una bozza per questa richiesta.')),
+            : switch (state) {
+                'quota_exhausted' => 'Quota CAD giornaliera esaurita.',
+                'budget_unavailable' => 'Contatore CAD non disponibile.',
+                'model_unavailable' => 'Modello CAD temporaneamente non disponibile.',
+                'constraint_mismatch' => 'La proposta non rispetta le quote richieste.',
+                'invalid_plan' => 'Il modello ha restituito una geometria non valida.',
+                _ => 'Non è stato possibile preparare una bozza per questa richiesta.',
+              })),
       if (_error case final error?) Text(_tr(error)),
       if (state != 'draft')
         FilledButton(onPressed: _busy ? null : () => _plan(locale),
