@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('Android continues the native splash without a second logo', (
+  testWidgets('Android shows the static logo immediately without replaying the intro', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -16,7 +16,20 @@ void main() {
       ),
     );
     expect(find.text('AI Orchestrator'), findsNothing);
-    expect(find.byIcon(Icons.auto_awesome), findsNothing);
+    final logo = find.byIcon(Icons.auto_awesome);
+    expect(logo, findsOneWidget);
+    expect(tester.getSize(logo), const Size.square(38));
+    expect(tester.widget<Icon>(logo).semanticLabel, 'AI Orchestrator');
+    final firstPosition = tester.getCenter(logo);
+    expect(
+      find.descendant(
+        of: find.byType(SplashScreen),
+        matching: find.byType(FadeTransition),
+      ),
+      findsNothing,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.getCenter(logo), firstPosition);
     expect(find.text('Initializing local intelligence...'), findsOneWidget);
     final progress = tester.widget<LinearProgressIndicator>(
       find.byType(LinearProgressIndicator),
