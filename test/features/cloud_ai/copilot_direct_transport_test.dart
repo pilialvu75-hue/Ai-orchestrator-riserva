@@ -62,6 +62,9 @@ void main() {
       expect(cloud.retryable, isFalse);
       expect(cloud.message, contains('official Copilot client'));
       expect(cloud.message, isNot(contains('private upstream text')));
+      expect(cloud.message, contains('does not use Copilot SDK login'));
+      expect(cloud.message, contains('another provider already configured'));
+      expect(cloud.message, contains('Do not change tokens or spending settings'));
     }, (_) => fail('HTTP 400 must not report success.'));
   });
 
