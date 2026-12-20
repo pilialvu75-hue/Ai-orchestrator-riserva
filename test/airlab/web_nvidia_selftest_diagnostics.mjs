@@ -233,3 +233,24 @@ test('upstream connection failure has broker 503 but no NVIDIA HTTP status', asy
   assert.equal(r.body.error.upstreamStatus, undefined);
   assert.doesNotMatch(JSON.stringify(r.body), /synthetic connection dropped/);
 });
+
+
+test('production proposal AUTO uses authorized Workers AI rather than retired ordinary routes', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('ordinary NVIDIA routes must never be reached'); });
+  const request = () => new Request('https://aivexus.pages.dev/api/cantiere/inference', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({version:1,capability:'orchestration',messages:[{role:'user',content:'Proponi un registro spese'}],maxTokens:512}),
+  });
+  const configured = {...env, AIVEXUS_WEB_BUILDER_FREE_ENABLED:'true', AIVEXUS_WEB_BUILDER_AI:{run:async (model, input) => {
+    assert.equal(model,'@cf/google/gemma-4-26b-a4b-it');
+    assert.equal(input.max_tokens,512);
+    return {choices:[{finish_reason:'stop',message:{content:'PROPOSAL: Registro spese offline'}}]};
+  }}};
+  const result = await onRequest({request:request(),env:configured},{productionOwner:true});
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).text,'PROPOSAL: Registro spese offline');
+  assert.equal(fetch.mock.callCount(),0);
+  const unavailable = await onRequest({request:request(),env},{productionOwner:true});
+  assert.equal(unavailable.status,503);
+  assert.equal(fetch.mock.callCount(),0);
+});
