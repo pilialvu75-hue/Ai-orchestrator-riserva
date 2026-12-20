@@ -526,9 +526,9 @@ export function createWebBuilderInference(env) {
   if (!cloudflareFree && !largeModelsAvailable && !externalRoutes.length) return null;
   const model = '@cf/google/gemma-4-26b-a4b-it';
 
-  async function cloudflareInference(messages, revision) {
+  async function cloudflareInference(messages, revision, maxTokens) {
     const result = await ai.run(model, {
-      messages, max_tokens: 4096, temperature: 0.2, top_p: 0.9, stream: false, store: false,
+      messages, max_tokens: maxTokens, temperature: 0.2, top_p: 0.9, stream: false, store: false,
       ...(revision ? { chat_template_kwargs: { enable_thinking: false } } : {}),
     });
     const choice = result?.choices?.[0];
@@ -546,35 +546,36 @@ export function createWebBuilderInference(env) {
 
   const manualRoute = id => externalRoutes.find(route => route.id === id) ??
     approvedLargeNimBuilderRoute(env, id);
-  async function builderRoute(route, messages, timeoutMs) {
+  async function builderRoute(route, messages, timeoutMs, maxTokens) {
     const sampling = selfTestGenerationFor(route);
     const result = await callRoute(route, {
-      env, messages, maxTokens: 4096, temperature: sampling.temperature,
+      env, messages, maxTokens, temperature: sampling.temperature,
       topP: sampling.topP, builderManual: true, timeoutMs,
     });
     if (!result.ok) return result;
     return { ...result, reportedModel: result.reportedModel ?? 'not_reported_by_provider' };
   }
 
-  const infer = async function builderInfer(input, builderRouteId = null, { revision = false } = {}) {
+  const infer = async function builderInfer(input, builderRouteId = null, { revision = false, maxTokens = 4096 } = {}) {
+    maxTokens = Math.round(boundedNumber(maxTokens, 1, 4096, 4096));
     const messages = validateMessages(input, 70000, 72000);
     if (!messages) return { ok: false };
     if (builderRouteId !== null) {
       const route = manualRoute(builderRouteId);
-      return route ? builderRoute(route, messages) :
+      return route ? builderRoute(route, messages, undefined, maxTokens) :
         { ok: false, failureKind: 'not_free_authorized' };
     }
 
     const deadline = Date.now() + 85000;
     let result = { ok: false, failureKind: 'free_builder_unavailable' };
     if (cloudflareFree) {
-      result = await cloudflareInference(messages, revision).catch(() => result);
+      result = await cloudflareInference(messages, revision, maxTokens).catch(() => result);
       if (result.ok || result.failureKind === 'output_limit') return result;
     }
     for (const route of autoRoutes) {
       const remaining = deadline - Date.now();
       if (remaining < 1000) break;
-      result = await builderRoute(route, messages, Math.min(35000, remaining));
+      result = await builderRoute(route, messages, Math.min(35000, remaining), maxTokens);
       if (result.ok) return result;
     }
     return result;
@@ -620,11 +621,11 @@ export async function onRequest(context) {
     configuredEmail: context.env.AIVEXUS_WEB_OWNER_EMAIL,
   });
   if (!owner) return error('owner_required', 403);
-  return onRequestBroker(context);
+  return onRequestBroker(context, { productionOwner: true });
 }
 
 // Synthetic-test seam; never map this function to an HTTP route.
-export async function onRequestBroker(context) {
+export async function onRequestBroker(context, { productionOwner = false } = {}) {
   if (context.request.method !== 'POST') {
     return new Response('Method not allowed.', {
       status: 405,
@@ -705,6 +706,19 @@ export async function onRequestBroker(context) {
       ]
     : validateMessages(body.messages);
   if (!messages) return error('invalid_messages', 400);
+
+  // Ordinary production conversations and proposal requests use exactly the
+  // same zero-cost eligibility and AUTO routing as the Web application builder.
+  // Short synthetic diagnostics retain the explicitly selected self-test route.
+  if (productionOwner && !selfTest) {
+    const infer = createWebBuilderInference(context.env);
+    const route = hasSelectedRoute ? selectedRouteId : null;
+    if (!infer?.supportsBuilderRoute(route)) return error('free_builder_unavailable', 503);
+    const maxTokens = Math.round(boundedNumber(body.maxTokens, 1, 4096, 512));
+    const result = await infer(messages, route, {revision:true, maxTokens}).catch(() => ({ok:false}));
+    if (!result.ok) return upstreamError(result.status ?? 503, result.failureKind ?? 'free_builder_unavailable', route, result.upstreamStatus);
+    return jsonResponse({version:1, text:result.text, model:result.model, routeId:result.routeId, tokensGenerated:result.tokensGenerated ?? 0});
+  }
 
   const externalRoutes = FREE_PROVIDER_ROUTES
     .filter(route => context.env[route.apiKeySecret] && providerRouteAuthorized(route, context.env))
