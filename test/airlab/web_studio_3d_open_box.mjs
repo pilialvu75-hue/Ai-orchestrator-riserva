@@ -11,10 +11,35 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
+
+test('intersects three measured silhouettes into a closed non-extruded volume', () => {
+  const outline = coordinates => coordinates.map(([x, y]) => ({ x, y }));
+  const square = outline([[0, 0], [8, 0], [8, 8], [0, 8]]);
+  const step = outline([[0, 0], [4, 0], [4, 4], [8, 4], [8, 8], [0, 8]]);
+  const { faces, bounds } = readStudioStl(reconstructPhotoVolume(
+    { front: step, side: step, top: square }, [80, 64, 48]), true);
+  assert.deepEqual(bounds, [[0, 80], [0, 64], [0, 48]]);
+  assert.ok(faces.flat().every(([x,y,z]) => z < 40 || (x <= 41 && y <= 33)));
+  assert.throws(() => reconstructPhotoVolume({ front: step }, [80, 64, 48]), /laterale/);
+  const two = reconstructPhotoVolume({front: step, side: square}, [80, 64, 48]);
+  assert.deepEqual(readStudioStl(two,true).bounds, bounds);
+  assert.throws(() => readStudioStl(two), /size/);
+  const edges = new Map();
+  for (const face of faces) for (let i = 0; i < 3; i++) {
+    const a = face[i].join(','), b = face[(i+1)%3].join(',');
+    const reverse = b + '|' + a;
+    if (!edges.delete(reverse)) {
+      const key = a + '|' + b;
+      assert.ok(!edges.has(key));
+      edges.set(key, true);
+    }
+  }
+  assert.equal(edges.size, 0);
+});
 
 test('traces a non-rectangular silhouette while rejecting a profile with a hole', () => {
   const width = 32, height = 32;
@@ -129,7 +154,7 @@ test('Chromium turns a photo into a downloadable STL preview',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
-    assets.set('index.html', '<!doctype html><button id="start">Load photo</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('index.html', '<!doctype html><button id="start">Load photo</button><button id="volume">Generate volume</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
     assets.set('fixture.mjs', `
       import './studio_3d_preview_element.mjs';
       globalThis.fetch = async () => ({ ok: true, json: async () => ({ revisions: [], activeJob: null }) });
@@ -139,6 +164,25 @@ test('Chromium turns a photo into a downloadable STL preview',
       const root = viewer.shadowRoot;
       const panel = root.querySelector('[data-photo]');
       panel.open = true;
+      document.querySelector('#volume').onclick = () => {
+        const volume = panel.querySelector('[data-photo-volume]');
+        volume.open = true;
+        volume.querySelector('[data-volume-generate]').click();
+        if (!volume.querySelector('output').textContent.includes('laterale')) return;
+        const select = volume.querySelector('select');
+        for (const view of ['front', 'side', 'top']) {
+          select.value = view;
+          volume.querySelector('[data-volume-save]').click();
+        }
+        for (const [i, field] of [...volume.querySelectorAll('input')].entries()) {
+          field.value = [80, 60, 50][i];
+        }
+        volume.querySelector('[data-volume-generate]').click();
+        const link = root.querySelector('[data-profile-download]');
+        if (!link.hidden && link.download === 'volume-da-foto.stl' && link.href.startsWith('blob:')) {
+          document.querySelector('#result').textContent = 'Volume STL pronto';
+        }
+      };
       document.querySelector('#start').onclick = () => {
         panel.querySelector('[data-photo-profile-mode]').click();
         panel.querySelector('[data-profile-width]').value = 80;
@@ -178,6 +222,8 @@ test('Chromium turns a photo into a downloadable STL preview',
       checks: [
         { action: 'click', selector: '#start' },
         { action: 'text', selector: '#result', value: '80 × 60 × 5 mm' },
+        { action: 'click', selector: '#volume' },
+        { action: 'text', selector: '#result', value: 'Volume STL pronto' },
       ],
     });
     assert.equal(result.status, 'passed', JSON.stringify(result));

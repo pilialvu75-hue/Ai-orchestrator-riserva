@@ -1,8 +1,8 @@
-export function readStudioStl(source) {
+export function readStudioStl(source, localVolume = false) {
   if (source instanceof ArrayBuffer) {
     const view = new DataView(source);
     const count = source.byteLength >= 84 ? view.getUint32(80, true) : 0;
-    if (count > 0 && count <= 1310 && 84 + 50 * count === source.byteLength) {
+    if (count > 0 && count <= (localVolume ? 300000 : 1310) && 84 + 50 * count === source.byteLength) {
       const vertices = [];
       for (let face = 0; face < count; face++) for (let vertex = 0; vertex < 3; vertex++) {
         const offset = 84 + face * 50 + 12 + vertex * 12;
@@ -27,7 +27,7 @@ function studioStlVertices(vertices) {
   }
   const bounds = [0, 1, 2].map(axis => {
     const coordinates = vertices.map(vertex => vertex[axis]);
-    return [Math.min(...coordinates), Math.max(...coordinates)];
+    return [coordinates.reduce((a,b) => Math.min(a,b)), coordinates.reduce((a,b) => Math.max(a,b))];
   });
   const faces = [];
   for (let index = 0; index < vertices.length; index += 3) {
@@ -36,8 +36,8 @@ function studioStlVertices(vertices) {
   return { faces, bounds };
 }
 
-export function mountStudioStlPreview(canvas, source, dimensionsLabel) {
-  const { faces, bounds } = readStudioStl(source);
+export function mountStudioStlPreview(canvas, source, dimensionsLabel, localVolume = false) {
+  const { faces, bounds } = readStudioStl(source, localVolume);
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Canvas 2D is unavailable');
   const dimensions = bounds.map(([low, high]) => high - low);
