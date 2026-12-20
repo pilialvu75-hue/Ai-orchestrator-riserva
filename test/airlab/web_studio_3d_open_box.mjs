@@ -11,7 +11,7 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
@@ -879,3 +879,27 @@ test('Chromium Studio owner pilot menus follow the site language instead of the 
     });
     assert.equal(result.status, 'passed', JSON.stringify(result));
   });
+test('uses catalog data only for matching inventory numbers and isolates uneven backgrounds', () => {
+  const {accession,height} = projectPhotoInfo('Getty 84.AB.671 altezza 33,1 cm');
+  assert.equal(accession, '84.AB.671');
+  assert.equal(height, 331);
+  const page = (view,code,cm) => ({
+    title: 'File:Figure, ' + view + ' - Museum (' + code + ').jpg',
+    imageinfo:[{thumburl:'https://upload.wikimedia.org/wikipedia/commons/' + view,
+      metadata:[{name:'ImageDescription', value:'Bronze; ' + cm + ' cm; Museum'}]}],
+  });
+  const result = catalogViews([page('front',accession,33.1),page('right side','88.B.8',42)], accession);
+  assert.equal(result.height,331);
+  assert.equal(result.side,undefined);
+  assert.equal(catalogViews([page('front',accession,33.1),page('right side',accession,42)],accession).height,null);
+  const data = new Uint8ClampedArray(64*64*4);
+  for (let y=0;y<64;y++) for (let x=0;x<64;x++) {
+    const v = x>=20 && x<44 && y>=5 && y<59 ? 10 : 120+x+y;
+    data.set([v,v,v,255], (64*y+x)*4);
+  }
+  const front = photoMask({width:64,height:64,data});
+  assert.equal(front.w,24);
+  assert.equal(front.h,54);
+  const stl = reconstructPhotoVolume({front,side:front},[24,24,54]);
+  assert.deepEqual(readStudioStl(stl,true).bounds,[[0,24],[0,24],[0,54]]);
+});

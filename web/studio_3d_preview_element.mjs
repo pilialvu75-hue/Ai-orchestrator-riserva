@@ -190,6 +190,16 @@ class AivexusStlPreview extends HTMLElement {
           aria-describedby="controls"></canvas>
         <details data-photo hidden>
           <summary>Stima da fotografia</summary>
+          <details data-auto-photo>
+            <summary>Ricostruzione automatica da foto o catalogo</summary>
+            <p>Usa due viste ortogonali della stessa posa, con sfondo uniforme. Nella laterale il davanti va a sinistra. Per le viste o l’altezza mancanti cerco su Wikimedia Commons inviando solo il codice di inventario. Le foto locali restano sul dispositivo.</p>
+            <label>Codice pubblico <input data-accession maxlength="32"></label>
+            <label>Altezza (mm) <input data-height type="number" step="any" min="0.1" max="500"></label>
+            <label>Frontale <input data-front type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label>Laterale <input data-side type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <button type="button">Completa le viste e genera STL</button>
+            <output data-auto-status aria-live="polite"></output>
+          </details>
           <p data-photo-measure data-photo-guide role="status"></p>
           <label><input type="checkbox" data-photo-profile-mode> Traccia ed estrudi una sagoma <span>· Ricostruzione multivista</span></label>
           <label data-photo-measure>Angolazione <select data-photo-view>
@@ -259,7 +269,7 @@ class AivexusStlPreview extends HTMLElement {
       }
     }
     const input = root.querySelector('input[accept=".stl,model/stl"]');
-    const status = root.querySelector('output:not([data-job]):not([data-photo-status]):not([data-volume-status])');
+    const status = root.querySelector('output:not([data-job]):not([data-photo-status]):not([data-volume-status]):not([data-auto-status])');
     const canvas = root.querySelector('canvas');
     const history = root.querySelector('[data-cad-history]');
     const useRevision = root.querySelector('[data-select]');
@@ -614,7 +624,7 @@ class AivexusStlPreview extends HTMLElement {
         profileDownload.textContent = filename === 'sagoma.stl' ? 'Scarica STL della sagoma' : 'Scarica STL del volume';
         profileDownload.href = URL.createObjectURL(new Blob([source], { type: 'model/stl' }));
         profileDownload.hidden = false;
-      }, t);
+      }, t, projectDescription);
       try { pending = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* browser storage optional */ }
       updateControls();
       history.addEventListener('change', selectRevision);
