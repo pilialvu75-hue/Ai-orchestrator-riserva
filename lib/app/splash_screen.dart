@@ -14,7 +14,7 @@ class SplashScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // Android already displays its own branded launch surface. Follow it with
-    // the same background and a steady progress surface, not a second intro.
+    // the same background and a static logo, not a second animated intro.
     if (!kIsWeb && Theme.of(context).platform == TargetPlatform.android) {
       return const Scaffold(
         backgroundColor: surfaceColor,
@@ -25,6 +25,13 @@ class SplashScreen extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Icon(
+                    Icons.auto_awesome,
+                    color: Color(0xFF8AB4F8),
+                    size: 38,
+                    semanticLabel: 'AI Orchestrator',
+                  ),
+                  SizedBox(height: 16),
                   Text(
                     'Initializing local intelligence...',
                     textAlign: TextAlign.center,
