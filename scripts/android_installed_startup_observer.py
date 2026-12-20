@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, interactive ADB observation of an installed release; no Logcat."""
+"""Read-only ADB process observation; no Activity dump or Logcat."""
 
 import argparse
 import re
@@ -8,11 +8,6 @@ import sys
 import unittest
 
 PACKAGE = "com.aiorchestrator"
-RECORD = re.compile(
-    r"^\s*\*?\s*Hist\s+#\s*\d+:\s+ActivityRecord\{([0-9a-f]{1,16}) u\d+ "
-    r"com\.aiorchestrator/(?:\.MainActivity|com\.aiorchestrator\.MainActivity)"
-    r"\s+t\d+[^\r\n]*\}$", re.MULTILINE,
-)
 
 
 def pid(result):
@@ -25,27 +20,15 @@ def pid(result):
 
 
 def snapshot(adb):
-    probes = ("shell", "pidof", PACKAGE)
-    before = pid(adb(*probes, absent_ok=True))
-    if before is None:
-        return None, None
-    records = set(RECORD.findall(adb("shell", "dumpsys", "activity", "-p", PACKAGE, "activities")))
-    after = pid(adb(*probes, absent_ok=True))
-    if before != after:
-        raise ValueError("app process changed during the sample")
-    return before, next(iter(records)) if len(records) == 1 else None
+    return pid(adb("shell", "pidof", PACKAGE, absent_ok=True))
 
 
 def classify(before, after):
-    if not before[0] or not after[0]:
+    if not before or not after:
         return "insufficient-observation"
-    if before[0] != after[0]:
+    if before != after:
         return "different-process-observed"
-    if before[1] is None or after[1] is None:
-        return "same-process-task-record-unconfirmed"
-    if before[1] != after[1]:
-        return "different-task-record-in-same-process-observed"
-    return "same-process-and-task-record-observed"
+    return "same-process-observed"
 
 
 def run(serial):
@@ -69,15 +52,15 @@ def run(serial):
         cold = snapshot(adb)
         input("Apri l'app dall'icona e annota quante schermate vedi; premi Invio. ")
         launched = snapshot(adb)
-        if not launched[0]:
+        if not launched:
             raise ValueError("app process was not observed after launch")
-        print("Apertura:", "process-not-observed-before-launch" if not cold[0]
+        print("Apertura:", "process-not-observed-before-launch" if not cold
               else "already-running-before-launch")
         input("Premi Home e apri un'altra app; poi premi Invio qui. ")
         background = snapshot(adb)
         input("Torna ad AI Orchestrator dai Recenti, annota cosa vedi e premi Invio. ")
         returned = snapshot(adb)
-        print("Prima del ritorno:", "app-process-observed" if background[0]
+        print("Prima del ritorno:", "app-process-observed" if background
               else "app-process-not-observed")
         print("Apertura rispetto a ritorno:", classify(launched, returned))
         return 0
@@ -88,50 +71,39 @@ def run(serial):
 
 
 class Fixtures(unittest.TestCase):
-    def test_activity_record_is_package_exact_and_independent_of_task_text(self):
-        dump = """  * Hist #0: ActivityRecord{abcd u0 com.aiorchestrator/.MainActivity t22}
-  * Hist #1: ActivityRecord{dddd u0 com.aiorchestrator.debug/.MainActivity t22}
-  * Hist #2: ActivityRecord{beef u0 com.aiorchestrator/AuthActivity t22}
-  mResumedActivity: ActivityRecord{abcd u0 com.aiorchestrator/.MainActivity t22}
-"""
-        self.assertEqual(RECORD.findall(dump), ["abcd"])
-
     def test_reject_ambiguous_pid(self):
-        with self.assertRaises(ValueError):
-            pid("11 22")
+        for value in ("11 22", "0", "PID=11"):
+            with self.subTest(value):
+                with self.assertRaises(ValueError):
+                    pid(value)
 
-    def test_snapshot_observes_app_activity_and_filters_commands(self):
-        outputs = iter(["1234\n", "* Hist #0: ActivityRecord{abcd u0 "
-                        "com.aiorchestrator/.MainActivity t22}\n", "1234\n"])
+    def test_no_running_process_is_not_an_error(self):
+        self.assertIsNone(pid(""))
+
+    def test_only_asks_for_exact_app_process(self):
         calls = []
 
         def adb(*args, **kwargs):
-            calls.append(args)
-            return next(outputs)
+            calls.append((args, kwargs))
+            return "1234\n"
 
-        self.assertEqual(snapshot(adb), ("1234", "abcd"))
+        self.assertEqual(snapshot(adb), "1234")
         self.assertEqual(calls, [
-            ("shell", "pidof", PACKAGE),
-            ("shell", "dumpsys", "activity", "-p", PACKAGE, "activities"),
-            ("shell", "pidof", PACKAGE),
+            (("shell", "pidof", PACKAGE), {"absent_ok": True}),
         ])
 
-    def test_snapshot_rejects_race(self):
-        outputs = iter(["1234\n", "", "4321\n"])
-        with self.assertRaises(ValueError):
-            snapshot(lambda *args, **kwargs: next(outputs))
-
-    def test_distinguishes_the_observation_categories(self):
-        start = ("11", "a")
-        for after, expected in [
-            (start, "same-process-and-task-record-observed"),
-            (("11", "b"), "different-task-record-in-same-process-observed"),
-            (("22", None), "different-process-observed"),
-            (("11", None), "same-process-task-record-unconfirmed"),
-            ((None, None), "insufficient-observation"),
+    def test_incomplete_or_same_pid_cannot_prove_recreation(self):
+        for before, after, expected in [
+            ("11", "11", "same-process-observed"),
+            ("11", None, "insufficient-observation"),
+            (None, "22", "insufficient-observation"),
+            (None, None, "insufficient-observation"),
         ]:
-            with self.subTest(expected):
-                self.assertEqual(classify(start, after), expected)
+            with self.subTest(before=before, after=after):
+                self.assertEqual(classify(before, after), expected)
+
+    def test_detects_pid_change(self):
+        self.assertEqual(classify("11", "22"), "different-process-observed")
 
 
 if __name__ == "__main__":
