@@ -17,8 +17,11 @@ No account credential is required for the fixtures.
 
 - Run fixture: `node --test test/scripts/copilot_sdk_readonly_check_test.mjs`.
 - Developer comparator: `node scripts/dev/copilot_sdk_readonly_check.mjs`
-  (no arguments). Only a fixed status and, on catalog success, the
-  presence of `gpt-6.2-sol` are returned.
+  (no arguments). Optionally set `AIVEXUS_COPILOT_DIAGNOSTIC_MODEL` to the
+  exact model ID configured in the app. It defaults to `gpt-6.2-sol`.
+  The chosen ID is not printed or passed to the SDK; only a fixed status
+  and, on catalog success, an availability boolean are returned.
+  Invalid identifiers exit before starting the SDK.
 - `catalog_received` confirms only the SDK check; a false availability flag
   means the returned catalog did not offer that exact model ID.
 - `not_authenticated` or `auth_failed` is not a signal to broaden repository
