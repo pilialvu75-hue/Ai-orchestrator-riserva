@@ -12,7 +12,7 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
@@ -936,3 +936,75 @@ test('rejects a soft grey cast shadow, cross-checks the opposite view and preser
   assert.equal(readStudioStl(stl,true).bounds[2][1],70);
   assert.equal(fitPhotoStl(stl,[120,120,120]).copy,null);
 });
+
+test('personal photo batch uses view labels and calibrates from one actual dimension', () => {
+  const files = ['retro.jpg','frontale.png','sinistra.webp','alto.jpg','destra.jpg'].map(name => ({name}));
+  const views = classifyPhotoSet(files);
+  assert.equal(views.front,files[1]);
+  assert.equal(views.top,files[3]);
+  assert.equal(views.back,files[0]);
+  assert.equal(views.right,files[4]);
+  assert.equal(views.left,files[2]);
+  assert.throws(() => classifyPhotoSet([files[0], files[0]]), /stessa vista/);
+  const two = classifyPhotoSet([{name:'IMG_01.jpg'},{name:'IMG_02.jpg'}]);
+  assert.equal(two.side.name,'IMG_02.jpg');
+  const profiles = {front:{mask:[],w:50,h:100},side:{mask:[],w:40,h:100}};
+  assert.deepEqual(localPhotoScale(profiles,photoDimensions('larghezza 6 cm')).dimensions,[60,48,120]);
+  assert.deepEqual(localPhotoScale(profiles,photoDimensions('oggetto da foto')),{dimensions:[50,40,100],nominal:true});
+  assert.deepEqual(photoDimensions('8 × 6 × 4 cm'),[80,60,40]);
+  const top = {w:5,h:4,mask:new Uint8Array(20).fill(1)};
+  const front = {w:5,h:10,mask:new Uint8Array(50).fill(1)};
+  const pair = {front,top};
+  assert.deepEqual(localPhotoScale(pair,[null,null,120]).dimensions,[60,48,120]);
+  assert.deepEqual(readStudioStl(reconstructPhotoVolume(pair,[60,48,120]),true).bounds,[[0,60],[0,48],[0,120]]);
+  const centered = revolutionProfile({w:5,h:2,mask:Uint8Array.of(1,1,1,0,0,0,1,1,1,1)});
+  assert.deepEqual([...centered.mask],[0,1,1,1,0,1,1,1,1,0]);
+});
+
+test('Chromium generates a private uncatalogued object from two local photos without a network request',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names = ['studio_3d_preview.mjs','studio_3d_preview_element.mjs','studio_3d_phone_stand.mjs',
+      'studio_3d_fdm.mjs','studio_3d_photo.mjs'];
+    const assets = new Map(await Promise.all(names.map(async name =>
+      [name,await readFile(new URL('../../web/'+name,import.meta.url),'utf8')])));
+    assets.set('index.html','<!doctype html><button id="pick">Foto</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs',`
+      import './studio_3d_preview_element.mjs';
+      let external = false;
+      globalThis.fetch = async url => {
+        if (!String(url).startsWith('/api/cantiere/cad/')) external = true;
+        return Response.json({revisions:[],activeJob:null});
+      };
+      const viewer = document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id','web-project:1795000000000000');
+      viewer.setAttribute('project-description','Riproduci da foto un oggetto personale, larghezza 60 mm');
+      document.body.append(viewer);
+      const root=viewer.shadowRoot, pick=root.querySelector('[data-batch]');
+      const selection = new DataTransfer();
+      for (const [name,w] of [['lato.png',40],['fronte.png',60]]) {
+        const c = document.createElement('canvas');
+        c.width=120;c.height=160;
+        const ctx=c.getContext('2d');
+        ctx.fillStyle='white';ctx.fillRect(0,0,120,160);
+        ctx.fillStyle='black';ctx.fillRect(20,20,w,120);
+        ctx.fillStyle='white';ctx.fillRect(20,20,10,30);
+        const bytes=Uint8Array.from(atob(c.toDataURL().split(',')[1]),ch=>ch.charCodeAt(0));
+        selection.items.add(new File([bytes],name,{type:'image/png'}));
+      }
+      const status = root.querySelector('[data-auto-status]');
+      new MutationObserver(()=>{
+        if (!external && !root.querySelector('[data-profile-download]').hidden &&
+            status.textContent.includes('120 mm')) document.querySelector('#result').textContent='OK';
+      }).observe(status,{childList:true});
+      document.querySelector('#pick').onclick=()=>{
+        pick.files=selection.files;
+        pick.dispatchEvent(new Event('change'));
+      };
+    `);
+    const result = await createChromiumWebVerifier({executable:chromium})({assets,checks:[
+      {action:'click',selector:'#pick'},
+      ...Array(8).fill({action:'text',selector:'#pick',value:'Foto'}),
+      {action:'text',selector:'#result',value:'OK'},
+    ]});
+    assert.equal(result.status,'passed',JSON.stringify(result));
+  });

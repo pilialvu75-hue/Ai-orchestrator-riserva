@@ -212,7 +212,12 @@ export function photoMask({width, height, data}) {
   }
   for (let i=0;i<mask.length;i++) if (mask[i] === 2) mask[i] = 0;
 
-  return {mask,w,h};
+  const luminance = new Uint8Array(mask.length);
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+    const offset = ((y+object.top)*width+x+object.left)*4;
+    luminance[y*w+x] = Math.round((data[offset]*3+data[offset+1]*6+data[offset+2])/10);
+  }
+  return {mask,w,h,luminance};
 }
 
 export function projectPhotoInfo(text) {
@@ -267,6 +272,78 @@ export function catalogViews(pages, accession) {
   return {...results, height: heights.size === 1 ? [...heights][0] : null};
 }
 
+// Local files never leave the browser. Named views take precedence over capture order.
+export function classifyPhotoSet(files) {
+  if (files.length > 5) throw new RangeError('Seleziona al massimo cinque viste della stessa posa.');
+  const result = {}, unnamed = [];
+  const labels = {
+    back: /^(back|rear|retro|dietro|posteriore|dos)$/,
+    left: /^(sinistra|sinistro|left|gauche)$/,
+    right: /^(destra|destro|right|droite)$/,
+    top: /^(top|sopra|alto|superiore|dessus)$/,
+    front: /^(front|fronte|frontale|davanti|face)$/,
+    side: /^(side|lato|laterale|profilo|profil|cote)$/,
+  };
+  for (const file of files) {
+    const words = file.name.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').split(/[^a-z]+/);
+    const key = Object.keys(labels).find(k => words.some(word => labels[k].test(word)));
+    if (!key) { unnamed.push(file); continue; }
+    if (result[key]) throw new RangeError('Più foto per la stessa vista. Scegline una per angolazione.');
+    result[key] = file;
+  }
+  for (const key of ['front','side','back','right','top']) {
+    if (!unnamed.length) break;
+    if (result[key] || (key === 'side' && result.left)) continue;
+    result[key] = unnamed.shift();
+  }
+  if (unnamed.length) throw new RangeError('Specifica le angolazioni nei nomi dei file.');
+  return result;
+}
+
+export function localPhotoScale(profiles, measures) {
+  const ratio = profile => {
+    if (profile.mask) return profile.w/profile.h;
+    const span = key => Math.max(...profile.map(p => p[key])) - Math.min(...profile.map(p => p[key]));
+    return span('x')/span('y');
+  };
+  const [width,depth,knownHeight] = measures;
+  const x = profiles.front ? ratio(profiles.front) : ratio(profiles.side)*ratio(profiles.top);
+  const y = profiles.side ? ratio(profiles.side) : x/ratio(profiles.top);
+  const height = knownHeight ?? (width != null ? width/x : depth != null ? depth/y : 100/Math.max(1,x,y));
+  return {dimensions:[width ?? x*height,depth ?? y*height,height],
+    nominal: measures.every(v => v == null)};
+}
+
+export function photoDimensions(text) {
+  const mm = (value,unit) => Number(value.replace(',','.')) * (unit.toLowerCase() === 'cm' ? 10 : 1);
+  const triple = text.match(/\b(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i);
+  if (triple) return triple.slice(1,4).map(n => mm(n,triple[4]));
+  const axis = pattern => {
+    const m = text.match(pattern);
+    return m ? mm(m[1],m[2]) : null;
+  };
+  return [axis(/\b(?:larghezza|largo|larga|width|largeur|diametro)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i),
+    axis(/\b(?:profondità|profondo|profonda|depth|profondeur)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i),
+    projectPhotoInfo(text).height];
+}
+
+// Recover an axisymmetric exterior from one view only when the brief explicitly allows it.
+export function revolutionProfile(front) {
+  const {w,h,mask} = front;
+  if (!mask) throw new RangeError('Carica la foto frontale per la simmetria di rotazione.');
+  const centered = new Uint8Array(mask.length);
+  for (let y=0;y<h;y++) {
+    const row = mask.subarray(y*w,(y+1)*w);
+    const start = row.indexOf(1), end = row.lastIndexOf(1);
+    if (start < 0) throw new RangeError('Profilo interrotto. Verifica la vista frontale.');
+    const length = end-start+1;
+    const offset = y*w+Math.floor((w-length)/2);
+    centered.fill(1,offset,offset+length);
+  }
+  return {mask:centered,w,h};
+}
+
+
 async function readPhotoMask(blob, mirror = false) {
   if (blob.size > 8388608 || !/^image\/(jpeg|png|webp)$/.test(blob.type)) throw new RangeError('Foto non valida.');
   const bitmap = await createImageBitmap(blob);
@@ -306,7 +383,7 @@ export function combinePhotoMasks(primary, opposite) {
     if (!supported) { merged[i] = 0; removed++; }
   }
   if (removed > occupied*0.15) return primary;
-  return {w,h,mask:merged};
+  return {...primary,mask:merged,opposite};
 }
 
 // For figurines only, round each pair of silhouette intervals instead of leaving square corners.
@@ -322,13 +399,83 @@ function ellipticalSections(mask, width) {
 }
 
 
+// Estimate a shallow relief from local contrast. Subtract the broad lighting
+// gradient and ignore background pixels so silhouette edges do not become ridges.
+function tonalRelief(profile) {
+  if (!profile?.luminance) return () => 0;
+  const {w,h,mask,luminance} = profile;
+  const stride = w+1;
+  const sum = new Float64Array(stride*(h+1)), count = new Uint32Array(sum.length);
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+    const i = y*w+x, j = (y+1)*stride+x+1;
+    sum[j] = sum[j-1]+sum[j-stride]-sum[j-stride-1]+mask[i]*luminance[i];
+    count[j] = count[j-1]+count[j-stride]-count[j-stride-1]+mask[i];
+  }
+  const broad = Math.max(3,Math.round(h/53)), fine = Math.max(1,Math.round(h/280));
+  function average(x,y,r) {
+    const a = Math.max(0,x-r), b = Math.min(w,x+r+1);
+    const c = Math.max(0,y-r)*stride, d = Math.min(h,y+r+1)*stride;
+    const n = count[b+d]-count[a+d]-count[b+c]+count[a+c];
+    return n ? (sum[b+d]-sum[a+d]-sum[b+c]+sum[a+c])/n : 0;
+  }
+  const field = new Float32Array(w*h);
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++) {
+    if (mask[y*w+x]) field[y*w+x] = Math.tanh((average(x,y,fine)-average(x,y,broad))/38);
+  }
+  return (u,v) => {
+    const x = Math.max(0,Math.min(w-1.001,u*w-0.5)), y = Math.max(0,Math.min(h-1.001,v*h-0.5));
+    const i = Math.floor(y)*w+Math.floor(x), a = x%1, b = y%1;
+    return (field[i]*(1-a)+field[i+1]*a)*(1-b)+(field[i+w]*(1-a)+field[i+w+1]*a)*b;
+  };
+}
+
+
+// A narrow forward projection can span the whole torso in a visual hull.
+// Estimate the body envelope from adjacent sections. Constrain only short
+// protrusions, leaving the blended connection and full side outline intact.
+function projectionLimits(front, side, nx, ny, rows) {
+  const edges = (mask,n) => Array.from({length:rows},(_,r) => {
+    const line=mask.subarray(r*n,(r+1)*n);
+    return [line.indexOf(1),line.lastIndexOf(1)];
+  });
+  const a=edges(front,nx), b=edges(side,ny);
+  const reach = Math.max(3,Math.round(rows*0.075));
+  const result = Array(rows).fill(null);
+  for (let r=reach;r<rows-reach;r++) {
+    const [left,right]=a[r], [near,far]=b[r];
+    if (left<0 || near<0 || right-left<0.25*nx) continue;
+    const window = b.slice(r-reach,r+reach+1).map(pair=>pair[0]).filter(v=>v>=0).sort((u,v)=>u-v);
+    const core = window[Math.floor(window.length*0.7)];
+    if (core-near < ny*0.14 || far-core < ny*0.16) continue;
+    // The greater lateral extension over neighbouring sections indicates
+    // which side is likely to contain the protrusion.
+    const above=a[r-reach], below=a[r+reach];
+    const leftExtra = (above[0]+below[0])/2-left;
+    const rightExtra = right-(above[1]+below[1])/2;
+    if (Math.max(leftExtra,rightExtra)<0.01*nx && !result[r-1]) continue;
+    const sign = leftExtra>rightExtra ? -1 : 1;
+    const span=right-left;
+    const center=result[r-1]?.center ?? ((left+right)/2+sign*span*0.26);
+    result[r]={core,near,center,span};
+  }
+  return result;
+}
+
+
 export function reconstructPhotoVolume(profiles, dimensions) {
-  if (!profiles.front || !profiles.side) throw new RangeError('Servono la vista frontale e quella laterale.');
+  if (!profiles.front || !profiles.side) {
+    if (!profiles.top || !(profiles.front || profiles.side)) throw new RangeError('Servono due viste ortogonali: frontale, laterale o superiore.');
+    // A missing projection imposes no constraint. The other two carve the volume.
+    const all = {mask:Uint8Array.of(1),w:1,h:1};
+    profiles = {...profiles,front:profiles.front ?? all,side:profiles.side ?? all,rounded:false,figure:false};
+  }
   if (dimensions.length !== 3 || dimensions.some(value => !Number.isFinite(value) || value < 0.1 || value > 500)) {
     throw new RangeError('Inserisci larghezza, profondità e altezza reali in mm.');
   }
   // Sample an isotropic grid with an empty border on all sides.
-  const size = dimensions.map(d => Math.max(8, Math.round(96 * d / Math.max(...dimensions))));
+  const resolution = profiles.coarse ? 64 : profiles.detail ?
+    Math.min(156,Math.max(96,profiles.front.h ?? 96,profiles.side.h ?? 96)) : 96;
+  const size = dimensions.map(d => Math.max(8, Math.round(resolution * d / Math.max(...dimensions))));
   const [nx, ny, rows] = size;
   const baseRows = profiles.plinth ? 2 : 0;
   const nz = rows + baseRows;
@@ -369,11 +516,17 @@ export function reconstructPhotoVolume(profiles, dimensions) {
   const top = profiles.top && mask(profiles.top, nx, ny);
   const fx = profiles.rounded && ellipticalSections(front,nx);
   const sy = profiles.rounded && ellipticalSections(side,ny);
+  const limits = profiles.figure && !top && projectionLimits(front,side,nx,ny,rows);
   for (let z = baseRows; z < nz; z++) {
     const row = nz - z - 1;
     for (let y = 0; y < ny; y++) {
       if (!side[row * ny + y]) continue;
       for (let x = 0; x < nx; x++) {
+        const limit = limits && limits[row];
+        if (limit && y<limit.core) {
+          const t = (limit.core-y)/(limit.core-limit.near);
+          if (Math.abs(x-limit.center) > limit.span*(0.14+0.65*(1-t)**3)) continue;
+        }
         if (front[row * nx + x] && (!top || top[y * nx + x]) &&
             (!fx || fx[row*nx+x]+sy[row*ny+y] <= 1)) {
           grid[(z + 1) * plane + (y + 1) * stride + x + 1] = 1;
@@ -479,6 +632,17 @@ export function reconstructPhotoVolume(profiles, dimensions) {
       for (const id of neighbors[i]) for (let k=0;k<3;k++) avg[k] += points[id][k];
       return p.map((v,k) => (v + avg[k] / neighbors[i].size) / 2);
     });
+  }
+  if (profiles.relief && profiles.front?.luminance) {
+    const frontTone = tonalRelief(profiles.front), backTone = tonalRelief(profiles.front.opposite);
+    // Displace along the viewing direction only, well below a voxel. Leave
+    // the flat base untouched. The result is a tonal estimate, not depth data.
+    for (const p of points) {
+      if (p[2] <= baseRows+1) continue;
+      const u = (p[0]-0.5)/nx, v = 1-(p[2]-baseRows-0.5)/rows;
+      const t = (p[1]-0.5)/ny;
+      p[1] += 0.42*(backTone(u,v)*t-frontTone(u,v)*(1-t));
+    }
   }
   const low = [Infinity,Infinity,Infinity], high = [-Infinity,-Infinity,-Infinity];
   for (const p of points) p.forEach((v,k) => {
@@ -591,20 +755,44 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   const run = automatic.querySelector('button');
   const message = automatic.querySelector('output');
   const titleField = automatic.querySelector('[data-museum-title]');
+  const batch = automatic.querySelector('[data-batch]');
+  const fields = [automatic.querySelector('[data-width]'),automatic.querySelector('[data-depth]'),heightField];
+  const rotation = automatic.querySelector('[data-rotation]');
+  const relief = automatic.querySelector('[data-relief]');
+  const setMeasures = text => {
+    relief.checked = /statuett|scultur|sculptur|figurine/i.test(text);
+    const values = photoDimensions(text);
+    fields.forEach((f,i) => { f.value = values[i] ?? ''; });
+    rotation.checked = /simmetria (?:di rotazione|assiale)|assialsimmetric|solido di rotazione|axisymmetric/i.test(text);
+  };
   const initial = projectPhotoInfo(description);
   titleField.value = museumTitle(description);
   code.value = initial.accession ?? '';
-  heightField.value = initial.height ?? '';
+  setMeasures(description);
+  let rerun = false;
+  for (const field of fields) field.addEventListener('change', () => {
+    if (batch.files.length || automatic.querySelector('[data-front]').files.length ||
+        automatic.querySelector('[data-side]').files.length) autoRun();
+  },{signal});
+  function autoRun() {
+    if (signal.aborted) return;
+    if (run.disabled) rerun = true;
+    else run.click();
+  }
+  for (const field of automatic.querySelectorAll('input[type=file],input[type=checkbox]')) {
+    field.addEventListener('change',autoRun,{signal});
+  }
   run.addEventListener('click', async () => {
     let accession = code.value.trim().toUpperCase();
     const title = titleField.value.trim();
     const snapshot = currentVersion();
-    const profiles = {};
+    const profiles = {detail:true, relief:relief.checked};
     let height = heightField.valueAsNumber;
     let catalogHeight = false;
     const sources = [];
     const originals = {};
     profiles.rounded = /statuett|scultur|sculptur|figurine/i.test(description);
+    profiles.figure = profiles.rounded;
     run.disabled = true;
     message.textContent = 'Analisi delle viste…';
     const load = async url => {
@@ -614,12 +802,31 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       return response;
     };
     try {
+      const files = classifyPhotoSet([...batch.files]);
       for (const axis of ['front','side']) {
         const file = automatic.querySelector('[data-' + axis + ']').files[0];
-        if (file) profiles[axis] = await readPhotoMask(file);
-        else if (savedViews[axis]) profiles[axis] = savedViews[axis];
+        if (file) files[axis] = file;
       }
-      if (savedViews.top) profiles.top = savedViews.top;
+      for (const [axis,candidates] of [
+        ['front',[[files.front,false],[files.back,true]]],
+        ['side',[[files.side ?? files.left,false],[files.right,true]]],
+        ['top',[[files.top,false]]],
+      ]) {
+        const masks = [];
+        for (const [file,mirror] of candidates) {
+          if (file) masks.push(await readPhotoMask(file,mirror));
+        }
+        if (masks.length) {
+          originals[axis] = masks[0];
+          profiles[axis] = combinePhotoMasks(masks[0],masks[1]);
+        } else if (savedViews[axis]) profiles[axis] = savedViews[axis];
+      }
+      let revolved = false;
+      if (rotation.checked && profiles.front && !profiles.side) {
+        profiles.front = profiles.side = revolutionProfile(profiles.front);
+        profiles.rounded = revolved = true;
+        profiles.figure = false;
+      }
       if ((accession || title) && (!profiles.front || !profiles.side || Number.isNaN(height))) {
         if (accession && projectPhotoInfo(accession).accession !== accession) throw new RangeError('Controlla il codice di inventario.');
         if (!accession && !/^[\p{L}][\p{L} '’-]{2,64}$/u.test(title)) throw new RangeError('Controlla il titolo pubblico.');
@@ -657,42 +864,57 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         }
       }
       const missing = [];
-      if (!profiles.front) missing.push('foto frontale');
-      if (!profiles.side) missing.push('foto laterale');
-      if (!height) missing.push('altezza in mm');
+      if (!profiles.front && !profiles.side) missing.push(profiles.top ? 'foto frontale o laterale' : 'foto frontale e laterale');
+      else if (!profiles.top && !profiles.front) missing.push('foto frontale o superiore');
+      else if (!profiles.top && !profiles.side) missing.push('foto laterale o superiore');
+
       if (missing.length) throw new RangeError('Serve ancora: ' + missing.join(', ') + '.');
-      const ratio = profile => {
-        if (profile.mask) return profile.w/profile.h;
-        const span = key => Math.max(...profile.map(p => p[key])) - Math.min(...profile.map(p => p[key]));
-        return span('x')/span('y');
-      };
-      const dimensions = ['front','side'].map((axis,i) => {
-        const value = volume.querySelectorAll('input')[i].valueAsNumber;
-        return Number.isNaN(value) ? height*ratio(profiles[axis]) : value;
+      const measures = fields.map(f => {
+        if (!f.validity.valid) throw new RangeError('Ogni misura deve essere compresa tra 0,1 e 500 mm.');
+        return f.value === '' ? null : f.valueAsNumber;
       });
+      if (catalogHeight) measures[2] = height;
+      const {dimensions,nominal} = localPhotoScale(profiles,measures);
+      height = dimensions[2];
+      if (rerun) return;
       if (signal.aborted || currentVersion() !== snapshot) { message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.'; return; }
       let source;
-      try {
-        source = reconstructPhotoVolume(profiles,[...dimensions,height]);
-      } catch (error) {
-        if (!(error instanceof RangeError) || !error.message.includes('Parti separate')) throw error;
-        Object.assign(profiles,originals,{rounded:false});
-        source = reconstructPhotoVolume(profiles,[...dimensions,height]);
-        sources.splice(0,sources.length,...sources.map(s => s.replace(' con vista opposta','')));
-      }
       let based = null;
-      if (/statuett|scultur|sculptur|figurine/i.test(description)) {
+      let failure;
+      // Try full resolution first. Drop noisy opposite views only as a last resort.
+      for (const attempt of [profiles,{...profiles,detail:false},
+          {...profiles,detail:false,coarse:true},
+          ...(revolved ? [] : [{...profiles,...originals,rounded:false,figure:false,detail:false,coarse:true}])]) {
         try {
-          based = reconstructPhotoVolume({...profiles,plinth:true},[...dimensions,height]);
-        } catch { /* keep the original when the base cannot be joined */ }
+          source = reconstructPhotoVolume(attempt,dimensions);
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          failure = error;
+          continue;
+        }
+        if (/statuett|scultur|sculptur|figurine/i.test(description)) {
+          try { based = reconstructPhotoVolume({...attempt,plinth:true},dimensions); }
+          catch { /* the original is still usable */ }
+        }
+        if (attempt.front !== profiles.front || attempt.side !== profiles.side) {
+          sources.splice(0,sources.length,...sources.map(s => s.replace(' con vista opposta','')));
+        }
+        break;
       }
+      if (!source) throw failure;
       onProfile(source, 'volume-da-foto.stl', based);
       message.textContent = (sources.length ? 'Wikimedia Commons (' + accession + '): ' + sources.join(', ') + '. ' : '') +
-        'Altezza ' + height + ' mm' + (catalogHeight ? ' da metadati.' : '.') +
-        ' Larghezza e profondità non specificate sono stimate. Verifica dettagli, appoggio e supporti.';
+        (profiles.relief && profiles.front?.luminance ? 'Rilievo stimato dal contrasto, influenzato da luci e ombre. ' : '') +
+        (revolved ? 'Esterno pieno per rotazione della vista frontale. ' : '') +
+        (nominal ? 'Scala indicativa: lato massimo 100 mm. Inserisci una quota reale per calibrare. ' : '') +
+        'Altezza ' + Number(height.toFixed(2)) + ' mm' + (catalogHeight ? ' da metadati.' : '.') +
+        ' Le quote mancanti sono stimate. Verifica dettagli, appoggio e supporti.';
     } catch (error) {
       message.textContent = error instanceof RangeError ? error.message : 'Recupero non riuscito. Riprova o usa foto locali.';
-    } finally { run.disabled = false; }
+    } finally {
+      run.disabled = false;
+      if (rerun && !signal.aborted) { rerun = false; run.click(); }
+    }
   }, {signal});
 
 
@@ -935,11 +1157,12 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (!photographic && ((!info.accession && !title) || !/foto|photo|statuett|scultur|sculptur|Getty Museum/i.test(brief))) return false;
     if (auto && (run.disabled || currentVersion() || input.files.length || panel.open)) return false;
     panel.open = automatic.open = true;
+    panel.closest('section')?.classList.add('photo-project');
     code.value = info.accession ?? '';
     titleField.value = title;
-    heightField.value = info.height ?? '';
+    setMeasures(brief);
     if (!info.accession && !title) {
-      message.textContent = 'Servono le foto frontale e laterale' + (info.height ? '.' : ' e l’altezza in mm.');
+      message.textContent = rotation.checked ? 'Carica la foto frontale.' : 'Carica insieme la foto frontale e quella laterale.';
     } else run.click();
     return true;
   };

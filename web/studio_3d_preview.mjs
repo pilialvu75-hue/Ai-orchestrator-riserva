@@ -37,7 +37,18 @@ function studioStlVertices(vertices) {
 }
 
 export function mountStudioStlPreview(canvas, source, dimensionsLabel, localVolume = false) {
-  const { faces, bounds } = readStudioStl(source, localVolume);
+  let faces, bounds;
+  if (localVolume) {
+    const binary = new DataView(source);
+    const count = binary.getUint32(80,true);
+    if (!count || count > 300000 || source.byteLength !== 84+50*count) throw new Error('Invalid volume');
+    bounds = [[0,0],[0,0],[0,0]];
+    for (let start=96;start<source.byteLength;start+=50) for (let j=0;j<9;j++) {
+      const component = binary.getFloat32(start+4*j,true);
+      if (!Number.isFinite(component) || component < 0) throw new Error('Invalid vertex');
+      bounds[j%3][1] = Math.max(bounds[j%3][1],component);
+    }
+  } else ({faces,bounds} = readStudioStl(source));
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Canvas 2D is unavailable');
   const dimensions = bounds.map(([low, high]) => high - low);
@@ -46,8 +57,8 @@ export function mountStudioStlPreview(canvas, source, dimensionsLabel, localVolu
   const radius = Math.max(...dimensions);
   if (radius <= 0) throw new Error('Empty STL bounds');
 
-  let yaw = -0.55;
-  let pitch = 0.8;
+  let yaw = localVolume ? -0.25 : -0.55;
+  let pitch = localVolume ? 1.4 : 0.8;
   let zoom = 1;
   let panX = 0;
   let panY = 0;
@@ -55,7 +66,7 @@ export function mountStudioStlPreview(canvas, source, dimensionsLabel, localVolu
 
   function draw() {
     const { width, height } = canvas;
-    const scale = Math.min(width, height) * 0.48 * zoom / radius;
+    const scale = Math.min(width, height) * (localVolume ? 0.82 : 0.48) * zoom / radius;
     const cosYaw = Math.cos(yaw);
     const sinYaw = Math.sin(yaw);
     const cosPitch = Math.cos(pitch);
@@ -89,19 +100,65 @@ export function mountStudioStlPreview(canvas, source, dimensionsLabel, localVolu
       context.stroke();
     }
 
-    const projectedFaces = faces.map(face => {
-      const points = face.map(project);
-      return { points, depth: points.reduce((sum, point) => sum + point[2], 0) };
-    });
-    projectedFaces.sort((first, second) => first.depth - second.depth);
-    context.strokeStyle = '#4e718a';
-    for (const { points, depth } of projectedFaces) {
-      path(points);
-      context.closePath();
-      const light = Math.round(56 + 40 * (0.5 + depth / (6 * radius)));
-      context.fillStyle = `rgb(${light}, ${light + 51}, ${light + 76})`;
-      context.fill();
-      context.stroke();
+    if (localVolume) {
+      // Scan-convert the dense photo mesh with a depth buffer. The front photo
+      // faces negative Y. Avoid drawing a wireframe over subpixel triangles.
+      const frame = context.getImageData(0,0,width,height);
+      const depth = new Float32Array(width*height).fill(Infinity);
+      const v = new Float64Array(9);
+      const binary = new DataView(source);
+      for (let offset=84;offset<source.byteLength;offset+=50) {
+        for (let j=0;j<9;j+=3) {
+          const start = offset+12+j*4;
+          const x = binary.getFloat32(start,true)-center[0];
+          const y = binary.getFloat32(start+4,true)-center[1];
+          const z = binary.getFloat32(start+8,true)-center[2];
+          const r = x*sinYaw+y*cosYaw;
+          v[j] = width/2+panX+scale*(x*cosYaw-y*sinYaw);
+          v[j+1] = height/2+panY+scale*(r*cosPitch-z*sinPitch);
+          v[j+2] = r*sinPitch+z*cosPitch;
+        }
+        const bx = v[3]-v[0], by = v[4]-v[1], cx = v[6]-v[0], cy = v[7]-v[1];
+        const area = bx*cy-by*cx;
+        if (area >= -1e-8) continue;
+        const x0 = Math.max(0,Math.floor(Math.min(v[0],v[3],v[6])));
+        const x1 = Math.min(width-1,Math.ceil(Math.max(v[0],v[3],v[6])));
+        const y0 = Math.max(0,Math.floor(Math.min(v[1],v[4],v[7])));
+        const y1 = Math.min(height-1,Math.ceil(Math.max(v[1],v[4],v[7])));
+        const nx = binary.getFloat32(offset,true), ny = binary.getFloat32(offset+4,true);
+        const nz = binary.getFloat32(offset+8,true);
+        const light = 0.41+0.59*Math.max(0, -0.36*(nx*cosYaw-ny*sinYaw)
+          -0.75*(nx*sinYaw+ny*cosYaw)+0.55*nz);
+        for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++) {
+          const dx=x+0.5-v[0], dy=y+0.5-v[1];
+          const b=(dx*cy-dy*cx)/area, c=(dy*bx-dx*by)/area;
+          if (b<0 || c<0 || b+c>1) continue;
+          const z=v[2]+b*(v[5]-v[2])+c*(v[8]-v[2]);
+          const i=y*width+x;
+          if (z >= depth[i]) continue;
+          depth[i]=z;
+          frame.data[4*i]=229*light;
+          frame.data[4*i+1]=192*light;
+          frame.data[4*i+2]=139*light;
+        }
+      }
+      context.putImageData(frame,0,0);
+    } else {
+
+      const projectedFaces = faces.map(face => {
+        const points = face.map(project);
+        return { points, depth: points.reduce((sum, point) => sum + point[2], 0) };
+      });
+      projectedFaces.sort((first, second) => first.depth - second.depth);
+      context.strokeStyle = '#4e718a';
+      for (const { points, depth } of projectedFaces) {
+        path(points);
+        context.closePath();
+        const light = Math.round(56 + 40 * (0.5 + depth / (6 * radius)));
+        context.fillStyle = `rgb(${light}, ${light + 51}, ${light + 76})`;
+        context.fill();
+        context.stroke();
+      }
     }
 
     const axes = [
