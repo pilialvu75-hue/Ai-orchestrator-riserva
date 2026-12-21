@@ -2,10 +2,65 @@ import 'dart:io';
 
 import 'package:ai_orchestrator/app/splash_screen.dart';
 import 'package:ai_orchestrator/app/startup_transition_controller.dart';
+import 'package:ai_orchestrator/app/startup_surface_transition.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Android removes the startup surface on the first ready frame', (
+    tester,
+  ) async {
+    final transition = StartupTransitionController();
+    addTearDown(transition.dispose);
+    var taps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AnimatedBuilder(
+          animation: transition,
+          builder: (_, __) => StartupSurfaceTransition(
+            child: transition.isReady
+                ? Scaffold(
+                    key: const ValueKey('ready'),
+                    body: TextButton(
+                      onPressed: () => taps++,
+                      child: const Text('Ready chat'),
+                    ),
+                  )
+                : const SplashScreen(key: ValueKey('startup')),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(SplashScreen), findsOneWidget);
+    expect(find.text('Ready chat'), findsNothing);
+
+    transition.markReady();
+    await tester.pump();
+    expect(find.byType(SplashScreen), findsNothing);
+    expect(find.text('Ready chat'), findsOneWidget);
+    await tester.tap(find.text('Ready chat'));
+    expect(taps, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
+  testWidgets('Desktop retains the 420 ms readiness transition', (tester) async {
+    Future<void> show(String label) => tester.pumpWidget(
+          MaterialApp(
+            home: StartupSurfaceTransition(
+              child: Text(label, key: ValueKey(label)),
+            ),
+          ),
+        );
+
+    await show('Starting');
+    await show('Ready');
+    expect(find.text('Starting'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 421));
+    expect(find.text('Starting'), findsNothing);
+    expect(find.text('Ready'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
   testWidgets('Android shows the static logo immediately without replaying the intro', (
     tester,
   ) async {
