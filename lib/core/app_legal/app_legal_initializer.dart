@@ -18,6 +18,7 @@
 // • Compatible with Ai-orchestrator-riserva and future AppHealthCore modules
 //   because it wraps rather than replaces the host widget tree.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ai_orchestrator/app/splash_screen.dart';
 
@@ -55,11 +56,15 @@ class _AppLegalInitializerState extends State<AppLegalInitializer> {
   Future<void> _initialize() async {
     final startedAt = DateTime.now();
     await widget.eulaService.initialize();
-    final elapsed = DateTime.now().difference(startedAt);
-    const minIntroDuration = Duration(milliseconds: 1600);
-    final remaining = minIntroDuration - elapsed;
-    if (remaining > Duration.zero) {
-      await Future.delayed(remaining);
+    // Native Android has already displayed its launch screen. Keep the
+    // consent check above, but show its resolved state without a second hold.
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      final elapsed = DateTime.now().difference(startedAt);
+      const minIntroDuration = Duration(milliseconds: 1600);
+      final remaining = minIntroDuration - elapsed;
+      if (remaining > Duration.zero) {
+        await Future<void>.delayed(remaining);
+      }
     }
     if (!mounted) return;
     setState(() {
