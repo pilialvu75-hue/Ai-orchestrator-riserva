@@ -190,8 +190,18 @@ class AivexusStlPreview extends HTMLElement {
           aria-describedby="controls"></canvas>
         <details data-photo hidden>
           <summary>Stima da fotografia</summary>
+          <details data-auto-photo>
+            <summary>Ricostruzione automatica da foto o catalogo</summary>
+            <p>Usa due viste ortogonali della stessa posa, con sfondo uniforme. Nella laterale il davanti va a sinistra. Per le viste o líaltezza mancanti cerco su Wikimedia Commons inviando solo il codice di inventario. Le foto locali restano sul dispositivo.</p>
+            <label>Codice pubblico <input data-accession maxlength="32"></label>
+            <label>Altezza (mm) <input data-height type="number" step="any" min="0.1" max="500"></label>
+            <label>Frontale <input data-front type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label>Laterale <input data-side type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <button type="button">Completa le viste e genera STL</button>
+            <output data-auto-status aria-live="polite"></output>
+          </details>
           <p data-photo-measure data-photo-guide role="status"></p>
-          <label><input type="checkbox" data-photo-profile-mode> Traccia ed estrudi una sagoma</label>
+          <label><input type="checkbox" data-photo-profile-mode> Traccia ed estrudi una sagoma <span>∑ Ricostruzione multivista</span></label>
           <label data-photo-measure>Angolazione <select data-photo-view>
             <option value="front">Frontale</option><option value="side">Laterale</option><option value="top">Superiore</option>
           </select></label>
@@ -213,6 +223,18 @@ class AivexusStlPreview extends HTMLElement {
             <label>Larghezza reale (mm) <input data-profile-width type="number" min="0.1" max="500" step="any"></label>
             <label>Spessore (mm) <input data-profile-thickness type="number" min="0.1" max="500" step="any"></label>
             <button type="button" data-profile-generate>Genera STL da sagoma</button>
+            <details data-photo-volume>
+              <summary>Stima un volume da due o tre foto</summary>
+              <p>Usa viste ortogonali della stessa posa. Nella foto laterale il davanti deve essere a sinistra, in quella superiore (facoltativa) in alto. Rileva o traccia ogni bordo, poi acquisisci la vista. Il risultato √® una stima a griglia delle superfici visibili nelle sagome.</p>
+              <label>Vista <select><option value="front">frontale</option><option value="side">laterale</option><option value="top">superiore</option></select></label>
+              <button type="button" data-volume-save>Acquisisci questa vista</button>
+              <button type="button" data-volume-reset>Azzera viste</button>
+              <label>Larghezza reale (mm) <input type="number" min="0.1" max="500" step="any"></label>
+              <label>Profondit√† reale (mm) <input type="number" min="0.1" max="500" step="any"></label>
+              <label>Altezza reale (mm) <input type="number" min="0.1" max="500" step="any"></label>
+              <button type="button" data-volume-generate>Genera STL dalle viste</button>
+              <output data-volume-status aria-live="polite"></output>
+            </details>
           </div>
         </details>
         <details data-fdm hidden>
@@ -247,7 +269,7 @@ class AivexusStlPreview extends HTMLElement {
       }
     }
     const input = root.querySelector('input[accept=".stl,model/stl"]');
-    const status = root.querySelector('output:not([data-job]):not([data-photo-status])');
+    const status = root.querySelector('output:not([data-job]):not([data-photo-status]):not([data-volume-status]):not([data-auto-status])');
     const canvas = root.querySelector('canvas');
     const history = root.querySelector('[data-cad-history]');
     const useRevision = root.querySelector('[data-select]');
@@ -304,8 +326,8 @@ class AivexusStlPreview extends HTMLElement {
       return response;
     }
 
-    const show = source => {
-      this.disposePreview = mountStudioStlPreview(canvas, source, status);
+    const show = (source, localVolume = false) => {
+      this.disposePreview = mountStudioStlPreview(canvas, source, status, localVolume);
       canvas.hidden = false;
     };
     const reset = () => {
@@ -594,13 +616,15 @@ class AivexusStlPreview extends HTMLElement {
         review.hidden = false;
         confirmed.checked = false;
         reviewPhotoDimensions();
-      }, source => {
+      }, (source, filename = 'sagoma.stl') => {
         reset();
         history.selectedIndex = -1;
-        show(source);
+        show(source, filename === 'volume-da-foto.stl');
+        profileDownload.download = filename;
+        profileDownload.textContent = filename === 'sagoma.stl' ? 'Scarica STL della sagoma' : 'Scarica STL del volume';
         profileDownload.href = URL.createObjectURL(new Blob([source], { type: 'model/stl' }));
         profileDownload.hidden = false;
-      }, t);
+      }, t, projectDescription);
       try { pending = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* browser storage optional */ }
       updateControls();
       history.addEventListener('change', selectRevision);
