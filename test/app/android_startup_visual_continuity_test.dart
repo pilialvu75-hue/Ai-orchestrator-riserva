@@ -1,12 +1,72 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ai_orchestrator/app/splash_screen.dart';
 import 'package:ai_orchestrator/app/startup_transition_controller.dart';
 import 'package:ai_orchestrator/app/startup_surface_transition.dart';
+import 'package:ai_orchestrator/core/app_legal/app_legal_initializer.dart';
+import 'package:ai_orchestrator/core/app_legal/models/legal_state.dart';
+import 'package:ai_orchestrator/core/app_legal/services/eula_service.dart';
+import 'package:ai_orchestrator/core/app_legal/services/legal_storage_service.dart';
+import 'package:ai_orchestrator/core/app_legal/ui/eula_page.dart';
+import 'package:ai_orchestrator/core/app_legal/ui/legal_blocked_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Android waits for stored consent, not a second intro timer', (
+    tester,
+  ) async {
+    final service = _DeferredEulaService(const LegalState(
+      eulaAccepted: true,
+      eulaVersion: EulaService.currentEulaVersion,
+      acceptedAt: null,
+    ));
+    await tester.pumpWidget(_legalApp(service));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byType(SplashScreen), findsOneWidget);
+    expect(find.text('Fixture chat'), findsNothing);
+
+    service.release();
+    await tester.pump();
+    expect(find.byType(SplashScreen), findsNothing);
+    expect(find.text('Fixture chat'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
+  testWidgets('Android first launch still blocks until consent', (tester) async {
+    final service = _DeferredEulaService(const LegalState.initial());
+    await tester.pumpWidget(_legalApp(service));
+    service.release();
+    await tester.pump();
+
+    expect(find.byType(EulaPage), findsOneWidget);
+    expect(find.text('Fixture chat'), findsNothing);
+    final page = tester.widget<EulaPage>(find.byType(EulaPage));
+    page.onDeclined();
+    await tester.pump();
+    expect(find.byType(LegalBlockedPage), findsOneWidget);
+    expect(find.text('Fixture chat'), findsNothing);
+    expect(service.eulaRequired, isTrue);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
+  testWidgets('Desktop keeps the same intro hold after legal resolution', (
+    tester,
+  ) async {
+    final service = _DeferredEulaService(const LegalState(
+      eulaAccepted: true,
+      eulaVersion: EulaService.currentEulaVersion,
+      acceptedAt: null,
+    ));
+    await tester.pumpWidget(_legalApp(service));
+    service.release();
+    await tester.pump();
+    expect(find.byType(SplashScreen), findsOneWidget);
+    expect(find.text('Fixture chat'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 1700));
+    expect(find.text('Fixture chat'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
   testWidgets('Android removes the startup surface on the first ready frame', (
     tester,
   ) async {
@@ -147,4 +207,45 @@ void main() {
     expect(transition.isReady, isTrue);
     expect(notifications, 1);
   });
+}
+
+Widget _legalApp(EulaService service) => MaterialApp(
+      home: AppLegalInitializer(
+        eulaService: service,
+        child: const Scaffold(body: Text('Fixture chat')),
+      ),
+    );
+
+class _DeferredEulaService extends EulaService {
+  _DeferredEulaService(LegalState state)
+      : super(storageService: _FixtureLegalStorage(state));
+
+  final _gate = Completer<void>();
+
+  void release() => _gate.complete();
+
+  @override
+  Future<void> initialize() async {
+    await _gate.future;
+    await super.initialize();
+  }
+}
+
+class _FixtureLegalStorage implements LegalStorageService {
+  _FixtureLegalStorage(this.state);
+
+  final LegalState state;
+
+  @override
+  LegalState loadState() => state;
+
+  @override
+  Future<void> saveState(LegalState state) async {
+    throw UnsupportedError('The fixture must not save consent');
+  }
+
+  @override
+  Future<void> clearState() async {
+    throw UnsupportedError('The fixture must not clear consent');
+  }
 }
