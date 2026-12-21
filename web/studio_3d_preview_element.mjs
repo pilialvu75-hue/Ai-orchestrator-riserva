@@ -1,5 +1,5 @@
 import { mountPhoneStandPilot } from './studio_3d_phone_stand.mjs';
-import { checkOpenBoxFdm } from './studio_3d_fdm.mjs';
+import { fitPhotoStl, checkOpenBoxFdm } from './studio_3d_fdm.mjs';
 import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
@@ -192,7 +192,8 @@ class AivexusStlPreview extends HTMLElement {
           <summary>Stima da fotografia</summary>
           <details data-auto-photo>
             <summary>Ricostruzione automatica da foto o catalogo</summary>
-            <p>Usa due viste ortogonali della stessa posa, con sfondo uniforme. Nella laterale il davanti va a sinistra. Per le viste o l�altezza mancanti cerco su Wikimedia Commons inviando solo il codice di inventario. Le foto locali restano sul dispositivo.</p>
+            <p>Usa due viste ortogonali della stessa posa, con sfondo uniforme. Nella laterale il davanti va a sinistra. Per le viste o l’altezza mancanti cerco su Wikimedia Commons inviando il codice di inventario oppure il titolo pubblico e il nome del museo. Le foto locali restano sul dispositivo.</p>
+            <label>Titolo pubblico Getty Museum <input data-museum-title maxlength="65"></label>
             <label>Codice pubblico <input data-accession maxlength="32"></label>
             <label>Altezza (mm) <input data-height type="number" step="any" min="0.1" max="500"></label>
             <label>Frontale <input data-front type="file" accept="image/jpeg,image/png,image/webp"></label>
@@ -201,7 +202,7 @@ class AivexusStlPreview extends HTMLElement {
             <output data-auto-status aria-live="polite"></output>
           </details>
           <p data-photo-measure data-photo-guide role="status"></p>
-          <label><input type="checkbox" data-photo-profile-mode> Traccia ed estrudi una sagoma <span>� Ricostruzione multivista</span></label>
+          <label><input type="checkbox" data-photo-profile-mode> Traccia ed estrudi una sagoma <span>· Ricostruzione multivista</span></label>
           <label data-photo-measure>Angolazione <select data-photo-view>
             <option value="front">Frontale</option><option value="side">Laterale</option><option value="top">Superiore</option>
           </select></label>
@@ -247,6 +248,8 @@ class AivexusStlPreview extends HTMLElement {
             <label>Altezza strato <input data-layer type="number" min="0.05" max="3" step="any" value="0.2" required></label>
             <label>Materiale <select data-material><option>PLA</option><option>PETG</option><option>ABS</option></select></label>
           </form>
+          <a data-base-download hidden download="statuetta-con-base.stl">Scarica con base</a>
+          <a data-fit-download hidden download="volume-in-scala.stl">Scarica copia in scala</a>
           <ul data-fdm-report aria-live="polite"></ul>
         </details>
         <p id="controls">Trascina per ruotare, usa Maiusc per spostare la vista.
@@ -281,7 +284,20 @@ class AivexusStlPreview extends HTMLElement {
     let loadNumber = 0;
     const links = root.querySelectorAll('a[data-file]');
     const profileDownload = root.querySelector('[data-profile-download]');
+    const fitDownload = root.querySelector('[data-fit-download]');
+    const baseDownload = root.querySelector('[data-base-download]');
+    let basedSource;
+    const clearFit = () => {
+      if (baseDownload.hasAttribute('href')) URL.revokeObjectURL(baseDownload.href);
+      baseDownload.removeAttribute('href');
+      baseDownload.hidden = true;
+      if (fitDownload.hasAttribute('href')) URL.revokeObjectURL(fitDownload.href);
+      fitDownload.removeAttribute('href');
+      fitDownload.hidden = true;
+    };
     const clearProfileDownload = () => {
+      clearFit();
+      basedSource = null;
       if (profileDownload.hasAttribute('href')) URL.revokeObjectURL(profileDownload.href);
       profileDownload.removeAttribute('href');
       profileDownload.hidden = true;
@@ -292,12 +308,41 @@ class AivexusStlPreview extends HTMLElement {
     const printReport = printPanel.querySelector('ul');
     let printParameters;
     function updatePrintReport() {
+      clearFit();
       printReport.replaceChildren();
       if (!printParameters || !printForm.checkValidity()) return;
       const nozzleMm = printForm.querySelector('[data-nozzle]').valueAsNumber;
       const layerMm = printForm.querySelector('[data-layer]').valueAsNumber;
       const bedMm = [...printForm.querySelectorAll('[data-bed]')].map(field => field.valueAsNumber);
       const material = printForm.querySelector('[data-material]').value;
+      if (printParameters instanceof ArrayBuffer) {
+        const {size,scale,copy,overhang,contact,volume} = fitPhotoStl(printParameters,bedMm);
+        const line = text => {
+          const item = document.createElement('li');
+          item.textContent = text;
+          printReport.append(item);
+        };
+        line('Volume geometrico ' + (volume/1000).toFixed(1) + ' cm³. Verifica il consumo effettivo nello slicer.');
+        if (copy) {
+          line('Il modello originale supera il piano. Copia al ' + (100*scale).toFixed(1) +
+               '% con margine del 2%: ' + size.map(n => (scale*n).toFixed(1)).join(' × ') + ' mm.');
+          fitDownload.href = URL.createObjectURL(new Blob([copy],{type:'model/stl'}));
+          fitDownload.hidden = false;
+        } else line(t('Compatibile con il volume scelto.'));
+        if (basedSource) {
+          const base = fitPhotoStl(basedSource,bedMm);
+          if (base.contact > contact) {
+            baseDownload.href = URL.createObjectURL(new Blob([base.copy || basedSource],{type:'model/stl'}));
+            baseDownload.hidden = false;
+            baseDownload.textContent = 'Scarica STL con base · ' + (base.size[2]*base.scale).toFixed(1) + ' mm totali';
+            line('Base integrata compresa nell’altezza. Appoggio stimato ' +
+              Math.round(base.contact*base.scale**2) + ' mm². La figura è ridotta per lasciare spazio alla base.');
+          }
+        }
+        if (overhang) line('Sbalzi oltre 45°. Verifica i supporti nello slicer.');
+        if (contact*scale*scale < 0.01*size[0]*size[1]*scale*scale) line('Appoggio ridotto. Valuta una base o un brim.');
+        return;
+      }
       const result = checkOpenBoxFdm(printParameters, { bedMm, nozzleMm, layerMm, material });
       for (const message of [
         result.fitsVolume ? t("Compatibile con il volume scelto.") : t("La scatola supera il volume scelto."),
@@ -604,7 +649,7 @@ class AivexusStlPreview extends HTMLElement {
       form.hidden = false;
       const photoPanel = root.querySelector('[data-photo]');
       photoPanel.hidden = false;
-      mountStudioPhotoMeasurement(photoPanel, (axis, estimate) => {
+      const startPhoto = mountStudioPhotoMeasurement(photoPanel, (axis, estimate) => {
         const field = fields.elements.namedItem(axis);
         if (!field || fields.disabled) return false;
         field.value = estimate;
@@ -616,7 +661,7 @@ class AivexusStlPreview extends HTMLElement {
         review.hidden = false;
         confirmed.checked = false;
         reviewPhotoDimensions();
-      }, (source, filename = 'sagoma.stl') => {
+      }, (source, filename = 'sagoma.stl', based = null) => {
         reset();
         history.selectedIndex = -1;
         show(source, filename === 'volume-da-foto.stl');
@@ -624,7 +669,14 @@ class AivexusStlPreview extends HTMLElement {
         profileDownload.textContent = filename === 'sagoma.stl' ? 'Scarica STL della sagoma' : 'Scarica STL del volume';
         profileDownload.href = URL.createObjectURL(new Blob([source], { type: 'model/stl' }));
         profileDownload.hidden = false;
-      }, t, projectDescription);
+        if (filename === 'volume-da-foto.stl') {
+          basedSource = based;
+          printParameters = source;
+          printPanel.hidden = false;
+          printPanel.open = true;
+          updatePrintReport();
+        }
+      }, t, projectDescription, () => loadNumber);
       try { pending = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* browser storage optional */ }
       updateControls();
       history.addEventListener('change', selectRevision);
@@ -646,6 +698,8 @@ class AivexusStlPreview extends HTMLElement {
         event.preventDefault();
         if (busy || resuming || pending || !historyReady) return;
         const baseRevisionId = history.value || history.options[0]?.value || null;
+        if (!baseRevisionId && event.submitter?.hasAttribute('data-apply') &&
+            startPhoto?.(instructionField.value.trim())) return;
         if (!review.hidden && !reviewPhotoDimensions()) {
           jobStatus.textContent = t("Completa e conferma le quote della fotografia.");
           return;
@@ -692,8 +746,11 @@ class AivexusStlPreview extends HTMLElement {
           }
         })();
       } else {
-        void recoverCadJob();
-        void refreshHistory();
+        void Promise.all([recoverCadJob(), refreshHistory()]).then(() => {
+          if (!requests.signal.aborted && historyReady && !pending && !busy && !history.options.length) {
+            startPhoto?.(projectDescription, true);
+          }
+        });
       }
     }
     canvas.hidden = true;

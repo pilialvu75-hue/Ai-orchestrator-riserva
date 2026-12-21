@@ -50,6 +50,14 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
     super.didChangeDependencies();
     if (_checked) return;
     _checked = true;
+    // The local photo component checks history and resumes pending jobs itself.
+    // Avoid spending a natural-language CAD attempt for a photographic draft.
+    if (RegExp(r'\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo|Getty Museum)\b',
+        caseSensitive: false).hasMatch(widget.description)) {
+      _manual = true;
+      _checking = false;
+      return;
+    }
     if (!kIsWeb && widget.client == null) {
       _checking = false;
       return;

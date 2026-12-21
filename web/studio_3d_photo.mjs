@@ -136,19 +136,54 @@ const turn = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 export function photoMask({width, height, data}) {
   if (width < 32 || height < 32 || width * height > 1000000) throw new RangeError('Foto non valida.');
   const pixels = new Uint8ClampedArray(width * height * 4);
+  // Distinguish changes in colour from soft illumination and cast shadows.
+  const raw = new Uint8Array(width*height);
+  const contrast = new Uint8Array(width*height);
+  let coloured = 0;
   for (let y = 0; y < height; y++) {
     const start = y * width * 4;
     for (let x = 0; x < width; x++) {
       const i = start + x * 4;
-      let delta = 0;
+      if (data[i+3] < 200) continue;
+      let low = 255, high = -255;
       for (let c = 0; c < 3; c++) {
         const a = data[start+c], b = data[start+c+(width-1)*4];
-        delta = Math.max(delta, Math.abs(data[i+c] - a - (b-a)*x/(width-1)));
+        const diff = data[i+c] - a - (b-a)*x/(width-1);
+        low = Math.min(low,diff);
+        high = Math.max(high,diff);
       }
-      pixels[i] = delta > 46 && data[i+3] >= 200 ? 255 : 0;
-      pixels[i+3] = 255;
+      const change = Math.max(Math.abs(low),Math.abs(high));
+      const chroma = high-low;
+      if (chroma > 12) coloured++;
+      contrast[i/4] = change;
+      raw[i/4] = Number(chroma > 9 || change > 109);
     }
   }
+  if (coloured < raw.length*0.02) {
+    for (let i=0;i<raw.length;i++) raw[i] = Number(contrast[i] > 45);
+  }
+  // Close small gaps across highlights with separable max/min filters.
+  const radius = Math.max(1,Math.round(Math.min(width,height)/140));
+  function filter(source, step, dilate) {
+    const result = new Uint8Array(source.length);
+    for (let i=0;i<source.length;i++) {
+      const pos = step === 1 ? i%width : Math.floor(i/width);
+      const size = step === 1 ? width : height;
+      let value = Number(!dilate);
+      for (let d=Math.max(-pos,-radius);d<=Math.min(size-1-pos,radius);d++) {
+        if (source[i+d*step] === Number(dilate)) { value = Number(dilate); break; }
+      }
+      result[i] = value;
+    }
+    return result;
+  }
+  let closed = raw;
+  for (const dilate of [true,false]) closed = filter(filter(closed,1,dilate),width,dilate);
+  for (let i=0;i<closed.length;i++) {
+    pixels[i*4] = closed[i]*255;
+    pixels[i*4+3] = 255;
+  }
+
   const object = detectPhotoSilhouette({width,height,data:pixels}, true);
   if (!object) throw new RangeError('Oggetto non isolato. Serve una vista con sfondo più uniforme.');
   const w = object.right-object.left+1, h = object.bottom-object.top+1;
@@ -182,12 +217,36 @@ export function photoMask({width, height, data}) {
 
 export function projectPhotoInfo(text) {
   const accession = text.match(/\b\d{1,5}\.[A-Z]{1,6}\.\d{1,7}(?:\.\d+)?\b/i)?.[0].toUpperCase();
-  const match = text.match(/(?:altezza|height|alto|alta|h)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i)
-    ?? (text.match(/\d+(?:[.,]\d+)?\s*(?:mm|cm)\b/gi)?.length === 1
+  const match = text.match(/(?:altezza|height|alto|alta|\bh)\s*(?:originale|reale)?\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i)
+    ?? (!/larghezza|profondità|width|depth|spessore|diametro/i.test(text) && text.match(/\d+(?:[.,]\d+)?\s*(?:mm|cm)\b/gi)?.length === 1
       ? text.match(/(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i) : null);
   const height = match && Number(match[1].replace(',','.')) * (match[2].toLowerCase() === 'cm' ? 10 : 1);
   return { accession, height };
 }
+
+// Only extract a short public work title following an explicit museum attribution.
+export function museumTitle(text) {
+  const match = text.match(/\bGetty Museum\s*[,:\u2014-]\s*["«“]?([\p{L}][\p{L} '’-]{2,64})(?=["»”,.;\n]|$)/iu);
+  const title = match?.[1].trim();
+  if (!title || title.split(/\s+/).length > 8) return '';
+  return title.replace(/\s+(?:o|ou)\s+/gi, ' or ');
+}
+
+export function resolveCatalogTitle(pages, title) {
+  const key = title.toLowerCase();
+  const ids = new Set();
+  for (const page of Object.values(pages)) {
+    const name = page.title.toLowerCase();
+    if (!name.includes(key + ',') || !name.includes(' - getty museum (')) continue;
+    const id = projectPhotoInfo(page.title).accession;
+    if (id) ids.add(id);
+  }
+  if (ids.size !== 1) throw new RangeError(ids.size
+    ? 'Più opere corrispondenti. Serve il codice di inventario.'
+    : 'Nessuna corrispondenza univoca. Indica il codice di inventario o carica le foto.');
+  return [...ids][0];
+}
+
 
 export function catalogViews(pages, accession) {
   const results = {};
@@ -202,7 +261,7 @@ export function catalogViews(pages, accession) {
     const height = measure && projectPhotoInfo(measure).height;
     if (height) heights.add(height);
     const key = title.includes(', front -') ? 'front' : title.includes(', right side -') ? 'side'
-      : title.includes(', left side -') ? 'left' : undefined;
+      : title.includes(', left side -') ? 'left' : title.includes(', back -') ? 'back' : undefined;
     if (key) results[key] = info.thumburl;
   }
   return {...results, height: heights.size === 1 ? [...heights][0] : null};
@@ -225,6 +284,44 @@ async function readPhotoMask(blob, mirror = false) {
 
 
 
+// Compare normalized, mirrored silhouettes with a small tolerance for perspective.
+export function combinePhotoMasks(primary, opposite) {
+  const {w,h,mask} = primary;
+  if (!opposite || Math.abs((opposite.w/opposite.h)/(w/h)-1) > 0.18) return primary;
+  const merged = mask.slice();
+  const dx = Math.max(1,Math.round(opposite.w*0.02));
+  const dy = Math.max(1,Math.round(opposite.h*0.01));
+  let removed = 0, occupied = 0;
+  for (let i=0;i<mask.length;i++) {
+    if (!mask[i]) continue;
+    occupied++;
+    const x = Math.floor((i%w+0.5)*opposite.w/w);
+    const y = Math.floor((Math.floor(i/w)+0.5)*opposite.h/h);
+    let supported = false;
+    for (let v=Math.max(0,y-dy);v<=Math.min(opposite.h-1,y+dy) && !supported;v++) {
+      for (let u=Math.max(0,x-dx);u<=Math.min(opposite.w-1,x+dx);u++) {
+        if (opposite.mask[v*opposite.w+u]) { supported = true; break; }
+      }
+    }
+    if (!supported) { merged[i] = 0; removed++; }
+  }
+  if (removed > occupied*0.15) return primary;
+  return {w,h,mask:merged};
+}
+
+// For figurines only, round each pair of silhouette intervals instead of leaving square corners.
+function ellipticalSections(mask, width) {
+  const weights = new Float32Array(mask.length);
+  for (let i=0;i<mask.length;) {
+    if (!mask[i]) { i++; continue; }
+    const start = i;
+    do { i++; } while (i%width && mask[i]);
+    for (let j=start;j<i;j++) weights[j] = ((2*j+1-start-i)/(i-start))**2;
+  }
+  return weights;
+}
+
+
 export function reconstructPhotoVolume(profiles, dimensions) {
   if (!profiles.front || !profiles.side) throw new RangeError('Servono la vista frontale e quella laterale.');
   if (dimensions.length !== 3 || dimensions.some(value => !Number.isFinite(value) || value < 0.1 || value > 500)) {
@@ -232,7 +329,9 @@ export function reconstructPhotoVolume(profiles, dimensions) {
   }
   // Sample an isotropic grid with an empty border on all sides.
   const size = dimensions.map(d => Math.max(8, Math.round(96 * d / Math.max(...dimensions))));
-  const [nx, ny, nz] = size;
+  const [nx, ny, rows] = size;
+  const baseRows = profiles.plinth ? 2 : 0;
+  const nz = rows + baseRows;
   const stride = nx + 2, plane = stride * (ny + 2);
   const grid = new Uint8Array(plane * (nz + 2));
   function mask(points, cols, rows) {
@@ -266,14 +365,17 @@ export function reconstructPhotoVolume(profiles, dimensions) {
       return Number(inside);
     });
   }
-  const front = mask(profiles.front, nx, nz), side = mask(profiles.side, ny, nz);
+  const front = mask(profiles.front, nx, rows), side = mask(profiles.side, ny, rows);
   const top = profiles.top && mask(profiles.top, nx, ny);
-  for (let z = 0; z < nz; z++) {
+  const fx = profiles.rounded && ellipticalSections(front,nx);
+  const sy = profiles.rounded && ellipticalSections(side,ny);
+  for (let z = baseRows; z < nz; z++) {
     const row = nz - z - 1;
     for (let y = 0; y < ny; y++) {
       if (!side[row * ny + y]) continue;
       for (let x = 0; x < nx; x++) {
-        if (front[row * nx + x] && (!top || top[y * nx + x])) {
+        if (front[row * nx + x] && (!top || top[y * nx + x]) &&
+            (!fx || fx[row*nx+x]+sy[row*ny+y] <= 1)) {
           grid[(z + 1) * plane + (y + 1) * stride + x + 1] = 1;
         }
       }
@@ -305,6 +407,26 @@ export function reconstructPhotoVolume(profiles, dimensions) {
     grid.fill(0);
     for (const i of largest) grid[i] = 1;
   }
+
+  // Unite the base with the occupied cells before triangulation. Extend only
+  // existing bottom contacts, never a separate shell intersecting the model.
+  if (baseRows) {
+    const bottom = new Set();
+    let first = 1;
+    while (first <= nz && !grid.subarray(first*plane,(first+1)*plane).includes(1)) first++;
+    if (first > nz) throw new RangeError('Sagome senza appoggio.');
+    for (let i=0;i<plane;i++) if (grid[first*plane+i]) bottom.add(i);
+    const cells = [...bottom];
+    const centerX = cells.reduce((s,i) => s+i%stride,0)/cells.length;
+    const centerY = cells.reduce((s,i) => s+Math.floor(i/stride),0)/cells.length;
+    const cx = 0.6*(nx+1)/2+0.4*centerX, cy = 0.6*(ny+1)/2+0.4*centerY;
+    const dist = (x,y) => Math.hypot((x-cx)/nx,(y-cy)/ny);
+    const radius = Math.max(0.39,...cells.map(i => dist(i%stride,Math.floor(i/stride))+0.04));
+    for (let z=1;z<first;z++) for (let y=1;y<=ny;y++) for (let x=1;x<=nx;x++) {
+      if (dist(x,y)<=radius) grid[z*plane+y*stride+x] = 1;
+    }
+  }
+
 
   // Consistent tetrahedra across shared cube faces avoid ambiguous diagonal contacts.
   const vertices = [], faces = [], neighbors = [], cuts = new Map();
@@ -350,8 +472,9 @@ export function reconstructPhotoVolume(profiles, dimensions) {
   if (reached.size !== vertices.length) throw new RangeError('Parti separate. Controlla la posa e i contorni.');
   // Smooth the staircase, then restore measured extents independently.
   let points = vertices;
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < (profiles.rounded ? 12 : 4); pass++) {
     points = points.map((p,i) => {
+      if (baseRows && p[2] === 0.5) return p;
       const avg = [0,0,0];
       for (const id of neighbors[i]) for (let k=0;k<3;k++) avg[k] += points[id][k];
       return p.map((v,k) => (v + avg[k] / neighbors[i].size) / 2);
@@ -450,7 +573,7 @@ export function extrudePhotoProfile(points, widthMm, thicknessMm) {
   return `solid sagoma\n${faces.join('\n')}\nendsolid sagoma\n`;
 }
 
-export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile, t = text => text, description = '') {
+export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile, t = text => text, description = '', currentVersion = () => 0) {
   const input = panel.querySelector('[data-photo-file]');
   const canvas = panel.querySelector('canvas');
   const status = panel.querySelector('[data-photo-status]');
@@ -467,15 +590,21 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   const heightField = automatic.querySelector('[data-height]');
   const run = automatic.querySelector('button');
   const message = automatic.querySelector('output');
+  const titleField = automatic.querySelector('[data-museum-title]');
   const initial = projectPhotoInfo(description);
+  titleField.value = museumTitle(description);
   code.value = initial.accession ?? '';
   heightField.value = initial.height ?? '';
   run.addEventListener('click', async () => {
-    const accession = code.value.trim().toUpperCase();
+    let accession = code.value.trim().toUpperCase();
+    const title = titleField.value.trim();
+    const snapshot = currentVersion();
     const profiles = {};
     let height = heightField.valueAsNumber;
     let catalogHeight = false;
     const sources = [];
+    const originals = {};
+    profiles.rounded = /statuett|scultur|sculptur|figurine/i.test(description);
     run.disabled = true;
     message.textContent = 'Analisi delle viste…';
     const load = async url => {
@@ -491,14 +620,19 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         else if (savedViews[axis]) profiles[axis] = savedViews[axis];
       }
       if (savedViews.top) profiles.top = savedViews.top;
-      if (accession && (!profiles.front || !profiles.side || Number.isNaN(height))) {
-        if (projectPhotoInfo(accession).accession !== accession) throw new RangeError('Controlla il codice di inventario.');
+      if ((accession || title) && (!profiles.front || !profiles.side || Number.isNaN(height))) {
+        if (accession && projectPhotoInfo(accession).accession !== accession) throw new RangeError('Controlla il codice di inventario.');
+        if (!accession && !/^[\p{L}][\p{L} '’-]{2,64}$/u.test(title)) throw new RangeError('Controlla il titolo pubblico.');
         const url = new URL('https://commons.wikimedia.org/w/api.php');
         url.search = new URLSearchParams({action:'query', generator:'search', gsrnamespace:'6',
-          gsrsearch:'intitle:"' + accession + '"', gsrlimit:'12', prop:'imageinfo',
+          gsrsearch:accession ? 'intitle:"' + accession + '"' : 'intitle:"' + title + '" intitle:"Getty Museum"', gsrlimit:'12', prop:'imageinfo',
           iiprop:'url|metadata', iiurlwidth:'960', format:'json', origin:'*'});
         const data = await (await load(url)).json();
         if (data.error) throw new RangeError('Ricerca temporaneamente non disponibile.');
+        if (!accession) {
+          if (data.continue) throw new RangeError('Troppe corrispondenze. Indica il codice di inventario.');
+          accession = resolveCatalogTitle(data.query?.pages ?? {}, title);
+        }
         const found = catalogViews(data.query?.pages ?? {}, accession);
         if (Number.isNaN(height) && found.height) {
           height = found.height;
@@ -506,10 +640,20 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         }
         for (const axis of ['front','side']) {
           if (profiles[axis]) continue;
-          const address = found[axis] ?? (axis === 'side' && found.left);
-          if (!address) continue;
-          profiles[axis] = await readPhotoMask(await (await load(address)).blob(), axis === 'side' && !!found.side);
-          sources.push(axis === 'front' ? 'frontale' : 'laterale');
+          const candidates = axis === 'front'
+            ? [[found.front,false],[found.back,true]] : [[found.side,true],[found.left,false]];
+          const masks = [];
+          for (const [address,mirror] of candidates) {
+            if (!address || signal.aborted) continue;
+            try {
+              masks.push(await readPhotoMask(await (await load(address)).blob(), mirror));
+            } catch { /* try the opposite view before asking for a photo */ }
+          }
+          if (!masks.length) continue;
+          originals[axis] = masks[0];
+          profiles[axis] = combinePhotoMasks(masks[0],masks[1]);
+          sources.push((axis === 'front' ? 'frontale' : 'laterale') +
+            (profiles[axis] !== masks[0] ? ' con vista opposta' : ''));
         }
       }
       const missing = [];
@@ -526,9 +670,24 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         const value = volume.querySelectorAll('input')[i].valueAsNumber;
         return Number.isNaN(value) ? height*ratio(profiles[axis]) : value;
       });
-      if (signal.aborted) return;
-      onProfile(reconstructPhotoVolume(profiles,[...dimensions,height]), 'volume-da-foto.stl');
-      message.textContent = (sources.length ? 'Wikimedia Commons: ' + sources.join(', ') + '. ' : '') +
+      if (signal.aborted || currentVersion() !== snapshot) { message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.'; return; }
+      let source;
+      try {
+        source = reconstructPhotoVolume(profiles,[...dimensions,height]);
+      } catch (error) {
+        if (!(error instanceof RangeError) || !error.message.includes('Parti separate')) throw error;
+        Object.assign(profiles,originals,{rounded:false});
+        source = reconstructPhotoVolume(profiles,[...dimensions,height]);
+        sources.splice(0,sources.length,...sources.map(s => s.replace(' con vista opposta','')));
+      }
+      let based = null;
+      if (/statuett|scultur|sculptur|figurine/i.test(description)) {
+        try {
+          based = reconstructPhotoVolume({...profiles,plinth:true},[...dimensions,height]);
+        } catch { /* keep the original when the base cannot be joined */ }
+      }
+      onProfile(source, 'volume-da-foto.stl', based);
+      message.textContent = (sources.length ? 'Wikimedia Commons (' + accession + '): ' + sources.join(', ') + '. ' : '') +
         'Altezza ' + height + ' mm' + (catalogHeight ? ' da metadati.' : '.') +
         ' Larghezza e profondità non specificate sono stimate. Verifica dettagli, appoggio e supporti.';
     } catch (error) {
@@ -769,4 +928,19 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     guide.textContent = t(nextPhotoView(measured));
   }, { signal });
   signal.addEventListener('abort', () => image?.close(), { once: true });
+  return (brief, auto = false) => {
+    const info = projectPhotoInfo(brief);
+    const title = museumTitle(brief);
+    const photographic = /\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo)\b/i.test(brief);
+    if (!photographic && ((!info.accession && !title) || !/foto|photo|statuett|scultur|sculptur|Getty Museum/i.test(brief))) return false;
+    if (auto && (run.disabled || currentVersion() || input.files.length || panel.open)) return false;
+    panel.open = automatic.open = true;
+    code.value = info.accession ?? '';
+    titleField.value = title;
+    heightField.value = info.height ?? '';
+    if (!info.accession && !title) {
+      message.textContent = 'Servono le foto frontale e laterale' + (info.height ? '.' : ' e l’altezza in mm.');
+    } else run.click();
+    return true;
+  };
 }
