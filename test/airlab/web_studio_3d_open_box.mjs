@@ -928,6 +928,10 @@ test('rejects a soft grey cast shadow, cross-checks the opposite view and preser
   const stl = reconstructPhotoVolume({front,side,rounded:true},[40,40,70]);
   const fit = fitPhotoStl(stl,[120,120,50]);
   assert.ok(fit.volume > 0);
+  const based = reconstructPhotoVolume({front,side,rounded:true,plinth:true},[40,40,70]);
+  const withBase = fitPhotoStl(based,[120,120,50]);
+  assert.ok(withBase.contact > 0);
+  assert.equal(withBase.size[2],70);
   assert.equal(readStudioStl(fit.copy,true).bounds[2][1],49);
   assert.equal(readStudioStl(stl,true).bounds[2][1],70);
   assert.equal(fitPhotoStl(stl,[120,120,120]).copy,null);

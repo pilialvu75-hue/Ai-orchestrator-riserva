@@ -329,7 +329,9 @@ export function reconstructPhotoVolume(profiles, dimensions) {
   }
   // Sample an isotropic grid with an empty border on all sides.
   const size = dimensions.map(d => Math.max(8, Math.round(96 * d / Math.max(...dimensions))));
-  const [nx, ny, nz] = size;
+  const [nx, ny, rows] = size;
+  const baseRows = profiles.plinth ? 2 : 0;
+  const nz = rows + baseRows;
   const stride = nx + 2, plane = stride * (ny + 2);
   const grid = new Uint8Array(plane * (nz + 2));
   function mask(points, cols, rows) {
@@ -363,11 +365,11 @@ export function reconstructPhotoVolume(profiles, dimensions) {
       return Number(inside);
     });
   }
-  const front = mask(profiles.front, nx, nz), side = mask(profiles.side, ny, nz);
+  const front = mask(profiles.front, nx, rows), side = mask(profiles.side, ny, rows);
   const top = profiles.top && mask(profiles.top, nx, ny);
   const fx = profiles.rounded && ellipticalSections(front,nx);
   const sy = profiles.rounded && ellipticalSections(side,ny);
-  for (let z = 0; z < nz; z++) {
+  for (let z = baseRows; z < nz; z++) {
     const row = nz - z - 1;
     for (let y = 0; y < ny; y++) {
       if (!side[row * ny + y]) continue;
@@ -405,6 +407,26 @@ export function reconstructPhotoVolume(profiles, dimensions) {
     grid.fill(0);
     for (const i of largest) grid[i] = 1;
   }
+
+  // Unite the base with the occupied cells before triangulation. Extend only
+  // existing bottom contacts, never a separate shell intersecting the model.
+  if (baseRows) {
+    const bottom = new Set();
+    let first = 1;
+    while (first <= nz && !grid.subarray(first*plane,(first+1)*plane).includes(1)) first++;
+    if (first > nz) throw new RangeError('Sagome senza appoggio.');
+    for (let i=0;i<plane;i++) if (grid[first*plane+i]) bottom.add(i);
+    const cells = [...bottom];
+    const centerX = cells.reduce((s,i) => s+i%stride,0)/cells.length;
+    const centerY = cells.reduce((s,i) => s+Math.floor(i/stride),0)/cells.length;
+    const cx = 0.6*(nx+1)/2+0.4*centerX, cy = 0.6*(ny+1)/2+0.4*centerY;
+    const dist = (x,y) => Math.hypot((x-cx)/nx,(y-cy)/ny);
+    const radius = Math.max(0.39,...cells.map(i => dist(i%stride,Math.floor(i/stride))+0.04));
+    for (let z=1;z<first;z++) for (let y=1;y<=ny;y++) for (let x=1;x<=nx;x++) {
+      if (dist(x,y)<=radius) grid[z*plane+y*stride+x] = 1;
+    }
+  }
+
 
   // Consistent tetrahedra across shared cube faces avoid ambiguous diagonal contacts.
   const vertices = [], faces = [], neighbors = [], cuts = new Map();
@@ -452,6 +474,7 @@ export function reconstructPhotoVolume(profiles, dimensions) {
   let points = vertices;
   for (let pass = 0; pass < (profiles.rounded ? 12 : 4); pass++) {
     points = points.map((p,i) => {
+      if (baseRows && p[2] === 0.5) return p;
       const avg = [0,0,0];
       for (const id of neighbors[i]) for (let k=0;k<3;k++) avg[k] += points[id][k];
       return p.map((v,k) => (v + avg[k] / neighbors[i].size) / 2);
@@ -653,10 +676,17 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         source = reconstructPhotoVolume(profiles,[...dimensions,height]);
       } catch (error) {
         if (!(error instanceof RangeError) || !error.message.includes('Parti separate')) throw error;
-        source = reconstructPhotoVolume({...profiles,...originals,rounded:false},[...dimensions,height]);
+        Object.assign(profiles,originals,{rounded:false});
+        source = reconstructPhotoVolume(profiles,[...dimensions,height]);
         sources.splice(0,sources.length,...sources.map(s => s.replace(' con vista opposta','')));
       }
-      onProfile(source, 'volume-da-foto.stl');
+      let based = null;
+      if (/statuett|scultur|sculptur|figurine/i.test(description)) {
+        try {
+          based = reconstructPhotoVolume({...profiles,plinth:true},[...dimensions,height]);
+        } catch { /* keep the original when the base cannot be joined */ }
+      }
+      onProfile(source, 'volume-da-foto.stl', based);
       message.textContent = (sources.length ? 'Wikimedia Commons (' + accession + '): ' + sources.join(', ') + '. ' : '') +
         'Altezza ' + height + ' mm' + (catalogHeight ? ' da metadati.' : '.') +
         ' Larghezza e profondità non specificate sono stimate. Verifica dettagli, appoggio e supporti.';
@@ -901,13 +931,16 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   return (brief, auto = false) => {
     const info = projectPhotoInfo(brief);
     const title = museumTitle(brief);
-    if ((!info.accession && !title) || !/foto|photo|statuett|scultur|sculptur|Getty Museum/i.test(brief)) return false;
+    const photographic = /\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo)\b/i.test(brief);
+    if (!photographic && ((!info.accession && !title) || !/foto|photo|statuett|scultur|sculptur|Getty Museum/i.test(brief))) return false;
     if (auto && (run.disabled || currentVersion() || input.files.length || panel.open)) return false;
     panel.open = automatic.open = true;
     code.value = info.accession ?? '';
     titleField.value = title;
     heightField.value = info.height ?? '';
-    run.click();
+    if (!info.accession && !title) {
+      message.textContent = 'Servono le foto frontale e laterale' + (info.height ? '.' : ' e l’altezza in mm.');
+    } else run.click();
     return true;
   };
 }

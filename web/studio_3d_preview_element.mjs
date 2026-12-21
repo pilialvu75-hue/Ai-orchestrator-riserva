@@ -248,6 +248,7 @@ class AivexusStlPreview extends HTMLElement {
             <label>Altezza strato <input data-layer type="number" min="0.05" max="3" step="any" value="0.2" required></label>
             <label>Materiale <select data-material><option>PLA</option><option>PETG</option><option>ABS</option></select></label>
           </form>
+          <a data-base-download hidden download="statuetta-con-base.stl">Scarica con base</a>
           <a data-fit-download hidden download="volume-in-scala.stl">Scarica copia in scala</a>
           <ul data-fdm-report aria-live="polite"></ul>
         </details>
@@ -284,13 +285,19 @@ class AivexusStlPreview extends HTMLElement {
     const links = root.querySelectorAll('a[data-file]');
     const profileDownload = root.querySelector('[data-profile-download]');
     const fitDownload = root.querySelector('[data-fit-download]');
+    const baseDownload = root.querySelector('[data-base-download]');
+    let basedSource;
     const clearFit = () => {
+      if (baseDownload.hasAttribute('href')) URL.revokeObjectURL(baseDownload.href);
+      baseDownload.removeAttribute('href');
+      baseDownload.hidden = true;
       if (fitDownload.hasAttribute('href')) URL.revokeObjectURL(fitDownload.href);
       fitDownload.removeAttribute('href');
       fitDownload.hidden = true;
     };
     const clearProfileDownload = () => {
       clearFit();
+      basedSource = null;
       if (profileDownload.hasAttribute('href')) URL.revokeObjectURL(profileDownload.href);
       profileDownload.removeAttribute('href');
       profileDownload.hidden = true;
@@ -322,6 +329,16 @@ class AivexusStlPreview extends HTMLElement {
           fitDownload.href = URL.createObjectURL(new Blob([copy],{type:'model/stl'}));
           fitDownload.hidden = false;
         } else line(t('Compatibile con il volume scelto.'));
+        if (basedSource) {
+          const base = fitPhotoStl(basedSource,bedMm);
+          if (base.contact > contact) {
+            baseDownload.href = URL.createObjectURL(new Blob([base.copy || basedSource],{type:'model/stl'}));
+            baseDownload.hidden = false;
+            baseDownload.textContent = 'Scarica STL con base · ' + (base.size[2]*base.scale).toFixed(1) + ' mm totali';
+            line('Base integrata compresa nell’altezza. Appoggio stimato ' +
+              Math.round(base.contact*base.scale**2) + ' mm². La figura è ridotta per lasciare spazio alla base.');
+          }
+        }
         if (overhang) line('Sbalzi oltre 45°. Verifica i supporti nello slicer.');
         if (contact*scale*scale < 0.01*size[0]*size[1]*scale*scale) line('Appoggio ridotto. Valuta una base o un brim.');
         return;
@@ -644,7 +661,7 @@ class AivexusStlPreview extends HTMLElement {
         review.hidden = false;
         confirmed.checked = false;
         reviewPhotoDimensions();
-      }, (source, filename = 'sagoma.stl') => {
+      }, (source, filename = 'sagoma.stl', based = null) => {
         reset();
         history.selectedIndex = -1;
         show(source, filename === 'volume-da-foto.stl');
@@ -653,6 +670,7 @@ class AivexusStlPreview extends HTMLElement {
         profileDownload.href = URL.createObjectURL(new Blob([source], { type: 'model/stl' }));
         profileDownload.hidden = false;
         if (filename === 'volume-da-foto.stl') {
+          basedSource = based;
           printParameters = source;
           printPanel.hidden = false;
           printPanel.open = true;
