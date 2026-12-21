@@ -4,6 +4,7 @@ on:
     paths:
       - .github/workflows/android-startup-telemetry-qa.yml
       - lib/main.dart
+      - lib/core/app_legal/app_legal_initializer.dart
       - lib/app/startup_surface_transition.dart
       - lib/app/splash_screen.dart
       - test/app/android_startup_visual_continuity_test.dart
