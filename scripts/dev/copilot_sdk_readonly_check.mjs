@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 const packageName = '@microsoft/copilot-sdk';
 const testedVersion = '2.0.16';
 const tokenEnvironment = 'AIVEXUS_COPILOT_DIAGNOSTIC_TOKEN';
+const windowsSigninEnvironment = 'AIVEXUS_COPILOT_DIAGNOSTIC_WINDOWS_SIGNIN';
 const modelEnvironment = 'AIVEXUS_COPILOT_DIAGNOSTIC_MODEL';
 const defaultModelId = 'gpt-6.2-sol';
 
@@ -18,12 +19,19 @@ async function loadPinnedSdk() {
   return import(entry);
 }
 
-function childEnvironment(env) {
+function childEnvironment(env, windowsSignin) {
   const essential = {};
   // Do not inherit credentials, proxy controls, runtime overrides or local
   // development configuration. The SDK itself passes the explicit token.
   for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR']) {
     if (typeof env[key] === 'string') essential[key] = env[key];
+  }
+  if (windowsSignin) {
+    // The pinned runtime resolves the official cached sign-in itself. It is
+    // allowed to locate the Windows profile, not to inherit injected tokens.
+    for (const key of ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH']) {
+      if (typeof env[key] === 'string') essential[key] = env[key];
+    }
   }
   return {
     ...essential,
@@ -34,17 +42,27 @@ function childEnvironment(env) {
 
 export async function inspectCopilot({
   token,
-  modelId = defaultModelId,
+  modelId,
+  windowsSignin = false,
+  platform = process.platform,
   loadSdk = loadPinnedSdk,
   env = process.env,
   makeDirectory = () => mkdtemp(join(tmpdir(), 'aivexus-copilot-check-')),
   removeDirectory = (directory) => rm(directory, { recursive: true, force: true }),
 } = {}) {
   const credential = typeof token === 'string' ? token.trim() : '';
-  if (!/^github_pat_[A-Za-z0-9_]+$/.test(credential)) {
+  if (windowsSignin) {
+    if (platform !== 'win32') return { status: 'windows_signin_requires_windows' };
+    if (credential) return { status: 'conflicting_auth_modes' };
+    if (modelId === undefined) return { status: 'exact_model_id_required' };
+    if (typeof env.USERPROFILE !== 'string' || !env.USERPROFILE.trim()) {
+      return { status: 'windows_profile_unavailable' };
+    }
+  } else if (!/^github_pat_[A-Za-z0-9_]+$/.test(credential)) {
     return { status: 'dedicated_token_required' };
   }
 
+  if (modelId === undefined) modelId = defaultModelId;
   if (typeof modelId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(modelId)) {
     return { status: 'invalid_model_id' };
   }
@@ -65,11 +83,11 @@ export async function inspectCopilot({
     client = new sdk.CopilotClient({
       mode: 'empty',
       runtime: sdk.RuntimeConnection.forSpawnedStdio({
-        baseDirectory: directory,
+        ...(windowsSignin ? {} : { baseDirectory: directory }),
         workingDirectory: directory,
-        env: childEnvironment(env),
+        env: childEnvironment(env, windowsSignin),
       }),
-      github: { token: credential, useLoggedInUser: false },
+      github: windowsSignin ? { useLoggedInUser: true } : { token: credential, useLoggedInUser: false },
       observability: { logLevel: 'none' },
     });
     phase = 'auth';
@@ -124,7 +142,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     delete process.env[tokenEnvironment];
     const modelId = process.env[modelEnvironment];
     delete process.env[modelEnvironment];
-    const result = await inspectCopilot({ token, modelId });
+    const windowsSignin = process.env[windowsSigninEnvironment] === '1';
+    delete process.env[windowsSigninEnvironment];
+    const result = await inspectCopilot({ token, modelId, windowsSignin });
     console.log(JSON.stringify(result));
     if (result.status !== 'catalog_received') process.exitCode = 1;
   }
