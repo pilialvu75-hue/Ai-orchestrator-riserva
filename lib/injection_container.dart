@@ -176,6 +176,8 @@ Future<void> initDependencies({
   final telemetryService = await PostHogTelemetryService.create(
     projectToken: postHogProjectToken,
     enabled: postHogTelemetryEnabled,
+    // Native telemetry setup is optional and must not gate Android startup.
+    waitForSetup: kIsWeb || defaultTargetPlatform != TargetPlatform.android,
   );
   sl.registerSingleton<AbstractTelemetryService>(telemetryService);
   sl.registerLazySingleton<AbstractFeatureFlagsService>(() => const DefaultFeatureFlagsService());

@@ -1,0 +1,25 @@
+name: Android startup optional telemetry QA
+on:
+  pull_request:
+    paths:
+      - .github/workflows/android-startup-telemetry-qa.yml
+      - lib/injection_container.dart
+      - lib/core/app_health/services/posthog_telemetry_service.dart
+      - test/core/app_health/posthog_telemetry_startup_test.dart
+permissions:
+  contents: read
+jobs:
+  startup-telemetry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: 3.47.5
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test --no-pub test/core/app_health/posthog_telemetry_startup_test.dart

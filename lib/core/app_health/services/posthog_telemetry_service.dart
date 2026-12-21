@@ -37,6 +37,8 @@ class PostHogTelemetryService implements AbstractTelemetryService {
     required String projectToken,
     String host = defaultHost,
     bool enabled = true,
+    bool waitForSetup = true,
+    Future<void> Function(PostHogConfig)? setupForTesting,
   }) async {
     final requested = enabled && projectToken.trim().isNotEmpty;
     final supported = _isSupportedPlatform;
@@ -50,27 +52,41 @@ class PostHogTelemetryService implements AbstractTelemetryService {
       return service;
     }
 
-    try {
-      final config = PostHogConfig(projectToken.trim());
-      config.host = host;
-      config.debug = false;
+    Future<void> setupRemote() async {
+      try {
+        final config = PostHogConfig(projectToken.trim());
+        config.host = host;
+        config.debug = false;
 
-      // Minimal, privacy-first observability baseline. We only send events
-      // explicitly routed through AbstractTelemetryService.
-      config.captureApplicationLifecycleEvents = false;
-      config.sessionReplay = false;
-      config.surveys = false;
-      config.sendFeatureFlagEvents = false;
-      config.preloadFeatureFlags = false;
-      config.personProfiles = PostHogPersonProfiles.never;
-      await Posthog().setup(config);
-      service._ready = true;
-      debugPrint('$_tag remote telemetry ready host=$host');
-    } catch (error, stackTrace) {
-      debugPrint('$_tag setup failed; continuing local-only: $error');
-      debugPrint('$_tag setup stackTrace=$stackTrace');
+        // Minimal, privacy-first observability baseline. We only send events
+        // explicitly routed through AbstractTelemetryService.
+        config.captureApplicationLifecycleEvents = false;
+        config.sessionReplay = false;
+        config.surveys = false;
+        config.sendFeatureFlagEvents = false;
+        config.preloadFeatureFlags = false;
+        config.personProfiles = PostHogPersonProfiles.never;
+        if (setupForTesting == null) {
+          await Posthog().setup(config);
+        } else {
+          await setupForTesting(config);
+        }
+        service._ready = true;
+        debugPrint('$_tag remote telemetry ready host=$host');
+      } catch (error, stackTrace) {
+        debugPrint('$_tag setup failed; continuing local-only: $error');
+        debugPrint('$_tag setup stackTrace=$stackTrace');
+      }
     }
 
+    final setup = setupRemote();
+    if (waitForSetup) {
+      await setup;
+    } else {
+      // Events keep the existing local trace while the optional SDK starts.
+      // Do not buffer and replay them remotely after setup.
+      unawaited(setup);
+    }
     return service;
   }
 
