@@ -115,3 +115,30 @@ test('rejects unsafe model identifiers before any runtime or SDK access', async 
     assert.deepEqual(result, { status: 'invalid_model_id' });
   }
 });
+
+test('Windows signed-in mode accepts no token and only forwards Windows profile and essentials', async () => {
+  const fake = fakeSdk();
+  const result = await inspectCopilot({ ...fake.dependencies, token: undefined, windowsSignin: true,
+    platform: 'win32', modelId: 'gpt-6.2-sol', env: { ...fake.dependencies.env,
+      USERPROFILE: 'C:/Fixture', APPDATA: 'C:/Fixture/Roaming', COPILOT_GITHUB_TOKEN: fixture,
+      GITHUB_TOKEN: fixture, GH_CONFIG_DIR: 'C:/override', COPILOT_HOME: 'C:/override' } });
+  assert.deepEqual(result, { status: 'catalog_received', requestedModelAvailable: true });
+  assert.deepEqual(fake.calls, ['stdio', 'auth', 'catalog', 'stop', 'remove']);
+  assert.deepEqual(fake.config().github, { useLoggedInUser: true });
+  assert.equal(fake.config().mode, 'empty');
+  assert.deepEqual(fake.runtime(), { workingDirectory: prefix, env: {
+    PATH: '/fixture/path', USERPROFILE: 'C:/Fixture', APPDATA: 'C:/Fixture/Roaming',
+    COPILOT_TELEMETRY_DISABLED: 'true', COPILOT_AUTO_UPDATE: 'false',
+  } });
+});
+
+test('Windows signed-in opt-in fails closed before touching SDK on unsupported or ambiguous input', async () => {
+  const base = { windowsSignin: true, platform: 'win32', modelId: 'gpt-6.2-sol',
+    env: { USERPROFILE: 'C:/Fixture' }, loadSdk: () => assert.fail() };
+  for (const [changes, status] of [
+    [{ platform: 'linux' }, 'windows_signin_requires_windows'],
+    [{ token: fixture }, 'conflicting_auth_modes'],
+    [{ modelId: undefined }, 'exact_model_id_required'],
+    [{ env: {} }, 'windows_profile_unavailable'],
+  ]) assert.deepEqual(await inspectCopilot({ ...base, ...changes }), { status });
+});
