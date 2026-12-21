@@ -1,8 +1,12 @@
-name: Android startup optional telemetry QA
+name: Android startup readiness QA
 on:
   pull_request:
     paths:
       - .github/workflows/android-startup-telemetry-qa.yml
+      - lib/main.dart
+      - lib/app/startup_surface_transition.dart
+      - lib/app/splash_screen.dart
+      - test/app/android_startup_visual_continuity_test.dart
       - lib/injection_container.dart
       - lib/core/app_health/services/posthog_telemetry_service.dart
       - test/core/app_health/posthog_telemetry_startup_test.dart
@@ -23,3 +27,4 @@ jobs:
           cache: true
       - run: flutter pub get --enforce-lockfile
       - run: flutter test --no-pub test/core/app_health/posthog_telemetry_startup_test.dart
+      - run: flutter test --no-pub test/app/android_startup_visual_continuity_test.dart
