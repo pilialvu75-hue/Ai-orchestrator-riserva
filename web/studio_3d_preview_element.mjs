@@ -141,6 +141,17 @@ class AivexusStlPreview extends HTMLElement {
         fieldset { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
         [data-phone-stand-pilot] textarea { display: block; box-sizing: border-box; width: 100%; }
         [data-phone-stand-pilot] label { display: block; margin: 0.6em 0; }
+        section.photo-project { display: flex; flex-direction: column; }
+        section.photo-project > :is([data-phone-stand-pilot],form) { order: 2; }
+        section.photo-project > [data-profile-download]:not([hidden]), [data-fit-download]:not([hidden]), [data-base-download]:not([hidden]) {
+          align-self: flex-start; background:#184762; padding:10px 14px; border-radius:6px; margin:4px 6px 6px 0;
+        }
+        section.photo-project > canvas { max-height: 55vh; object-fit: contain; }
+        a { color: #87dbff; display: inline-block; padding: 8px 0; }
+        a[hidden] { display: none; }
+        [data-auto-photo] label { display: inline-block; margin: 4px 8px 4px 0; }
+        [data-auto-photo] input[type=file] { max-width: 100%; }
+        [data-auto-photo] summary { cursor:pointer; padding:8px 0; }
         input[type=number] { width: 5em; }
         fieldset[hidden] { display: none; }
         canvas[hidden] { display: none; }
@@ -192,9 +203,15 @@ class AivexusStlPreview extends HTMLElement {
           <summary>Stima da fotografia</summary>
           <details data-auto-photo>
             <summary>Ricostruzione automatica da foto o catalogo</summary>
+            <label>Foto personali · selezione multipla <input data-batch multiple type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <p>Ordine delle foto senza nome: fronte, lato, retro, destra, alto. Puoi anche indicare la vista nei nomi dei file. Il modello si genera alla selezione. Senza misure il lato maggiore è impostato a 100 mm.</p>
+            <label><input data-relief type="checkbox"> Rilievo leggero dai contrasti della foto · stima influenzata dalle ombre</label>
+            <label><input data-rotation type="checkbox"> Oggetto di rivoluzione · stima piena da una sola vista frontale</label>
             <p>Usa due viste ortogonali della stessa posa, con sfondo uniforme. Nella laterale il davanti va a sinistra. Per le viste o l’altezza mancanti cerco su Wikimedia Commons inviando il codice di inventario oppure il titolo pubblico e il nome del museo. Le foto locali restano sul dispositivo.</p>
             <label>Titolo pubblico Getty Museum <input data-museum-title maxlength="65"></label>
             <label>Codice pubblico <input data-accession maxlength="32"></label>
+            <label>Larghezza (mm) <input data-width type="number" step="any" min="0.1" max="500"></label>
+            <label>Profondità (mm) <input data-depth type="number" step="any" min="0.1" max="500"></label>
             <label>Altezza (mm) <input data-height type="number" step="any" min="0.1" max="500"></label>
             <label>Frontale <input data-front type="file" accept="image/jpeg,image/png,image/webp"></label>
             <label>Laterale <input data-side type="file" accept="image/jpeg,image/png,image/webp"></label>
