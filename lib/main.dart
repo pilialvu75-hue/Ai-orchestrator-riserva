@@ -13,6 +13,7 @@ import 'package:ai_orchestrator/app/app_shell_router.dart';
 import 'package:ai_orchestrator/app/runtime_bootstrap.dart';
 import 'package:ai_orchestrator/app/splash_screen.dart';
 import 'package:ai_orchestrator/app/startup_transition_controller.dart';
+import 'package:ai_orchestrator/app/startup_surface_transition.dart';
 import 'package:ai_orchestrator/core/app_legal/app_legal_initializer.dart';
 import 'package:ai_orchestrator/core/app_health/contracts/abstract_telemetry_service.dart';
 import 'package:ai_orchestrator/core/app_legal/services/eula_service.dart';
@@ -176,12 +177,7 @@ class _StartupAppState extends State<StartupApp> {
     return AnimatedBuilder(
       animation: _transitionController,
       builder: (context, _) {
-        return AnimatedSwitcher(
-          duration: const Duration(milliseconds: 420),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          transitionBuilder: (child, animation) =>
-              FadeTransition(opacity: animation, child: child),
+        return StartupSurfaceTransition(
           child: _transitionController.isReady
               ? const AppRoot(key: ValueKey('ready'))
               : MaterialApp(
