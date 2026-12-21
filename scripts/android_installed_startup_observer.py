@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 PACKAGE = "com.aiorchestrator"
-EXPECTED_VERSION_CODE = 505692
+EXPECTED_VERSION_CODE = 505708
 
 
 def pid(result):
@@ -45,6 +45,18 @@ def classify(before, after):
     if before != after:
         return "different-process-observed"
     return "same-process-observed"
+
+
+def return_window(opened, background, returned):
+    if returned is None:
+        return "no-process-observed-after-return"
+    if background is None:
+        return "process-observed-after-background-absence"
+    if background != returned:
+        return "observed-pid-changed-around-return"
+    if opened != background:
+        return "observed-pid-changed-before-return"
+    return "no-pid-change-observed"
 
 
 def run(serial, expected):
@@ -81,6 +93,7 @@ def run(serial, expected):
         print("Prima del ritorno:", "app-process-observed" if background
               else "app-process-not-observed")
         print("Apertura rispetto a ritorno:", classify(launched, returned))
+        print("Finestra del ritorno:", return_window(launched, background, returned))
         return 0
     except (OSError, EOFError, subprocess.TimeoutExpired, ValueError):
         print("Verifica incompleta: dispositivo, pacchetto o stato ADB non leggibile.",
@@ -101,6 +114,7 @@ class Fixtures(unittest.TestCase):
                 mock.patch("builtins.input"), contextlib.redirect_stdout(output):
             self.assertEqual(run(None, 505692), 0)
         self.assertIn("different-process-observed", output.getvalue())
+        self.assertIn("observed-pid-changed-around-return", output.getvalue())
         self.assertNotIn("4123", output.getvalue())
         self.assertNotIn("5167", output.getvalue())
         self.assertEqual([call.args[0][2] for call in shell.call_args_list],
@@ -160,6 +174,17 @@ class Fixtures(unittest.TestCase):
             with self.subTest(before=before, after=after):
                 self.assertEqual(classify(before, after), expected)
 
+    def test_return_window_uses_existing_samples_without_overclaiming(self):
+        for opened, background, returned, expected in (
+            ("11", "11", None, "no-process-observed-after-return"),
+            ("11", None, "11", "process-observed-after-background-absence"),
+            ("11", "22", "33", "observed-pid-changed-around-return"),
+            ("11", "22", "22", "observed-pid-changed-before-return"),
+            ("11", "11", "11", "no-pid-change-observed"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(return_window(opened, background, returned), expected)
+
     def test_detects_pid_change(self):
         self.assertEqual(classify("11", "22"), "different-process-observed")
 
@@ -168,7 +193,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="ADB serial, only if multiple devices are connected")
     parser.add_argument("--expected-version-code", type=int, default=EXPECTED_VERSION_CODE,
-                        help="Expected installed Android build (default: 505692)")
+                        help=f"Expected installed Android build (default: {EXPECTED_VERSION_CODE})")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
