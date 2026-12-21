@@ -2,12 +2,16 @@
 """Read-only ADB process observation; no Activity dump or Logcat."""
 
 import argparse
+import contextlib
+import io
 import re
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 PACKAGE = "com.aiorchestrator"
+EXPECTED_VERSION_CODE = 505692
 
 
 def pid(result):
@@ -17,6 +21,18 @@ def pid(result):
     if len(fields) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", fields[0]):
         raise ValueError("ambiguous app process observation")
     return fields[0]
+
+
+def check_installed_version(adb, expected):
+    listing = adb("shell", "pm", "list", "packages", "--show-versioncode", PACKAGE)
+    rows = [line.split() for line in listing.splitlines() if line.strip()]
+    exact = [row for row in rows if row[0] == f"package:{PACKAGE}"]
+    if len(exact) != 1 or len(exact[0]) != 2:
+        raise ValueError("could not identify the exact installed release")
+    match = re.fullmatch(r"versionCode:([1-9][0-9]{0,18})", exact[0][1])
+    if not match:
+        raise ValueError("invalid version code")
+    return int(match.group(1)) == expected
 
 
 def snapshot(adb):
@@ -31,7 +47,7 @@ def classify(before, after):
     return "same-process-observed"
 
 
-def run(serial):
+def run(serial, expected):
     prefix = ["adb"] + (["-s", serial] if serial else [])
 
     def adb(*args, absent_ok=False):
@@ -45,9 +61,11 @@ def run(serial):
         return result.stdout
 
     try:
-        # Explicitly verify that the requested device has the release package.
-        if not adb("shell", "pm", "path", PACKAGE).startswith("package:"):
-            raise ValueError("release package not installed")
+        if not check_installed_version(adb, expected):
+            print("Verifica incompleta: la build installata non corrisponde a quella attesa.",
+                  file=sys.stderr)
+            return 2
+        print(f"Build verificata: {expected}")
         input("Prima di aprire l'app, premi Invio (non forzarne l'arresto). ")
         cold = snapshot(adb)
         input("Apri l'app dall'icona e annota quante schermate vedi; premi Invio. ")
@@ -71,6 +89,46 @@ def run(serial):
 
 
 class Fixtures(unittest.TestCase):
+    def test_release_observation_prints_only_categories(self):
+        results = [
+            (0, "package:com.aiorchestrator versionCode:505692", ""),
+            (1, "", ""), (0, "4123", ""), (0, "4123", ""), (0, "5167", ""),
+        ]
+        processes = [subprocess.CompletedProcess([], rc, out, err)
+                     for rc, out, err in results]
+        output = io.StringIO()
+        with mock.patch("subprocess.run", side_effect=processes) as shell, \
+                mock.patch("builtins.input"), contextlib.redirect_stdout(output):
+            self.assertEqual(run(None, 505692), 0)
+        self.assertIn("different-process-observed", output.getvalue())
+        self.assertNotIn("4123", output.getvalue())
+        self.assertNotIn("5167", output.getvalue())
+        self.assertEqual([call.args[0][2] for call in shell.call_args_list],
+                         ["pm", "pidof", "pidof", "pidof", "pidof"])
+
+    def test_exact_package_and_version_checked(self):
+        calls = []
+
+        def adb(*args):
+            calls.append(args)
+            return "package:com.aiorchestrator.helper versionCode:505692\n" \
+                   "package:com.aiorchestrator versionCode:505629\n"
+
+        self.assertFalse(check_installed_version(adb, 505692))
+        self.assertTrue(check_installed_version(adb, 505629))
+        self.assertEqual(calls, [
+            ("shell", "pm", "list", "packages", "--show-versioncode", PACKAGE),
+        ] * 2)
+
+    def test_rejects_missing_ambiguous_malformed_exact_version(self):
+        for value in ("", "package:com.aiorchestrator.helper versionCode:505692",
+                      "package:com.aiorchestrator versionCode:",
+                      "package:com.aiorchestrator versionCode:505692\n"
+                      "package:com.aiorchestrator versionCode:505692"):
+            with self.subTest(value):
+                with self.assertRaises(ValueError):
+                    check_installed_version(lambda *args: value, 505692)
+
     def test_reject_ambiguous_pid(self):
         for value in ("11 22", "0", "PID=11"):
             with self.subTest(value):
@@ -109,9 +167,11 @@ class Fixtures(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="ADB serial, only if multiple devices are connected")
+    parser.add_argument("--expected-version-code", type=int, default=EXPECTED_VERSION_CODE,
+                        help="Expected installed Android build (default: 505692)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         unittest.main(argv=[sys.argv[0]])
     else:
-        sys.exit(run(args.serial))
+        sys.exit(run(args.serial, args.expected_version_code))
