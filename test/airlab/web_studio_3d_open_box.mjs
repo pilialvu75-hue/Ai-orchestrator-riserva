@@ -1,3 +1,4 @@
+import { fitPhotoStl } from '../../web/studio_3d_fdm.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -11,7 +12,7 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
@@ -902,4 +903,32 @@ test('uses catalog data only for matching inventory numbers and isolates uneven 
   assert.equal(front.h,54);
   const stl = reconstructPhotoVolume({front,side:front},[24,24,54]);
   assert.deepEqual(readStudioStl(stl,true).bounds,[[0,24],[0,24],[0,54]]);
+});
+
+test('recognizes a public museum title, rejects ambiguity and avoids treating width as height', () => {
+  const title = museumTitle('Riproduci la statuetta da fotografia del Getty Museum, Roma o Virtus, altezza originale 331 mm.');
+  assert.equal(title, 'Roma or Virtus');
+  assert.equal(museumTitle('riproduci il mio ritratto'), '');
+  assert.equal(projectPhotoInfo('larghezza 150 mm').height, null);
+  const object = id => ({title:'File:Statuette of Roma or Virtus, front - Getty Museum (' + id + ').jpg'});
+  assert.equal(resolveCatalogTitle([object('84.AB.671')],title),'84.AB.671');
+  assert.throws(() => resolveCatalogTitle([object('84.AB.671'),object('85.AB.672')],title), /Più opere/);
+});
+
+test('rejects a soft grey cast shadow, cross-checks the opposite view and preserves the original STL', () => {
+  const data = new Uint8ClampedArray(80*100*4);
+  for (let y=0;y<100;y++) for (let x=0;x<80;x++) {
+    const v = x>5 && x<65 && y>65 && y<90 ? 110 : 180;
+    data.set(x>=20 && x<60 && y>=10 && y<80 ? [156,125,70,255] : [v,v,v,255], (80*y+x)*4);
+  }
+  const front = photoMask({width:80,height:100,data});
+  assert.equal(front.w,40);
+  assert.equal(front.h,70);
+  const side = combinePhotoMasks(front,front);
+  const stl = reconstructPhotoVolume({front,side,rounded:true},[40,40,70]);
+  const fit = fitPhotoStl(stl,[120,120,50]);
+  assert.ok(fit.volume > 0);
+  assert.equal(readStudioStl(fit.copy,true).bounds[2][1],49);
+  assert.equal(readStudioStl(stl,true).bounds[2][1],70);
+  assert.equal(fitPhotoStl(stl,[120,120,120]).copy,null);
 });
