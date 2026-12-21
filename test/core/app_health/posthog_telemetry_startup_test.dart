@@ -41,12 +41,16 @@ void main() {
   });
 
   test('disabled telemetry never invokes setup', () async {
+    var setupCalls = 0;
     final service = await PostHogTelemetryService.create(
       projectToken: 'fixture-only',
       enabled: false,
       waitForSetup: false,
-      setupForTesting: (_) async => fail('disabled telemetry called setup'),
+      setupForTesting: (_) async {
+        setupCalls++;
+      },
     );
     expect(service.remoteEnabled, isFalse);
+    expect(setupCalls, 0);
   });
 }
