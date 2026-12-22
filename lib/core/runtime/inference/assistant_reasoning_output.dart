@@ -2,13 +2,95 @@
 /// Keep reasoning out of visible answer/timing without buffering its contents.
 class AssistantReasoningIncomplete implements Exception {}
 
+/// Incremental cleaner for an optional generated leading Qwen think block.
+///
+/// The cleaner returns visible text only. It keeps at most a marker-sized
+/// tail while a leading marker is still ambiguous, so callers can stream the
+/// answer without buffering reasoning contents.
+final class AssistantReasoningFilter {
+  static const String _opening = '<think>';
+  static const String _closing = '</think>';
+
+  String _pending = '';
+  bool _probing = true;
+  bool _reasoning = false;
+  bool _stripped = false;
+  bool _hasAnswer = false;
+  bool _finished = false;
+
+  /// Consumes a transport chunk and returns newly visible text, if any.
+  String? add(String chunk) {
+    if (_finished) {
+      throw StateError('AssistantReasoningFilter already finished.');
+    }
+    if (_probing) {
+      _pending += chunk;
+      final candidate = _pending.trimLeft();
+      if (candidate.startsWith(_opening)) {
+        _probing = false;
+        _reasoning = true;
+        _stripped = true;
+        _pending = candidate.substring(_opening.length);
+      } else if (_pending.length <= 256 && _opening.startsWith(candidate)) {
+        return null;
+      } else {
+        _probing = false;
+        final visible = _pending;
+        _pending = '';
+        return visible.isEmpty ? null : visible;
+      }
+    } else {
+      _pending += chunk;
+    }
+    if (_reasoning) {
+      final end = _pending.indexOf(_closing);
+      if (end < 0) {
+        if (_pending.length >= _closing.length) {
+          _pending = _pending.substring(_pending.length - _closing.length + 1);
+        }
+        return null;
+      }
+      _reasoning = false;
+      _pending = _pending.substring(end + _closing.length);
+    }
+    if (_stripped && !_hasAnswer) {
+      _pending = _pending.trimLeft();
+      if (_pending.isEmpty) return null;
+      _hasAnswer = true;
+    }
+    final visible = _pending;
+    _pending = '';
+    return visible.isEmpty ? null : visible;
+  }
+
+  /// Flushes an ambiguous ordinary prefix at end of stream.
+  ///
+  /// A generated reasoning block that never produced a visible answer is an
+  /// explicit incomplete answer instead of leaking its reasoning as output.
+  String? finish() {
+    if (_finished) return null;
+    _finished = true;
+    if (_stripped && (_reasoning || !_hasAnswer)) {
+      throw AssistantReasoningIncomplete();
+    }
+    if (_probing && _pending.isNotEmpty) {
+      final visible = _pending;
+      _pending = '';
+      return visible;
+    }
+    return null;
+  }
+}
+
 abstract final class AssistantReasoningOutput {
   /// Only generated leading Qwen reasoning is a control sequence. Do not
   /// rewrite user text, code fences, or literal tags in ordinary answer text.
   static bool requestsLiteralThinkTags(String prompt) {
     final lower = prompt.toLowerCase();
-    return lower.contains('<think>') || lower.contains('</think>') ||
-        lower.contains('&lt;think&gt;') || lower.contains('&lt;/think&gt;');
+    return lower.contains('<think>') ||
+        lower.contains('</think>') ||
+        lower.contains('&lt;think&gt;') ||
+        lower.contains('&lt;/think&gt;');
   }
 
   /// Detect the optional opening marker across arbitrary transport chunks.
@@ -18,59 +100,17 @@ abstract final class AssistantReasoningOutput {
   static Stream<String> answerAfterOptionalInitialReasoning(
     Stream<String> source,
   ) async* {
-    const opening = '<think>';
-    const closing = '</think>';
-    var pending = '';
-    var probing = true;
-    var reasoning = false;
-    var stripped = false;
-    var hasAnswer = false;
+    final filter = AssistantReasoningFilter();
     await for (final chunk in source) {
-      if (probing) {
-        pending += chunk;
-        final candidate = pending.trimLeft();
-        if (candidate.startsWith(opening)) {
-          probing = false;
-          reasoning = true;
-          stripped = true;
-          pending = candidate.substring(opening.length);
-        } else if (pending.length <= 256 && opening.startsWith(candidate)) {
-          continue;
-        } else {
-          probing = false;
-          if (pending.isNotEmpty) yield pending;
-          pending = '';
-          continue;
-        }
-      } else {
-        pending += chunk;
-      }
-      if (reasoning) {
-        final end = pending.indexOf(closing);
-        if (end < 0) {
-          if (pending.length >= closing.length) {
-            pending = pending.substring(pending.length - closing.length + 1);
-          }
-          continue;
-        }
-        reasoning = false;
-        pending = pending.substring(end + closing.length);
-      }
-      if (stripped && !hasAnswer) {
-        pending = pending.trimLeft();
-        if (pending.isEmpty) continue;
-        hasAnswer = true;
-      }
-      if (pending.isNotEmpty) yield pending;
-      pending = '';
+      final visible = filter.add(chunk);
+      if (visible != null) yield visible;
     }
-    if (stripped && (reasoning || !hasAnswer)) {
-      throw AssistantReasoningIncomplete();
-    }
-    if (probing && pending.isNotEmpty) yield pending;
+    final tail = filter.finish();
+    if (tail != null) yield tail;
   }
 
-  static Stream<String> answerAfterInitialReasoning(Stream<String> source) async* {
+  static Stream<String> answerAfterInitialReasoning(
+      Stream<String> source) async* {
     const closing = '</think>';
     var pending = '';
     var closed = false;

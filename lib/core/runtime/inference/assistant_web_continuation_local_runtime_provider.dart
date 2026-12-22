@@ -1,6 +1,9 @@
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
+import 'package:ai_orchestrator/core/runtime/inference/assistant_reasoning_output.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
@@ -55,10 +58,118 @@ final class AssistantWebContinuationLocalRuntimeProvider
     required InferenceRequest request,
     required CancellationToken cancellationToken,
   }) {
-    return _delegate.streamInference(
-      request: _rewriteAssistantRequest(request),
+    final rewritten = _rewriteAssistantRequest(request);
+    final source = _delegate.streamInference(
+      request: rewritten,
       cancellationToken: cancellationToken,
     );
+    if (!_cleansQwenLeadingReasoning(request, rewritten)) return source;
+    return _cleanQwenLeadingReasoningResponses(source);
+  }
+
+  bool _cleansQwenLeadingReasoning(
+    InferenceRequest original,
+    InferenceRequest rewritten,
+  ) {
+    final modelId = rewritten.modelId;
+    if (modelId == null || modelId.trim().isEmpty) return false;
+    if (LocalInferenceModelIds.resolveTemplate(modelId) !=
+        LocalInferenceModelIds.templateQwen) {
+      return false;
+    }
+    return !AssistantReasoningOutput.requestsLiteralThinkTags(
+            original.prompt) &&
+        !AssistantReasoningOutput.requestsLiteralThinkTags(rewritten.prompt);
+  }
+
+  /// Applies the Qwen leading-reasoning cleanup at the Assistant boundary.
+  ///
+  /// The resident Windows provider already cleans its own stream. This
+  /// boundary also covers its CLI fallback and other Assistant Local runtimes
+  /// without changing Workshop or diagnostics. Re-cleaning already clean
+  /// output is a pass-through, and literal tags explicitly requested in the
+  /// user turn never enter this filter.
+  TokenStream _cleanQwenLeadingReasoningResponses(TokenStream source) async* {
+    final filter = AssistantReasoningFilter();
+    final rawSeen = StringBuffer();
+    final visible = StringBuffer();
+    String? lastModel;
+    String? lastProviderId;
+    var terminated = false;
+    try {
+      await for (final response in source) {
+        if (terminated) continue;
+        lastModel = response.model ?? lastModel;
+        lastProviderId = response.providerId ?? lastProviderId;
+        if (response.isError) {
+          terminated = true;
+          yield response;
+          continue;
+        }
+        if (response.runtimeNotice != null) {
+          yield response;
+          continue;
+        }
+        if (!response.isFinal) {
+          if (response.text.isEmpty) {
+            yield response;
+            continue;
+          }
+          rawSeen.write(response.text);
+          final chunk = filter.add(response.text);
+          if (chunk == null) continue;
+          visible.write(chunk);
+          yield InferenceResponse.token(
+            text: chunk,
+            model: response.model,
+            providerId: response.providerId,
+          );
+          continue;
+        }
+        final snapshot = response.text;
+        if (snapshot.isNotEmpty) {
+          final rawSoFar = rawSeen.toString();
+          if (snapshot.startsWith(rawSoFar)) {
+            final remainder = snapshot.substring(rawSoFar.length);
+            if (remainder.isNotEmpty) {
+              rawSeen.write(remainder);
+              final chunk = filter.add(remainder);
+              if (chunk != null) visible.write(chunk);
+            }
+          } else if (snapshot.length < rawSoFar.length) {
+            // Some transports send only the remaining delta as final chunk.
+            rawSeen.write(snapshot);
+            final chunk = filter.add(snapshot);
+            if (chunk != null) visible.write(chunk);
+          }
+          // An inconsistent full snapshot is not allowed to replace the
+          // already filtered answer stream with raw reasoning text.
+        }
+        final tail = filter.finish();
+        if (tail != null) visible.write(tail);
+        terminated = true;
+        yield InferenceResponse.finalChunk(
+          text: visible.toString(),
+          tokensGenerated: response.tokensGenerated,
+          model: response.model,
+          providerId: response.providerId,
+        );
+      }
+      if (!terminated) {
+        final tail = filter.finish();
+        if (tail != null) {
+          yield InferenceResponse.token(
+            text: tail,
+            model: lastModel,
+            providerId: lastProviderId,
+          );
+        }
+      }
+    } on AssistantReasoningIncomplete {
+      yield InferenceResponse.error(
+        'The response ended before a final answer. The reasoning budget may be insufficient.',
+      );
+    }
   }
 
   InferenceRequest _rewriteAssistantRequest(InferenceRequest request) {
