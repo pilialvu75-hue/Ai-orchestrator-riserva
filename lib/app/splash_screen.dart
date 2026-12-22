@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 /// Lightweight, GPU-friendly startup surface inspired by DevDuo IDE.
@@ -6,65 +5,14 @@ import 'package:flutter/material.dart';
 /// Displays a smooth fade + slide-up entry (≤ 900 ms), an IDE-style blinking
 /// cursor on the status line, and a thin progress bar — all non-blocking.
 /// Runtime bootstrapping happens outside this widget.
-class SplashScreen extends StatelessWidget {
+class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
-  static const surfaceColor = Color(0xFF0D0D0D);
-
   @override
-  Widget build(BuildContext context) {
-    // Android already displays its own branded launch surface. Follow it with
-    // the same background and a static logo, not a second animated intro.
-    if (!kIsWeb && Theme.of(context).platform == TargetPlatform.android) {
-      return const Scaffold(
-        backgroundColor: surfaceColor,
-        body: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.auto_awesome,
-                    color: Color(0xFF8AB4F8),
-                    size: 38,
-                    semanticLabel: 'AI Orchestrator',
-                  ),
-                  SizedBox(height: 16),
-                  Text(
-                    'Initializing local intelligence...',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white70),
-                  ),
-                  SizedBox(height: 20),
-                  SizedBox(
-                    width: 176,
-                    child: LinearProgressIndicator(
-                      color: Color(0xFF8AB4F8),
-                      backgroundColor: Color(0x148AB4F8),
-                      minHeight: 2,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    return const _DecoratedSplashScreen();
-  }
+  State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _DecoratedSplashScreen extends StatefulWidget {
-  const _DecoratedSplashScreen();
-
-  @override
-  State<_DecoratedSplashScreen> createState() => _DecoratedSplashScreenState();
-}
-
-class _DecoratedSplashScreenState extends State<_DecoratedSplashScreen>
+class _SplashScreenState extends State<SplashScreen>
     with TickerProviderStateMixin {
   // Entry: fade + slide-up, completes within 900ms (well under 1.5s cap).
   late final AnimationController _entryController;
@@ -122,7 +70,7 @@ class _DecoratedSplashScreenState extends State<_DecoratedSplashScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: SplashScreen.surfaceColor,
+      backgroundColor: const Color(0xFF0D0D0D),
       body: AnimatedBuilder(
         animation:
             Listenable.merge([_entryController, _cursorController, _progressController]),
