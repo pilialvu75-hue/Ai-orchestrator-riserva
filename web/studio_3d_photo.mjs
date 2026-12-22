@@ -222,8 +222,8 @@ export function photoMask({width, height, data}) {
 
 export function projectPhotoInfo(text) {
   const accession = text.match(/\b\d{1,5}\.[A-Z]{1,6}\.\d{1,7}(?:\.\d+)?\b/i)?.[0].toUpperCase();
-  const match = text.match(/(?:altezza|height|alto|alta|\bh)\s*(?:originale|reale)?\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i)
-    ?? (!/larghezza|profondità|width|depth|spessore|diametro/i.test(text) && text.match(/\d+(?:[.,]\d+)?\s*(?:mm|cm)\b/gi)?.length === 1
+  const match = text.match(/(?:altezza|height|hauteur|alto|alta|\bh)\s*(?:originale|reale|réelle)?\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i)
+    ?? (!/larghezza|profondità|width|depth|spessore|diametro|largeur|profondeur|thickness|épaisseur|diameter|diamètre/i.test(text) && text.match(/\d+(?:[.,]\d+)?\s*(?:mm|cm)\b/gi)?.length === 1
       ? text.match(/(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i) : null);
   const height = match && Number(match[1].replace(',','.')) * (match[2].toLowerCase() === 'cm' ? 10 : 1);
   return { accession, height };
@@ -322,7 +322,7 @@ export function photoDimensions(text) {
     const m = text.match(pattern);
     return m ? mm(m[1],m[2]) : null;
   };
-  return [axis(/\b(?:larghezza|largo|larga|width|largeur|diametro)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i),
+  return [axis(/\b(?:larghezza|largo|larga|width|largeur|diametro|diameter|diamètre)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i),
     axis(/\b(?:profondità|profondo|profonda|depth|profondeur)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i),
     projectPhotoInfo(text).height];
 }
