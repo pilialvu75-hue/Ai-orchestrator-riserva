@@ -223,7 +223,7 @@ export function photoMask({width, height, data}) {
 export function projectPhotoInfo(text) {
   const accession = text.match(/\b\d{1,5}\.[A-Z]{1,6}\.\d{1,7}(?:\.\d+)?\b/i)?.[0].toUpperCase();
   const match = text.match(/(?:altezza|height|hauteur|alto|alta|\bh)\s*(?:originale|reale|réelle)?\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i)
-    ?? (!/larghezza|profondità|width|depth|spessore|diametro|largeur|profondeur|thickness|épaisseur|diameter|diamètre/i.test(text) && text.match(/\d+(?:[.,]\d+)?\s*(?:mm|cm)\b/gi)?.length === 1
+    ?? (!/larghezza|profondità|width|depth|spessore|diametro|largeur|profondeur|thickness|épaisseur|diameter|diamètre|\b(?:largo|larga|profondo|profonda)\b/i.test(text) && text.match(/\d+(?:[.,]\d+)?\s*(?:mm|cm)\b/gi)?.length === 1
       ? text.match(/(\d+(?:[.,]\d+)?)\s*(mm|cm)\b/i) : null);
   const height = match && Number(match[1].replace(',','.')) * (match[2].toLowerCase() === 'cm' ? 10 : 1);
   return { accession, height };
