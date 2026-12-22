@@ -29,6 +29,30 @@ for (const [description, expected] of [
   test(description, () => assert.deepEqual(photoDimensions(description), expected));
 }
 
+// A single Italian width/depth adjective must constrain only its own axis.
+test('keeps Italian and French width/depth labels separate in the downloaded photo STL', () => {
+  const profiles = {
+    front: { w: 50, h: 100, mask: new Uint8Array(5000).fill(1) },
+    side: { w: 40, h: 100, mask: new Uint8Array(4000).fill(1) },
+  };
+  for (const [description, expected] of [
+    ['oggetto largo 6 cm', [60, null, null]],
+    ['scatola larga 6 cm', [60, null, null]],
+    ['oggetto profondo 4,8 cm', [null, 48, null]],
+    ['scatola profonda 4,8 cm', [null, 48, null]],
+    ['largeur : 6 cm', [60, null, null]],
+    ['profondeur : 4,8 cm', [null, 48, null]],
+  ]) {
+    const measures = photoDimensions(description);
+    assert.deepEqual(measures, expected, description);
+    const { dimensions } = localPhotoScale(profiles, measures);
+    assert.deepEqual(dimensions, [60, 48, 120], description);
+    const bytes = reconstructPhotoVolume(profiles, dimensions);
+    assert.deepEqual(readStudioStl(bytes, true).bounds, [[0, 60], [0, 48], [0, 120]], description);
+  }
+  assert.equal(projectPhotoInfo('Getty 84.AB.671 altezza 33,1 cm').height, 331);
+});
+
 test('intersects three measured silhouettes into a closed non-extruded volume', () => {
   const outline = coordinates => coordinates.map(([x, y]) => ({ x, y }));
   const square = outline([[0, 0], [8, 0], [8, 8], [0, 8]]);
