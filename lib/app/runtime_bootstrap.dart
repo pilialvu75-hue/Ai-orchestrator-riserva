@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'boot_phase_timer.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -55,7 +57,7 @@ class RuntimeBootstrap {
 
     _servicesInitialization ??= _initializeServices();
     try {
-      await _servicesInitialization;
+      await _timed('services_total', () => _servicesInitialization!);
     } catch (_) {
       // A one-time service bootstrap failure must be retryable. Clear only the
       // failed Future; successful service initialization is preserved so Retry
@@ -64,7 +66,7 @@ class RuntimeBootstrap {
       rethrow;
     }
 
-    await _runWarmupChecks();
+    await _timed('warmup_total', _runWarmupChecks);
     await _startLocalTestBridge();
     debugPrint('[BOOT] init complete');
   }
@@ -97,7 +99,7 @@ class RuntimeBootstrap {
   }
 
   Future<void> _initializeServices() async {
-    final appVersion = await _resolveAppVersion();
+    final appVersion = await _timed('package_info', _resolveAppVersion);
     _bridgeAppVersion = appVersion;
 
     const openAiApiKey = String.fromEnvironment('OPENAI_API_KEY');
@@ -114,9 +116,9 @@ class RuntimeBootstrap {
     // their encrypted API-key records are discovered by the same secure store
     // as built-in providers. A failure here is deliberately non-critical:
     // Local AI and built-in Cloud providers must remain usable.
-    await _initializeCustomCloudProviders();
+    await _timed('custom_providers', _initializeCustomCloudProviders);
 
-    await _initializeCloudCredentials(
+    await _timed('cloud_credentials', () => _initializeCloudCredentials(
       <String, String>{
         'openAi': openAiApiKey,
         'gemini': geminiApiKey,
@@ -128,20 +130,20 @@ class RuntimeBootstrap {
         'mistral': mistralApiKey,
         'openRouter': openRouterApiKey,
       },
-    );
+    ));
 
-    await di.initDependencies(
+    await _timed('dependencies', () => di.initDependencies(
       openAiApiKey: openAiApiKey,
       geminiApiKey: geminiApiKey,
       claudeApiKey: claudeApiKey,
       grokApiKey: grokApiKey,
       copilotApiKey: copilotApiKey,
       appVersion: appVersion,
-    );
-    await configurePlatformUpdateServices(
+    ));
+    await _timed('updater_setup', () => configurePlatformUpdateServices(
       di.sl,
       currentVersion: appVersion,
-    );
+    ));
 
     di.sl<AbstractTelemetryService>().logEvent(
       'app_bootstrap_ready',
@@ -156,14 +158,14 @@ class RuntimeBootstrap {
       telemetry: di.sl<AbstractTelemetryService>(),
     );
 
-    await CloudRoutingBootstrap.configure(
+    await _timed('routing', () => CloudRoutingBootstrap.configure(
       di.sl,
       enableConsentGatedAssistantCloud: experimentalConsentGateEnabled,
       // Reuse Cantiere's DNS-pinned HTTP transport for approved Assistant
       // web retrieval only. Never send model prompts or personal memory to
       // the destination or bind it to a global URL interceptor.
       publicWebReader: const AssistantWorkshopPublicWebReader(),
-    );
+    ));
   }
 
   Future<void> _initializeCustomCloudProviders() async {
@@ -267,7 +269,7 @@ class RuntimeBootstrap {
       if (runtimeMode != AiRuntimeMode.local) return;
       debugPrint('[STARTUP_WARN] AI mode=local — validating local runtime before first use…');
       final diagnostics = di.sl<LocalRuntimeDiagnosticsService>();
-      await diagnostics.refresh();
+      await _timed('local_runtime_diagnostics', diagnostics.refresh);
       final state = diagnostics.monitor.state;
       if (state.status == LocalRuntimeStatus.ffiMissing ||
           state.status == LocalRuntimeStatus.modelMissing ||
@@ -295,9 +297,12 @@ class RuntimeBootstrap {
     }
   }
 
+  Future<T> _timed<T>(String phase, Future<T> Function() task) =>
+      timeBootPhase(phase, task, emit: RuntimeEventLog.instance.emit);
+
   Future<void> _critical(String label, Future<void> Function() task) async {
     try {
-      await task();
+      await _timed(label, task);
     } catch (error) {
       throw StateError('Critical startup check failed ($label): $error');
     }
