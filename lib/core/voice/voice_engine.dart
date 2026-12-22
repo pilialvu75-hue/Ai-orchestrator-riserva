@@ -64,6 +64,7 @@ class VoiceEngineStatus {
     this.enableLiveSubtitles = false,
     this.activeVoiceId = '',
     this.isVoiceDownloaded = false,
+    this.sttAssetsMissing = false,
   });
 
   final String engineId;
@@ -80,6 +81,13 @@ class VoiceEngineStatus {
   final bool enableLiveSubtitles;
   final String activeVoiceId;
   final bool isVoiceDownloaded;
+  final bool sttAssetsMissing;
+
+  /// Recover only confirmed missing/invalid ASR files, never a permission or
+  /// native runtime failure. The availability of synthesis is irrelevant.
+  bool get canRecoverLiveInputAssets => supportedPlatform &&
+      nativeLibrariesLoaded && microphonePermissionGranted &&
+      !offlineAsrAvailable && sttAssetsMissing;
 
   /// STT isolato: microfono + permessi + libreria native + modello ASR
   bool get readyForInput =>
@@ -130,6 +138,7 @@ class VoiceEngineStatus {
       enableLiveSubtitles: readBool('enableLiveSubtitles'),
       activeVoiceId: map['activeVoiceId'] as String? ?? '',
       isVoiceDownloaded: readBool('isVoiceDownloaded'),
+      sttAssetsMissing: readBool('sttAssetsMissing'),
     );
   }
 
@@ -148,6 +157,7 @@ class VoiceEngineStatus {
     bool? enableLiveSubtitles,
     String? activeVoiceId,
     bool? isVoiceDownloaded,
+    bool? sttAssetsMissing,
   }) {
     return VoiceEngineStatus(
       engineId: engineId ?? this.engineId,
@@ -166,6 +176,7 @@ class VoiceEngineStatus {
       enableLiveSubtitles: enableLiveSubtitles ?? this.enableLiveSubtitles,
       activeVoiceId: activeVoiceId ?? this.activeVoiceId,
       isVoiceDownloaded: isVoiceDownloaded ?? this.isVoiceDownloaded,
+      sttAssetsMissing: sttAssetsMissing ?? this.sttAssetsMissing,
     );
   }
 
@@ -197,6 +208,18 @@ abstract class VoiceEngine {
   Future<void> speak(String text);
   Future<void> stopSpeaking();
   Future<void> dispose();
+}
+
+/// Initialize microphone and recognition without waiting for voice output.
+abstract interface class LiveVoiceInputInitializer {
+  Future<VoiceEngineStatus> initializeForLiveInput();
+}
+
+Future<VoiceEngineStatus> initializeLiveVoiceInput(VoiceEngine engine) {
+  if (engine is LiveVoiceInputInitializer) {
+    return (engine as LiveVoiceInputInitializer).initializeForLiveInput();
+  }
+  return engine.initialize();
 }
 
 /// Optional native ASR memory release between short chat dictation and LLM.

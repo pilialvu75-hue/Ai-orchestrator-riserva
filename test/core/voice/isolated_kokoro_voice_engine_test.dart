@@ -1,7 +1,13 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'package:ai_orchestrator/core/voice/live_voice_phase.dart';
+import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
+import 'package:ai_orchestrator/core/voice/voice_model_downloader.dart';
+import 'package:ai_orchestrator/presentation/chat/components/live_voice_overlay.dart';
 
 import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
@@ -15,6 +21,87 @@ void main() {
     'data': '/test/espeak-ng-data',
   };
 
+
+  test('Live opens input without checking optional voice synthesis assets', () async {
+    var optionalAssetChecks = 0;
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async {
+        optionalAssetChecks++;
+        throw StateError('Optional TTS unavailable');
+      },
+      audioSink: _FakeReadAloudSink(),
+    );
+    final status = await initializeLiveVoiceInput(engine);
+    expect(status.readyForInput, isTrue);
+    expect(optionalAssetChecks, 0);
+    await engine.dispose();
+  });
+
+  test('Live asset repair is independent of TTS and requires confirmed ASR files', () {
+    final status = _FakeVoiceEngine().status.copyWith(
+      offlineAsrAvailable: false,
+      offlineTtsAvailable: true,
+      sttAssetsMissing: true,
+    );
+    expect(status.readyForInput, isFalse);
+    expect(status.canRecoverLiveInputAssets, isTrue);
+    expect(status.copyWith(microphonePermissionGranted: false)
+        .canRecoverLiveInputAssets, isFalse);
+    expect(status.copyWith(nativeLibrariesLoaded: false)
+        .canRecoverLiveInputAssets, isFalse);
+    expect(status.copyWith(sttAssetsMissing: false)
+        .canRecoverLiveInputAssets, isFalse);
+  });
+
+  testWidgets('opening Live recovers ASR alone, then starts the listening loop',
+      (tester) async {
+    final delegate = _FakeVoiceEngine();
+    final ready = delegate.status;
+    delegate.status = ready.copyWith(
+      offlineAsrAvailable: false,
+      offlineTtsAvailable: true,
+      initialized: false,
+      sttAssetsMissing: true,
+    );
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: delegate,
+      assetsProvider: () async => throw StateError('Optional output lookup'),
+      audioSink: _FakeReadAloudSink(),
+    );
+    final loop = _LiveLoopFake();
+    final downloader = _RecognitionOnlyDownloader(() => delegate.status = ready);
+    await tester.pumpWidget(MaterialApp(home: LiveVoiceOverlay(
+      voiceLoopManager: loop, voiceEngine: engine, voiceModelDownloader: downloader,
+    )));
+    await tester.pump();
+    expect(downloader.recognitionDownloads, 1);
+    expect(loop.starts, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    await engine.dispose();
+  });
+
+  testWidgets('opening Live reports a denied microphone without a download',
+      (tester) async {
+    final delegate = _FakeVoiceEngine();
+    delegate.status = delegate.status.copyWith(
+      microphonePermissionGranted: false, audioSessionReady: false,
+      offlineAsrAvailable: false, sttAssetsMissing: true,
+    );
+    final loop = _LiveLoopFake();
+    final downloader = _RecognitionOnlyDownloader(() => fail('must not download'));
+    await tester.pumpWidget(MaterialApp(home: LiveVoiceOverlay(
+      voiceLoopManager: loop, voiceEngine: delegate, voiceModelDownloader: downloader,
+    )));
+    await tester.pump();
+    expect(find.text('Live richiede il permesso di usare il microfono.'), findsOneWidget);
+    expect(downloader.recognitionDownloads, 0);
+    expect(loop.starts, 0);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 
   test('native PCM prepare failure releases service and permits replay',
       () async {
@@ -548,4 +635,68 @@ final class _FakeReadAloudSink implements TtsAudioSink, ReadAloudSink {
   void stop() { stopCount++; }
   @override
   void dispose() {}
+}
+
+
+class _LiveLoopFake implements VoiceLoopManager {
+  final Completer<void> _ended = Completer<void>();
+  int starts = 0;
+
+  @override
+  bool get isSessionActive => starts > 0 && !_ended.isCompleted;
+
+  @override
+  LiveVoicePhase get phase =>
+      isSessionActive ? LiveVoicePhase.listening : LiveVoicePhase.idle;
+
+  @override
+  Future<void> startLiveSession({
+    String? modelPath,
+    String? modelId,
+    String? systemPrompt,
+    Future<void> Function(String)? onUserTranscript,
+    Future<void> Function(String)? onAssistantTranscript,
+    void Function(String, bool)? onSubtitle,
+    void Function(String)? onError,
+    void Function(LiveVoicePhase)? onPhase,
+  }) {
+    starts++;
+    onPhase?.call(phase);
+    return _ended.future;
+  }
+
+  @override
+  Future<void> stopLiveSession() async {
+    if (!_ended.isCompleted) _ended.complete();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _RecognitionOnlyDownloader implements VoiceModelDownloader {
+  _RecognitionOnlyDownloader(this.onDownload);
+  final void Function() onDownload;
+  int recognitionDownloads = 0;
+
+  @override
+  Future<bool> checkAndRequestPermissions() async => true;
+
+  @override
+  Future<void> downloadRecognitionModel({
+    required Function(double) onProgress,
+  }) async {
+    recognitionDownloads++;
+    onProgress(0.5);
+    onDownload();
+    onProgress(1);
+  }
+
+  @override
+  Future<void> downloadModels({required Function(double) onProgress}) async {
+    fail('Live startup must not fetch the output voice');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
