@@ -5,6 +5,7 @@ import 'package:ai_orchestrator/core/error/exceptions.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_credential_store.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_request_model.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_response_model.dart';
+import 'package:ai_orchestrator/features/cloud_ai/data/datasources/copilot_official_capability.dart';
 import 'package:http/http.dart' as http;
 
 /// The saved Copilot model is known to have been retired by GitHub.
@@ -32,6 +33,7 @@ class CopilotDataSource {
     String apiKey = '',
     String Function()? apiKeyProvider,
     http.Client? httpClient,
+    this.officialCapabilityProbe,
     this.model = 'gpt-5.6-terra',
   })  : _apiKeyProvider = apiKeyProvider ??
             (() => CloudCredentialStore.instance.secretFor('copilot') ?? apiKey),
@@ -40,9 +42,17 @@ class CopilotDataSource {
   final String Function() _apiKeyProvider;
   final String model;
   final http.Client _client;
+  final CopilotOfficialCapabilityProbe? officialCapabilityProbe;
 
   String get apiKey => _apiKeyProvider().trim();
   bool get isConfigured => apiKey.isNotEmpty;
+
+  /// Optional, user-initiated read-only check. Never a completion fallback.
+  Future<CopilotOfficialCapability> checkOfficialModel(AiRequestModel request) async {
+    final probe = officialCapabilityProbe;
+    if (probe == null) return CopilotOfficialCapability.unavailable;
+    return probe.checkModel(_modelFor(request));
+  }
 
   Future<AiResponseModel> complete(AiRequestModel request) async {
     final credential = apiKey;
