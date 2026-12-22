@@ -18,6 +18,7 @@ final class HybridResumePreview {
     required this.revision,
     required List<String> verifiedResults,
     required this.nextInstruction,
+    this.localAttemptId,
   }) : verifiedResults = List<String>.unmodifiable(verifiedResults);
 
   final int completedSteps;
@@ -25,6 +26,8 @@ final class HybridResumePreview {
   final int revision;
   final List<String> verifiedResults;
   final String? nextInstruction;
+  /// Unresolved intent requires explicit reconciliation or reviewed retry.
+  final String? localAttemptId;
   bool get isComplete => completedSteps == totalSteps;
 }
 
@@ -76,13 +79,15 @@ final class HybridResumePreflight {
       ownerId: ownerId, sessionId: sessionId, taskId: taskId);
     if (after == null || before.revision != after.revision ||
         before.completedSteps != after.completedSteps ||
-        before.totalSteps != after.totalSteps) {
+        before.totalSteps != after.totalSteps ||
+        before.localAttemptId != after.localAttemptId) {
       throw StateError('HYBRID progress changed during resume inspection');
     }
     return HybridResumePreview(
       completedSteps: before.completedSteps,
       totalSteps: before.totalSteps,
       revision: before.revision,
+      localAttemptId: before.localAttemptId,
       verifiedResults: verified,
       nextInstruction: before.canContinue
           ? steps[before.completedSteps]

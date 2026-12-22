@@ -117,9 +117,22 @@ void main() {
     expect((await journal.load(
         ownerId: 'owner', sessionId: 'chat', taskId: 'task'))!.completedSteps, 0);
     inference.fail = false;
+    final pending = (await journal.load(
+      ownerId: 'owner', sessionId: 'chat', taskId: 'task'))!;
+    expect(pending.localAttemptId, isNotNull);
+    await expectLater(run(), throwsStateError);
+    expect(inference.requests, hasLength(1));
+    await service.authorizeRetryAfterReview(
+      ownerId: 'owner', sessionId: 'chat', taskId: 'task',
+      expectedRevision: pending.revision, expectedAttemptId: pending.localAttemptId!,
+      runtimeTeardownConfirmed: true);
+    expect(inference.requests, hasLength(1));
     await expectLater(run(validate: (_) async => false), throwsStateError);
-    expect((await journal.load(
-        ownerId: 'owner', sessionId: 'chat', taskId: 'task'))!.completedSteps, 0);
+    expect(inference.requests, hasLength(2));
+    final rejected = (await journal.load(
+        ownerId: 'owner', sessionId: 'chat', taskId: 'task'))!;
+    expect(rejected.completedSteps, 0);
+    expect(rejected.localAttemptId, isNull);
   });
 
   test('H52 pre-cancelled continuation never opens the runtime', () async {
