@@ -274,4 +274,123 @@ void main() {
     expect(responses.single.isError, isTrue);
     expect(responses.single.errorMessage, 'backend failed');
   });
+  test('canonical final replaces a normalized shorter or non-prefix snapshot',
+      () async {
+    const raw = '<think>private plan</think>  OK answer';
+    for (final snapshot in [
+      'OK answer',
+      'A different canonical answer that is longer than the entire raw stream',
+    ]) {
+      final provider = AssistantWebContinuationLocalRuntimeProvider(
+        delegate: _ScriptedDelegate(() async* {
+          yield InferenceResponse.token(text: raw, model: 'qwen3_4b');
+          yield InferenceResponse.finalChunk(
+            text: snapshot,
+            tokensGenerated: 12,
+            model: 'qwen3_4b',
+            providerId: 'local',
+          );
+        }),
+      );
+      final responses = await provider
+          .streamInference(
+                request: _request(),
+                cancellationToken: CancellationToken(),
+              )
+          .toList();
+      expect(responses.first.text, 'OK answer');
+      expect(responses.last.text, snapshot);
+      expect(responses.last.terminalState, InferenceTerminalState.success);
+      expect(responses.last.providerId, 'local');
+    }
+  });
+
+  test('Android partial final preserves each typed failure and metadata',
+      () async {
+    for (final state in [
+      InferenceTerminalState.failed,
+      InferenceTerminalState.timeout,
+      InferenceTerminalState.cancelled,
+      InferenceTerminalState.modelUnavailable,
+    ]) {
+      for (final raw in [
+        '<think>private plan</think>Visible partial',
+        '<think>private plan',
+      ]) {
+        final provider = AssistantWebContinuationLocalRuntimeProvider(
+          delegate: _ScriptedDelegate(() async* {
+            yield InferenceResponse.token(text: raw, model: 'qwen3_4b');
+            // Mirrors Android's finishWithPartialOrRuntimeError boundary:
+            // a non-error final response can carry a failed terminalState.
+            yield InferenceResponse(
+              text: raw,
+              model: 'qwen3_4b',
+              providerId: 'local',
+              timestamp: 123,
+              tokensGenerated: 7,
+              isFinal: true,
+              terminalState: state,
+            );
+          }),
+        );
+        final responses = await provider
+            .streamInference(
+                request: _request(),
+                cancellationToken: CancellationToken(),
+              )
+            .toList();
+        final result = responses.last;
+        expect(result.text, raw.contains('</think>') ? 'Visible partial' : '');
+        expect(result.isFinal, isTrue);
+        expect(result.isError, isFalse);
+        expect(result.terminalState, state);
+        expect(result.tokensGenerated, 7);
+        expect(result.timestamp, 123);
+        expect(result.model, 'qwen3_4b');
+        expect(result.providerId, 'local');
+        expect(responses.map((response) => response.text).join(),
+            isNot(contains('private plan')));
+      }
+    }
+  });
+
+  test('cancelled Qwen stream ending during reasoning retains cancellation',
+      () async {
+    final token = CancellationToken();
+    final provider = AssistantWebContinuationLocalRuntimeProvider(
+      delegate: _ScriptedDelegate(() async* {
+        yield InferenceResponse.token(text: '<think>private plan');
+        token.cancel();
+      }),
+    );
+    final responses = await provider
+        .streamInference(
+            request: _request(),
+            cancellationToken: token,
+          )
+        .toList();
+    expect(responses, hasLength(1));
+    expect(responses.single.terminalState, InferenceTerminalState.cancelled);
+    expect(responses.single.isError, isTrue);
+    expect(responses.single.text, isEmpty);
+  });
+
+  test('Qwen stream closing without terminal response is explicitly failed',
+      () async {
+    final provider = AssistantWebContinuationLocalRuntimeProvider(
+      delegate: _ScriptedDelegate(() async* {
+        yield InferenceResponse.token(text: 'Visible partial');
+      }),
+    );
+    final responses = await provider
+        .streamInference(
+                request: _request(),
+                cancellationToken: CancellationToken(),
+              )
+        .toList();
+    expect(responses.first.text, 'Visible partial');
+    expect(responses.last.terminalState, InferenceTerminalState.failed);
+    expect(responses.last.isError, isTrue);
+  });
+
 }

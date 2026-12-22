@@ -7,9 +7,15 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 
+import 'assistant_qwen_output_cleanup_test.dart' as qwen_cleanup;
+
 class _MockLocalRuntimeProvider extends Mock implements LocalRuntimeProvider {}
 
 void main() {
+  // This suite is explicitly selected by the shared Assistant CI workflow.
+  // Run the independent Qwen regressions there as well.
+  group('Qwen output cleanup', qwen_cleanup.main);
+
   setUpAll(() {
     registerFallbackValue(
       const InferenceRequest(

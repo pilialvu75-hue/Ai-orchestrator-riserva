@@ -64,7 +64,7 @@ final class AssistantWebContinuationLocalRuntimeProvider
       cancellationToken: cancellationToken,
     );
     if (!_cleansQwenLeadingReasoning(request, rewritten)) return source;
-    return _cleanQwenLeadingReasoningResponses(source);
+    return _cleanQwenLeadingReasoningResponses(source, cancellationToken);
   }
 
   bool _cleansQwenLeadingReasoning(
@@ -89,22 +89,21 @@ final class AssistantWebContinuationLocalRuntimeProvider
   /// without changing Workshop or diagnostics. Re-cleaning already clean
   /// output is a pass-through, and literal tags explicitly requested in the
   /// user turn never enter this filter.
-  TokenStream _cleanQwenLeadingReasoningResponses(TokenStream source) async* {
+  TokenStream _cleanQwenLeadingReasoningResponses(
+    TokenStream source,
+    CancellationToken cancellationToken,
+  ) async* {
     final filter = AssistantReasoningFilter();
-    final rawSeen = StringBuffer();
     final visible = StringBuffer();
     String? lastModel;
     String? lastProviderId;
-    var terminated = false;
     try {
       await for (final response in source) {
-        if (terminated) continue;
         lastModel = response.model ?? lastModel;
         lastProviderId = response.providerId ?? lastProviderId;
         if (response.isError) {
-          terminated = true;
           yield response;
-          continue;
+          return;
         }
         if (response.runtimeNotice != null) {
           yield response;
@@ -115,62 +114,95 @@ final class AssistantWebContinuationLocalRuntimeProvider
             yield response;
             continue;
           }
-          rawSeen.write(response.text);
           final chunk = filter.add(response.text);
           if (chunk == null) continue;
           visible.write(chunk);
-          yield InferenceResponse.token(
-            text: chunk,
-            model: response.model,
-            providerId: response.providerId,
-          );
+          yield _withCleanText(response, chunk);
           continue;
         }
+
+        // Every supported Local provider emits a complete canonical final
+        // snapshot (Android, desktop CLI and resident runtime). It is never
+        // an incremental delta. Re-filter it independently so a normalized
+        // snapshot cannot duplicate, truncate or expose an earlier fragment.
+        // Do not retain the raw reasoning stream to compare its length.
         final snapshot = response.text;
-        if (snapshot.isNotEmpty) {
-          final rawSoFar = rawSeen.toString();
-          if (snapshot.startsWith(rawSoFar)) {
-            final remainder = snapshot.substring(rawSoFar.length);
-            if (remainder.isNotEmpty) {
-              rawSeen.write(remainder);
-              final chunk = filter.add(remainder);
-              if (chunk != null) visible.write(chunk);
-            }
-          } else if (snapshot.length < rawSoFar.length) {
-            // Some transports send only the remaining delta as final chunk.
-            rawSeen.write(snapshot);
-            final chunk = filter.add(snapshot);
-            if (chunk != null) visible.write(chunk);
+        final succeeded =
+            response.terminalState == InferenceTerminalState.success;
+        String cleaned;
+        try {
+          if (snapshot.isEmpty) {
+            visible.write(filter.finish() ?? '');
+            cleaned = visible.toString();
+          } else {
+            final snapshotFilter = AssistantReasoningFilter();
+            cleaned = (snapshotFilter.add(snapshot) ?? '') +
+                (snapshotFilter.finish() ?? '');
           }
-          // An inconsistent full snapshot is not allowed to replace the
-          // already filtered answer stream with raw reasoning text.
+        } on AssistantReasoningIncomplete {
+          if (succeeded) rethrow;
+          // Android can provide a partial final response with a failure,
+          // timeout or cancellation state without setting isError. Keep the
+          // typed outcome and any already visible text, not its reasoning.
+          cleaned = visible.toString();
         }
-        final tail = filter.finish();
-        if (tail != null) visible.write(tail);
-        terminated = true;
-        yield InferenceResponse.finalChunk(
-          text: visible.toString(),
-          tokensGenerated: response.tokensGenerated,
-          model: response.model,
-          providerId: response.providerId,
+        yield _withCleanText(response, cleaned);
+        return;
+      }
+
+      // Never replace cancellation by a reasoning-budget failure when a
+      // provider closes its stream before producing a terminal response.
+      if (cancellationToken.isCancelled) {
+        yield InferenceResponse.error(
+          'Inference cancelled.',
+          state: InferenceTerminalState.cancelled,
+          providerId: lastProviderId,
+        );
+        return;
+      }
+      final tail = filter.finish();
+      if (tail != null) {
+        yield InferenceResponse.token(
+          text: tail,
+          model: lastModel,
+          providerId: lastProviderId,
         );
       }
-      if (!terminated) {
-        final tail = filter.finish();
-        if (tail != null) {
-          yield InferenceResponse.token(
-            text: tail,
-            model: lastModel,
-            providerId: lastProviderId,
-          );
-        }
-      }
-    } on AssistantReasoningIncomplete {
       yield InferenceResponse.error(
-        'The response ended before a final answer. The reasoning budget may be insufficient.',
+        'The local inference stream ended without a final response.',
+        providerId: lastProviderId,
       );
+    } on AssistantReasoningIncomplete {
+      if (cancellationToken.isCancelled) {
+        yield InferenceResponse.error(
+          'Inference cancelled.',
+          state: InferenceTerminalState.cancelled,
+          providerId: lastProviderId,
+        );
+      } else {
+        yield InferenceResponse.error(
+          'The response ended before a final answer. The reasoning budget may be insufficient.',
+          providerId: lastProviderId,
+        );
+      }
     }
   }
+
+  /// Replace only text; a partial terminal response is not a success.
+  InferenceResponse _withCleanText(InferenceResponse source, String text) =>
+      InferenceResponse(
+        text: text,
+        timestamp: source.timestamp,
+        model: source.model,
+        providerId: source.providerId,
+        tokensGenerated: source.tokensGenerated,
+        isFinal: source.isFinal,
+        isError: source.isError,
+        errorMessage: source.errorMessage,
+        errorCode: source.errorCode,
+        runtimeNotice: source.runtimeNotice,
+        terminalState: source.terminalState,
+      );
 
   InferenceRequest _rewriteAssistantRequest(InferenceRequest request) {
     final continuation = _rewriteWebContinuation(request);
