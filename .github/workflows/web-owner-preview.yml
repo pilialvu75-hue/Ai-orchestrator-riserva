@@ -1,0 +1,104 @@
+name: Web owner-only preview
+on:
+  pull_request:
+    paths:
+      - 'scripts/web/*owner_preview*.mjs'
+      - 'test/airlab/web_owner_preview_preflight.mjs'
+      - '.github/workflows/web-owner-preview.yml'
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type DEPLOY_OWNER_PREVIEW to deploy only the isolated preview
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: aivexus-web-owner-preview
+  cancel-in-progress: false
+jobs:
+  preflight-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: node --test test/airlab/web_owner_preview_preflight.mjs
+  build-preview:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'DEPLOY_OWNER_PREVIEW'
+    needs: preflight-contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test test/app_factory/workshop/web/
+      - run: flutter build web --release --target lib/web_main.dart
+      - run: |
+          cp web/_headers build/web/_headers
+          bash scripts/web/stamp_deployment_provenance.sh build/web "$GITHUB_SHA" "$GITHUB_RUN_ID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owner-preview-web
+          path: build/web/
+          if-no-files-found: error
+          retention-days: 2
+  deploy-preview:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'DEPLOY_OWNER_PREVIEW'
+    needs: build-preview
+    runs-on: ubuntu-latest
+    environment: web-owner-preview
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: owner-preview-web
+          path: build/web
+      - name: Require exact, owner-only, isolated configuration
+        run: node scripts/web/check_owner_preview_remote.mjs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+          AIVEXUS_PREVIEW_ACCESS_APP_ID: ${{ vars.AIVEXUS_PREVIEW_ACCESS_APP_ID }}
+          AIVEXUS_PREVIEW_OWNER_EMAIL: ${{ secrets.AIVEXUS_PREVIEW_OWNER_EMAIL }}
+      - name: Restrict the build to the owner-preview host
+        run: |
+          test ! -e functions/_middleware.js
+          cp scripts/web/owner_preview_middleware.mjs functions/_middleware.js
+      - name: Deploy reviewed code to the owner-preview branch only
+        id: deploy
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy build/web --project-name=aivexus --branch=owner-preview
+      - name: Recheck the preview alias remains protected
+        run: node scripts/web/check_owner_preview_remote.mjs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCESS_READ_TOKEN: ${{ secrets.CLOUDFLARE_ACCESS_READ_TOKEN }}
+          AIVEXUS_PREVIEW_ACCESS_APP_ID: ${{ vars.AIVEXUS_PREVIEW_ACCESS_APP_ID }}
+          AIVEXUS_PREVIEW_OWNER_EMAIL: ${{ secrets.AIVEXUS_PREVIEW_OWNER_EMAIL }}
+      - name: Verify the immutable build alias is also behind Access
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          node --input-type=module - <<'NODE'
+          const url = new URL(process.env.DEPLOYMENT_URL);
+          if (url.protocol !== 'https:' || !/^[a-f0-9]+\.aivexus\.pages\.dev$/.test(url.hostname)) process.exit(1);
+          const response = await fetch(url, {redirect:'manual',signal:AbortSignal.timeout(20000)});
+          const target = new URL(response.headers.get('location') ?? '/', url);
+          if (![301,302,303,307,308].includes(response.status) ||
+              !(target.hostname.endsWith('.cloudflareaccess.com') ||
+                (target.hostname === url.hostname && target.pathname.startsWith('/cdn-cgi/access/')))) process.exit(1);
+          NODE
