@@ -50,6 +50,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
   ImageStudioSetup? _setup;
   double? _setupProgress;
   String? _setupPhase;
+  String? _setupNotice;
   String? _executable;
   String? _cpuExecutable;
   String? _model;
@@ -168,6 +169,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     setState(() { _busy = true; _error = null; });
     final setup = ImageStudioSetup();
     _setup = setup;
+    _setupNotice = null;
     try {
       final accepted = await showDialog<bool>(
         context: context,
@@ -194,6 +196,10 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
       if (!mounted || accepted != true) return;
       void onProgress(String phase, int received, int? total) {
         if (!mounted) return;
+        if (phase == 'gpu-fallback') {
+          setState(() => _setupNotice = t('Vulkan non disponibile: installazione CPU mantenuta.', 'Vulkan unavailable: continuing with CPU setup.', 'Vulkan indisponible : installation CPU maintenue.', 'Vulkan no disponible: continúa la instalación CPU.'));
+          return;
+        }
         final progress = total == null || total <= 0 ? null
             : (received / total).clamp(0.0, 1.0).toDouble();
         if (_setupPhase == phase && progress != null &&
@@ -220,6 +226,10 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
     } catch (e) {
       if (mounted) setState(() => _error = e is FormatException ? e.message
           : e is StateError ? e.message.toString()
+          : e is FileSystemException ? '${t('Errore di accesso al disco', 'Disk access error', 'Erreur d’accès au disque', 'Error de acceso al disco')} (${e.osError?.errorCode ?? 0})'
+          : e is SocketException ? '${t('Errore di rete', 'Network error', 'Erreur réseau', 'Error de red')} (${e.osError?.errorCode ?? 0})'
+          : e is TimeoutException ? t('Download scaduto', 'Download timed out', 'Délai de téléchargement dépassé', 'Descarga agotada')
+          : e is HandshakeException ? t('Connessione TLS non riuscita', 'TLS connection failed', 'Échec de connexion TLS', 'Error de conexión TLS')
           : t('Installazione non riuscita. Controlla rete e spazio libero.',
               'Setup failed. Check network and disk space.',
               'Installation échouée. Vérifiez le réseau et l’espace disque.',
@@ -595,6 +605,7 @@ class _ImageStudioPageState extends State<ImageStudioPage> {
                 icon: const Icon(Icons.speed),
                 label: Text(t('Installa accelerazione CUDA 12', 'Install CUDA 12 acceleration', 'Installer CUDA 12', 'Instalar CUDA 12')),
               ),
+            if (_setupNotice != null) Text(_setupNotice!),
             if (_setupPhase != null) ...[
               Text(switch (_setupPhase) {
                 'runtime' => t('Scaricamento motore', 'Downloading engine', 'Téléchargement moteur', 'Descargando motor'),
