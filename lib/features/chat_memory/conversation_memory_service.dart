@@ -443,17 +443,13 @@ class ConversationMemoryService {
       final seen = <String>{};
 
       for (final match in matches) {
-        final normalizedContent = _normalizer.normalizeContent(
-          match.chunkText,
-          fallbackRole: _roleFromMetadata(match.documentTitle),
+        final turn = _normalizer.normalize(
+          ChatTurn(
+            role: _roleFromMetadata(match.documentTitle),
+            content: match.chunkText,
+          ),
         );
-
-        if (normalizedContent.isEmpty) continue;
-
-        final turn = ChatTurn(
-          role: _roleFromMetadata(match.documentTitle),
-          content: normalizedContent,
-        );
+        if (turn.content.isEmpty) continue;
 
         if (turn.content.toLowerCase() == normalized.toLowerCase()) {
           continue;

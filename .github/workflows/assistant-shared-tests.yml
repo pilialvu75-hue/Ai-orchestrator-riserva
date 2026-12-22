@@ -139,6 +139,8 @@ jobs:
           test/features/semantic_index/workspace_embedding_unicode_test.dart
           test/features/semantic_index/workspace_embedding_async_test.dart
           test/features/chat_memory/conversation_memory_hotpath_test.dart
+          test/features/chat_memory/chat_turn_normalizer_test.dart
+          test/features/chat_memory/rolling_context_runtime_budget_test.dart
           test/core/search/semantic_top_k_test.dart
           test/core/sync/sync_node_identity_test.dart
           test/core/tools/global_search_cache_contract_test.dart
