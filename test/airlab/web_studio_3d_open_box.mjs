@@ -17,6 +17,18 @@ import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
 
+// French dimension labels must never become unrelated axes.
+for (const [description, expected] of [
+  ['Hauteur réelle : 12,5 cm ; largeur : 60 mm ; profondeur : 4,8 cm', [60, 48, 125]],
+  ['largeur : 6 cm', [60, null, null]],
+  ['profondeur : 48 mm', [null, 48, null]],
+  ['diamètre : 40 mm', [40, null, null]],
+  ['épaisseur : 4 mm', [null, null, null]],
+  ['altezza reale: 12,5 cm', [null, null, 125]],
+]) {
+  test(description, () => assert.deepEqual(photoDimensions(description), expected));
+}
+
 test('intersects three measured silhouettes into a closed non-extruded volume', () => {
   const outline = coordinates => coordinates.map(([x, y]) => ({ x, y }));
   const square = outline([[0, 0], [8, 0], [8, 8], [0, 8]]);
