@@ -292,6 +292,34 @@ pronte, ma **non attivare sincronizzazione multiutente** in questa fase.
 dispositivi abbinati di Roberto, online e con fallback offline, senza
 confusione e senza perdere la conversazione originale.
 
+
+### Pilota pianificato, voce di AI-Orchestrator per casa e auto
+
+Un solo motore vocale offline-first e due profili, **Casa** e **Auto**.
+Il Raspberry Pi non è un prerequisito. Il nodo è autonomo: contiene
+microfono, uscita audio, modelli e servizi locali. L'ASUS e il telefono
+principale restano fuori; in auto il telefono può offrire soltanto un
+hotspot facoltativo quando serve Internet. Il pilota non cambia l'ordine
+dei gate del Cantiere e non rappresenta una funzione già rilasciata.
+
+1. **Casa:** partire da un dispositivo dedicabile già disponibile, se
+   compatibile; altrimenti rinviare la prova fisica senza fermare il
+   lavoro software. Provare microfono → trascrizione → risposta locale →
+   sintesi con Internet spento, dopo il caricamento iniziale dei modelli.
+   Prima un pulsante, poi parola di risveglio locale. Prevedere
+   disattivazione del microfono e nessuna conservazione dell'audio grezzo
+   per default.
+2. **Auto:** provare lo stesso modulo autonomo a veicolo fermo, con il
+   proprio microfono e altoparlante o uscita audio già compatibile. Provare
+   prima senza rete e poi, separatamente, con hotspot. Nessun cablaggio,
+   accesso al bus del veicolo o comando all'auto nel primo pilota.
+3. **Hardware facoltativo:** confrontare il riuso e le schede Linux ARM64
+   compatte, per esempio Arduino UNO Q 4 GB. Misurare RAM, latenza voce,
+   stabilità, compatibilità dei runtime e costo completo di audio,
+   alimentazione e contenitore. Per la prova usare un modello leggero
+   sulla stessa unità; nessun computer esterno richiesto. Rimandare
+   spesa e supporti 3D fino alla scelta e al collaudo del dispositivo.
+
 ### Fase 3 — Secondo profilo fittizio sui dispositivi di Roberto
 
 Solo dopo F2, creare profilo test **Roberto1** (o Paolo/Tom) su ASUS e Mac,
