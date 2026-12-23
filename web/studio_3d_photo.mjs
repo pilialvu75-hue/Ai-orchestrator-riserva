@@ -752,7 +752,8 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   const automatic = panel.querySelector('[data-auto-photo]');
   const code = automatic.querySelector('[data-accession]');
   const heightField = automatic.querySelector('[data-height]');
-  const run = automatic.querySelector('button');
+  const run = automatic.querySelector('[data-auto-analyze]');
+  const generate = automatic.querySelector('[data-auto-generate]');
   const message = automatic.querySelector('output');
   const titleField = automatic.querySelector('[data-museum-title]');
   const batch = automatic.querySelector('[data-batch]');
@@ -770,25 +771,56 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   code.value = initial.accession ?? '';
   setMeasures(description);
   let rerun = false;
+  let prepared = null;
+  let preparationVersion = 0;
+  let catalogMeasurement = null;
+  function invalidate() {
+    preparationVersion++;
+    prepared = null;
+    generate.disabled = true;
+  }
+  for (const field of fields) field.addEventListener('input', () => {
+    if (field === heightField) catalogMeasurement = null;
+    invalidate();
+    if (run.disabled) rerun = true;
+  },{signal});
   for (const field of fields) field.addEventListener('change', () => {
     if (batch.files.length || automatic.querySelector('[data-front]').files.length ||
         automatic.querySelector('[data-side]').files.length) autoRun();
+    else {
+      invalidate();
+      message.textContent = t('Misure modificate. Ripeti l’analisi.');
+    }
   },{signal});
   function autoRun() {
     if (signal.aborted) return;
+    invalidate();
     if (run.disabled) rerun = true;
-    else run.click();
+    else void prepare(false);
   }
+  for (const field of [code,titleField]) field.addEventListener('input', () => {
+    // A height taken from a different catalog object is not a user measure.
+    if (catalogMeasurement?.value === heightField.valueAsNumber) heightField.value = '';
+    catalogMeasurement = null;
+    invalidate();
+    if (run.disabled) rerun = true;
+    message.textContent = t('Dati pubblici modificati. Ripeti l’analisi.');
+  },{signal});
   for (const field of automatic.querySelectorAll('input[type=file],input[type=checkbox]')) {
     field.addEventListener('change',autoRun,{signal});
   }
-  run.addEventListener('click', async () => {
+  run.addEventListener('click', () => void prepare(true), {signal});
+
+  async function prepare(allowCatalog) {
+    if (signal.aborted || run.disabled) return;
+    invalidate();
     let accession = code.value.trim().toUpperCase();
     const title = titleField.value.trim();
     const snapshot = currentVersion();
     const profiles = {detail:true, relief:relief.checked};
     let height = heightField.valueAsNumber;
-    let catalogHeight = false;
+    let catalogHeight = catalogMeasurement != null &&
+      catalogMeasurement.value === height && catalogMeasurement.accession === accession;
     const sources = [];
     const originals = {};
     profiles.rounded = /statuett|scultur|sculptur|figurine/i.test(description);
@@ -827,7 +859,8 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         profiles.rounded = revolved = true;
         profiles.figure = false;
       }
-      if ((accession || title) && (!profiles.front || !profiles.side || Number.isNaN(height))) {
+      if (allowCatalog && (accession || title) &&
+          (!profiles.front || !profiles.side || fields.every(field => field.value === ''))) {
         if (accession && projectPhotoInfo(accession).accession !== accession) throw new RangeError('Controlla il codice di inventario.');
         if (!accession && !/^[\p{L}][\p{L} '’-]{2,64}$/u.test(title)) throw new RangeError('Controlla il titolo pubblico.');
         const url = new URL('https://commons.wikimedia.org/w/api.php');
@@ -841,9 +874,10 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
           accession = resolveCatalogTitle(data.query?.pages ?? {}, title);
         }
         const found = catalogViews(data.query?.pages ?? {}, accession);
-        if (Number.isNaN(height) && found.height) {
+        if (Number.isNaN(height) && found.height >= 0.1 && found.height <= 500) {
           height = found.height;
           catalogHeight = true;
+          catalogMeasurement = {value:height, accession};
         }
         for (const axis of ['front','side']) {
           if (profiles[axis]) continue;
@@ -868,16 +902,65 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       else if (!profiles.top && !profiles.front) missing.push('foto frontale o superiore');
       else if (!profiles.top && !profiles.side) missing.push('foto laterale o superiore');
 
-      if (missing.length) throw new RangeError('Serve ancora: ' + missing.join(', ') + '.');
+      if (missing.length) throw new RangeError('Serve ancora: ' + missing.join(', ') + '. ' +
+        t('Se non hai altre angolazioni, indica un titolo o codice pubblico e scegli la ricerca delle viste.'));
       const measures = fields.map(f => {
         if (!f.validity.valid) throw new RangeError('Ogni misura deve essere compresa tra 0,1 e 500 mm.');
         return f.value === '' ? null : f.valueAsNumber;
       });
       if (catalogHeight) measures[2] = height;
-      const {dimensions,nominal} = localPhotoScale(profiles,measures);
-      height = dimensions[2];
+      if (measures.every(value => value == null)) {
+        throw new RangeError(t('Inserisci almeno una misura reale prima di generare STL.'));
+      }
+      const {dimensions} = localPhotoScale(profiles,measures);
+      if (dimensions.some(value => !Number.isFinite(value) || value < 0.1 || value > 500)) {
+        throw new RangeError('Ogni misura deve essere compresa tra 0,1 e 500 mm.');
+      }
       if (rerun) return;
       if (signal.aborted || currentVersion() !== snapshot) { message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.'; return; }
+      if (catalogHeight && heightField.value === '') {
+        heightField.value = String(height);
+        // Keep the retrieved public measurement editable.
+        code.value = accession;
+      }
+      prepared = {accession, profiles, originals, dimensions, sources,
+        catalogHeight, revolved, snapshot};
+      message.textContent = summary(prepared) + ' ' + t('Controlla le quote e conferma la generazione STL.');
+      generate.disabled = false;
+    } catch (error) {
+      message.textContent = error instanceof RangeError ? error.message : 'Recupero non riuscito. Riprova o usa foto locali.';
+    } finally {
+      run.disabled = false;
+      if (rerun && !signal.aborted) { rerun = false; void prepare(false); }
+    }
+  }
+
+  function summary({accession, profiles, dimensions, sources, catalogHeight, revolved}) {
+    const display = dimensions.map(value => Number(value.toFixed(2)));
+    return (sources.length ? 'Wikimedia Commons (' + accession + '): ' + sources.join(', ') + '. ' : '') +
+      (profiles.relief && profiles.front?.luminance ? 'Rilievo stimato dal contrasto, influenzato da luci e ombre. ' : '') +
+      (revolved ? 'Esterno pieno per rotazione della vista frontale. ' : '') +
+      t('Quote proposte (L × P × H): ') + display.join(' × ') + ' mm. ' +
+      (catalogHeight ? 'Altezza ' + display[2] + ' mm da metadati. ' : '') +
+      t('Le quote mancanti sono stimate. Verifica dettagli, appoggio e supporti.');
+  }
+
+  generate.addEventListener('click', async () => {
+    if (signal.aborted || !prepared || prepared.snapshot !== currentVersion()) {
+      invalidate();
+      message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.';
+      return;
+    }
+    const plan = prepared;
+    const {profiles, originals, dimensions, sources, revolved} = plan;
+    invalidate();
+    const generationVersion = preparationVersion;
+    message.textContent = t('Generazione STL in corso…');
+    // Give the browser a turn to display progress; geometry is still local.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (signal.aborted || generationVersion !== preparationVersion ||
+        plan.snapshot !== currentVersion()) return;
+    try {
       let source;
       let based = null;
       let failure;
@@ -903,17 +986,9 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       }
       if (!source) throw failure;
       onProfile(source, 'volume-da-foto.stl', based);
-      message.textContent = (sources.length ? 'Wikimedia Commons (' + accession + '): ' + sources.join(', ') + '. ' : '') +
-        (profiles.relief && profiles.front?.luminance ? 'Rilievo stimato dal contrasto, influenzato da luci e ombre. ' : '') +
-        (revolved ? 'Esterno pieno per rotazione della vista frontale. ' : '') +
-        (nominal ? 'Scala indicativa: lato massimo 100 mm. Inserisci una quota reale per calibrare. ' : '') +
-        'Altezza ' + Number(height.toFixed(2)) + ' mm' + (catalogHeight ? ' da metadati.' : '.') +
-        ' Le quote mancanti sono stimate. Verifica dettagli, appoggio e supporti.';
+      message.textContent = summary(plan) + ' STL pronto.';
     } catch (error) {
       message.textContent = error instanceof RangeError ? error.message : 'Recupero non riuscito. Riprova o usa foto locali.';
-    } finally {
-      run.disabled = false;
-      if (rerun && !signal.aborted) { rerun = false; run.click(); }
     }
   }, {signal});
 
@@ -1158,12 +1233,17 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (auto && (run.disabled || currentVersion() || input.files.length || panel.open)) return false;
     panel.open = automatic.open = true;
     panel.closest('section')?.classList.add('photo-project');
+    invalidate();
+    catalogMeasurement = null;
+    if (run.disabled) rerun = true;
     code.value = info.accession ?? '';
     titleField.value = title;
     setMeasures(brief);
     if (!info.accession && !title) {
       message.textContent = rotation.checked ? 'Carica la foto frontale.' : 'Carica insieme la foto frontale e quella laterale.';
-    } else run.click();
+    } else {
+      message.textContent = t('Controlla titolo e codice pubblici e scegli la ricerca delle viste.');
+    }
     return true;
   };
 }
