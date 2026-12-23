@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,12 +13,15 @@ class _ProcessProvider extends LocalRuntimeProvider {
   final String script;
   late String executable;
   late List<String> arguments;
+  final started = Completer<Process>();
 
   @override
-  Future<Process> startRuntimeProcess(String executable, List<String> arguments) {
+  Future<Process> startRuntimeProcess(String executable, List<String> arguments) async {
     this.executable = executable;
     this.arguments = arguments;
-    return Process.start('powershell.exe', ['-NoProfile', '-File', script]);
+    final child = await Process.start('powershell.exe', ['-NoProfile', '-File', script]);
+    started.complete(child);
+    return child;
   }
 }
 
@@ -91,6 +96,53 @@ void main() {
       );
       expect(timing.join('\n'), isNot(contains('synthetic secret test output')));
       expect(timing.join('\n'), isNot(contains(model.path)));
+    });
+
+    test('real Windows CLI cancellation while preparing terminates its child before final state', () async {
+      final script = File('${temporary.path}/sleeping-process.ps1');
+      // Deliberately produce no stdout before the test has time to cancel.
+      await script.writeAsString("Start-Sleep -Seconds 30; [Console]::Out.Write('MUST_NOT_APPEAR'); exit 0");
+      final provider = _ProcessProvider(script.path);
+      final token = CancellationToken();
+      final previousCount = RuntimeEventLog.instance.entries.length;
+      final output = provider.streamInference(
+        request: InferenceRequest(
+          sessionId: 'windows-stop-test', prompt: 'Synthetic stop test',
+          modelId: 'phi3_5_mini', modelPath: model.path, maxTokens: 16,
+        ),
+        cancellationToken: token,
+      ).toList();
+      final child = await provider.started.future.timeout(const Duration(seconds: 15));
+      var finished = false;
+      try {
+        // Wait for the production cancellation callback; do not mock an exit
+        // or rely on having guessed the native process startup duration.
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!token.hasActiveListeners && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(token.hasActiveListeners, isTrue);
+        token.cancel();
+        final chunks = await output.timeout(const Duration(seconds: 15));
+        final exit = await child.exitCode.timeout(const Duration(seconds: 2));
+        finished = true;
+        expect(exit, isNot(0));
+        expect(chunks.where((c) => c.text.isNotEmpty), isEmpty);
+        expect(chunks.last.isError, isTrue);
+        expect(chunks.last.terminalState, InferenceTerminalState.cancelled);
+        expect(provider.isRuntimeVerified(modelPath: model.path), isFalse);
+        final events = RuntimeEventLog.instance.entries.skip(previousCount)
+            .map((entry) => entry.message).toList();
+        expect(events.any((event) => event.startsWith('[GENERATION_END] backend=process_cli') &&
+            event.contains('first_visible_output_ms=-1') && event.contains('cancelled=true')), isTrue);
+      } finally {
+        if (!finished) {
+          // The test owns this one synthetic process; always clean it up.
+          child.kill();
+          await child.exitCode.timeout(const Duration(seconds: 5));
+          await output.timeout(const Duration(seconds: 5));
+        }
+      }
     });
 
     test('partial stdout plus a failed process is never marked verified', () async {

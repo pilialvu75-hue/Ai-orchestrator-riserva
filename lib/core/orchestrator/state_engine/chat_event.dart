@@ -66,6 +66,18 @@ class PruneHistoryEvent extends ChatEvent {
   const PruneHistoryEvent();
 }
 
+/// Explicit user stop for one exact visible turn; unlike UI recovery this
+/// must reach a cancellable runtime and keep the send gate until cleanup.
+class StopChatInferenceEvent extends ChatEvent {
+  const StopChatInferenceEvent({required this.sessionId, required this.requestId});
+
+  final String sessionId;
+  final String requestId;
+
+  @override
+  List<Object?> get props => [sessionId, requestId];
+}
+
 class RecoverFromStuckUiEvent extends ChatEvent {
   const RecoverFromStuckUiEvent({
     required this.sessionId,

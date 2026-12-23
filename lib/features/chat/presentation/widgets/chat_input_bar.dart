@@ -26,6 +26,8 @@ class ChatInputBar extends StatefulWidget {
     super.key,
     required this.onSend,
     this.isLoading = false,
+    this.onStopInference,
+    this.stopRequested = false,
     this.onStartLiveSession,
     this.liveSessionEnabled = true,
     this.editingText,
@@ -38,6 +40,8 @@ class ChatInputBar extends StatefulWidget {
   ) onSend;
 
   final bool isLoading;
+  final VoidCallback? onStopInference;
+  final bool stopRequested;
 
   final VoidCallback? onStartLiveSession;
 
@@ -655,6 +659,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 sendButton: ChatComposerPrimaryAction(
                   hasDraft: _canSubmit,
                   isLoading: widget.isLoading,
+                  onStop: widget.onStopInference,
+                  stopRequested: widget.stopRequested,
+                  stopTooltip: l10n.t('stop_response'),
                   liveEnabled: widget.liveSessionEnabled &&
                       widget.onStartLiveSession != null &&
                       !_isEditing,

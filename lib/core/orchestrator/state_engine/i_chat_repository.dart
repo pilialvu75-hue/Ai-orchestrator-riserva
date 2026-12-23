@@ -33,3 +33,10 @@ abstract class IChatRepository {
     String messageId,
   );
 }
+
+/// Optional capability for stopping the exact, currently bound inference stream.
+/// False means no cancellation was accepted (preflight, command, terminal,
+/// previously stopped or unsupported). Never clears the conversation.
+abstract interface class IChatInferenceCancellation {
+  bool requestStopInference(String sessionId);
+}

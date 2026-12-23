@@ -19,7 +19,7 @@ import 'package:ai_orchestrator/features/chat/domain/repositories/verified_memor
 ///
 /// Web access is best-effort: a timeout, missing connection or search failure
 /// never prevents the underlying Assistant request from continuing.
-final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedMemoryActionWriter {
+final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedMemoryActionWriter, IChatInferenceCancellation {
   CloudWebEnrichingChatRepository({
     required ChatRepository delegate,
     required Tool webSearchTool,
@@ -33,6 +33,13 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
   static const int _maxResults = 5;
 
   final ChatRepository _delegate;
+
+  @override
+  bool requestStopInference(String sessionId) {
+    final delegate = _delegate;
+    return delegate is IChatInferenceCancellation &&
+        (delegate as IChatInferenceCancellation).requestStopInference(sessionId);
+  }
   final Tool _webSearchTool;
   final AiRuntimeMode Function() _runtimeMode;
 

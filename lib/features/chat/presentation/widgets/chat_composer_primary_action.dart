@@ -13,6 +13,9 @@ class ChatComposerPrimaryAction extends StatelessWidget {
     required this.onLive,
     required this.sendTooltip,
     required this.emptyTooltip,
+    this.onStop,
+    this.stopRequested = false,
+    this.stopTooltip = 'Stop response',
   });
 
   final bool hasDraft;
@@ -22,10 +25,26 @@ class ChatComposerPrimaryAction extends StatelessWidget {
   final VoidCallback? onLive;
   final String sendTooltip;
   final String emptyTooltip;
+  final VoidCallback? onStop;
+  final bool stopRequested;
+  final String stopTooltip;
 
   @override
   Widget build(BuildContext context) {
     if (isLoading) {
+      if (onStop != null && !stopRequested) {
+        return IconButton(
+          tooltip: stopTooltip,
+          onPressed: onStop,
+          style: IconButton.styleFrom(
+            backgroundColor: const Color(0xFF8AB4F8),
+            foregroundColor: const Color(0xFF0C1929),
+            minimumSize: const Size(42, 42),
+            maximumSize: const Size(42, 42),
+          ),
+          icon: const Icon(Icons.stop, size: 20),
+        );
+      }
       return const SizedBox(
         width: 42,
         height: 42,

@@ -19,7 +19,7 @@ import 'package:ai_orchestrator/features/chat/domain/repositories/verified_memor
 /// All chat behavior is delegated unchanged except [sendMessage], where the
 /// ordinary Assistant prompt marker is replaced with the user's configured
 /// prompt before Local/Cloud routing begins.
-class PromptResolvingChatRepository implements ChatRepository, VerifiedMemoryActionWriter {
+class PromptResolvingChatRepository implements ChatRepository, VerifiedMemoryActionWriter, IChatInferenceCancellation {
   const PromptResolvingChatRepository({
     required ChatRepository delegate,
     required AssistantSystemPromptService systemPromptService,
@@ -37,6 +37,13 @@ class PromptResolvingChatRepository implements ChatRepository, VerifiedMemoryAct
         _relationalMemoryConsentService = relationalMemoryConsentService;
 
   final ChatRepository _delegate;
+
+  @override
+  bool requestStopInference(String sessionId) {
+    final delegate = _delegate;
+    return delegate is IChatInferenceCancellation &&
+        (delegate as IChatInferenceCancellation).requestStopInference(sessionId);
+  }
   final AssistantSystemPromptService _systemPromptService;
   final AssistantDurableMemoryContextService _durableMemoryContextService;
   final AiRuntimeMode Function() _runtimeMode;
