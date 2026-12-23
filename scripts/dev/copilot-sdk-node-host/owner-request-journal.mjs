@@ -57,7 +57,11 @@ export async function initializeOwnerRequestJournal({enabled=false,root,ownerId,
     if(checkedPath(root,name,true))throw new Error('Journal storage already exists');
   }
   const file=join(root,FILE);
-  closeSync(openSync(file,'wx',0o600));
+  // Windows elevated processes can assign a default Administrators owner
+  // despite inherited user-only permissions. CreateNew with an explicit SID
+  // and protected ACL at creation, never modify an existing DB's ACL.
+  if(process.platform==='win32')await verifyWindowsOwnerRoot(root,{createJournal:true});
+  else closeSync(openSync(file,'wx',0o600));
   const db=new DatabaseSync(file,{allowExtension:false,timeout:250});
   try {
     db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE;');
@@ -101,9 +105,11 @@ export async function openOwnerRequestJournal({enabled=false,root,ownerId,journa
     if(db.prepare('PRAGMA synchronous').get().synchronous!==2||
        db.prepare('PRAGMA quick_check(1)').get().quick_check!=='ok')
       throw new Error('Journal integrity unverified');
-    const objects=db.prepare("SELECT name,type FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    const objects=db.prepare("SELECT name,type,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    const normalize=sql=>typeof sql==='string'?sql.replace(/\s+/g,' ').trim():'';
+    const expected=schema.trim().split(';').filter(x=>x.trim()).map(normalize);
     if(objects.length!==2||objects[0].name!=='meta'||objects[1].name!=='receipts'||
-       objects.some(x=>x.type!=='table'))throw new Error('Unknown journal schema');
+       objects.some((x,i)=>x.type!=='table'||normalize(x.sql)!==expected[i]))throw new Error('Unknown journal schema');
     const rows=db.prepare('SELECT * FROM meta').all(),meta=rows[0];
     if(rows.length!==1||meta.id!==1||meta.version!==1||!hex(meta.salt)||meta.journal!==journalId||
       meta.owner!==MAC(meta.salt,'owner',ownerId))throw new Error('Journal identity mismatch');

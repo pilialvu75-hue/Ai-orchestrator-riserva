@@ -21,6 +21,9 @@ reservation component from the developer host.
   SDK work. POSIX requires owner mode 0700 / private files; native Windows
   checks the existing protected current-SID ACL and non-reparse ancestors,
   plus the journal file and known sidecars' owner and effective allow rules.
+  Windows setup uses atomic CreateNew with an explicit current-SID owner and
+  protected file ACL, not the elevated token's default owner and never a
+  repair of existing ACLs.
   Filesystem path/file identity is checked before storage transactions.
 - Durable reserve uses the same owner + stable request ID across process
   restarts and renewed app proofs, with a digest of exact model, text and

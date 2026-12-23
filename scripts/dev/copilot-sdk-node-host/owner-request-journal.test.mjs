@@ -192,3 +192,11 @@ test('revocation during budget preflight prevents SDK and burns only that reques
   j.close();
   assert.deepEqual(await call(api(await open(),{events})),{status:'request_replay_unavailable'});
 }));
+
+test('reject same-name substituted table that no longer has the exact constraints',()=>fixture(async(root,open)=>{
+  const db=new DatabaseSync(join(root,FILE));
+  try{
+    db.exec("DROP TABLE receipts; CREATE TABLE receipts (request_key TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL, lease TEXT NOT NULL, state TEXT NOT NULL) STRICT;");
+  }finally{db.close();}
+  await assert.rejects(open(),/invalid/);
+}));
