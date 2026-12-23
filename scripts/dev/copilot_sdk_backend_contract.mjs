@@ -145,7 +145,7 @@ export function createCopilotBackendContract({
       state.pending++;
       inflightOwners.add(ctx.ownerId);
       let outcome = status('budget_denied');
-      let sdkEntered=false;
+      let sdkEntered=false, authorizedDelivery=true;
       try {
         const grant = await authorizeBudget({
           ownerId:ctx.ownerId,sessionId:ctx.sessionId,requestId:body.requestId,
@@ -181,6 +181,15 @@ export function createCopilotBackendContract({
         }
       } catch { outcome = status('sdk_failed'); }
       finally {
+        // Refresh the exact proof after the asynchronous SDK call. A revoked
+        // proof must not receive or retain response text, but does not erase
+        // knowledge of a completed or uncertain provider outcome.
+        if(sdkEntered){
+          try{
+            const refreshed=await context(proof);
+            authorizedDelivery=!!refreshed&&sameOwner(refreshed,ctx)&&refreshed.expiresAt===ctx.expiresAt;
+          }catch{authorizedDelivery=false;}
+        }
         if(lease!==null){
           // Timeout, cleanup failure or ambiguous/invalid upstream result after
           // entry into the SDK must not become a reusable grant. Quarantine the
@@ -196,12 +205,12 @@ export function createCopilotBackendContract({
           }
         }
         if (outcome.status === 'cleanup_failed') blockedOwners.add(ctx.ownerId);
-        receipt.result = Object.freeze(outcome);
+        receipt.result = Object.freeze(authorizedDelivery ? outcome : status('authorization_required'));
         state.pending--;
         inflightOwners.delete(ctx.ownerId);
       }
       // A session that expired during work cannot receive retained text.
-      return ctx.expiresAt > now() ? {...outcome} : status('authorization_required');
+      return authorizedDelivery && ctx.expiresAt > now() ? {...outcome} : status('authorization_required');
     },
   };
 }

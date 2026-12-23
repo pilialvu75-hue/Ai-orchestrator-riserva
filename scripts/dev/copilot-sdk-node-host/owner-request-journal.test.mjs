@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { initializeOwnerRequestJournal,openOwnerRequestJournal } from './owner-request-journal.mjs';
+import { createPinnedCopilotSdkHost } from '../copilot_sdk_backend_host.mjs';
 import { createCopilotBackendContract } from '../copilot_sdk_backend_contract.mjs';
 
 const FILE='copilot-request-journal-v1.sqlite';
@@ -29,7 +30,7 @@ async function fixture(fn,initialize=true){
   finally{for(const j of journals)j.close();await rm(root,{recursive:true,force:true});}
 }
 function api(journal,{sessionId='session-a', outcome={status:'completed',text:answer,requestedOutputCap:100},
-    budget=true, events=[], now=()=>1000, onSend=()=>{}, isActive=()=>true,onBudget=()=>{}}={}){
+    budget=true, events=[], now=()=>1000, onSend=()=>{}, isActive=()=>true,onBudget=()=>{},host}={}){
   const ctx={ownerId,sessionId,expiresAt:2000,audience:'aivexus-copilot'};
   return createCopilotBackendContract({
     enabled:true,requestJournal:journal,now,
@@ -37,7 +38,7 @@ function api(journal,{sessionId='session-a', outcome={status:'completed',text:an
     getAuthorizedOAuth:async()=>({...ctx,source:'official-github-user-oauth',accessToken:token}),
     authorizeBudget:async x=>{events.push('budget');await onBudget();return budget?{...x,approved:true,
       noOverageVerified:true,expiresAt:1500,maxAiCredits:0.01}:null;},
-    sdkHost:{async listModels(){throw Error('not called');},async completeText(){
+    sdkHost:host??{async listModels(){throw Error('not called');},async completeText(){
       events.push('sdk');await onSend();return outcome;
     }},
   });
@@ -199,4 +200,48 @@ test('reject same-name substituted table that no longer has the exact constraint
     db.exec("DROP TABLE receipts; CREATE TABLE receipts (request_key TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL, lease TEXT NOT NULL, state TEXT NOT NULL) STRICT;");
   }finally{db.close();}
   await assert.rejects(open(),/invalid/);
+}));
+
+test('revocation during SDK response suppresses the successful answer and retains settled receipt',()=>fixture(async(root,open)=>{
+  let active=true;const j=await open(),events=[];
+  const a=api(j,{events,isActive:()=>active,onSend:()=>{active=false;}});
+  assert.deepEqual(await call(a),{status:'authorization_required'});
+  assert.deepEqual(events,['budget','sdk']);
+  // Even if a synthetic verifier incorrectly restores the same proof, the
+  // completed answer was not cached and that exact request cannot be retried.
+  active=true;
+  assert.deepEqual(await call(a),{status:'authorization_required'});
+  j.close();
+  const next=api(await open(),{events,sessionId:'session-b'});
+  assert.deepEqual(await call(next),{status:'request_replay_unavailable'});
+  assert.deepEqual(events,['budget','sdk']);
+  assert.deepEqual(await call(next,{...body,requestId:distinct.requestId}),
+    {status:'completed',text:answer,requestedOutputCap:100});
+}));
+
+test('revocation during ambiguous SDK outcome preserves durable owner quarantine',()=>fixture(async(root,open)=>{
+  let active=true;const j=await open(),events=[];
+  const a=api(j,{events,outcome:{status:'cleanup_failed'},isActive:()=>active,onSend:()=>{active=false;}});
+  assert.deepEqual(await call(a),{status:'authorization_required'});
+  j.close();
+  const next=api(await open(),{events,sessionId:'session-b'});
+  assert.deepEqual(await call(next),{status:'owner_cleanup_unverified'});
+  assert.deepEqual(await call(next,{...body,requestId:distinct.requestId}),{status:'owner_cleanup_unverified'});
+  assert.deepEqual(events,['budget','sdk']);
+}));
+
+test('real pinned host malformed allocation with cleanup failure cannot be settled as pre-send',()=>fixture(async(root,open)=>{
+  const j=await open(),events=[];
+  const host=createPinnedCopilotSdkHost({
+    loadSdk:async()=>({name:'@microsoft/copilot-sdk',version:'2.0.16',
+      sdk:{CopilotClient:class{constructor(){throw Error('unexpected SDK dispatch');}},RuntimeConnection:{}}}),
+    createIsolatedDirectory:async()=>({id:'invalid',work:'/same',state:'/same'}),
+    removeIsolatedDirectory:async()=>{events.push('cleanup');throw Error('unverified cleanup');},
+  });
+  assert.deepEqual(await call(api(j,{events,host})),{status:'cleanup_failed'});
+  assert.deepEqual(events,['budget','cleanup']);
+  j.close();
+  const next=api(await open(),{events,sessionId:'session-b'});
+  assert.deepEqual(await call(next,{...body,requestId:distinct.requestId}),{status:'owner_cleanup_unverified'});
+  assert.deepEqual(events,['budget','cleanup']);
 }));
