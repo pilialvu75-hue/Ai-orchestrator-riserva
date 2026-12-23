@@ -4,6 +4,11 @@ on:
     paths:
       - .github/workflows/android-startup-telemetry-qa.yml
       - lib/main.dart
+      - lib/app/runtime_bootstrap.dart
+      - lib/features/local_ai/data/services/model_download_service.dart
+      - lib/features/local_ai/data/repositories/local_ai_repository_impl.dart
+      - test/app/android_startup_model_prefetch_test.dart
+      - test/features/local_ai/data/services/selected_model_lookup_test.dart
       - lib/core/app_legal/app_legal_initializer.dart
       - lib/app/startup_surface_transition.dart
       - lib/app/splash_screen.dart
@@ -29,3 +34,10 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: flutter test --no-pub test/core/app_health/posthog_telemetry_startup_test.dart
       - run: flutter test --no-pub test/app/android_startup_visual_continuity_test.dart
+      - name: Verify startup model prefetch and selected lookup
+        run: >-
+          flutter test --no-pub
+          test/app/android_startup_model_prefetch_test.dart
+          test/features/local_ai/data/services/selected_model_lookup_test.dart
+          test/core/runtime/inference/local_runtime_diagnostics_service_test.dart
+
