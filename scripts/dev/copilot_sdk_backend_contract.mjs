@@ -10,6 +10,12 @@ const status = code => ({status:code});
 const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_REQUESTS_PER_SESSION = 32;
 const MAX_SESSIONS = 128;
+// Pinned SDK host returns these before sendAndWait (cleanup failure overrides them).
+const provenBeforeSend = new Set(['not_authenticated','model_unavailable','host_unavailable',
+  'authorization_required','invalid_request','sdk_pin_mismatch','session_isolation_unavailable',
+  'session_policy_unverified']);
+const durableDenials=new Set(['request_conflict','request_replay_unavailable','in_progress',
+  'owner_cleanup_unverified','capacity_reached']);
 const permitted = new Set(['not_authenticated','model_unavailable','host_unavailable',
   'authorization_required','invalid_request','sdk_pin_mismatch','session_isolation_unavailable',
   'session_policy_unverified','invalid_text_reply','timeout','sdk_failed','cleanup_failed']);
@@ -17,7 +23,7 @@ const permitted = new Set(['not_authenticated','model_unavailable','host_unavail
 export function createCopilotBackendContract({
   enabled = false,
   verifyAppSession, getAuthorizedOAuth, authorizeBudget,
-  sdkHost, now = () => Date.now(),
+  sdkHost, requestJournal, now = () => Date.now(),
 } = {}) {
   const sessions = new Map();
   const inflightOwners = new Set();
@@ -26,7 +32,11 @@ export function createCopilotBackendContract({
   const configured = enabled === true &&
     typeof verifyAppSession === 'function' && typeof getAuthorizedOAuth === 'function' &&
     typeof authorizeBudget === 'function' && typeof sdkHost?.listModels === 'function' &&
-    typeof sdkHost?.completeText === 'function';
+    typeof sdkHost?.completeText === 'function' &&
+    // Omission exists only for the standalone synthetic contract. The owner
+    // loopback host always opens its persistent journal before composition.
+    (requestJournal===undefined || typeof requestJournal?.reserve==='function' &&
+      typeof requestJournal?.finish==='function');
   async function context(proof) {
     if (!configured) return null;
     const verified = await verifyAppSession(proof);
@@ -117,12 +127,25 @@ export function createCopilotBackendContract({
       if (blockedOwners.has(ctx.ownerId) || blockedOwners.size >= MAX_SESSIONS)
         return status('owner_cleanup_unverified');
       if (inflightOwners.has(ctx.ownerId)) return status('owner_busy');
-      // Reserve synchronously before any asynchronous budget/SDK work.
+      // Durable reservation uses the owner + request identity across renewed
+      // app proofs, host restarts and processes. It must commit before any
+      // asynchronous budget/SDK work. Response text lives only in memory.
+      let lease=null;
+      if(requestJournal!==undefined){
+        let claim;
+        try{claim=requestJournal.reserve({ownerId:ctx.ownerId,requestId:body.requestId,requestDigest:digest});}
+        catch{return status('host_unavailable');}
+        if(claim?.status!=='reserved')
+          return status(durableDenials.has(claim?.status)?claim.status:'host_unavailable');
+        if(typeof claim.lease!=='string'||!/^[a-f0-9]{64}$/.test(claim.lease))return status('host_unavailable');
+        lease=claim.lease;
+      }
       const receipt = {digest,result:null};
       state.receipts.set(body.requestId,receipt);
       state.pending++;
       inflightOwners.add(ctx.ownerId);
       let outcome = status('budget_denied');
+      let sdkEntered=false;
       try {
         const grant = await authorizeBudget({
           ownerId:ctx.ownerId,sessionId:ctx.sessionId,requestId:body.requestId,
@@ -137,20 +160,41 @@ export function createCopilotBackendContract({
             grant.expiresAt <= ctx.expiresAt &&
             validCap(grant.maxOutputTokens) && validCredits(grant.maxAiCredits) &&
             ctx.expiresAt > now() && oauth.expiresAt > now()) {
-          const cap = Math.min(grant.maxOutputTokens,body.maxOutputTokens);
-          const value = await sdkHost.completeText({
-            oauth,model:body.model,text:body.text,
-            requestId:body.requestId,maxOutputTokens:cap,maxAiCredits:grant.maxAiCredits,
-          });
-          if (value?.status === 'completed' && typeof value.text === 'string' &&
-              value.text.trim() && value.text.length <= 96000 &&
-              validCap(value.requestedOutputCap) && value.requestedOutputCap <= cap) {
-            outcome = {status:'completed',text:value.text,
-              requestedOutputCap:value.requestedOutputCap};
-          } else outcome = safeFailure(value);
+          const refreshed=await context(proof);
+          if(!refreshed||!sameOwner(refreshed,ctx)||refreshed.expiresAt!==ctx.expiresAt||
+            ctx.expiresAt<=now()||oauth.expiresAt<=now()||grant.expiresAt<=now()){
+            outcome=status('authorization_required');
+          } else {
+            const cap = Math.min(grant.maxOutputTokens,body.maxOutputTokens);
+            sdkEntered=true;
+            const value = await sdkHost.completeText({
+              oauth,model:body.model,text:body.text,
+              requestId:body.requestId,maxOutputTokens:cap,maxAiCredits:grant.maxAiCredits,
+            });
+            if (value?.status === 'completed' && typeof value.text === 'string' &&
+                value.text.trim() && value.text.length <= 96000 &&
+                validCap(value.requestedOutputCap) && value.requestedOutputCap <= cap) {
+              outcome = {status:'completed',text:value.text,
+                requestedOutputCap:value.requestedOutputCap};
+            } else outcome = safeFailure(value);
+          }
         }
       } catch { outcome = status('sdk_failed'); }
       finally {
+        if(lease!==null){
+          // Timeout, cleanup failure or ambiguous/invalid upstream result after
+          // entry into the SDK must not become a reusable grant. Quarantine the
+          // owner durably until separately reconciled; there is no reset path.
+          const uncertain=sdkEntered&&outcome.status!=='completed'&&!provenBeforeSend.has(outcome.status);
+          try{
+            if(requestJournal.finish({ownerId:ctx.ownerId,requestId:body.requestId,lease,
+              state:uncertain?'uncertain':'settled'})!==true)throw new Error('Unverified settlement');
+            if(uncertain)blockedOwners.add(ctx.ownerId);
+          }catch{
+            blockedOwners.add(ctx.ownerId);
+            outcome=status('owner_cleanup_unverified');
+          }
+        }
         if (outcome.status === 'cleanup_failed') blockedOwners.add(ctx.ownerId);
         receipt.result = Object.freeze(outcome);
         state.pending--;

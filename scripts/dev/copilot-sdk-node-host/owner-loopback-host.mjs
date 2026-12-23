@@ -5,6 +5,7 @@ import { createLocalSdkDependencies } from './adapter.mjs';
 import { createWindowsSdkDependencies } from './windows-adapter.mjs';
 import { createOwnerLogin } from './owner-login.mjs';
 import { createGitHubAppOwnerExchange } from './github-owner-oauth.mjs';
+import { openOwnerRequestJournal } from './owner-request-journal.mjs';
 
 const MAX_BODY=50000;
 const PORT=/^[1-9][0-9]{0,4}$/;
@@ -16,7 +17,7 @@ const allowed=['catalog','completed','authorization_required','invalid_request',
   'model_unavailable','host_unavailable','not_authenticated','sdk_pin_mismatch',
   'session_isolation_unavailable','session_policy_unverified','invalid_text_reply',
   'timeout','sdk_failed','cleanup_failed','capacity_reached','request_conflict',
-  'in_progress','session_limit_reached','owner_cleanup_unverified','owner_busy','disabled'];
+  'in_progress','request_replay_unavailable','session_limit_reached','owner_cleanup_unverified','owner_busy','disabled'];
 
 export function createOwnerLoopbackHandler({port,login,contract,enabled=false}={}) {
   if(!PORT.test(String(port)) || Number(port)<1024 || Number(port)>65535) throw new Error('Exact loopback port required');
@@ -76,7 +77,7 @@ export function createOwnerLoopbackHandler({port,login,contract,enabled=false}={
  */
 export async function prepareOwnerLoopbackHost({
   enabled=false, port, ownerId, clientId, exchangeAndVerifyUser, getGitHubAppClientSecret,
-  isolationRoot, authorizeBudget, attestOwnerHost,
+  isolationRoot, requestJournalId, authorizeBudget, attestOwnerHost,
 }={}) {
   const officialFlow=typeof getGitHubAppClientSecret==='function';
   const injectedFlow=typeof exchangeAndVerifyUser==='function';
@@ -88,6 +89,9 @@ export async function prepareOwnerLoopbackHost({
   if(attestation?.ownerId!==ownerId || attestation?.durableReplayVerified!==true ||
      attestation?.isolatedProcessVerified!==true || attestation?.noOverageVerified!==true)
     throw new Error('Owner host prerequisites unverified');
+  if(typeof requestJournalId!=='string'||!/^[a-f0-9]{64}$/.test(requestJournalId)||
+    attestation.requestJournalId!==requestJournalId||attestation.journalRoot!==isolationRoot)
+    throw new Error('Exact durable journal attestation required');
   const makeDependencies=process.platform==='win32' ? createWindowsSdkDependencies : createLocalSdkDependencies;
   const deps=await makeDependencies({enabled:true,isolationRoot});
   const redirectUri='http://127.0.0.1:'+port+'/oauth/callback';
@@ -95,9 +99,13 @@ export async function prepareOwnerLoopbackHost({
     getClientSecret:getGitHubAppClientSecret}) : exchangeAndVerifyUser;
   const login=createOwnerLogin({enabled:true,ownerId,clientId,redirectUri,
     exchangeAndVerifyUser:exchange,requestExpiringGitHubApp:officialFlow});
+  // Never create a new receipt database during account login or host startup.
+  // Use only the previously provisioned owner-bound, durable journal identity.
+  const requestJournal=await openOwnerRequestJournal({enabled:true,root:isolationRoot,
+    ownerId,journalId:requestJournalId});
   const contract=createCopilotBackendContract({enabled:true,
     verifyAppSession:login.verifyAppSession,getAuthorizedOAuth:login.getAuthorizedOAuth,
-    authorizeBudget,sdkHost:createPinnedCopilotSdkHost(deps)});
+    authorizeBudget,requestJournal,sdkHost:createPinnedCopilotSdkHost(deps)});
   const handler=createOwnerLoopbackHandler({enabled:true,port,login,contract});
   // No listen() here. Future entrypoint must restrict to 127.0.0.1; the
   // request handler independently rejects all other addresses/Host headers.
@@ -120,5 +128,6 @@ export async function prepareOwnerLoopbackHost({
       send(result.status,result.body);
     } catch {send(400,{status:'invalid_request'});}
   });
+  server.once('close',()=>requestJournal.close());
   return {server,login,port,bindAddress:'127.0.0.1'};
 }

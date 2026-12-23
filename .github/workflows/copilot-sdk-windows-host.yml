@@ -5,6 +5,8 @@ on:
       - 'scripts/dev/copilot-sdk-node-host/windows-*.mjs'
       - 'scripts/dev/copilot-sdk-node-host/package*.json'
       - 'scripts/dev/copilot-sdk-node-host/owner-loopback-host.mjs'
+      - 'scripts/dev/copilot-sdk-node-host/owner-request-journal*.mjs'
+      - 'scripts/dev/copilot_sdk_backend_contract*.mjs'
       - '.github/workflows/copilot-sdk-windows-host.yml'
       - 'docs/copilot-sdk-windows-host.md'
 permissions:

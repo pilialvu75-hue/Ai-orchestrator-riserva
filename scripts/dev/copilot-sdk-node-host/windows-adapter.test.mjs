@@ -8,6 +8,7 @@ import { win32 as path } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createWindowsSdkDependencies,inspectWindowsInstalledSdk } from './windows-adapter.mjs';
 import { createPinnedCopilotSdkHost } from '../copilot_sdk_backend_host.mjs';
+import {initializeOwnerRequestJournal,openOwnerRequestJournal} from './owner-request-journal.mjs';
 const exec=promisify(execFile);
 const ps=(source)=>exec(path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
   ['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(source,'utf16le').toString('base64')],
@@ -120,4 +121,35 @@ test('real Windows ACL allocator with mock SDK catalog and exact cap/one text/cl
   assert.equal(logs.filter(([e])=>e==='send').length,1);
   assert.equal(logs.filter(([e])=>e==='delete').length,1);
   assert.deepEqual(await readdir(root),[]);
+}));
+
+test('native protected Windows journal persists exact reservation and refuses broadened file ACL',()=>fixture(async root=>{
+  const options={enabled:true,root,ownerId:'fixture-owner',journalId:'cd'.repeat(32)};
+  const request={ownerId:options.ownerId,requestId:'synthetic-1',requestDigest:'ab'.repeat(32)};
+  await assert.rejects(openOwnerRequestJournal(options));
+  await initializeOwnerRequestJournal(options);
+  let journal=await openOwnerRequestJournal(options);
+  try{
+    const claim=journal.reserve(request);assert.equal(claim.status,'reserved');
+    assert.equal(journal.finish({...request,lease:claim.lease,state:'settled'}),true);
+  }finally{journal.close();}
+  journal=await openOwnerRequestJournal(options);
+  try{
+    assert.deepEqual(journal.reserve(request),{status:'request_replay_unavailable'});
+    const next={...request,requestId:'synthetic-2'};
+    assert.equal(journal.reserve(next).status,'reserved');
+  }finally{journal.close();}
+  journal=await openOwnerRequestJournal(options);
+  try{
+    assert.deepEqual(journal.reserve({...request,requestId:'synthetic-2'}),{status:'in_progress'});
+    assert.deepEqual(journal.reserve({...request,requestId:'synthetic-3'}),{status:'owner_cleanup_unverified'});
+  }finally{journal.close();}
+  const file=path.join(root,'copilot-request-journal-v1.sqlite');
+  await ps(`$ErrorActionPreference='Stop'
+$file=${val(file)}
+$acl=[IO.File]::GetAccessControl($file)
+$world=[Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($world,[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow))
+[IO.File]::SetAccessControl($file,$acl)`);
+  await assert.rejects(openOwnerRequestJournal(options),/unverified/);
 }));
