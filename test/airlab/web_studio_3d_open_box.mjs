@@ -997,27 +997,52 @@ test('personal photo batch uses view labels and calibrates from one actual dimen
   assert.deepEqual([...centered.mask],[0,1,1,1,0,1,1,1,1,0]);
 });
 
-test('Chromium generates a private uncatalogued object from two local photos without a network request',
+test('Chromium Studio owner pilot prepares private local photos and creates STL only after explicit confirmation',
   { skip: !chromium, timeout: 45000 }, async () => {
     const names = ['studio_3d_preview.mjs','studio_3d_preview_element.mjs','studio_3d_phone_stand.mjs',
       'studio_3d_fdm.mjs','studio_3d_photo.mjs'];
+    const buildRoot = process.env.AIVEXUS_CAD_STATIC_DIR;
+    if (buildRoot) {
+      const dart = await readFile(resolve(buildRoot, 'main.dart.js'), 'utf8');
+      for (const token of ['web_cad_from_description','web_cad_from_photo']) {
+        assert.ok(dart.includes(token), 'Missing packaged 3D source choice: ' + token);
+      }
+    }
     const assets = new Map(await Promise.all(names.map(async name =>
-      [name,await readFile(new URL('../../web/'+name,import.meta.url),'utf8')])));
-    assets.set('index.html','<!doctype html><button id="pick">Foto</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+      [name,await readFile(buildRoot ? resolve(buildRoot,name)
+        : new URL('../../web/'+name,import.meta.url),'utf8')])));
+    assets.set('index.html','<!doctype html><button id="pick-one">Fronte</button><button id="pick-both">Due foto</button><button id="measure">Misura</button><button id="generate">Conferma</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
     assets.set('fixture.mjs',`
       import './studio_3d_preview_element.mjs';
-      let external = false;
-      globalThis.fetch = async url => {
-        if (!String(url).startsWith('/api/cantiere/cad/')) external = true;
+      import { readStudioStl } from './studio_3d_preview.mjs';
+      let external = 0, phonePilot = 0;
+      globalThis.fetch = async (url, opts) => {
+        if (!String(url).startsWith('/api/cantiere/cad/')) external++;
+        if (opts?.body && JSON.parse(opts.body).action === 'phone_stand_capability') phonePilot++;
         return Response.json({revisions:[],activeJob:null});
+      };
+      const blobs = new Map();
+      const createUrl = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = blob => {
+        const url = createUrl(blob);
+        blobs.set(url,blob);
+        return url;
       };
       const viewer = document.createElement('aivexus-stl-preview');
       viewer.setAttribute('project-id','web-project:1795000000000000');
-      viewer.setAttribute('project-description','Riproduci da foto un oggetto personale, larghezza 60 mm');
+      viewer.setAttribute('project-description','Da foto: oggetto personale');
+      viewer.setAttribute('project-lang','it');
       document.body.append(viewer);
       const root=viewer.shadowRoot, pick=root.querySelector('[data-batch]');
-      const selection = new DataTransfer();
-      for (const [name,w] of [['lato.png',40],['fronte.png',60]]) {
+      const generate=root.querySelector('[data-auto-generate]');
+      const link=root.querySelector('[data-profile-download]');
+      const out=document.querySelector('#result');
+      if (!root.querySelector('[data-photo]').open ||
+          !root.querySelector('[data-auto-photo]').open ||
+          !root.querySelector('[data-phone-stand-pilot]').hidden ||
+          !generate.disabled || !link.hidden) throw new Error('Photo entry is not ready');
+      const files = [];
+      for (const [name,w] of [['fronte.png',60],['lato.png',40]]) {
         const c = document.createElement('canvas');
         c.width=120;c.height=160;
         const ctx=c.getContext('2d');
@@ -1025,22 +1050,163 @@ test('Chromium generates a private uncatalogued object from two local photos wit
         ctx.fillStyle='black';ctx.fillRect(20,20,w,120);
         ctx.fillStyle='white';ctx.fillRect(20,20,10,30);
         const bytes=Uint8Array.from(atob(c.toDataURL().split(',')[1]),ch=>ch.charCodeAt(0));
-        selection.items.add(new File([bytes],name,{type:'image/png'}));
+        files.push(new File([bytes],name,{type:'image/png'}));
       }
-      const status = root.querySelector('[data-auto-status]');
-      new MutationObserver(()=>{
-        if (!external && !root.querySelector('[data-profile-download]').hidden &&
-            status.textContent.includes('120 mm')) document.querySelector('#result').textContent='OK';
-      }).observe(status,{childList:true});
-      document.querySelector('#pick').onclick=()=>{
+      function select(count) {
+        const selection = new DataTransfer();
+        files.slice(0,count).forEach(file => selection.items.add(file));
         pick.files=selection.files;
         pick.dispatchEvent(new Event('change'));
+      }
+      const status = root.querySelector('[data-auto-status]');
+      new MutationObserver(async ()=>{
+        if (external || phonePilot) throw Error('Private photo entered an external or Fold route');
+        const text = status.textContent;
+        if (text.includes('foto laterale') && generate.disabled && link.hidden)
+          out.textContent='Other view requested, no STL';
+        if (text.includes('almeno una misura reale') && generate.disabled && link.hidden)
+          out.textContent='Real scale requested, no STL';
+        if (text.includes('60 × 40 × 120 mm') && text.includes('conferma') && !generate.disabled && link.hidden)
+          out.textContent='Review 60 x 40 x 120, no STL';
+        if (text.includes('STL pronto') && !link.hidden && link.download === 'volume-da-foto.stl') {
+          const blob = blobs.get(link.href);
+          if (!blob) throw Error('Missing downloadable STL bytes');
+          const {bounds,faces}=readStudioStl(await blob.arrayBuffer(),true);
+          if (JSON.stringify(bounds)!=='[[0,60],[0,40],[0,120]]') throw Error('Wrong actual STL bounds');
+          const edges=new Map();
+          for (const face of faces) for (let i=0;i<3;i++) {
+            const a=face[i].join(','),b=face[(i+1)%3].join(',');
+            const reverse=b+'|'+a;
+            if (!edges.delete(reverse)) {
+              const key=a+'|'+b;
+              if (edges.has(key)) throw Error('Repeated STL edge');
+              edges.set(key,true);
+            }
+          }
+          if (edges.size) throw Error('Open STL surface');
+          out.textContent='Closed STL ready, no external request';
+        }
+      }).observe(status,{childList:true});
+      document.querySelector('#pick-one').onclick=()=>select(1);
+      document.querySelector('#pick-both').onclick=()=>select(2);
+      document.querySelector('#measure').onclick=()=>{
+        const width=root.querySelector('[data-width]');
+        width.value=60;
+        width.dispatchEvent(new Event('input'));
+        width.dispatchEvent(new Event('change'));
       };
+      document.querySelector('#generate').onclick=()=>generate.click();
     `);
     const result = await createChromiumWebVerifier({executable:chromium})({assets,checks:[
-      {action:'click',selector:'#pick'},
-      ...Array(8).fill({action:'text',selector:'#pick',value:'Foto'}),
-      {action:'text',selector:'#result',value:'OK'},
+      {action:'click',selector:'#pick-one'},
+      ...Array(12).fill({action:'text',selector:'#pick-one',value:'Fronte'}),
+      {action:'text',selector:'#result',value:'Other view requested, no STL'},
+      {action:'click',selector:'#pick-both'},
+      ...Array(12).fill({action:'text',selector:'#pick-both',value:'Due foto'}),
+      {action:'text',selector:'#result',value:'Real scale requested, no STL'},
+      {action:'click',selector:'#measure'},
+      ...Array(12).fill({action:'text',selector:'#measure',value:'Misura'}),
+      {action:'text',selector:'#result',value:'Review 60 x 40 x 120, no STL'},
+      {action:'click',selector:'#generate'},
+      ...Array(20).fill({action:'text',selector:'#generate',value:'Conferma'}),
+      {action:'text',selector:'#result',value:'Closed STL ready, no external request'},
+    ]});
+    assert.equal(result.status,'passed',JSON.stringify(result));
+  });
+
+test('Chromium Studio owner pilot looks up only a confirmed public inventory and lets the user edit its height',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names = ['studio_3d_preview.mjs','studio_3d_preview_element.mjs','studio_3d_phone_stand.mjs',
+      'studio_3d_fdm.mjs','studio_3d_photo.mjs'];
+    const buildRoot = process.env.AIVEXUS_CAD_STATIC_DIR;
+    const assets = new Map(await Promise.all(names.map(async name =>
+      [name,await readFile(buildRoot ? resolve(buildRoot,name)
+        : new URL('../../web/'+name,import.meta.url),'utf8')])));
+    assets.set('index.html','<!doctype html><button id="before">Control</button><button id="search">Search</button><button id="edit">Edit height</button><button id="generate">Confirm</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs',`
+      import './studio_3d_preview_element.mjs';
+      const inventory='84.AB.671', calls=[];
+      const images = new Map();
+      const pages = [];
+      for (const [view,w] of [['front',60],['right side',40]]) {
+        const c = document.createElement('canvas');
+        c.width=120;c.height=160;
+        const ctx=c.getContext('2d');
+        ctx.fillStyle='white';ctx.fillRect(0,0,120,160);
+        ctx.fillStyle='black';ctx.fillRect(20,20,w,120);
+        const bytes=Uint8Array.from(atob(c.toDataURL().split(',')[1]),ch=>ch.charCodeAt(0));
+        const address='https://upload.wikimedia.org/wikipedia/commons/'+view.replace(' ','-')+'.png';
+        images.set(address,bytes);
+        pages.push({title:'File:Public object, '+view+' - Getty Museum ('+inventory+').jpg',
+          imageinfo:[{thumburl:address,metadata:[{name:'ImageDescription',value:'Bronze; 33.1 cm; Museum'}]}]});
+      }
+      globalThis.fetch = async (url, opts) => {
+        if (String(url).startsWith('/api/cantiere/cad/')) return Response.json({revisions:[],activeJob:null});
+        const parsed=new URL(url);
+        if (opts.credentials!=='omit' || opts.referrerPolicy!=='no-referrer' ||
+            opts.body || String(url).includes('PRIVATE_DETAIL_NOT_SENT'))
+          throw Error('Public lookup transferred private data');
+        calls.push(String(url));
+        if (parsed.hostname==='commons.wikimedia.org') {
+          if (parsed.searchParams.get('gsrsearch')!=='intitle:"'+inventory+'"')
+            throw Error('Unexpected public lookup query');
+          return Response.json({query:{pages}});
+        }
+        if (images.has(String(url)))
+          return new Response(images.get(String(url)),{headers:{'content-type':'image/png'}});
+        throw Error('Unexpected lookup host');
+      };
+      const viewer=document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id','web-project:1795000000000000');
+      viewer.setAttribute('project-description','Da foto: Getty Museum '+inventory+' PRIVATE_DETAIL_NOT_SENT');
+      document.body.append(viewer);
+      const root=viewer.shadowRoot, run=root.querySelector('[data-auto-analyze]');
+      const generate=root.querySelector('[data-auto-generate]');
+      const height=root.querySelector('[data-height]');
+      const link=root.querySelector('[data-profile-download]');
+      const status=root.querySelector('[data-auto-status]');
+      const out=document.querySelector('#result');
+      document.querySelector('#before').onclick=()=>{
+        if (calls.length || !generate.disabled || !link.hidden) throw Error('Lookup started without confirmation');
+        out.textContent='No lookup or STL on opening';
+      };
+      document.querySelector('#search').onclick=()=>run.click();
+      document.querySelector('#edit').onclick=()=>{
+        height.value=330;
+        height.dispatchEvent(new Event('input'));
+        height.dispatchEvent(new Event('change'));
+        if (!generate.disabled || !link.hidden) throw Error('Changed measure retained approval');
+        out.textContent='Edited height needs new review';
+      };
+      document.querySelector('#generate').onclick=()=>generate.click();
+      new MutationObserver(()=>{
+        const message=status.textContent;
+        if (calls.length===3 && height.valueAsNumber===331 && !generate.disabled &&
+            link.hidden && message.includes('331 mm da metadati'))
+          out.textContent='Sourced editable height 331, awaiting confirmation';
+        if (calls.length===6 && height.valueAsNumber===330 && !generate.disabled &&
+            link.hidden && message.includes('330 mm') && !message.includes('da metadati'))
+          out.textContent='Revised 330 mm, awaiting confirmation';
+        if (!link.hidden && message.includes('STL pronto') && message.includes('330 mm') &&
+            link.download==='volume-da-foto.stl' && calls.length===6)
+          out.textContent='Explicit STL from revised public measurements';
+      }).observe(status,{childList:true});
+    `);
+    const result = await createChromiumWebVerifier({executable:chromium})({assets,checks:[
+      ...Array(8).fill({action:'text',selector:'#before',value:'Control'}),
+      {action:'click',selector:'#before'},
+      {action:'text',selector:'#result',value:'No lookup or STL on opening'},
+      {action:'click',selector:'#search'},
+      ...Array(14).fill({action:'text',selector:'#search',value:'Search'}),
+      {action:'text',selector:'#result',value:'Sourced editable height 331, awaiting confirmation'},
+      {action:'click',selector:'#edit'},
+      {action:'text',selector:'#result',value:'Edited height needs new review'},
+      {action:'click',selector:'#search'},
+      ...Array(14).fill({action:'text',selector:'#search',value:'Search'}),
+      {action:'text',selector:'#result',value:'Revised 330 mm, awaiting confirmation'},
+      {action:'click',selector:'#generate'},
+      ...Array(20).fill({action:'text',selector:'#generate',value:'Confirm'}),
+      {action:'text',selector:'#result',value:'Explicit STL from revised public measurements'},
     ]});
     assert.equal(result.status,'passed',JSON.stringify(result));
   });
