@@ -58,6 +58,7 @@ String? publicLogProjection(String line) {
     'FINAL_RESPONSE',
     'CLOUD_ROUTING',
     'CLOUD_HTTP_FAILURE',
+    'COPILOT_DIRECT_HTTP_400',
     'ASSISTANT_WEB_ENRICH',
     'ANDROID_PROCESS_EXIT_HISTORY',
     'FORENSIC_UNCAUGHT_DART_EXCEPTION',
@@ -164,6 +165,19 @@ String? publicLogProjection(String line) {
       'provider': routing[3]!,
       'decision': routing[4]!,
       'reason': routing[5]!,
+    });
+  }
+
+  // Direct Copilot HTTP 400 reason is an allowlisted category, never a body.
+  if (event == 'COPILOT_DIRECT_HTTP_400') {
+    final match = RegExp(
+      r'^reason=(unknown|modelNotAvailable|temperatureRejected|maxTokensRejected)$',
+    ).firstMatch(rest);
+    if (match == null) return null;
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': 'COPILOT_DIRECT_HTTP_400',
+      'reason': match[1]!,
     });
   }
 

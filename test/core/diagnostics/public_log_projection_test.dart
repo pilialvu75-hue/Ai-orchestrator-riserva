@@ -398,6 +398,30 @@ void main() {
     );
   });
 
+  test('exports direct Copilot 400 categories and rejects extra fields', () {
+    for (final reason in [
+      'unknown',
+      'modelNotAvailable',
+      'temperatureRejected',
+      'maxTokensRejected',
+    ]) {
+      final line = publicLogProjection(
+        '$time [COPILOT_DIRECT_HTTP_400] reason=$reason',
+      );
+      expect(jsonDecode(line!), <String, dynamic>{
+        'time': '2026-09-06T02:57:18.238076',
+        'event': 'COPILOT_DIRECT_HTTP_400',
+        'reason': reason,
+      });
+    }
+    expect(publicLogProjection(
+      '$time [COPILOT_DIRECT_HTTP_400] reason=private-token',
+    ), isNull);
+    expect(publicLogProjection(
+      '$time [COPILOT_DIRECT_HTTP_400] reason=unknown token=private',
+    ), isNull);
+  });
+
   test('exports only closed HTTP 429 receipt fields', () {
     final line = publicLogProjection(
       '$time [CLOUD_HTTP_FAILURE] provider=mistral status=429 '

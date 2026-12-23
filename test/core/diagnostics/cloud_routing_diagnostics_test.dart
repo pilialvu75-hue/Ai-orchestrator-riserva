@@ -106,6 +106,24 @@ void main() {
     );
   });
 
+  test('direct Copilot 400 receipt accepts only closed reasons', () {
+    for (final reason in [
+      'modelNotAvailable',
+      'temperatureRejected',
+      'maxTokensRejected',
+      'unknown',
+    ]) {
+      CloudRoutingDiagnostics.copilotDirectBadRequest(reason: reason);
+      expect(RuntimeEventLog.instance.entries.last.message,
+          '[COPILOT_DIRECT_HTTP_400] reason=$reason');
+    }
+    CloudRoutingDiagnostics.copilotDirectBadRequest(
+      reason: 'token=private model=private account=private',
+    );
+    expect(RuntimeEventLog.instance.entries.last.message,
+        '[COPILOT_DIRECT_HTTP_400] reason=unknown');
+  });
+
   test('network failures use the fixed network reason', () {
     CloudRoutingDiagnostics.failure(
       providerId: 'openAi',

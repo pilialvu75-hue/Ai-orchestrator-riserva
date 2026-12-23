@@ -47,6 +47,8 @@ void main() {
 
       expect(json['model'], 'custom-model');
       expect(json['tools'], entity.tools);
+      expect(json['temperature'], 0.4);
+      expect(json['max_tokens'], 777);
       expect(messages, hasLength(4));
       expect(messages[0], <String, String>{
         'role': 'system',

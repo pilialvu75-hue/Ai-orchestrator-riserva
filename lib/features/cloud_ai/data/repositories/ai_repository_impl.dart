@@ -180,7 +180,24 @@ class AiRepositoryImpl implements AiRepository {
       );
       _logFailure(requested, request.taskType, failure);
       return const Left(failure);
+    } on CopilotCredentialMissingException {
+      const failure = CloudFailure(
+        'No credential is configured for the direct Copilot connection. '
+        'Choose an already configured provider for this chat.',
+        kind: CloudFailureKind.authentication,
+      );
+      _logFailure(requested, request.taskType, failure);
+      return const Left(failure);
     } on CloudHttpException catch (e) {
+      if (requested == 'copilot' &&
+          e.provider == 'copilot' &&
+          e.statusCode == 400) {
+        CloudRoutingDiagnostics.copilotDirectBadRequest(
+          reason: e is CopilotBadRequestException
+              ? e.reason.name
+              : CopilotBadRequestReason.unknown.name,
+        );
+      }
       CloudRoutingDiagnostics.httpFailure(
         providerId: requested,
         modelId: request.modelId,
@@ -269,7 +286,11 @@ class AiRepositoryImpl implements AiRepository {
           'GitHub Copilot rejected the output-length option sent by this app. '
               'Changing the token or spending settings will not fix this option.',
         CopilotBadRequestReason.unknown =>
-          'Verify the model and account using the official Copilot client.',
+          'This app connection does not use Copilot SDK login. '
+              'Verify model availability in the official Copilot client; '
+              'working there does not confirm access through this connection. '
+              'For this chat, choose another provider already configured in the app. '
+              'Do not change tokens or spending settings based on this error alone.',
       };
       return CloudFailure(
         'GitHub Copilot rejected the direct request (HTTP 400). $detail',

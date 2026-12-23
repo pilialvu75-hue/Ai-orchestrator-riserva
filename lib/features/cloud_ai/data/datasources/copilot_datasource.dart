@@ -12,6 +12,11 @@ class CopilotModelRetiredException implements Exception {
   const CopilotModelRetiredException();
 }
 
+/// The direct provider has no configured credential; no request was sent.
+class CopilotCredentialMissingException implements Exception {
+  const CopilotCredentialMissingException();
+}
+
 /// Only reasons we can surface without retaining untrusted provider text.
 enum CopilotBadRequestReason {
   unknown,
@@ -47,7 +52,7 @@ class CopilotDataSource {
   Future<AiResponseModel> complete(AiRequestModel request) async {
     final credential = apiKey;
     if (credential.isEmpty) {
-      throw const ServerException('Copilot credential not configured');
+      throw const CopilotCredentialMissingException();
     }
 
     final resolvedModel = _modelFor(request);
@@ -56,6 +61,8 @@ class CopilotDataSource {
     if (resolvedModel.trim().toLowerCase() == 'gpt-5.6-terra') {
       throw const CopilotModelRetiredException();
     }
+    // Existing legacy direct connection; SDK credential formats do not establish
+    // compatibility with this transport. Preserve the request's output limit.
     final uri = Uri.parse(AppConstants.copilotChatUrl);
     final body = jsonEncode(
       request.toOpenAiJson(model: resolvedModel),
@@ -128,4 +135,5 @@ class CopilotDataSource {
     final seconds = int.tryParse(response.headers['retry-after'] ?? '');
     return seconds == null || seconds < 0 ? null : Duration(seconds: seconds);
   }
+
 }

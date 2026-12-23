@@ -110,6 +110,18 @@ final class CloudRoutingDiagnostics {
     );
   }
 
+  /// Closed receipt for real direct Copilot HTTP 400 only.
+  /// Unknown strings are reduced to a fixed value and never emitted verbatim.
+  static void copilotDirectBadRequest({required String reason}) {
+    final safe = switch (reason) {
+      'modelNotAvailable' => 'modelNotAvailable',
+      'temperatureRejected' => 'temperatureRejected',
+      'maxTokensRejected' => 'maxTokensRejected',
+      _ => 'unknown',
+    };
+    RuntimeEventLog.instance.emit('[COPILOT_DIRECT_HTTP_400] reason=$safe');
+  }
+
   static String _safeTask(String? taskType) {
     final normalized = taskType?.trim();
     return _taskTypes.contains(normalized) ? normalized! : 'general';
