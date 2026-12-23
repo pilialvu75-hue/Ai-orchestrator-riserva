@@ -40,14 +40,19 @@ class ChatSending extends ChatState {
     required this.messages,
     this.activeProvider = 'assistant',
     this.runtimeMessage,
+    this.requestId,
+    this.stopRequested = false,
   });
 
   final List<ChatMessage> messages;
   final String activeProvider;
   final String? runtimeMessage;
+  /// Opaque ID of this pending turn; stale controls may not stop a later one.
+  final String? requestId;
+  final bool stopRequested;
 
   @override
-  List<Object?> get props => [messages, activeProvider, runtimeMessage];
+  List<Object?> get props => [messages, activeProvider, runtimeMessage, requestId, stopRequested];
 }
 
 class ChatError extends ChatState {

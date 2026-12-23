@@ -34,6 +34,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
     on<EditMessageEvent>(_onEditMessage);
     on<PruneHistoryEvent>(_onPruneHistory);
     on<RecoverFromStuckUiEvent>(_onRecoverFromStuckUi);
+    on<StopChatInferenceEvent>(_onStopChatInference);
     on<DebugClearChatEvent>(_onDebugClearChat);
   }
 
@@ -217,6 +218,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
             attachments: List.unmodifiable(event.attachments),
           );
 
+          send.requestId = optimisticUserMessage.id;
           // Keep one fallback for this turn in the visible history, including
           // attachment identity. Successful reads replace this snapshot with
           // persisted IDs; never append/heuristically match turns by text.
@@ -273,8 +275,9 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
                       ),
                   ],
                 ),
-                runtimeMessage:
-                    runtimeNotice,
+                runtimeMessage: send.stopRequested ? stopRequestedNotice : runtimeNotice,
+                requestId: _chatRepository is IChatInferenceCancellation ? send.requestId : null,
+                stopRequested: send.stopRequested,
               ),
             );
           }
@@ -296,6 +299,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
                     optimisticAssistantMessage,
                 ],
               ),
+              requestId: _chatRepository is IChatInferenceCancellation ? send.requestId : null,
             ),
           );
 
@@ -349,7 +353,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
               systemPrompt: event.systemPrompt,
               attachments: optimisticUserMessage.attachments,
               onPartialResponse: (partialText) {
-                if (!acceptingCallbacks || !_isCurrent(revision, emit)) {
+                if (send.stopRequested || !acceptingCallbacks || !_isCurrent(revision, emit)) {
                   return;
                 }
 
@@ -375,7 +379,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
                 emitTransientSendingState();
               },
               onRuntimeNotice: (notice) {
-                if (!acceptingCallbacks || !_isCurrent(revision, emit)) return;
+                if (send.stopRequested || !acceptingCallbacks || !_isCurrent(revision, emit)) return;
                 runtimeNotice = notice;
 
                 const cloudProviderPrefix =
@@ -438,8 +442,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
               ChatLoaded(
                 messages:
                     List.unmodifiable(_messages),
-                runtimeMessage:
-                    runtimeNotice,
+                runtimeMessage: send.stopRequested ? responseStoppedNotice : runtimeNotice,
               ),
             );
 
@@ -553,12 +556,40 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
     );
   }
 
+  static const stopRequestedNotice = 'Stop requested. Waiting for the inference stream to finish.';
+  static const stopUnavailableNotice = 'Stop is not available in this phase; the current request remains active.';
+  static const responseStoppedNotice = 'Response interrupted; no unfinished assistant reply was saved.';
+
+  void _onStopChatInference(StopChatInferenceEvent event, Emitter<ChatState> emit) {
+    final send = _activeSend;
+    final current = state;
+    final repository = _chatRepository;
+    if (send == null || send.invalidatedByClear || send.stopRequested ||
+        send.sessionId != event.sessionId || _sessionId != event.sessionId ||
+        send.requestId != event.requestId ||
+        current is! ChatSending || current.requestId != event.requestId ||
+        repository is! IChatInferenceCancellation) return;
+    if (!repository.requestStopInference(event.sessionId)) {
+      emit(ChatSending(messages: current.messages,
+          activeProvider: current.activeProvider, requestId: current.requestId,
+          runtimeMessage: stopUnavailableNotice));
+      return;
+    }
+    send.stopRequested = true;
+    emit(ChatSending(messages: current.messages,
+        activeProvider: current.activeProvider, requestId: current.requestId,
+        stopRequested: true, runtimeMessage: stopRequestedNotice));
+  }
+
   Future<void> _onRecoverFromStuckUi(
     RecoverFromStuckUiEvent event,
     Emitter<ChatState> emit,
   ) async {
     if (_clearingSessions.containsKey(event.sessionId)) return;
     if (_sessionId != event.sessionId) return;
+    // Do not turn a requested stop into an optimistic UI unlock before the
+    // repository has actually finished unwinding its scoped inference stream.
+    if (_activeSend?.stopRequested == true) return;
     _log(
       '[inference_loop_detected] '
       'session=${event.sessionId} '
@@ -713,4 +744,6 @@ class _ActiveChatSend {
   final String sessionId;
   void Function()? resume;
   bool invalidatedByClear = false;
+  String? requestId;
+  bool stopRequested = false;
 }

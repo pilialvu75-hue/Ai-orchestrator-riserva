@@ -4,6 +4,10 @@ class CancellationToken {
 
   bool get isCancelled => _isCancelled;
 
+  /// A request owner can offer cancellation only while its runtime is bound.
+  /// An unbound token is not evidence that an action or tool can be stopped.
+  bool get hasActiveListeners => !_isCancelled && _listeners.isNotEmpty;
+
   void cancel() {
     if (_isCancelled) return;
     _isCancelled = true;

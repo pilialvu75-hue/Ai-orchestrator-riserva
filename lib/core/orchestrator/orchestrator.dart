@@ -4,6 +4,7 @@ import 'package:ai_orchestrator/core/orchestrator/task_type.dart';
 import 'package:ai_orchestrator/core/planner/planner_service.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
@@ -109,7 +110,12 @@ class Orchestrator {
     bool documentContext = false,
     String? documentWebQuery,
     HybridCloudRuntimeSourceEvidence? trustedCloudSourceEvidence,
+    CancellationToken? callerCancellationToken,
   }) {
+    if (callerCancellationToken?.isCancelled ?? false) {
+      return Stream.value(InferenceResponse.error('Inference cancelled.',
+          state: InferenceTerminalState.cancelled));
+    }
     _logForensic(
       '[ORCHESTRATOR_SEND] session=$sessionId'
       ' stage=orchestrator.handleStream'
@@ -164,6 +170,7 @@ class Orchestrator {
         isOffline: isOffline,
         maxTokens: maxTokens,
         temperature: temperature,
+        callerCancellationToken: callerCancellationToken,
       );
     }
 
@@ -171,6 +178,7 @@ class Orchestrator {
       InferenceRequest(
         sessionId: sessionId,
         prompt: input,
+        callerCancellationToken: callerCancellationToken,
         systemPrompt: documentContext && documentWebQuery == null
             ? AssistantWebSearchPolicy.applyOfflineOnlyMarker(systemPrompt)
             : systemPrompt,
@@ -413,6 +421,7 @@ class Orchestrator {
     required bool isOffline,
     required int? maxTokens,
     required double? temperature,
+    CancellationToken? callerCancellationToken,
   }) async* {
     final request = _routeRequest(
       await _buildWebSearchRequest(
@@ -424,7 +433,7 @@ class Orchestrator {
         maxTokens: maxTokens,
         temperature: temperature,
       ),
-    );
+    ).copyWith(callerCancellationToken: callerCancellationToken);
 
     yield* _inferenceService.stream(request);
     _logForensic(

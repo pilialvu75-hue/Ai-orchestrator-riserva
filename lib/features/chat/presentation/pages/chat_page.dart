@@ -990,6 +990,10 @@ class _ChatPageState extends State<ChatPage>
         state is ChatSending;
 
     if (state is ChatSending) {
+      if (state.stopRequested) {
+        _deadlockController.cancelGuard();
+        return;
+      }
       final hasAssistantToken =
           state.messages.any(
         (message) =>
@@ -2376,15 +2380,14 @@ class _ChatBodyState
   String? _runtimeMessageForState(
     ChatState state,
   ) {
-    if (state is ChatLoaded) {
-      return state.runtimeMessage;
-    }
-
-    if (state is ChatSending) {
-      return state.runtimeMessage;
-    }
-
-    return null;
+    final message = state is ChatLoaded ? state.runtimeMessage :
+        state is ChatSending ? state.runtimeMessage : null;
+    return switch (message) {
+      OrchestratorStateEngine.stopRequestedNotice => context.l10n.t('stop_response_requested'),
+      OrchestratorStateEngine.stopUnavailableNotice => context.l10n.t('stop_response_unavailable'),
+      OrchestratorStateEngine.responseStoppedNotice => context.l10n.t('stop_response_done'),
+      _ => message,
+    };
   }
 
   @override
@@ -3009,6 +3012,15 @@ class _ChatBodyState
                   _sendFromComposer,
               isLoading:
                   isLoading,
+              stopRequested: state is ChatSending && state.stopRequested,
+              onStopInference: state is ChatSending && state.requestId != null
+                  ? () => context.read<OrchestratorStateEngine>().add(
+                        StopChatInferenceEvent(
+                          sessionId: widget.chatNavigation.sessionId,
+                          requestId: state.requestId!,
+                        ),
+                      )
+                  : null,
               onStartLiveSession:
                   widget
                       .onStartLiveSession,

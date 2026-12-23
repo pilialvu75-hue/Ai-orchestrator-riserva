@@ -7,6 +7,7 @@ import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
@@ -135,7 +136,13 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     bool documentContext = false,
     String? documentWebQuery,
     HybridCloudRuntimeSourceEvidence? trustedCloudSourceEvidence,
+    CancellationToken? callerCancellationToken,
   }) async* {
+    if (callerCancellationToken?.isCancelled ?? false) {
+      yield InferenceResponse.error('Inference cancelled.',
+          state: InferenceTerminalState.cancelled);
+      return;
+    }
     if (documentContext) {
       // Do not interpret content extracted from a file as shopping,
       // web-search, clock, recall, planning or device commands.
@@ -151,6 +158,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
         documentContext: true,
         documentWebQuery: documentWebQuery,
         trustedCloudSourceEvidence: trustedCloudSourceEvidence,
+        callerCancellationToken: callerCancellationToken,
       );
       return;
     }
@@ -301,6 +309,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
         input: input, sessionId: sessionId, context: context,
         systemPrompt: systemPrompt, isOffline: isOffline,
         maxTokens: maxTokens, temperature: temperature,
+        callerCancellationToken: callerCancellationToken,
       );
       return;
     }
@@ -363,6 +372,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       isOffline: safeOffline,
       maxTokens: maxTokens,
       temperature: temperature,
+      callerCancellationToken: callerCancellationToken,
       // Web/tool retrieval or rewritten sport follow-ups have a different
       // source than the Chat user's literal question/system text. Do NOT
       // present them as if they came from the original Chat assembly.
@@ -409,6 +419,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     required bool isOffline,
     int? maxTokens,
     double? temperature,
+    CancellationToken? callerCancellationToken,
   }) async* {
     var topic = input.trim();
     if (AssistantWebSearchPolicy.isContextualWebRequest(topic) ||
@@ -477,6 +488,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     final request = InferenceRequest(
       sessionId: sessionId,
       prompt: topic,
+      callerCancellationToken: callerCancellationToken,
       systemPrompt: _mergeSystemPrompt(systemPrompt, result.output),
       context: List<ChatTurn>.unmodifiable(context),
       isOffline: false,

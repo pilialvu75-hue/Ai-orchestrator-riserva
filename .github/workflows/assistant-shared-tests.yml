@@ -84,6 +84,13 @@ jobs:
           test/features/cloud_ai/data/models/ai_request_model_test.dart
           test/core/diagnostics/cloud_routing_diagnostics_test.dart
           test/core/diagnostics/public_log_projection_test.dart
+      - name: Verify request-scoped Assistant Stop without live providers
+        run: >-
+          flutter test
+          test/features/chat/presentation/widgets/chat_composer_primary_action_test.dart
+          test/features/chat/data/repositories/chat_inference_stop_integration_test.dart
+          test/core/orchestrator/state_engine/orchestrator_state_engine_test.dart
+          test/presentation/chat/controllers/chat_runtime_guard_contract_test.dart
       - name: Verify shared Assistant behavior
         run: >-
           flutter test

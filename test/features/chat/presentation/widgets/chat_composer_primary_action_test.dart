@@ -8,6 +8,8 @@ void main() {
     bool loading = false,
     bool liveEnabled = true,
     VoidCallback? live,
+    VoidCallback? stop,
+    bool stopRequested = false,
     required VoidCallback send,
   }) {
     return MaterialApp(
@@ -18,6 +20,9 @@ void main() {
             isLoading: loading,
             liveEnabled: liveEnabled,
             onLive: live,
+            onStop: stop,
+            stopRequested: stopRequested,
+            stopTooltip: 'Interrompi risposta',
             onSend: send,
             sendTooltip: 'Invia',
             emptyTooltip: 'Scrivi un messaggio',
@@ -73,6 +78,37 @@ void main() {
       send: () {},
     ));
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byTooltip('Avvia Live'), findsNothing);
+  });
+
+  testWidgets('busy inference offers Stop rather than another Send or Live',
+      (tester) async {
+    var stops = 0;
+    await tester.pumpWidget(host(
+      hasDraft: false,
+      loading: true,
+      stop: () => stops++,
+      live: () => fail('No Live while busy'),
+      send: () => fail('No repeated send while busy'),
+    ));
+    final stop = find.byTooltip('Interrompi risposta');
+    expect(stop, findsOneWidget);
+    expect(find.byIcon(Icons.stop), findsOneWidget);
+    expect(find.byTooltip('Avvia Live'), findsNothing);
+    expect(find.byTooltip('Invia'), findsNothing);
+    await tester.tap(stop);
+    expect(stops, 1);
+    // The repository has accepted the request but has not finished cleanup.
+    await tester.pumpWidget(host(
+      hasDraft: false,
+      loading: true,
+      stopRequested: true,
+      stop: () => fail('Duplicate stop while cleanup is active'),
+      live: () => fail('No Live while cleaning up'),
+      send: () => fail('No send while cleaning up'),
+    ));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(stop, findsNothing);
     expect(find.byTooltip('Avvia Live'), findsNothing);
   });
 }
