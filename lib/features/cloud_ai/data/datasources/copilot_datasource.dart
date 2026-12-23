@@ -7,6 +7,11 @@ import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_request_model.d
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_response_model.dart';
 import 'package:http/http.dart' as http;
 
+/// The direct provider has no configured credential; no request was sent.
+class CopilotCredentialMissingException implements Exception {
+  const CopilotCredentialMissingException();
+}
+
 /// The saved Copilot model is known to have been retired by GitHub.
 class CopilotModelRetiredException implements Exception {
   const CopilotModelRetiredException();
@@ -47,7 +52,7 @@ class CopilotDataSource {
   Future<AiResponseModel> complete(AiRequestModel request) async {
     final credential = apiKey;
     if (credential.isEmpty) {
-      throw const ServerException('Copilot credential not configured');
+      throw const CopilotCredentialMissingException();
     }
 
     final resolvedModel = _modelFor(request);

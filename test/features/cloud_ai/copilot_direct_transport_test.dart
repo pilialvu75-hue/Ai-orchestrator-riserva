@@ -11,17 +11,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
-AiRepositoryImpl _repository(http.Client client) => AiRepositoryImpl(
+AiRepositoryImpl _repository(http.Client client, {String credential = 'fixture-only'}) => AiRepositoryImpl(
       openAiDataSource: OpenAiDataSource(apiKey: 'unused'),
       geminiDataSource: GeminiDataSource(apiKey: 'unused'),
       claudeDataSource: ClaudeDataSource(apiKey: 'unused'),
       copilotDataSource: CopilotDataSource(
-        apiKeyProvider: () => 'fixture-only',
+        apiKeyProvider: () => credential,
         httpClient: client,
       ),
     );
 
 void main() {
+  test('manual Copilot without a credential fails locally as authentication',
+      () async {
+    final repository = _repository(
+      MockClient((_) async => fail('A missing credential must not issue HTTP.')),
+      credential: '  ',
+    );
+    final result = await repository.sendQueryWithProvider(
+      'copilot',
+      const AiRequest(prompt: 'hello', modelId: 'fixture-model'),
+    );
+    result.fold((failure) {
+      final cloud = failure as CloudFailure;
+      expect(cloud.kind, CloudFailureKind.authentication);
+      expect(cloud.statusCode, isNull);
+      expect(cloud.retryable, isFalse);
+      expect(cloud.message, contains('No credential'));
+    }, (_) => fail('Missing credential must not report a response.'));
+  });
+
   test('manual Copilot rejects the retired default without sending', () async {
     final repository = _repository(
       MockClient((_) async => fail('The retired model must not be sent.')),
@@ -62,6 +81,9 @@ void main() {
       expect(cloud.retryable, isFalse);
       expect(cloud.message, contains('official Copilot client'));
       expect(cloud.message, isNot(contains('private upstream text')));
+      expect(cloud.message, contains('does not use Copilot SDK login'));
+      expect(cloud.message, contains('another provider already configured'));
+      expect(cloud.message, contains('Do not change tokens or spending settings'));
     }, (_) => fail('HTTP 400 must not report success.'));
   });
 
