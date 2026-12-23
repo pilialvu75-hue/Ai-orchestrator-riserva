@@ -200,6 +200,70 @@ void main() {
     );
   }
 
+
+  testWidgets('3D has equal description and photo entries; photo needs no description',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final storage = await WorkshopWebProjectStorage.open();
+    final provider = _CountingProvider();
+    final controller = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: WorkshopWebProjectsPage(controller: controller, storage: storage),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nuovo progetto'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('web_project_type_cad')));
+    await tester.tap(find.byKey(const Key('web_project_type_cad')));
+    await tester.pumpAndSettle();
+    const fromPhoto = Key('web_cad_from_photo');
+    const fromDescription = Key('web_cad_from_description');
+    expect(find.byKey(fromDescription), findsOneWidget);
+    expect(find.byKey(fromPhoto), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(find.byKey(fromDescription)).selected, isTrue);
+    await tester.ensureVisible(find.byKey(fromPhoto));
+    await tester.tap(find.byKey(fromPhoto));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(find.byKey(fromPhoto)).selected, isTrue);
+    expect(find.text('Dettagli della foto (facoltativi)'), findsOneWidget);
+
+    await tester.ensureVisible(find.byType(TextField).first);
+    await tester.enterText(find.byType(TextField).first, 'Oggetto personale');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Continua nello Studio 3D'), 200,
+      scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('Continua nello Studio 3D'));
+    await tester.pumpAndSettle();
+    final preview = tester.widget<WorkshopWebCadPreviewPage>(
+      find.byType(WorkshopWebCadPreviewPage),
+    );
+    expect(preview.description, 'Da foto');
+    expect(preview.title, 'Oggetto personale');
+    expect(provider.calls, 0);
+
+    // Saved brief preserves the chosen entrance without creating fake photo
+    // input metadata, uploading a photo or claiming a completed project.
+    final projects = await storage.loadAll();
+    expect(projects, hasLength(1));
+    expect(projects.single.goal, 'Da foto');
+    expect(projects.single.status, WorkshopWebProjectStatus.draft);
+    expect(projects.single.extension?.isReadOnly, isFalse);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Apri Studio Stampa 3D'));
+    await tester.tap(find.text('Apri Studio Stampa 3D'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<WorkshopWebCadPreviewPage>(
+      find.byType(WorkshopWebCadPreviewPage)).description, 'Da foto');
+    expect(provider.calls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'editing software locks project kind and preserves the existing identity',
     (tester) async {

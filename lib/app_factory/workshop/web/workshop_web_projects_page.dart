@@ -56,6 +56,7 @@ final class _WorkshopWebProjectsPageState
   bool _loading = true;
   bool _showNewProject = false;
   bool _busy = false;
+  bool _cadFromPhoto = false;
 
   String _tr(String source) => WorkshopWebLanguageScope.tr(context, source);
 
@@ -250,6 +251,7 @@ final class _WorkshopWebProjectsPageState
     _goalController.clear();
     _selectedPlatforms.clear();
     _newProjectKind = AivexusProjectKind.software;
+    _cadFromPhoto = false;
     _editingProject = null;
     setState(() {
       _selectedProject = null;
@@ -289,8 +291,15 @@ final class _WorkshopWebProjectsPageState
   Future<void> _createDomainDraft() async {
     if (_busy) return;
     final title = _titleController.text.trim();
-    final goal = _goalController.text.trim();
+    final details = _goalController.text.trim();
     final kind = _newProjectKind;
+    // A photo draft has no saved photo attachment until the local Studio file
+    // is selected. Keep the existing validated CAD extension; mark the chosen
+    // entry in the ordinary human-readable brief, not fake input metadata.
+    final fromPhoto = kind == AivexusProjectKind.cad && _cadFromPhoto;
+    final goal = fromPhoto
+        ? (details.isEmpty ? 'Da foto' : 'Da foto: $details')
+        : details;
     if (title.isEmpty || goal.isEmpty || kind == AivexusProjectKind.software) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -768,6 +777,7 @@ proposta breve, concreta e approvabile.
                             ? null
                             : (_) => setState(() {
                                 _newProjectKind = option.kind;
+                                _cadFromPhoto = false;
                                 _selectedPlatforms.clear();
                               }),
                       ),
@@ -831,6 +841,35 @@ proposta breve, concreta e approvabile.
                   ),
                 ),
               ],
+              if (_newProjectKind == AivexusProjectKind.cad &&
+                  _editingProject == null) ...<Widget>[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      key: const Key('web_cad_from_description'),
+                      avatar: const Icon(Icons.edit_note),
+                      label: Text(_tr('Da descrizione')),
+                      selected: !_cadFromPhoto,
+                      onSelected: _busy ? null : (_) => setState(() => _cadFromPhoto = false),
+                    ),
+                    ChoiceChip(
+                      key: const Key('web_cad_from_photo'),
+                      avatar: const Icon(Icons.photo_camera_outlined),
+                      label: Text(_tr('Da foto')),
+                      selected: _cadFromPhoto,
+                      onSelected: _busy ? null : (_) => setState(() => _cadFromPhoto = true),
+                    ),
+                  ],
+                ),
+                if (_cadFromPhoto)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(_tr('Aggiungi le foto nello Studio. Restano nel browser.')),
+                  ),
+              ],
               const SizedBox(height: 18),
               TextField(
                 controller: _goalController,
@@ -841,12 +880,16 @@ proposta breve, concreta e approvabile.
                   labelText: _newProjectKind == AivexusProjectKind.software
                       ? _tr('Cosa deve fare?')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? _tr('Cosa vuoi creare?')
+                          ? _tr(_cadFromPhoto && _editingProject == null
+                              ? 'Dettagli della foto (facoltativi)'
+                              : 'Cosa vuoi creare?')
                           : _tr('Descrivi il gioco'),
                   hintText: _newProjectKind == AivexusProjectKind.software
                       ? _tr('Descrivi il comportamento e il risultato desiderato.')
                       : _newProjectKind == AivexusProjectKind.cad
-                          ? _tr('Descrivi a parole l’oggetto che vuoi creare.')
+                          ? _tr(_cadFromPhoto && _editingProject == null
+                              ? 'Indica eventuali misure o un titolo pubblico.'
+                              : 'Descrivi a parole l’oggetto che vuoi creare.')
                           : _tr('Descrivi regole, obiettivo e controlli desiderati.'),
                   alignLabelWithHint: true,
                   border: const OutlineInputBorder(),

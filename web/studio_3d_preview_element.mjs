@@ -4,6 +4,18 @@ import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
 const french = Object.freeze({
+  "Generazione STL in corso…": "Génération STL en cours…",
+  "Analizza / cerca viste pubbliche": "Analyser / chercher des vues publiques",
+  "Genera STL dopo la conferma": "Générer le STL après confirmation",
+  "Ordine delle foto senza nome: fronte, lato, retro, destra, alto. Puoi indicare la vista nei nomi dei file. Prima analizzo le foto, poi aggiungi almeno una misura reale e conferma la generazione.": "Ordre des photos sans nom : face, côté, arrière, droite, dessus. Vous pouvez indiquer la vue dans les noms. Les photos sont d’abord analysées ; ajoutez au moins une dimension réelle et confirmez la génération.",
+  "Misure modificate. Ripeti l’analisi.": "Dimensions modifiées. Relancez l’analyse.",
+  "Dati pubblici modificati. Ripeti l’analisi.": "Données publiques modifiées. Relancez l’analyse.",
+  "Se non hai altre angolazioni, indica un titolo o codice pubblico e scegli la ricerca delle viste.": "Si vous n’avez pas d’autres vues, indiquez un titre ou un numéro public et lancez la recherche.",
+  "Inserisci almeno una misura reale prima di generare STL.": "Indiquez au moins une dimension réelle avant de générer le STL.",
+  "Controlla le quote e conferma la generazione STL.": "Vérifiez les dimensions et confirmez la génération STL.",
+  "Quote proposte (L × P × H): ": "Dimensions proposées (L × P × H) : ",
+  "Le quote mancanti sono stimate. Verifica dettagli, appoggio e supporti.": "Les dimensions manquantes sont estimées. Vérifiez les détails, l’appui et les supports.",
+  "Controlla titolo e codice pubblici e scegli la ricerca delle viste.": "Vérifiez le titre et le numéro publics, puis lancez la recherche des vues.",
   "Carica una foto per la nuova angolazione selezionata.": "Chargez une photo prise sous le nouvel angle sélectionné.",
   "punti. Segna il contorno esterno in ordine.": "points. Tracez le contour extérieur dans l’ordre.",
   "Segna il primo estremo del riferimento.": "Marquez la première extrémité de la référence.",
@@ -142,6 +154,7 @@ class AivexusStlPreview extends HTMLElement {
         [data-phone-stand-pilot] textarea { display: block; box-sizing: border-box; width: 100%; }
         [data-phone-stand-pilot] label { display: block; margin: 0.6em 0; }
         section.photo-project { display: flex; flex-direction: column; }
+        section.photo-project > [data-photo] { order: -1; }
         section.photo-project > :is([data-phone-stand-pilot],form) { order: 2; }
         section.photo-project > [data-profile-download]:not([hidden]), [data-fit-download]:not([hidden]), [data-base-download]:not([hidden]) {
           align-self: flex-start; background:#184762; padding:10px 14px; border-radius:6px; margin:4px 6px 6px 0;
@@ -204,7 +217,7 @@ class AivexusStlPreview extends HTMLElement {
           <details data-auto-photo>
             <summary>Ricostruzione automatica da foto o catalogo</summary>
             <label>Foto personali · selezione multipla <input data-batch multiple type="file" accept="image/jpeg,image/png,image/webp"></label>
-            <p>Ordine delle foto senza nome: fronte, lato, retro, destra, alto. Puoi anche indicare la vista nei nomi dei file. Il modello si genera alla selezione. Senza misure il lato maggiore è impostato a 100 mm.</p>
+            <p>Ordine delle foto senza nome: fronte, lato, retro, destra, alto. Puoi indicare la vista nei nomi dei file. Prima analizzo le foto, poi aggiungi almeno una misura reale e conferma la generazione.</p>
             <label><input data-relief type="checkbox"> Rilievo leggero dai contrasti della foto · stima influenzata dalle ombre</label>
             <label><input data-rotation type="checkbox"> Oggetto di rivoluzione · stima piena da una sola vista frontale</label>
             <p>Usa due viste ortogonali della stessa posa, con sfondo uniforme. Nella laterale il davanti va a sinistra. Per le viste o l’altezza mancanti cerco su Wikimedia Commons inviando il codice di inventario oppure il titolo pubblico e il nome del museo. Le foto locali restano sul dispositivo.</p>
@@ -215,7 +228,8 @@ class AivexusStlPreview extends HTMLElement {
             <label>Altezza (mm) <input data-height type="number" step="any" min="0.1" max="500"></label>
             <label>Frontale <input data-front type="file" accept="image/jpeg,image/png,image/webp"></label>
             <label>Laterale <input data-side type="file" accept="image/jpeg,image/png,image/webp"></label>
-            <button type="button">Completa le viste e genera STL</button>
+            <button type="button" data-auto-analyze>Analizza / cerca viste pubbliche</button>
+            <button type="button" data-auto-generate disabled>Genera STL dopo la conferma</button>
             <output data-auto-status aria-live="polite"></output>
           </details>
           <p data-photo-measure data-photo-guide role="status"></p>
@@ -661,8 +675,12 @@ class AivexusStlPreview extends HTMLElement {
     }
 
     if (projectId) {
-      if (!approvedGeometry) void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
-        projectDescription, language, requests.signal);
+      const photoDraft = /\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo|Getty Museum)\b/i.test(projectDescription);
+      // A Fold-specific pilot is not the generic 3D entry point.
+      if (!approvedGeometry && !photoDraft && /\b(?:z[\s-]*fold|galaxy\s+fold)(?:\d{1,2})?\b/i.test(projectDescription)) {
+        void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
+          projectDescription, language, requests.signal);
+      }
       form.hidden = false;
       const photoPanel = root.querySelector('[data-photo]');
       photoPanel.hidden = false;
@@ -694,6 +712,8 @@ class AivexusStlPreview extends HTMLElement {
           updatePrintReport();
         }
       }, t, projectDescription, () => loadNumber);
+      // Local photography remains usable even when revision history is not.
+      if (photoDraft && !approvedGeometry) startPhoto?.(projectDescription);
       try { pending = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* browser storage optional */ }
       updateControls();
       history.addEventListener('change', selectRevision);
