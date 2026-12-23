@@ -16,6 +16,7 @@ final class WorkshopWebModelRoute {
     required this.testApproved,
     required this.selectable,
     this.manualOnly = false,
+    this.prototypeOnly = false,
   });
 
   final String routeId;
@@ -25,6 +26,7 @@ final class WorkshopWebModelRoute {
   final bool testApproved;
   final bool selectable;
   final bool manualOnly;
+  final bool prototypeOnly;
 
   static WorkshopWebModelRoute? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -44,6 +46,7 @@ final class WorkshopWebModelRoute {
       bindingPresent: raw['bindingPresent'] == true,
       testApproved: raw['testApproved'] == true,
       manualOnly: raw['manualOnly'] == true,
+      prototypeOnly: raw['prototypeOnly'] == true,
       selectable: raw['selectable'] == true &&
           raw['bindingPresent'] == true &&
           raw['testApproved'] == true,
@@ -109,7 +112,7 @@ final class WorkshopWebModelCatalogueClient {
         );
       }
       final rows = (decoded['models'] as List)
-          .take(20)
+          .take(32)
           .map(WorkshopWebModelRoute.fromJson)
           .whereType<WorkshopWebModelRoute>()
           .toList(growable: false);

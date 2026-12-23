@@ -56,6 +56,36 @@ void main() {
     expect(catalog.hasTestRoutes, isTrue);
   });
 
+  test('New catalogue rows are retained and prototype-only flag is parsed',
+      () async {
+    final catalog = await WorkshopWebModelCatalogueClient(
+      baseUri: Uri.parse('https://example.invalid/'),
+      client: MockClient((req) async => http.Response(jsonEncode({
+        'version': 1,
+        'capability': 'orchestration',
+        'configStatus': 'configured',
+        'models': [
+          for (var i = 0; i < 20; i++)
+            {
+              'routeId': 'route-$i', 'model': 'example-$i',
+              'provider': 'Example', 'bindingPresent': true,
+              'testApproved': true, 'selectable': true,
+            },
+          {
+            'routeId': 'kimi-k31-pro-nvidia-probe',
+            'model': 'moonshotai/kimi-k3.1-pro', 'provider': 'NVIDIA NIM',
+            'bindingPresent': true, 'testApproved': true, 'selectable': true,
+            'manualOnly': true, 'prototypeOnly': true,
+          },
+        ],
+      }), 200)),
+    ).load();
+    expect(catalog.models, hasLength(21));
+    expect(catalog.models.last.prototypeOnly, isTrue);
+    expect(catalog.models.last.manualOnly, isTrue);
+    expect(catalog.models.first.prototypeOnly, isFalse);
+  });
+
   test('Manual Web model choice persists but disabled choices fail closed',
       () async {
     SharedPreferences.setMockInitialValues(<String, Object>{});

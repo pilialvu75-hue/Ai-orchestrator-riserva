@@ -5,7 +5,7 @@ import test from 'node:test';
 // Load the actual Pages Function as ESM without executing any network call.
 // This suite uses only fake credentials and mocked HTTP responses.
 const source = await readFile('functions/api/cantiere/inference.js', 'utf8');
-const { onRequestBroker: onRequest, createWebBuilderInference } = await import(
+const { onRequestBroker: onRequest, createWebBuilderInference, freeProviderModels } = await import(
   'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
 );
 
@@ -253,4 +253,106 @@ test('production proposal AUTO uses authorized Workers AI rather than retired or
   const unavailable = await onRequest({request:request(),env},{productionOwner:true});
   assert.equal(unavailable.status,503);
   assert.equal(fetch.mock.callCount(),0);
+});
+
+test('new selectable model routes are disabled until exact free/privacy gates', () => {
+  const env = {
+    AIVEXUS_WEB_GEMINI_FREE_PROJECT_KEY: 'synthetic-key',
+    AIVEXUS_WEB_OPENROUTER_API_KEY: 'synthetic-key',
+    AIVEXUS_WEB_NVIDIA_PROTOTYPE_API_KEY: 'synthetic-key',
+  };
+  const expected = [
+    'gemini-helium', 'particle-1-openrouter', 'flint-11-openrouter',
+    'nemotron-35-super-vl-openrouter', 'kimi-k31-pro-nvidia-probe',
+    'nemotron-35-super-vl-nvidia-probe',
+  ];
+  for (const id of expected) {
+    const row = freeProviderModels(env).find(r => r.routeId === id);
+    assert.ok(row);
+    assert.equal(row.selectable, false);
+    assert.equal(row.builderAvailable, false);
+    assert.equal(row.manualOnly, true);
+    assert.equal(createWebBuilderInference(env).supportsBuilderRoute(id), false);
+  }
+  env.AIVEXUS_WEB_GEMINI_HELIUM_FREE_VERIFIED = 'true';
+  assert.equal(createWebBuilderInference(env).supportsBuilderRoute('gemini-helium'), false);
+  env.AIVEXUS_WEB_GEMINI_FREE_PROJECT_VERIFIED = 'true';
+  assert.equal(createWebBuilderInference(env).supportsBuilderRoute('gemini-helium'), true);
+});
+
+test('new OpenRouter routes are manual-only and use strict zero-price/privacy options', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push(body);
+    assert.equal(new URL(url).hostname, 'openrouter.ai');
+    assert.equal(options.redirect, 'error');
+    return Response.json({
+      model: body.model,
+      choices: [{ finish_reason: 'stop', message: { content: 'Verified output' } }],
+    });
+  });
+  const infer = createWebBuilderInference({
+    AIVEXUS_WEB_OPENROUTER_API_KEY: 'synthetic-key',
+    AIVEXUS_WEB_OPENROUTER_NEW_MODELS_VERIFIED: 'true',
+  });
+  const input = [{ role: 'user', content: 'Synthetic only' }];
+  const expected = [
+    ['particle-1-openrouter','particle-ai/particle-1:free'],
+    ['flint-11-openrouter','recursive/flint-v1.1:free'],
+    ['nemotron-35-super-vl-openrouter','nvidia/nemotron-3.5-super-vl:free'],
+  ];
+  for (const [id, model] of expected) {
+    assert.equal((await infer(input,id)).ok,true);
+    const body = calls.at(-1);
+    assert.equal(body.model,model);
+    assert.deepEqual(body.provider, {
+      max_price: { prompt: 0, completion: 0, request: 0 },
+      data_collection: 'deny', zdr: true, allow_fallbacks: false,
+    });
+  }
+  await infer(input);
+  assert.equal(calls.at(-1).model,'google/gemma-4-31b-it:free');
+  assert.equal(calls.length,4);
+});
+
+test('new NVIDIA prototype routes never receive ordinary project input', async t => {
+  const env = {
+    AIVEXUS_WEB_NVIDIA_PROTOTYPE_API_KEY: 'synthetic-key',
+    AIVEXUS_WEB_NVIDIA_PROTOTYPE_MODELS_VERIFIED: 'true',
+  };
+  const pairs = [
+    ['kimi-k31-pro-nvidia-probe','moonshotai/kimi-k3.1-pro'],
+    ['nemotron-35-super-vl-nvidia-probe','nvidia/nemotron-3.5-super-vl-120b-a12b'],
+  ];
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(url, endpoint);
+    assert.equal(body.messages[1].content, 'Print the exact test marker.');
+    assert.doesNotMatch(JSON.stringify(body), /SENSITIVE_SENTINEL/);
+    return Response.json({
+      model: body.model,
+      choices: [{ finish_reason: 'stop', message: { content: marker } }],
+    });
+  });
+  for (const [routeId,model] of pairs) {
+    const row = freeProviderModels(env).find(r => r.routeId === routeId);
+    assert.equal(row.prototypeOnly,true);
+    assert.equal(row.selectable,true);
+    assert.equal(row.builderAvailable,false);
+    assert.equal(createWebBuilderInference(env),null);
+    const make = selfTest => new Request('https://aivexus.pages.dev/api/cantiere/inference',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ version:1, capability:'orchestration', routeId,
+        selfTest,messages:[{role:'user',content:'SENSITIVE_SENTINEL'}] })
+    });
+    const before = fetch.mock.callCount();
+    assert.equal((await onRequest({env,request:make(false)}, {productionOwner:true})).status,503);
+    assert.equal((await onRequest({env,request:make(false)})).status,403);
+    assert.equal(fetch.mock.callCount(),before);
+    const result = await onRequest({env,request:make(true)}, {productionOwner:true});
+    assert.equal(result.status,200);
+    assert.equal((await result.json()).model,model);
+    assert.equal(fetch.mock.callCount(),before+1);
+  }
 });
