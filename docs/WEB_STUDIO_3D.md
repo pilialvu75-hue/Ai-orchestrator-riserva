@@ -41,3 +41,13 @@ Il collaudo locale ha decodificato i JPEG di Wikimedia Commons e ridimensionato 
 
 I campioni non includono un riferimento metrico verificato sul piano dell'oggetto. Nessuna delle tre foto ha quindi prodotto una misura in millimetri o uno STL. Il test evidenzia la differenza tra rilevare una sagoma 2D e ricostruire la geometria. Per verificare le dimensioni di una scatola servono viste dello stesso oggetto con un riferimento metrico, inclusa una vista superiore utile per le pareti.
 La ripetizione del collaudo con il filtro rettangolare ha escluso la scatola ripresa in obliquo dalle stime automatiche. La sagoma occupava circa il 59% del suo rettangolo esterno. Gli altri due campioni continuano a non produrre un contorno accettato.
+
+
+## Ingresso da descrizione o da foto (23 dicembre 2026)
+
+Nel menu Nuovo progetto → 3D le due voci **Da descrizione** e **Da foto** hanno lo stesso livello. Per la foto basta il titolo del progetto; misure e dettagli sono facoltativi. Le fotografie sono selezionate nello Studio, rimangono nel browser e non vengono registrate come allegati inesistenti. Il breve descrittivo conserva l'ingresso scelto alla riapertura. Il pilot specifico Galaxy Z Fold resta disponibile per richieste esplicitamente Fold, non per qualsiasi fotografia.
+
+La selezione delle foto analizza le sagome locali e chiede le viste mancanti. Serve almeno una quota reale oppure una misura recuperata da metadati pubblici: il flusso non genera in scala arbitraria. Se non ci sono altre angolazioni, l'utente può confermare un titolo Getty o un codice pubblico e avviare esplicitamente la ricerca Wikimedia. Non trasmette foto personali, descrizione privata, token o credenziali ai siti di ricerca. L'altezza recuperata è indicata come metadato e resta modificabile.
+
+Il riepilogo L × P × H distingue le misure stimate; la creazione STL parte soltanto con la conferma esplicita. Il volume da sagome resta un'approssimazione, non una fotogrammetria completa o un riconoscimento automatico universale dell'oggetto. Non inventare dettagli nascosti o identificazioni: in assenza di dati pubblici verificabili chiedere altre viste o una misura. La prova Chromium usa solo immagini sintetiche, verifica il blob STL effettivo e i bordi chiusi, e simula il catalogo pubblico (nessuna chiamata a provider o caricamento di immagini private).
+
