@@ -230,19 +230,25 @@ void main() {
     final prompt=find.byKey(const Key('ai_coder_prompt'));
     await tester.enterText(prompt,'Private draft not transmitted');
     final power=find.byKey(const Key('ai_coder_mode_power'));
-    await tester.tap(power);
+    await tester.ensureVisible(power);
     await tester.pumpAndSettle();
+    await tester.tap(power.hitTestable());
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(power).selected,isTrue);
     final pilotSubmit=find.byKey(const Key('ai_coder_pilot_submit'));
     await tester.scrollUntilVisible(pilotSubmit,160,scrollable:find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(pilotSubmit);
+    await tester.pumpAndSettle();
     expect(tester.widget<FilledButton>(pilotSubmit).onPressed,isNotNull);
-    await tester.tap(pilotSubmit);
+    await tester.tap(pilotSubmit.hitTestable());
     await tester.pumpAndSettle();
     expect(find.text(aiCoderPowerCommand),findsOneWidget);
     expect(requests.where((r)=>r.method=='POST'),isEmpty);
     await tester.tap(find.text('Annulla').last);
     await tester.pumpAndSettle();
     expect(requests.where((r)=>r.method=='POST'),isEmpty);
-    await tester.tap(pilotSubmit);
+    await tester.tap(pilotSubmit.hitTestable());
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('ai_coder_confirm_pilot')));
     await tester.pumpAndSettle();
@@ -259,6 +265,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home:WorkshopWebAiCoderPage(key:const ValueKey('reopen-receipt'),accessClient:client)));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(pilotSubmit,180,scrollable:find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
     expect(tester.widget<FilledButton>(pilotSubmit).onPressed,isNull);
     expect(requests.where((r)=>r.method=='POST'),hasLength(1));
     expect(requests.any((r)=>r.url.queryParameters['requestId']==data['requestId']),isTrue);
@@ -278,5 +285,46 @@ void main() {
     expect(job.commentUrl,'$aiCoderIssue#issuecomment-17');
     await store.clearConfirmed(receipt,job);
     expect(await store.load(),isNull);
+  });
+  testWidgets('Owner revoked during explicit confirmation never reserves or posts', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280,1400));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    var owner=true;
+    final requests=<http.Request>[];
+    http.Response json(Object data,int code)=>http.Response(jsonEncode(data),code,headers:{'content-type':'application/json'});
+    final client=MockClient((request) async {
+      requests.add(request);
+      if(request.url.path=='/api/cantiere/access/status') return owner?json(_owner,200):json({'ok':false},403);
+      if(request.url.queryParameters['capability']=='1') return json({'version':1,'ok':true,'task':aiCoderTask,'ready':true},200);
+      throw StateError('Unexpected request');
+    });
+    await tester.pumpWidget(MaterialApp(home:WorkshopWebAiCoderPage(accessClient:client)));
+    await tester.pumpAndSettle();
+    final button=find.byKey(const Key('ai_coder_pilot_submit'));
+    await tester.scrollUntilVisible(button,160,scrollable:find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button.hitTestable());
+    await tester.pumpAndSettle();
+    owner=false;
+    await tester.tap(find.byKey(const Key('ai_coder_confirm_pilot')));
+    await tester.pumpAndSettle();
+    expect(find.text('Accesso riservato al proprietario.'),findsOneWidget);
+    expect(requests.where((r)=>r.method=='POST'),isEmpty);
+    expect((await SharedPreferences.getInstance()).getString(AiCoderReceiptStore.key),isNull);
+  });
+
+  test('Concurrent receipt owners cannot reserve two fresh IDs', () async {
+    final results=await Future.wait([
+      for (final mode in ['savings','power'])
+        () async {
+          try { return await AiCoderReceiptStore().reserve(mode); }
+          on StateError { return null; }
+        }(),
+    ]);
+    final accepted=results.whereType<AiCoderPending>().toList();
+    expect(accepted,hasLength(1));
+    expect((await AiCoderReceiptStore().load())?.requestId,accepted.single.requestId);
   });
 }
