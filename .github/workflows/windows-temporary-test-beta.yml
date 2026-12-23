@@ -1,0 +1,578 @@
+name: AIVEXUS Windows temporary TEST beta (manual, not Authenticode-signed)
+
+on:
+  # An explicit owner dispatch on reviewed main only. No fallback from signed builds.
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed current main commit
+        required: true
+        type: string
+      owner_accepts_unsigned:
+        description: Explicit acceptance of public non-Authenticode TEST beta; Windows may block installation
+        required: true
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-temporary-test-beta.yml'
+      - 'test/scripts/test_windows_temporary_test_beta.py'
+permissions:
+  contents: read
+  actions: read
+
+# Serialize temporary TEST beta requests.
+concurrency:
+  group: windows-unsigned-test-beta-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s test/scripts -p test_windows_temporary_test_beta.py
+
+  build:
+    # Build only. No repository write, attestations or signing credentials in this job.
+    if: >-
+      github.actor == 'pilialvu75-hue' && github.triggering_actor == 'pilialvu75-hue' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && inputs.owner_accepts_unsigned == true
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 90
+    outputs:
+      source_sha: ${{ steps.source.outputs.main_sha }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Validate reviewed main and explicit owner acceptance
+        id: source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          OWNER_ACCEPTS_UNSIGNED: ${{ inputs.owner_accepts_unsigned }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mainSha = gh api "repos/$env:GITHUB_REPOSITORY/commits/main" --jq '.sha'
+          if ($LASTEXITCODE -ne 0 -or $mainSha -notmatch '^[0-9a-f]{40}$') {
+            throw 'Cannot resolve current reviewed main commit.'
+          }
+          if ($env:EXPECTED_MAIN_SHA -cne $mainSha -or $env:GITHUB_SHA -cne $mainSha -or
+              $env:OWNER_ACCEPTS_UNSIGNED -cne 'true') {
+            throw 'Explicit owner acceptance and exact reviewed main are required.'
+          }
+          # A successful dispatch for the same exact source is never rebuilt;
+          # one owner dispatch is sufficient and the artifact has explicit provenance.
+          $priorRuns = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/actions/workflows/windows-temporary-test-beta.yml/runs?head_sha=$mainSha&event=workflow_dispatch&per_page=100") --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot establish prior TEST beta dispatch state.' }
+          if (@($priorRuns | Where-Object { $_ -and "$_" -cne $env:GITHUB_RUN_ID }).Count -ne 0) {
+            throw 'An TEST beta dispatch already succeeded for this exact source. Refusing duplicate build.'
+          }
+          Write-Warning 'PUBLIC TEST BETA ONLY, non-Authenticode. Windows may block installation; no protection changes.'
+          "main_sha=$mainSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host 'Owner-authorized exact source verified.'
+      - name: Checkout authorized source and native submodules
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.source.outputs.main_sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      # Git for Windows runners can lack Info-ZIP even when Flutter's cache misses.
+      # The pinned action calls unzip -q -o ARCHIVE -d DEST; use Windows bsdtar
+      # only for this exact contract and verify it before downloading Flutter.
+      - name: Ensure ZIP extraction for Flutter SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -v
+            exit 0
+          fi
+          tools_dir="$(cygpath -u "$RUNNER_TEMP")/flutter-zip-tools"
+          mkdir -p "$tools_dir"
+          cat > "$tools_dir/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# != 5 || "$1" != -q || "$2" != -o || "$4" != -d ]]; then
+            echo "Unsupported unzip invocation" >&2
+            exit 2
+          fi
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          test -x "$bsdtar"
+          mkdir -p "$5"
+          "$bsdtar" -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          SH
+          chmod +x "$tools_dir/unzip"
+          sample="$tools_dir/probe"
+          mkdir -p "$sample/input" "$sample/output"
+          printf 'flutter-zip-probe\n' > "$sample/input/probe.txt"
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          "$bsdtar" -a -cf "$(cygpath -w "$sample/probe.zip")" -C "$(cygpath -w "$sample/input")" probe.txt
+          "$tools_dir/unzip" -q -o "$sample/probe.zip" -d "$sample/output"
+          cmp "$sample/input/probe.txt" "$sample/output/probe.txt"
+          cygpath -w "$tools_dir" >> "$GITHUB_PATH"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Stamp NEW updater-detectable Windows beta version
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+\d+)?\s*$' | Select-Object -First 1
+          if (-not $versionLine) { throw 'Invalid pubspec version.' }
+          $base = $versionLine.Matches[0].Groups[1].Value
+          $build = 200000 + [int]$env:GITHUB_RUN_NUMBER
+          # The signed Windows workflow and coordinated releases have different counters.
+          # The updater compares numeric builds for the same app version.
+          $releasedTags = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/releases?per_page=100") --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the published build floor; refusing to publish.' }
+          $tagPattern = '^v' + [regex]::Escape($base) + '(?:-[A-Za-z0-9._-]+)?\+([0-9]+)$'
+          foreach ($releasedTag in $releasedTags) {
+            if ($releasedTag -cmatch $tagPattern) {
+              $build = [Math]::Max([long]$build, ([long]$Matches[1] + 1))
+            }
+          }
+          if ($build -gt [int]::MaxValue) { throw 'Next Windows build number is out of range.' }
+          $tag = "v$base-beta+$build"
+          # A release that does not exist is the normal path. Do NOT invoke
+          # the old GitHub CLI lookup under ErrorActionPreference=Stop: exits 1
+          # for 404 and a PowerShell native-command error can abort this job.
+          # Only an authenticated HTTP 404 authorizes creation; an API/auth
+          # failure must never be misread as "free to publish".
+          $encodedTag = [Uri]::EscapeDataString($tag)
+          $releaseUri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$encodedTag"
+          $releaseLookup = Invoke-WebRequest -Method Get -Uri $releaseUri -SkipHttpErrorCheck -Headers @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          if ($releaseLookup.StatusCode -eq 200) {
+            throw "Release $tag already exists; refusing overwrite."
+          }
+          if ($releaseLookup.StatusCode -ne 404) {
+            throw "GitHub release lookup failed with HTTP $($releaseLookup.StatusCode)."
+          }
+          $tagLookup = Invoke-WebRequest -Method Get -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/ref/tags/$encodedTag" -SkipHttpErrorCheck -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          if ($tagLookup.StatusCode -ne 404) { throw 'Exact tag exists or cannot be verified.' }
+          $releaseVersion = "$base+$build"
+          $pubspec = Get-Content 'pubspec.yaml' -Raw
+          $updated = $pubspec -replace '(?m)^version:\s*.*$', "version: $releaseVersion"
+          if ($updated -eq $pubspec) { throw 'Version stamp failed.' }
+          Set-Content -Path 'pubspec.yaml' -Value $updated -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$releaseVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Restore locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze Computer Use
+        run: flutter analyze --no-fatal-infos lib/features/computer_use test/features/computer_use
+
+      - name: Test interactive QA flag and Computer Use
+        run: >-
+          flutter test --reporter expanded
+          --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
+          --dart-define=AIVEXUS_EXPECT_COMPUTER_USE_QA_ENABLED=true
+          test/features/computer_use
+
+      - name: Verify Windows CUDA resident bootstrap and device selection
+        run: >-
+          flutter test --reporter expanded
+          test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart
+          test/native/runtime/windows/windows_cuda_device_test.dart
+
+      - name: Test CPU-only modern routing and protected HYBRID beta profile
+        shell: pwsh
+        run: |
+          flutter test --reporter expanded --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true --dart-define=AIVEXUS_EXPECT_HYBRID_QA_ENABLED=true test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart test/app/runtime_bootstrap_cloud_consent_flag_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'CPU routing or HYBRID beta contract failed.' }
+
+      - name: Build AIVEXUS Windows with Computer Use, CUDA and ChatGPT local test menu
+        run: >-
+          flutter build windows --release
+          --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true
+          --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
+          --dart-define=AIVEXUS_WINDOWS_CUDA_QA=true
+          --dart-define=AIVEXUS_LOCAL_TEST_BRIDGE=true
+
+      - name: Package ChatGPT Desktop local MCP adapter in application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseDir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          $toolsDir = Join-Path $releaseDir 'mcp-tools'
+          New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+          $source = Join-Path $PWD 'scripts\chatgpt_bridge\aivexus_mcp.ps1'
+          $dest = Join-Path $toolsDir 'aivexus_mcp.ps1'
+          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            throw 'Missing ChatGPT MCP adapter; refusing an incomplete beta.'
+          }
+          Copy-Item -LiteralPath $source -Destination $dest
+          if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) {
+            throw 'ChatGPT MCP adapter was not packaged.'
+          }
+          $tokens = $null
+          $parseErrors = $null
+          [Management.Automation.Language.Parser]::ParseFile($dest, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            throw "Packaged ChatGPT MCP adapter syntax errors: $($parseErrors.Count)"
+          }
+
+      - name: Test authenticated local ChatGPT bridge
+        shell: pwsh
+        run: flutter test test/core/diagnostics/chatgpt_bridge/
+
+      - name: Bundle and audit pinned ASUS CUDA engine (Beta only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          & (Join-Path $PWD 'tool\bundle_windows_modern_runtime.ps1') -ReleaseDir $dir
+          & (Join-Path $PWD 'tool\bundle_windows_cuda_runtime.ps1') -ReleaseDir $dir
+          # PowerShell scripts throw on error; LASTEXITCODE here can be stale/null.
+          # Do not interpret it as the result of a PowerShell script invocation.
+          & (Join-Path $PWD 'tool\test_windows_cuda_bundle.ps1') -ReleaseDir $dir
+          # The CUDA import audit throws on any missing or invalid dependency.
+          if (-not (Test-Path (Join-Path $dir 'runtime-modern\llama-server.exe') -PathType Leaf)) { throw 'Modern CPU resident server is missing.' }
+
+      - name: Verify bundled LOCAL inference including the real modern CPU resident
+        shell: pwsh
+        env:
+          AI_ORCHESTRATOR_WINDOWS_SMOKE_MODERN: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          & (Join-Path $PWD 'tool\test_windows_llama_bundle.ps1') -ReleaseDir $dir
+          # Local inference verification throws on failure.
+          & (Join-Path $PWD 'tool\patch_windows_bundle_win7.ps1') -ReleaseDir $dir
+          # Compatibility patcher throws on failure; no stale native exit code.
+          if (-not (Test-Path (Join-Path $dir 'ai_orchestrator.exe'))) { throw 'Missing app EXE.' }
+          if (-not (Test-Path (Join-Path $dir 'data'))) { throw 'Missing Flutter data.' }
+
+      - name: Verify installer/update and recovery contracts
+        shell: pwsh
+        run: |
+          python -m unittest discover -s test/scripts -p test_windows_release_recovery_contract.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Recovery contract failed' }
+          python -m unittest discover -s test/scripts -p test_windows_selective_gpu_installation.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'GPU selection contract failed' }
+          .\tool\windows_rollback\test_recovery.ps1
+          flutter test test/core/system/update/windows_update_installer_test.dart test/core/system/update/windows_update_manager_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows update tests failed.' }
+
+      - name: Compile Windows recovery helper for TEST beta
+        id: recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path $csc)) { throw 'Missing legacy .NET Framework compiler.' }
+          $dir = Join-Path $PWD 'build\windows\computer-use-beta'
+          New-Item $dir -ItemType Directory -Force | Out-Null
+          $exe = Join-Path $dir 'AivexusRecovery.exe'
+          $manifest = Join-Path $PWD 'tool\windows_rollback\recovery.manifest'
+          $source = Join-Path $PWD 'tool\windows_rollback\AivexusRecovery.cs'
+          & $csc /nologo /target:exe /r:System.Windows.Forms.dll "/win32manifest:$manifest" "/out:$exe" $source
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) {
+            throw 'Could not compile Windows 8.1 recovery helper.'
+          }
+          "helper=$exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Prepare Inno Setup with existing installation identity
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($compiler) { $iscc = $compiler.Source }
+          }
+          if (-not $iscc) { throw 'Missing Inno Setup compiler.' }
+          $redist = $null
+          if ($env:VCToolsRedistDir) {
+            $redist = Get-ChildItem $env:VCToolsRedistDir -Filter vc_redist.x64.exe -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $redist) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vswhere) {
+              $visualStudio = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+              if ($visualStudio) {
+                $redist = Get-ChildItem (Join-Path $visualStudio 'VC\Redist\MSVC') -Filter vc_redist.x64.exe -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+              }
+            }
+          }
+          if (-not $redist) { throw 'Missing verified VC++ 2022 redistributable.' }
+          $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          $outDir = Join-Path $PWD 'build\windows\computer-use-beta'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          @(
+            "#define AivexusRecoveryHelper `"${{ steps.recovery.outputs.helper }}`"",
+            "#define AppVersion `"${{ steps.version.outputs.version }}`"",
+            "#define ReleaseDir `"$dir`"",
+            "#define VCRedistPath `"$($redist.FullName)`"",
+            "#define OutputDir `"$outDir`""
+          ) | Set-Content 'windows\installer\ci_generated.iss' -Encoding ascii
+          "iscc=$iscc" | Out-File $env:GITHUB_OUTPUT -Append
+          "out_dir=$outDir" | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: Produce clearly labeled unsigned Windows Setup.exe with verified recovery helper
+        id: installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & '${{ steps.package.outputs.iscc }}' (Join-Path $PWD 'windows\installer\ai_orchestrator.iss')
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned QA Setup compilation failed.' }
+          $exe = Join-Path '${{ steps.package.outputs.out_dir }}' 'AI-Orchestrator-Setup-x64.exe'
+          if (-not (Test-Path $exe) -or (Get-Item $exe).Length -lt 1048576) {
+            throw 'Missing or implausible Setup.exe.'
+          }
+          $appExe = Join-Path $PWD 'build\windows\x64\runner\Release\ai_orchestrator.exe'
+          $recovery = '${{ steps.recovery.outputs.helper }}'
+          $expectedAppVersion = '${{ steps.version.outputs.version }}'
+          $actualVersion = (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion
+          if ($actualVersion -cne $expectedAppVersion) {
+            throw 'Packaged application version does not match the TEST beta receipt.'
+          }
+          $appHash = (Get-FileHash -LiteralPath $appExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $recoveryHash = (Get-FileHash -LiteralPath $recovery -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($sig.Status -ne 'NotSigned') {
+            throw 'Expected exactly NotSigned from TEST beta path. Review provenance.'
+          }
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $digest = "$exe.sha256"
+          [IO.File]::WriteAllText($digest, "$sha  AI-Orchestrator-Setup-x64.exe`n", [Text.Encoding]::ASCII)
+          $receipt = Join-Path (Split-Path -Parent $exe) 'TEST-BETA-RECEIPT.json'
+          [ordered]@{
+            schema_version = 1
+            channel = 'public-windows-test-beta'
+            source_sha = '${{ steps.source.outputs.main_sha }}'
+            version = '${{ steps.version.outputs.version }}'
+            workflow_run = $env:GITHUB_RUN_ID
+            installer_name = 'AI-Orchestrator-Setup-x64.exe'
+            installer_bytes = (Get-Item -LiteralPath $exe).Length
+            installer_sha256 = $sha
+            app_exe_sha256 = $appHash
+            recovery_helper_sha256 = $recoveryHash
+            authenticode = 'NotSigned'
+            normal_windows_protections_required = $true
+            physical_asus_install_and_cuda_validated = $false
+          } | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding utf8
+          "exe=$exe" | Out-File $env:GITHUB_OUTPUT -Append
+          "digest=$digest" | Out-File $env:GITHUB_OUTPUT -Append
+          "receipt=$receipt" | Out-File $env:GITHUB_OUTPUT -Append
+      - name: Exercise normal in-place installer upgrade and rollback on ephemeral runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Only the historical public package from the actual installed build,
+          # pinned by known API digest and size; never reuse it as a new release.
+          $old = Join-Path $env:RUNNER_TEMP 'baseline-505567.exe'
+          Invoke-WebRequest -Uri 'https://github.com/pilialvu75-hue/Ai-orchestrator-riserva/releases/download/v1.0.16-beta%2B505567/AI-Orchestrator-Setup-x64.exe' -OutFile $old
+          if ((Get-Item -LiteralPath $old).Length -ne 420362068 -or
+              (Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant() -cne '4a703b9ef28aa53fa922d8b8ee5da52e6b04e3df73c60c1d3ee615d90ad8ba16') {
+            throw 'Historical upgrade baseline integrity check failed.'
+          }
+          $appDir = Join-Path $env:ProgramFiles 'AI Orchestrator'
+          $app = Join-Path $appDir 'ai_orchestrator.exe'
+          if (Test-Path -LiteralPath $appDir) { throw 'Expected a clean ephemeral upgrade runner.' }
+          $flags = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          # Installer uses standard Windows execution path, no policy changes.
+          $first = Start-Process -FilePath $old -ArgumentList $flags -Wait -PassThru
+          if ($first.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $app -PathType Leaf)) { throw 'Baseline normal installation was blocked or failed.' }
+          $priorHash = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+          $data = Join-Path $env:LOCALAPPDATA 'AI Orchestrator'
+          $roaming = Join-Path $env:APPDATA 'com.aiorchestrator\AI Orchestrator'
+          New-Item -ItemType Directory -Path $data,$roaming -Force | Out-Null
+          $marker = Join-Path $data 'ci-upgrade-marker.txt'
+          $roamingMarker = Join-Path $roaming 'ci-upgrade-marker.txt'
+          Set-Content -LiteralPath $marker -Value 'preserve local data'
+          Set-Content -LiteralPath $roamingMarker -Value 'preserve roaming data'
+          $new = '${{ steps.installer.outputs.exe }}'
+          $second = Start-Process -FilePath $new -ArgumentList $flags -Wait -PassThru
+          if ($second.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $app -PathType Leaf)) { throw 'TEST beta normal installation was blocked or failed.' }
+          $receipt = Get-Content -LiteralPath '${{ steps.installer.outputs.receipt }}' -Raw | ConvertFrom-Json
+          if ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.app_exe_sha256 -or
+              (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -cne $receipt.version -or
+              (Get-Content -LiteralPath $marker -Raw).Trim() -cne 'preserve local data' -or
+              (Get-Content -LiteralPath $roamingMarker -Raw).Trim() -cne 'preserve roaming data') {
+            throw 'Upgrade did not preserve data and install exact candidate.'
+          }
+          $helper = Join-Path $env:ProgramData 'AI Orchestrator\Recovery\AivexusRecovery.exe'
+          $snapshots = Join-Path $env:ProgramData 'AI Orchestrator\Recovery\Snapshots'
+          if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.recovery_helper_sha256) { throw 'Installed recovery helper differs from candidate.' }
+          $restoreArgs = "--mode restore --app `"$appDir`" --data `"$data`" --roaming `"$roaming`" --store `"$snapshots`" --confirm yes"
+          $restore = Start-Process -FilePath $helper -ArgumentList $restoreArgs -Wait -PassThru
+          if ($restore.ExitCode -ne 0) { throw 'Normal recovery helper execution failed.' }
+          # GUI applications started with the call operator may return before completion.
+          # Retry observation only; never retry a blocked installer or change OS trust.
+          $deadline = (Get-Date).AddMinutes(3)
+          do {
+            Start-Sleep -Seconds 2
+            $restored = (Test-Path -LiteralPath $app -PathType Leaf) -and ((Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -ceq $priorHash)
+          } until ($restored -or (Get-Date) -ge $deadline)
+          if (-not $restored -or (Get-Content -LiteralPath $marker -Raw).Trim() -cne 'preserve local data' -or
+              (Get-Content -LiteralPath $roamingMarker -Raw).Trim() -cne 'preserve roaming data') {
+            throw 'Rollback did not restore original binary and data.'
+          }
+          $receipt | Add-Member -NotePropertyName ci_upgrade_rollback_passed -NotePropertyValue $true
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath '${{ steps.installer.outputs.receipt }}' -Encoding utf8
+          Write-Host 'Real Windows runner installer upgrade/restore passed. Not proof of ASUS Smart App Control or CUDA inference.'
+
+      - name: Upload exact TEST beta build for provenance and independent verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-beta-${{ github.run_id }}
+          path: |
+            ${{ steps.installer.outputs.exe }}
+            ${{ steps.installer.outputs.digest }}
+            ${{ steps.installer.outputs.receipt }}
+          if-no-files-found: error
+          retention-days: 7
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-beta-${{ github.run_id }}
+          path: dist
+      - name: Attest the exact built installer, checksum and receipt
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      # No source checkout or release-write token in this provenance job.
+
+  publish:
+    needs: [build, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    if: >-
+      github.actor == 'pilialvu75-hue' && github.triggering_actor == 'pilialvu75-hue' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && inputs.owner_accepts_unsigned == true
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+      EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-beta-${{ github.run_id }}
+          path: dist
+      - name: Independently verify provenance and exact immutable bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_SHA" == "$EXPECTED_MAIN_SHA" && "$SOURCE_SHA" == "$GITHUB_SHA" ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ && "$TAG" == "v${VERSION/+/-beta+}" ]]
+          cd dist
+          [[ "$(find . -maxdepth 1 -type f | wc -l)" == 3 ]]
+          for file in AI-Orchestrator-Setup-x64.exe AI-Orchestrator-Setup-x64.exe.sha256 TEST-BETA-RECEIPT.json; do
+            test -f "$file" && test ! -L "$file"
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/windows-temporary-test-beta.yml" \
+              --source-ref refs/heads/main --source-digest "$SOURCE_SHA" --deny-self-hosted-runners
+          done
+          sha256sum --strict -c AI-Orchestrator-Setup-x64.exe.sha256
+          actual="$(sha256sum AI-Orchestrator-Setup-x64.exe | cut -d' ' -f1)"
+          bytes="$(stat -c %s AI-Orchestrator-Setup-x64.exe)"
+          jq -e --arg sha "$SOURCE_SHA" --arg version "$VERSION" --arg digest "$actual" --argjson bytes "$bytes" --arg run "$GITHUB_RUN_ID" '
+            .schema_version == 1 and
+            .channel == "public-windows-test-beta" and
+            .source_sha == $sha and .version == $version and
+            .installer_name == "AI-Orchestrator-Setup-x64.exe" and
+            .installer_sha256 == $digest and .installer_bytes == $bytes and
+            (.workflow_run|tostring) == $run and
+            .authenticode == "NotSigned" and
+            .normal_windows_protections_required == true and .ci_upgrade_rollback_passed == true and
+            .physical_asus_install_and_cuda_validated == false
+          ' TEST-BETA-RECEIPT.json
+      - name: Recheck main and monotonic version; reserve distinct beta tag, never overwrite
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$SOURCE_SHA" ]]
+          # Include drafts and stable/other channels in the numeric floor.
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          python - "$VERSION" "$tags" <<'PY'
+          import re, sys
+          base, build = sys.argv[1].split("+")
+          pattern = re.compile(r"^v" + re.escape(base) + r"(?:-[A-Za-z0-9._-]+)?\+([0-9]+)$")
+          for tag in sys.argv[2].splitlines():
+              match = pattern.fullmatch(tag)
+              if match and int(match.group(1)) >= int(build):
+                  raise SystemExit("Published/draft version floor has moved; refuse stale beta.")
+          PY
+          # CreateRef atomically fails on an occupied tag; never move any ref.
+          # Recheck main before each write. No signed release is modified.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$SOURCE_SHA" ]]
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$TAG" -f sha="$SOURCE_SHA" --silent
+      - name: Stage a new prerelease and validate assets before exposing to Aggiorna
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$SOURCE_SHA" ]]
+          gh release create "$TAG" dist/AI-Orchestrator-Setup-x64.exe dist/AI-Orchestrator-Setup-x64.exe.sha256 dist/TEST-BETA-RECEIPT.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false \
+            --title "AIVEXUS Windows TEST beta $TAG — NON FIRMATA Authenticode" \
+            --notes "Temporary owner-authorized public TEST beta, not production. Installer is NOT Authenticode-signed. GitHub build provenance was independently verified; it does not replace Windows publisher trust. Windows may block installation. Do not disable or bypass Smart App Control, Defender, or any OS protections. Stop if Windows rejects installation. Real CI Windows modern CPU inference, CUDA dependency audit, updater upgrade and rollback passed; physical ASUS/S24 and RTX 4060 inference remain unverified. No Android installer."
+          mkdir verified-download
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir verified-download
+          for file in AI-Orchestrator-Setup-x64.exe AI-Orchestrator-Setup-x64.exe.sha256 TEST-BETA-RECEIPT.json; do
+            cmp "dist/$file" "verified-download/$file"
+          done
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$SOURCE_SHA" ]]
+          # If another publisher raised the numeric floor after tag reservation, do not expose this draft.
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          python - "$VERSION" "$TAG" "$tags" <<'PY'
+          import re, sys
+          base, build = sys.argv[1].split("+")
+          pattern = re.compile(r"^v" + re.escape(base) + r"(?:-[A-Za-z0-9._-]+)?\+([0-9]+)$")
+          for tag in sys.argv[3].splitlines():
+              match = pattern.fullmatch(tag)
+              if tag != sys.argv[2] and match and int(match.group(1)) >= int(build):
+                  raise SystemExit("Another release raised the version floor; keep draft hidden.")
+          PY
+          # This release is unique and the exact assets were retrieved and compared.
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
