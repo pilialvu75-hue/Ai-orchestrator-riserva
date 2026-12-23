@@ -5,6 +5,9 @@ on:
       - 'scripts/dev/copilot-sdk-node-host/github-owner-oauth*.mjs'
       - 'scripts/dev/copilot-sdk-node-host/owner-login.mjs'
       - 'scripts/dev/copilot-sdk-node-host/owner-loopback-host.mjs'
+      - 'scripts/dev/copilot-sdk-node-host/owner-request-journal*.mjs'
+      - 'scripts/dev/copilot_sdk_backend_contract*.mjs'
+      - 'docs/copilot-owner-request-journal.md'
       - '.github/workflows/copilot-owner-oauth.yml'
       - 'docs/copilot-owner-oauth.md'
 permissions:
@@ -22,3 +25,5 @@ jobs:
           node-version: '24'
       - name: Test official OAuth request contract with injected synthetic fetch only
         run: node --test scripts/dev/copilot-sdk-node-host/github-owner-oauth.test.mjs scripts/dev/copilot-sdk-node-host/owner-loopback-host.test.mjs
+      - name: Verify actual durable SQLite storage and fail-closed synthetic chat
+        run: node --test scripts/dev/copilot-sdk-node-host/owner-request-journal.test.mjs scripts/dev/copilot_sdk_backend_contract.test.mjs

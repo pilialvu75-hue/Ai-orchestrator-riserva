@@ -23,7 +23,7 @@ const catalog = [
 
 function fixture({pin='2.0.16', rows=catalog, reply={type:'assistant.message',data:{content:'synthetic answer'}},
     permission=true, cleanupFails=false, authOk=true, budget=approved, oauth=oauthFor, enabled=true,
-    verify, clock=()=>base, deadlineMs=30000, waitForever=false}={}) {
+    verify, clock=()=>base, deadlineMs=30000, waitForever=false, invalidDirectory=false}={}) {
   const events=[];
   let counter=0;
   let owned=[];
@@ -54,7 +54,7 @@ function fixture({pin='2.0.16', rows=catalog, reply={type:'assistant.message',da
     loadSdk:async()=>({name:'@microsoft/copilot-sdk',version:pin,sdk}),
     createIsolatedDirectory:async()=>{
       const id='isolated-'+(++counter);
-      const dirs={id,work:'/synthetic/'+id+'/work',state:'/synthetic/'+id+'/state'};
+      const dirs={id,work:'/synthetic/'+id+'/work',state:invalidDirectory?'/synthetic/'+id+'/work':'/synthetic/'+id+'/state'};
       owned.push(dirs);events.push(['allocate',dirs]);return dirs;
     },
     removeIsolatedDirectory:async value=>{
@@ -211,4 +211,17 @@ test('expiry during asynchronous budget preflight prevents SDK use',async()=>{
   const f=fixture({clock:()=>time,budget:x=>{time=owner.expiresAt;return approved(x);}});
   assert.deepEqual(await send(f),{status:'authorization_required'});
   assert.equal(count(f,'start'),0);
+});
+
+test('invalid allocated directory always cleans up; failed cleanup overrides pre-send result',async()=>{
+  for(const cleanupFails of [false,true]){
+    const f=fixture({invalidDirectory:true,cleanupFails});
+    const expected=cleanupFails?'cleanup_failed':'session_isolation_unavailable';
+    assert.deepEqual(await send(f),{status:expected});
+    assert.equal(count(f,'start'),0);assert.equal(count(f,'send'),0);
+    assert.equal(count(f,'remove'),1);
+    assert.deepEqual(await send(f,{...validBody,requestId:'request-2'}),
+      {status:cleanupFails?'owner_cleanup_unverified':'session_isolation_unavailable'});
+    assert.equal(count(f,'send'),0);
+  }
 });

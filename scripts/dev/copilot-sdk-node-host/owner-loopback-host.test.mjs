@@ -122,3 +122,13 @@ test('host composition refuses without real prerequisite attestation; do not bin
   await assert.rejects(prepareOwnerLoopbackHost({enabled:true,port,ownerId,
     exchangeAndVerifyUser:()=>{},authorizeBudget:()=>{},attestOwnerHost:async()=>({ownerId,noOverageVerified:false})}),/unverified/);
 });
+
+test('generic prerequisite booleans alone cannot compose host without exact commissioned journal',async()=>{
+  const ready={ownerId,isolatedProcessVerified:true,durableReplayVerified:true,noOverageVerified:true};
+  const base={enabled:true,port,ownerId,clientId:'fixture_app',
+    exchangeAndVerifyUser:()=>{},authorizeBudget:()=>{},isolationRoot:'/synthetic-owner-journal'};
+  await assert.rejects(prepareOwnerLoopbackHost({...base,attestOwnerHost:async()=>ready}),/durable journal attestation/);
+  await assert.rejects(prepareOwnerLoopbackHost({...base,requestJournalId:'ab'.repeat(32),
+    attestOwnerHost:async()=>({...ready,requestJournalId:'cd'.repeat(32),journalRoot:base.isolationRoot})}),
+    /durable journal attestation/);
+});

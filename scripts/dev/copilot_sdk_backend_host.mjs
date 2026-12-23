@@ -15,6 +15,7 @@ const validCap = value => Number.isSafeInteger(value) && value > 0 && value <= 3
 const validCredits = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
 const result = status => ({status});
 class Deadline extends Error {}
+class IsolationUnavailable extends Error {}
 
 async function within(task, milliseconds) {
   if (milliseconds <= 0) throw new Deadline();
@@ -71,7 +72,7 @@ export function createPinnedCopilotSdkHost({
     const deadline = performance.now() + deadlineMs;
     const remaining = () => Math.max(0, Math.ceil(deadline - performance.now()));
     const step = task => within(task, remaining());
-    let owned, client, session, sessionId, failedCleanup = false;
+    let owned, client, session, sessionId, failedCleanup = false, allocated = false;
     let outcome = result('sdk_failed');
     const cleanup = async task => {
       try { await within(task, 2500); } catch { failedCleanup = true; }
@@ -82,14 +83,14 @@ export function createPinnedCopilotSdkHost({
           !loaded.sdk?.CopilotClient || !loaded.sdk?.RuntimeConnection)
         return result('sdk_pin_mismatch');
       const pendingDirectory = Promise.resolve().then(createIsolatedDirectory);
-      try { owned = await step(() => pendingDirectory); }
+      try { owned = await step(() => pendingDirectory); allocated = true; }
       catch (error) {
         pendingDirectory.then(value => cleanup(() => removeIsolatedDirectory(value)), () => {});
         throw error;
       }
       if (!owned?.work || !owned?.state || !owned?.id ||
           owned.work === owned.state || typeof owned.id !== 'string')
-        return result('session_isolation_unavailable');
+        throw new IsolationUnavailable();
       const sdk = loaded.sdk;
       // The allocator must provision an empty owner-only directory; its
       // returned env is an explicit allowlist, never copied from process.env.
@@ -155,7 +156,8 @@ export function createPinnedCopilotSdkHost({
         }
       }
     } catch (error) {
-      outcome = result(error instanceof Deadline ? 'timeout' : 'sdk_failed');
+      outcome = result(error instanceof Deadline ? 'timeout' :
+        error instanceof IsolationUnavailable ? 'session_isolation_unavailable' : 'sdk_failed');
     } finally {
       if (session && sessionId && session.sessionId === sessionId) {
         if (outcome.status !== 'completed') await cleanup(() => session.abort());
@@ -168,7 +170,7 @@ export function createPinnedCopilotSdkHost({
           if (!Array.isArray(errors) || errors.length) throw new Error('stop');
         } catch { failedCleanup = true; await cleanup(() => client.forceStop()); }
       }
-      if (owned) await cleanup(() => removeIsolatedDirectory(owned));
+      if (allocated) await cleanup(() => removeIsolatedDirectory(owned));
     }
     return failedCleanup ? result('cleanup_failed') : outcome;
   }
