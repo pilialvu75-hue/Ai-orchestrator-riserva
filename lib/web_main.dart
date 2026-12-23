@@ -7,6 +7,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_browser_audio.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_access_admin_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_account_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_ai_coder_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
@@ -59,6 +60,7 @@ Future<void> main() async {
       projectStorage: projectStorage,
       language: webLanguage,
       modelPreference: webModelPreference,
+      initialCoderPage: access.owner && Uri.base.queryParameters['view'] == 'ai-coder',
     ),
   );
 }
@@ -187,6 +189,7 @@ class WorkshopWebApp extends StatelessWidget {
     required this.projectStorage,
     this.language,
     required this.modelPreference,
+    this.initialCoderPage = false,
   });
 
   final Future<WorkshopCheckpointStore> checkpointStore;
@@ -195,6 +198,7 @@ class WorkshopWebApp extends StatelessWidget {
   final WorkshopWebProjectStorage projectStorage;
   final WorkshopWebLanguage? language;
   final WorkshopWebModelPreference modelPreference;
+  final bool initialCoderPage;
 
   @override
   Widget build(BuildContext context) {
@@ -239,6 +243,7 @@ class WorkshopWebApp extends StatelessWidget {
           projectStorage: projectStorage,
           language: selectedLanguage,
           modelPreference: modelPreference,
+          initialCoderPage: initialCoderPage,
         ),
       ),
     ),
@@ -255,6 +260,7 @@ class WorkshopWebHome extends StatefulWidget {
     required this.projectStorage,
     required this.language,
     required this.modelPreference,
+    this.initialCoderPage = false,
   });
 
   final Future<WorkshopCheckpointStore> checkpointStore;
@@ -263,6 +269,7 @@ class WorkshopWebHome extends StatefulWidget {
   final WorkshopWebProjectStorage projectStorage;
   final WorkshopWebLanguage language;
   final WorkshopWebModelPreference modelPreference;
+  final bool initialCoderPage;
 
   @override
   State<WorkshopWebHome> createState() => _WorkshopWebHomeState();
@@ -277,6 +284,13 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialCoderPage && widget.projectStorage.accountScope == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.projectStorage.accountScope == null) {
+          _openAiCoder();
+        }
+      });
+    }
     if (widget.projectStorage.accountScope != null) {
       unawaited(_recordPresence());
       _presenceTimer = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -303,6 +317,15 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   void dispose() {
     _presenceTimer?.cancel();
     super.dispose();
+  }
+
+  void _openAiCoder({bool closeDrawer = false}) {
+    if (widget.projectStorage.accountScope != null) return;
+    final navigator = Navigator.of(context);
+    if (closeDrawer) navigator.pop();
+    navigator.push(MaterialPageRoute<void>(
+      builder: (_) => const WorkshopWebAiCoderPage(),
+    ));
   }
 
   void _openCloudTools(int initialTab) {
@@ -391,6 +414,13 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                   ));
                 },
               ),
+              if (widget.projectStorage.accountScope == null)
+                ListTile(
+                  key: const Key('web_drawer_ai_coder'),
+                  leading: const Icon(Icons.integration_instructions_outlined),
+                  title: const Text('AI Coder'),
+                  onTap: () => _openAiCoder(closeDrawer: true),
+                ),
               const Divider(),
               ListTile(
                 key: const Key('web_drawer_self_test'),
