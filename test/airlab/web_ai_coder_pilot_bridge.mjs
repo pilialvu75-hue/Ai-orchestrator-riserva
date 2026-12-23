@@ -370,3 +370,21 @@ test('actual Pages adapter defaults off and ignores broader runner credential', 
   assert.equal(githubCalls,0);
   assert.equal(f.writes,0);
 });
+
+test('owner-only capability is local, fail-closed and does not dispatch', async t => {
+  const s = setup(t), auth = await sign();
+  const options = {method:'GET',path:route+'?capability=1'};
+  const ready = await result(await s.handler(request(auth,null,options)),200);
+  assert.deepEqual(ready,{version:1,ok:true,task:PILOT_TASK,ready:true});
+  assert.equal(s.f.writes,0);
+  assert.equal(s.github.calls.length,0);
+  const off = createAiCoderPilotHandler({...s.config,enabled:false});
+  assert.equal((await result(await off(request(auth,null,options)),200)).ready,false);
+  const missing = setup(t,{installSchema:false});
+  assert.equal((await result(await missing.handler(request(auth,null,options)),200)).ready,false);
+  await result(await s.handler(request(null,null,options)),401);
+  await result(await s.handler(request(await sign({email:'tester@example.test'}),null,options)),403);
+  await result(await s.handler(request(auth,null,{...options,site:'cross-site'})),403);
+  await result(await s.handler(request(auth,null,{...options,path:route+'?capability=2'})),400);
+  assert.equal(s.github.calls.length,0);
+});

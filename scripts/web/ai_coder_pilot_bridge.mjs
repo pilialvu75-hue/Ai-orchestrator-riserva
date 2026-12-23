@@ -292,6 +292,17 @@ export function createAiCoderPilotHandler({
     if (!ownerSubject) return reject(403, 'owner_required');
 
     if (!post) {
+      // Readiness is an owner-only local configuration/schema check, not a
+      // provider availability assertion or an external GitHub preflight.
+      if (url.searchParams.size === 1 && url.searchParams.get('capability') === '1') {
+        const configured = dedicatedConfig(token, expectedHeadSha, enabled, tokenVerified) &&
+          typeof githubFetch === 'function';
+        if (!configured) return reply(200, {ok: true, task: PILOT_TASK, ready: false});
+        try {
+          await db.prepare(SELECT + ' LIMIT 1').bind(ownerSubject).first();
+          return reply(200, {ok: true, task: PILOT_TASK, ready: true});
+        } catch (_) { return reply(200, {ok: true, task: PILOT_TASK, ready: false}); }
+      }
       const requestId = url.searchParams.get('requestId');
       const jobId = url.searchParams.get('jobId');
       if (url.searchParams.size !== 1 ||
