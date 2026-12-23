@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_local_model_menu.dart';
@@ -56,6 +57,9 @@ void main() {
       modelState.value = value;
     }));
     await tester.pumpWidget(_harness(modelState, chosen.add));
+    // Locale delegate loads asynchronously; render the real MaterialApp first.
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('chat-local-model-selector')), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('chat-local-model-selector')));
     await tester.pumpAndSettle();
@@ -80,7 +84,7 @@ void main() {
     );
     pending.complete(ModelsLoaded(models: [_ready, invalid, noPath]));
     await tester.pumpAndSettle();
-    await tester.tapAt(const Offset(5, 5));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('chat-local-model-selector')));
     await tester.pumpAndSettle();
@@ -101,6 +105,9 @@ void main() {
       const ModelDownloadError(message: 'synthetic'),
     );
     await tester.pumpWidget(_harness(modelState, (_) {}));
+    // Locale delegate loads asynchronously; render the real MaterialApp first.
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('chat-local-model-selector')), findsOneWidget);
     await tester.tap(find.byKey(const Key('chat-local-model-selector')));
     await tester.pumpAndSettle();
     expect(find.text('Model check failed. Retry under Models.'), findsOneWidget);
