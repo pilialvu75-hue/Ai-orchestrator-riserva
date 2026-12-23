@@ -12,7 +12,7 @@ const _owner = <String, Object>{'ok': true, 'role': 'owner', 'canUseStudio': tru
 
 void main() {
   test('Web entry and drawer require owner; backend has not been wired', () {
-    final entry = File('lib/web_main.dart').readAsStringSync();
+    final entry = File('lib/web_main.dart').readAsStringSync().replaceAll('\r\n', '\n');
     final page = File('lib/app_factory/workshop/web/workshop_web_ai_coder_page.dart').readAsStringSync();
     expect(entry, contains("initialCoderPage: access.owner && Uri.base.queryParameters['view'] == 'ai-coder'"));
     expect(entry, contains('if (widget.initialCoderPage && widget.projectStorage.accountScope == null)'));
