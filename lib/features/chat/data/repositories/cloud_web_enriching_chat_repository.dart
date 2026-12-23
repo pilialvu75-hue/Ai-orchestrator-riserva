@@ -38,7 +38,7 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
   bool requestStopInference(String sessionId) {
     final delegate = _delegate;
     return delegate is IChatInferenceCancellation &&
-        delegate.requestStopInference(sessionId);
+        (delegate as IChatInferenceCancellation).requestStopInference(sessionId);
   }
   final Tool _webSearchTool;
   final AiRuntimeMode Function() _runtimeMode;

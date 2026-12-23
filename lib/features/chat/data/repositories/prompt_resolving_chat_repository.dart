@@ -42,7 +42,7 @@ class PromptResolvingChatRepository implements ChatRepository, VerifiedMemoryAct
   bool requestStopInference(String sessionId) {
     final delegate = _delegate;
     return delegate is IChatInferenceCancellation &&
-        delegate.requestStopInference(sessionId);
+        (delegate as IChatInferenceCancellation).requestStopInference(sessionId);
   }
   final AssistantSystemPromptService _systemPromptService;
   final AssistantDurableMemoryContextService _durableMemoryContextService;

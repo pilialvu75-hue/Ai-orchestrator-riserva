@@ -184,4 +184,41 @@ void main() {
     verifyNever(() => runtime.stream(any()));
     await tester.runAsync(engine.close);
   });
+
+  testWidgets('unexpected terminal failure after Stop remains an error', (tester) async {
+    final store = _Store();
+    final memory = _Memory();
+    final runtime = _Runtime();
+    final executor = _Executor();
+    _stubMemory(memory);
+    final cancelled = Completer<void>();
+    when(() => runtime.stream(any())).thenAnswer((invocation) async* {
+      final request = invocation.positionalArguments.single as InferenceRequest;
+      final token = request.callerCancellationToken!;
+      void cancelListener() => cancelled.complete();
+      token.onCancel(cancelListener);
+      try {
+        await cancelled.future;
+        yield InferenceResponse.error('Synthetic cleanup failure',
+            state: InferenceTerminalState.failed);
+      } finally {
+        token.removeOnCancel(cancelListener);
+      }
+    });
+    final orchestrator = Orchestrator(intentAnalyzer: const IntentAnalyzer(),
+        executor: executor, inferenceService: runtime);
+    final repo = ChatRepositoryImpl(localDataSource: store,
+        conversationMemoryService: memory, orchestrator: orchestrator);
+    final engine = OrchestratorStateEngine(chatRepository: repo);
+    engine.add(const SendMessageEvent(sessionId: 'test', userPrompt: 'Hello'));
+    await tester.pump();
+    final requestId = (engine.state as ChatSending).requestId!;
+    engine.add(StopChatInferenceEvent(sessionId: 'test', requestId: requestId));
+    await tester.pump();
+    final failed = engine.state as ChatLoaded;
+    expect(failed.runtimeMessage, contains('Synthetic cleanup failure'));
+    expect(failed.runtimeMessage, isNot(OrchestratorStateEngine.responseStoppedNotice));
+    expect(store.rows.map((r) => r.role), ['user']);
+    await tester.runAsync(engine.close);
+  });
 }

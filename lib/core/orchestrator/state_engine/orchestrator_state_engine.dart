@@ -569,7 +569,7 @@ class OrchestratorStateEngine extends Bloc<ChatEvent, ChatState> {
         send.requestId != event.requestId ||
         current is! ChatSending || current.requestId != event.requestId ||
         repository is! IChatInferenceCancellation) return;
-    if (!repository.requestStopInference(event.sessionId)) {
+    if (!(repository as IChatInferenceCancellation).requestStopInference(event.sessionId)) {
       emit(ChatSending(messages: current.messages,
           activeProvider: current.activeProvider, requestId: current.requestId,
           runtimeMessage: stopUnavailableNotice));
