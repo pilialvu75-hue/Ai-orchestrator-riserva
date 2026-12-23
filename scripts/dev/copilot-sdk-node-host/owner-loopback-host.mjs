@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createCopilotBackendContract } from '../copilot_sdk_backend_contract.mjs';
 import { createPinnedCopilotSdkHost } from '../copilot_sdk_backend_host.mjs';
 import { createLocalSdkDependencies } from './adapter.mjs';
+import { createWindowsSdkDependencies } from './windows-adapter.mjs';
 import { createOwnerLogin } from './owner-login.mjs';
 
 const MAX_BODY=50000;
@@ -84,7 +85,8 @@ export async function prepareOwnerLoopbackHost({
   if(attestation?.ownerId!==ownerId || attestation?.durableReplayVerified!==true ||
      attestation?.isolatedProcessVerified!==true || attestation?.noOverageVerified!==true)
     throw new Error('Owner host prerequisites unverified');
-  const deps=await createLocalSdkDependencies({enabled:true,isolationRoot});
+  const makeDependencies=process.platform==='win32' ? createWindowsSdkDependencies : createLocalSdkDependencies;
+  const deps=await makeDependencies({enabled:true,isolationRoot});
   const login=createOwnerLogin({enabled:true,ownerId,clientId,
     redirectUri:'http://127.0.0.1:'+port+'/oauth/callback',exchangeAndVerifyUser});
   const contract=createCopilotBackendContract({enabled:true,
