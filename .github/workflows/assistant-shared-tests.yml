@@ -91,6 +91,12 @@ jobs:
           test/features/chat/data/repositories/chat_inference_stop_integration_test.dart
           test/core/orchestrator/state_engine/orchestrator_state_engine_test.dart
           test/presentation/chat/controllers/chat_runtime_guard_contract_test.dart
+      - name: Verify responsive catalogue menu and exact worker digest
+        run: >-
+          flutter test
+          test/features/local_ai/data/services/reference_asset_verifier_test.dart
+          test/features/local_ai/data/services/selected_model_lookup_test.dart
+          test/features/chat/presentation/chat_local_model_menu_test.dart
       - name: Verify shared Assistant behavior
         run: >-
           flutter test

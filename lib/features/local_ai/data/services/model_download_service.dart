@@ -18,6 +18,7 @@ import 'package:ai_orchestrator/core/storage/runtime_model_path_resolver.dart';
 import 'package:ai_orchestrator/core/runtime/inference/qwen3_vl_reference.dart';
 import 'package:ai_orchestrator/features/local_ai/data/services/bundled_model_registry_service.dart';
 import 'package:ai_orchestrator/features/local_ai/data/services/download_integrity.dart';
+import 'package:ai_orchestrator/features/local_ai/data/services/reference_asset_verifier.dart';
 import 'package:ai_orchestrator/features/local_ai/domain/entities/ai_model.dart';
 
 /// Magic bytes that every valid GGUF file starts with: ASCII "GGUF".
@@ -89,10 +90,9 @@ class ModelDownloadService {
 
   final Map<String, CancelToken> _cancelTokens = {};
   Future<AiModel>? _referenceDownloadOperation;
-  // Avoid re-hashing multi-GB objects on each catalog refresh. Only unchanged
-  // file stats in this service instance may reuse a completed digest check.
-  final Map<String, ({int size, DateTime modified, DateTime changed, String digest})>
-      _verifiedReferenceAssets = {};
+  // Keep the exact pinned SHA/stat gate, but never hash multi-GB GGUF bytes
+  // in the UI isolate or duplicate verification of the same file stamp.
+  final ReferenceAssetVerifier _referenceVerifier = ReferenceAssetVerifier();
 
   static const Uuid _uuid = Uuid();
 
@@ -1868,27 +1868,7 @@ class ModelDownloadService {
 
   Future<bool> _matchesReferenceAsset(
     File file, Qwen3VlReferenceAsset asset,
-  ) async {
-    final before = await file.stat();
-    if (before.type != FileSystemEntityType.file || before.size != asset.sizeBytes) {
-      return false;
-    }
-    final key = file.absolute.path;
-    final stamp = (size: before.size, modified: before.modified,
-        changed: before.changed, digest: asset.sha256);
-    if (_verifiedReferenceAssets[key] == stamp) return true;
-    // Stream from disk rather than allocating another model-sized byte array.
-    final actual = (await sha256.bind(file.openRead()).first).toString();
-    final after = await file.stat();
-    if (actual != asset.sha256 || after.type != before.type ||
-        after.size != before.size || after.modified != before.modified ||
-        after.changed != before.changed) return false;
-    if (_verifiedReferenceAssets.length >= 8) {
-      _verifiedReferenceAssets.remove(_verifiedReferenceAssets.keys.first);
-    }
-    _verifiedReferenceAssets[key] = stamp;
-    return true;
-  }
+  ) => _referenceVerifier.matches(file, asset);
 
   Future<AiModel> _refreshStoredModel(
     AiModel model,
