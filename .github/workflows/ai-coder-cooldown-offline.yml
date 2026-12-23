@@ -1,0 +1,27 @@
+name: AI Coder cooldown offline contract
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/web/github_actions_oidc_cooldown.mjs'
+      - 'scripts/web/d1_provider_cooldown_store.mjs'
+      - 'scripts/web/sql/022_ai_coder_provider_cooldown.sql'
+      - 'test/airlab/web_ai_coder_cooldown.mjs'
+      - 'test/airlab/web_ai_coder_cooldown_sqlite_test.py'
+      - '.github/workflows/ai-coder-cooldown-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: node --version
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: node --test test/airlab/web_ai_coder_cooldown.mjs
+      - run: python3 -B -m unittest discover -s test/airlab -p web_ai_coder_cooldown_sqlite_test.py -v
