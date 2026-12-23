@@ -68,6 +68,28 @@ class TemporaryTestBetaTest(unittest.TestCase):
         self.assertNotIn("git push --force", self.publish)
         self.assertIn("Another release raised the version floor", self.publish)
 
+    def test_public_readback_is_unauthenticated_and_read_only(self):
+        before, public = self.publish.split("Verify the actual public TEST beta via unauthenticated HTTPS only", 1)
+        self.assertIn("gh release edit", before)
+        self.assertIn("unset GH_TOKEN GITHUB_TOKEN", public)
+        self.assertNotIn("gh release ", public)
+        self.assertNotIn("gh api", public)
+        self.assertNotIn("Authorization", public)
+        self.assertIn("https://api.github.com/repos/", public)
+        self.assertIn("https://github.com/", public)
+        self.assertIn("--proto '=https' --proto-redir '=https'", public)
+        self.assertIn(".object.sha == $sha", public)
+        self.assertIn(".draft == false and .prerelease == true", public)
+        self.assertIn("$a[0].digest == $digest and $a[0].size == $bytes", public)
+        self.assertIn('cmp "dist/$file" "public-readback/$file"', public)
+        self.assertIn("Do not republish.", public)
+
+    def test_all_run_scripts_syntax_checked_without_execution(self):
+        self.assertIn("YAML.safe_load_file", self.workflow)
+        self.assertIn("bash -n", self.workflow)
+        self.assertIn("Parser]::ParseFile", self.workflow)
+        self.assertIn("No script blocks parsed", self.workflow)
+
     def test_test_only_and_honest_trust_status(self):
         self.assertIn("NON FIRMATA Authenticode", self.publish)
         self.assertIn("NOT Authenticode-signed", self.publish)
