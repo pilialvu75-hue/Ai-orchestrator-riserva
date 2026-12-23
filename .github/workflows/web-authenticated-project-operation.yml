@@ -20,6 +20,7 @@ on:
       - 'test/airlab/web_counter_smoke.mjs'
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
+      - 'test/airlab/fixtures/ai_coder_provider_cooldown.sql' # Verify offline schema stays outside migration folder
       - 'scripts/web/web_tester_studio_access.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
@@ -98,6 +99,7 @@ on:
       - 'test/airlab/web_counter_smoke.mjs'
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
+      - 'test/airlab/fixtures/ai_coder_provider_cooldown.sql' # Verify offline schema stays outside migration folder
       - 'scripts/web/web_tester_studio_access.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
