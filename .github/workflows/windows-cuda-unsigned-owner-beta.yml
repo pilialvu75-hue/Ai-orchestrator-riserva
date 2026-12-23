@@ -1,16 +1,28 @@
-name: AIVEXUS Windows CUDA unsigned owner QA beta
+name: AIVEXUS Windows CUDA unsigned internal QA (manual)
 
 on:
-  # Explicit owner request is necessary: never publish from an ordinary main push.
-  push:
-    branches:
-      - release-request/windows-cuda-unsigned-beta
-    paths:
-      - 'release-requests/windows-cuda-unsigned-beta.txt'
+  # No push path: the old release-request branch contains historical workflow code.
+  # Only an explicit owner action on reviewed main can build an internal artifact.
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact reviewed current main commit
+        required: true
+        type: string
+      owner_installed_build:
+        description: Installed Windows numeric build (verified before dispatch)
+        required: true
+        type: string
+      owner_accepts_unsigned:
+        description: Explicit acceptance of NotSigned QA artifact (not Aggiorna; Windows protections unchanged)
+        required: true
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
       - '.github/workflows/windows-cuda-unsigned-owner-beta.yml'
+      - 'scripts/windows_internal_qa_version.py'
       - 'test/scripts/test_windows_cuda_unsigned_owner_beta.py'
 
 permissions:
@@ -27,50 +39,43 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - run: python3 -m unittest discover -s test/scripts -p 'test_windows_cuda_unsigned_owner_beta.py'
 
   build-unsigned-owner-qa:
     # Internal lab artifact only; never publish an unsigned installer to OTA.
     if: >-
       github.actor == 'pilialvu75-hue' &&
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/release-request/windows-cuda-unsigned-beta'
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && inputs.owner_accepts_unsigned == true
     runs-on: windows-2022
     permissions:
       contents: read
     timeout-minutes: 90
     steps:
-      - name: Checkout explicit unsigned QA request
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Validate reviewed main and release request
+      - name: Validate reviewed main and explicit owner acceptance
         id: source
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          OWNER_INSTALLED_BUILD: ${{ inputs.owner_installed_build }}
+          OWNER_ACCEPTS_UNSIGNED: ${{ inputs.owner_accepts_unsigned }}
         run: |
           $ErrorActionPreference = 'Stop'
           $mainSha = gh api "repos/$env:GITHUB_REPOSITORY/commits/main" --jq '.sha'
           if ($LASTEXITCODE -ne 0 -or $mainSha -notmatch '^[0-9a-f]{40}$') {
             throw 'Cannot resolve current reviewed main commit.'
           }
-          $request = 'release-requests/windows-cuda-unsigned-beta.txt'
-          if (-not (Test-Path -LiteralPath $request -PathType Leaf)) {
-            throw 'Explicit unsigned owner QA release request is absent.'
+          if ($env:EXPECTED_MAIN_SHA -cne $mainSha -or $env:GITHUB_SHA -cne $mainSha -or
+              $env:OWNER_ACCEPTS_UNSIGNED -cne 'true' -or
+              $env:OWNER_INSTALLED_BUILD -notmatch '^[1-9][0-9]{0,9}$') {
+            throw 'Explicit owner acceptance, installed build and exact reviewed main are required.'
           }
-          $lines = @(Get-Content -LiteralPath $request)
-          if ($lines.Count -ne 3 -or
-              $lines[0] -cne 'channel=windows-cuda-unsigned-beta' -or
-              $lines[1] -cne "main_sha=$mainSha" -or
-              $lines[2] -cne 'owner_accepts_unsigned=true') {
-            throw 'Owner request must target exact reviewed main and expressly allow unsigned QA.'
-          }
-          Write-Warning 'UNSIGNED OWNER QA ONLY. Do not assume publisher identity or trusted Windows binaries.'
+          Write-Warning 'UNSIGNED INTERNAL QA ONLY, not a Release or Aggiorna. Repository Actions artifacts are readable according to repository access.'
           "main_sha=$mainSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host 'Owner-authorized source commit verified.'
-
+          Write-Host 'Owner-authorized exact source verified.'
       - name: Checkout authorized source and native submodules
         uses: actions/checkout@v6
         with:
@@ -79,6 +84,41 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # Git for Windows runners can lack Info-ZIP even when Flutter's cache misses.
+      # The pinned action calls unzip -q -o ARCHIVE -d DEST; use Windows bsdtar
+      # only for this exact contract and verify it before downloading Flutter.
+      - name: Ensure ZIP extraction for Flutter SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -v
+            exit 0
+          fi
+          tools_dir="$(cygpath -u "$RUNNER_TEMP")/flutter-zip-tools"
+          mkdir -p "$tools_dir"
+          cat > "$tools_dir/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# != 5 || "$1" != -q || "$2" != -o || "$4" != -d ]]; then
+            echo "Unsupported unzip invocation" >&2
+            exit 2
+          fi
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          test -x "$bsdtar"
+          mkdir -p "$5"
+          "$bsdtar" -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          SH
+          chmod +x "$tools_dir/unzip"
+          sample="$tools_dir/probe"
+          mkdir -p "$sample/input" "$sample/output"
+          printf 'flutter-zip-probe\n' > "$sample/input/probe.txt"
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          "$bsdtar" -a -cf "$(cygpath -w "$sample/probe.zip")" -C "$(cygpath -w "$sample/input")" probe.txt
+          "$tools_dir/unzip" -q -o "$sample/probe.zip" -d "$sample/output"
+          cmp "$sample/input/probe.txt" "$sample/output/probe.txt"
+          cygpath -w "$tools_dir" >> "$GITHUB_PATH"
+
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
@@ -86,44 +126,46 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Stamp internal Windows QA version
+      - name: Stamp an unused internal QA build above installed and below future signed OTA floor
         id: version
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER_INSTALLED_BUILD: ${{ inputs.owner_installed_build }}
         run: |
           $ErrorActionPreference = 'Stop'
           $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+\d+)?\s*$' | Select-Object -First 1
           if (-not $versionLine) { throw 'Invalid pubspec version.' }
           $base = $versionLine.Matches[0].Groups[1].Value
-          $build = 220000 + [int]$env:GITHUB_RUN_NUMBER
+          $publishedTags = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/releases?per_page=100") --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot establish the published version floor.' }
+          $tagsPath = Join-Path $env:RUNNER_TEMP 'internal-qa-published-tags.txt'
+          Set-Content -LiteralPath $tagsPath -Value @($publishedTags) -Encoding utf8
+          $versionJson = & python scripts/windows_internal_qa_version.py --base $base --installed $env:OWNER_INSTALLED_BUILD --published-tags $tagsPath
+          if ($LASTEXITCODE -ne 0) { throw 'No safe internal version slot available below the published floor.' }
+          $decision = $versionJson | ConvertFrom-Json
+          $build = [long]$decision.internal_build
+          $floor = [long]$decision.published_floor
           $tag = "v$base-beta+$build"
-          # A release that does not exist is the normal path. Do NOT invoke
-          # the old GitHub CLI lookup under ErrorActionPreference=Stop: exits 1
-          # for 404 and a PowerShell native-command error can abort this job.
-          # Only an authenticated HTTP 404 authorizes creation; an API/auth
-          # failure must never be misread as "free to publish".
+          # No actual Git tag is created. Both an existing release (including a
+          # draft) and an existing exact tag (even without release) are refused.
           $encodedTag = [Uri]::EscapeDataString($tag)
-          $releaseUri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/tags/$encodedTag"
-          $releaseLookup = Invoke-WebRequest -Method Get -Uri $releaseUri -SkipHttpErrorCheck -Headers @{
-            Authorization = "Bearer $env:GH_TOKEN"
-            Accept = 'application/vnd.github+json'
-            'X-GitHub-Api-Version' = '2022-11-28'
-          }
-          if ($releaseLookup.StatusCode -eq 200) {
-            throw "Release $tag already exists; refusing overwrite."
-          }
-          if ($releaseLookup.StatusCode -ne 404) {
-            throw "GitHub release lookup failed with HTTP $($releaseLookup.StatusCode)."
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          foreach ($endpoint in @("releases/tags/$encodedTag", "git/ref/tags/$encodedTag")) {
+            $lookup = Invoke-WebRequest -Method Get -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/$endpoint" -SkipHttpErrorCheck -Headers $headers
+            if ($lookup.StatusCode -ne 404) {
+              throw "Expected authenticated 404 for unused exact QA slot; HTTP $($lookup.StatusCode)."
+            }
           }
           $releaseVersion = "$base+$build"
           $pubspec = Get-Content 'pubspec.yaml' -Raw
           $updated = $pubspec -replace '(?m)^version:\s*.*$', "version: $releaseVersion"
           if ($updated -eq $pubspec) { throw 'Version stamp failed.' }
           Set-Content -Path 'pubspec.yaml' -Value $updated -Encoding utf8
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$releaseVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
+          "installed=$($decision.installed_build)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "floor=$floor" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Internal QA version $releaseVersion; installed build $($decision.installed_build); published floor $floor. No release or Git tag is created."
       - name: Restore locked dependencies
         run: flutter pub get --enforce-lockfile
 
@@ -143,9 +185,16 @@ jobs:
           test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart
           test/native/runtime/windows/windows_cuda_device_test.dart
 
+      - name: Test CPU-only modern routing and protected HYBRID beta profile
+        shell: pwsh
+        run: |
+          flutter test --reporter expanded --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true --dart-define=AIVEXUS_EXPECT_HYBRID_QA_ENABLED=true test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart test/app/runtime_bootstrap_cloud_consent_flag_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'CPU routing or HYBRID beta contract failed.' }
+
       - name: Build AIVEXUS Windows with Computer Use, CUDA and ChatGPT local test menu
         run: >-
           flutter build windows --release
+          --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true
           --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
           --dart-define=AIVEXUS_WINDOWS_CUDA_QA=true
           --dart-define=AIVEXUS_LOCAL_TEST_BRIDGE=true
@@ -188,9 +237,12 @@ jobs:
           # Do not interpret it as the result of a PowerShell script invocation.
           & (Join-Path $PWD 'tool\test_windows_cuda_bundle.ps1') -ReleaseDir $dir
           # The CUDA import audit throws on any missing or invalid dependency.
+          if (-not (Test-Path (Join-Path $dir 'runtime-modern\llama-server.exe') -PathType Leaf)) { throw 'Modern CPU resident server is missing.' }
 
-      - name: Verify bundled LOCAL inference
+      - name: Verify bundled LOCAL inference including the real modern CPU resident
         shell: pwsh
+        env:
+          AI_ORCHESTRATOR_WINDOWS_SMOKE_MODERN: '1'
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
@@ -273,27 +325,70 @@ jobs:
           if (-not (Test-Path $exe) -or (Get-Item $exe).Length -lt 1048576) {
             throw 'Missing or implausible Setup.exe.'
           }
+          $appExe = Join-Path $PWD 'build\windows\x64\runner\Release\ai_orchestrator.exe'
+          $recovery = '${{ steps.recovery.outputs.helper }}'
+          $expectedAppVersion = '${{ steps.version.outputs.version }}'
+          $actualVersion = (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion
+          if ($actualVersion -cne $expectedAppVersion) {
+            throw 'Packaged application version does not match the internal QA receipt.'
+          }
+          $appHash = (Get-FileHash -LiteralPath $appExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $recoveryHash = (Get-FileHash -LiteralPath $recovery -Algorithm SHA256).Hash.ToLowerInvariant()
           $sig = Get-AuthenticodeSignature -LiteralPath $exe
-          if ($sig.Status -eq 'Valid') {
-            throw 'Unexpected signed setup from unsigned QA path. Review provenance.'
+          if ($sig.Status -ne 'NotSigned') {
+            throw 'Expected exactly NotSigned from internal QA path. Review provenance.'
           }
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $digest = "$exe.sha256"
           "$sha  AI-Orchestrator-Setup-x64.exe" | Set-Content $digest -Encoding ascii
+          $receipt = Join-Path (Split-Path -Parent $exe) 'INTERNAL-QA-RECEIPT.json'
+          [ordered]@{
+            schema_version = 1
+            channel = 'internal-windows-qa-not-ota'
+            source_sha = '${{ steps.source.outputs.main_sha }}'
+            version = '${{ steps.version.outputs.version }}'
+            installed_build = [long]'${{ steps.version.outputs.installed }}'
+            published_floor = [long]'${{ steps.version.outputs.floor }}'
+            workflow_run = $env:GITHUB_RUN_ID
+            installer_name = 'AI-Orchestrator-Setup-x64.exe'
+            installer_bytes = (Get-Item -LiteralPath $exe).Length
+            installer_sha256 = $sha
+            app_exe_sha256 = $appHash
+            recovery_helper_sha256 = $recoveryHash
+            authenticode = 'NotSigned'
+            normal_windows_protections_required = $true
+          } | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding utf8
           "exe=$exe" | Out-File $env:GITHUB_OUTPUT -Append
           "digest=$digest" | Out-File $env:GITHUB_OUTPUT -Append
-
+          "receipt=$receipt" | Out-File $env:GITHUB_OUTPUT -Append
+      - name: Recheck no live release or tag before artifact upload
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ steps.version.outputs.version }}'
+          $tag = 'v' + $version.Replace('+', '-beta+')
+          $encodedTag = [Uri]::EscapeDataString($tag)
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          foreach ($endpoint in @("releases/tags/$encodedTag", "git/ref/tags/$encodedTag")) {
+            $lookup = Invoke-WebRequest -Method Get -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/$endpoint" -SkipHttpErrorCheck -Headers $headers
+            if ($lookup.StatusCode -ne 404) {
+              throw 'Internal QA version is no longer an unused unpublished slot, or its lookup failed.'
+            }
+          }
       - name: Preserve unsigned owner QA as CI artifact only
         uses: actions/upload-artifact@v4
         with:
-          name: AIVEXUS-Windows-UNSIGNED-INTERNAL-QA-${{ steps.version.outputs.version }}
+          name: AIVEXUS-Windows-UNSIGNED-INTERNAL-QA-${{ steps.version.outputs.version }}-run-${{ github.run_id }}
           path: |
             ${{ steps.installer.outputs.exe }}
             ${{ steps.installer.outputs.digest }}
+            ${{ steps.installer.outputs.receipt }}
           if-no-files-found: error
           retention-days: 7
 
       - name: State QA artifact trust limitations
         shell: pwsh
         run: |
-          Write-Warning 'UNSIGNED owner-only QA binaries. NOT an OTA release. SHA-256 checks integrity, NOT publisher identity. Never disable Windows security to install this artifact.'
+          Write-Warning 'UNSIGNED owner-triggered QA binaries. NOT an OTA release. SHA-256 checks integrity, NOT publisher identity. Never disable Windows security to install this artifact. Repository is public; signed-in users with read access can retrieve the Actions artifact. No user data, signing credentials or private files are included.'
