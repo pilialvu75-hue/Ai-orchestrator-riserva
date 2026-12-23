@@ -44,7 +44,7 @@ function isKey(jwk, kid) {
 
 /** Pure signed-claim verifier. JWKS must be fetched by a future broker from
  * GitHub's pinned discovery/JWKS endpoint; never trust a token-supplied URL.
- * Success returns only a one-use receipt digest and expiry, not raw claims.
+ * Success returns one-use receipt and stable run digests plus expiry, not raw claims.
  * The D1 operation must enforce receipt consumption atomically. */
 export async function verifyGithubCooldownIdentity({token, config, jwks, nowSeconds = Math.floor(Date.now()/1000)} = {}) {
   try {
@@ -80,8 +80,10 @@ export async function verifyGithubCooldownIdentity({token, config, jwks, nowSeco
       alg:'RS256',ext:true,key_ops:['verify']}, {name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
     if (!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',pub,bytes(parts[2],1024),
       new TextEncoder().encode(parts[0]+'.'+parts[1]))) return bad();
-    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ISSUER+'\n'+claims.jti));
-    return {ok:true, receiptDigest:Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join(''),
+    const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest(
+      'SHA-256',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
+    return {ok:true, receiptDigest:await digest(ISSUER+'\n'+claims.jti),
+      runDigest:await digest(ISSUER+'\n'+REPO_ID+'\n'+claims.run_id+'\n'+claims.run_attempt),
       tokenExpires:claims.exp};
   } catch (_) { return bad(); }
 }
