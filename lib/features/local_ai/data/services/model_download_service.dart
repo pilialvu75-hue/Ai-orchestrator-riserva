@@ -114,68 +114,7 @@ class ModelDownloadService {
     final catalog = await _bundledModelRegistryService.loadCatalog();
 
     final builtIn = await Future.wait(
-      catalog.map(
-        (m) async {
-          final fileName = m['fileName'] as String;
-          final file = File('${modelsDir.path}/$fileName');
-
-          final resolution = await _pathResolver.resolveForRead(
-            fileName: fileName,
-            privateAbsolutePathHint: file.path,
-          );
-
-          final downloaded = resolution.exists;
-          final effectiveFile = resolution.file;
-
-          ModelValidationStatus status;
-
-          if (downloaded) {
-            status = isClearlyTruncatedModel(
-                    await effectiveFile.length(), m['sizeBytes'] as int)
-                ? ModelValidationStatus.invalidModel
-                : await _validateModelFile(effectiveFile);
-          } else {
-            status = ModelValidationStatus.notDownloaded;
-          }
-
-          if (status == ModelValidationStatus.validatedOk &&
-              m['id'] == Qwen3VlReference.modelId) {
-            final companion = await _pathResolver.resolveForRead(
-              fileName: Qwen3VlReference.projector.fileName,
-              privateAbsolutePathHint: p.join(modelsDir.path, Qwen3VlReference.projector.fileName),
-            );
-            if (!await _matchesReferenceAsset(effectiveFile, Qwen3VlReference.model)) {
-              status = ModelValidationStatus.invalidModel;
-            } else if (!companion.exists) {
-              status = ModelValidationStatus.notDownloaded;
-            } else {
-              status = await _matchesReferenceAsset(companion.file, Qwen3VlReference.projector)
-                  ? await _validateModelFile(companion.file)
-                  : ModelValidationStatus.invalidModel;
-            }
-          }
-
-          return AiModel(
-            id: m['id'] as String,
-            displayName: m['displayName'] as String,
-            fileName: fileName,
-            downloadUrl: m['downloadUrl'] as String,
-            version: m['version'] as String,
-            sizeBytes: m['sizeBytes'] as int,
-            sizeCategory: m['sizeCategory'] as String? ??
-                _inferSizeCategory(
-                  fileName: fileName,
-                  sizeBytes: m['sizeBytes'] as int,
-                  runtimeModelId: m['id'] as String,
-                ),
-            description: m['description'] as String,
-            isDownloaded: status == ModelValidationStatus.validatedOk,
-            localPath: downloaded ? effectiveFile.path : null,
-            platformTarget: m['platformTarget'] as String?,
-            validationStatus: status,
-          );
-        },
-      ),
+      catalog.map((entry) => _resolveBundledModel(entry, modelsDir)),
     );
 
     final custom = await loadCustomModelEntries();
@@ -194,6 +133,96 @@ class ModelDownloadService {
       ...verifiedCustom,
       ...verifiedImported,
     ];
+  }
+
+  /// Resolve only the requested model. Selection is a hot path for startup
+  /// and inference; validating unrelated catalogue entries can stream multi-GB
+  /// reference assets before a single selected model is returned. Preserve the
+  /// full catalogue's precedence and the exact per-entry validation.
+  Future<AiModel?> getModelById(String modelId) async {
+    final catalog = await _bundledModelRegistryService.loadCatalog();
+    final builtIn = catalog.where((m) => m['id'] == modelId).firstOrNull;
+    if (builtIn != null) {
+      return _resolveBundledModel(builtIn, await _modelsDirectory());
+    }
+
+    final custom = await loadCustomModelEntries();
+    final customModel = custom.where((m) => m.id == modelId).firstOrNull;
+    if (customModel != null) {
+      return _refreshStoredModel(customModel);
+    }
+
+    final imported = await loadImportedModelEntries();
+    final importedModel = imported.where((m) => m.id == modelId).firstOrNull;
+    if (importedModel != null) {
+      return _refreshStoredModel(importedModel);
+    }
+
+    return null;
+  }
+
+  Future<AiModel> _resolveBundledModel(
+    Map<String, dynamic> m,
+    Directory modelsDir,
+  ) async {
+    final fileName = m['fileName'] as String;
+    final file = File('${modelsDir.path}/$fileName');
+
+    final resolution = await _pathResolver.resolveForRead(
+      fileName: fileName,
+      privateAbsolutePathHint: file.path,
+    );
+
+    final downloaded = resolution.exists;
+    final effectiveFile = resolution.file;
+
+    ModelValidationStatus status;
+
+    if (downloaded) {
+      status = isClearlyTruncatedModel(
+              await effectiveFile.length(), m['sizeBytes'] as int)
+          ? ModelValidationStatus.invalidModel
+          : await _validateModelFile(effectiveFile);
+    } else {
+      status = ModelValidationStatus.notDownloaded;
+    }
+
+    if (status == ModelValidationStatus.validatedOk &&
+        m['id'] == Qwen3VlReference.modelId) {
+      final companion = await _pathResolver.resolveForRead(
+        fileName: Qwen3VlReference.projector.fileName,
+        privateAbsolutePathHint: p.join(modelsDir.path, Qwen3VlReference.projector.fileName),
+      );
+      if (!await _matchesReferenceAsset(effectiveFile, Qwen3VlReference.model)) {
+        status = ModelValidationStatus.invalidModel;
+      } else if (!companion.exists) {
+        status = ModelValidationStatus.notDownloaded;
+      } else {
+        status = await _matchesReferenceAsset(companion.file, Qwen3VlReference.projector)
+            ? await _validateModelFile(companion.file)
+            : ModelValidationStatus.invalidModel;
+      }
+    }
+
+    return AiModel(
+      id: m['id'] as String,
+      displayName: m['displayName'] as String,
+      fileName: fileName,
+      downloadUrl: m['downloadUrl'] as String,
+      version: m['version'] as String,
+      sizeBytes: m['sizeBytes'] as int,
+      sizeCategory: m['sizeCategory'] as String? ??
+          _inferSizeCategory(
+            fileName: fileName,
+            sizeBytes: m['sizeBytes'] as int,
+            runtimeModelId: m['id'] as String,
+          ),
+      description: m['description'] as String,
+      isDownloaded: status == ModelValidationStatus.validatedOk,
+      localPath: downloaded ? effectiveFile.path : null,
+      platformTarget: m['platformTarget'] as String?,
+      validationStatus: status,
+    );
   }
 
   // ── Download ───────────────────────────────────────────────────────────────

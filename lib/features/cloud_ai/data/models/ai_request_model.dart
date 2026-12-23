@@ -79,28 +79,6 @@ class AiRequestModel extends AiRequest {
     };
   }
 
-  /// Converts this request to a GitHub Copilot Chat Completions payload.
-  ///
-  /// The Copilot endpoint at https://api.githubcopilot.com/chat/completions
-  /// does not support temperature or max_tokens parameters (they cause HTTP 400).
-  /// This method omits those parameters while keeping the rest OpenAI-compatible.
-  Map<String, dynamic> toCopilotJson({String? model}) {
-    final resolvedModel = _resolveModel(model, fallback: 'gpt-4o');
-
-    return <String, dynamic>{
-      'model': resolvedModel,
-      if (tools.isNotEmpty) 'tools': tools,
-      'messages': <Map<String, String>>[
-        if (combinedSystemPrompt case final system?)
-          <String, String>{'role': 'system', 'content': system},
-        ...messages
-            .where((message) => message.role != AiMessageRole.system)
-            .map(_toOpenAiMessage),
-        <String, String>{'role': 'user', 'content': prompt},
-      ],
-    };
-  }
-
   /// Converts this request to the Google Gemini generateContent payload.
   ///
   /// Gemini 3.x and later reject legacy sampling parameters such as

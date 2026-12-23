@@ -114,9 +114,7 @@ class LocalAiRepositoryImpl implements LocalAiRepository {
     try {
       final modelId = await downloadService.loadSelectedModelId();
       if (modelId == null) return const Right(null);
-      final models = await downloadService.getAvailableModels();
-      final selected = models.where((m) => m.id == modelId).firstOrNull;
-      return Right(selected);
+      return Right(await downloadService.getModelById(modelId));
     } catch (e) {
       return Left(DatabaseFailure(e.toString()));
     }

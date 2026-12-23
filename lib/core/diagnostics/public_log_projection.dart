@@ -58,11 +58,13 @@ String? publicLogProjection(String line) {
     'FINAL_RESPONSE',
     'CLOUD_ROUTING',
     'CLOUD_HTTP_FAILURE',
+    'COPILOT_DIRECT_HTTP_400',
     'ASSISTANT_WEB_ENRICH',
     'ANDROID_PROCESS_EXIT_HISTORY',
     'FORENSIC_UNCAUGHT_DART_EXCEPTION',
     'FORENSIC_GLOBAL_EXCEPTION_HANDLERS_INSTALLED',
     'DIAGNOSTICS_SESSION',
+    'BOOT_PHASE',
     'LOCAL_RUNTIME_ERROR',
     'DOWNLOAD_START',
     'DOWNLOAD_PROGRESS',
@@ -124,6 +126,25 @@ String? publicLogProjection(String line) {
     );
   }
 
+  // Closed numeric boot receipt: never export paths, model names, exceptions,
+  // session identifiers or arbitrary phase labels. Keep the existing opt-in.
+  if (event == 'BOOT_PHASE') {
+    final match = RegExp(
+      r'^phase=(log_persistence|bootstrap_total|services_total|package_info|'
+      r'custom_providers|cloud_credentials|dependencies|updater_setup|routing|'
+      r'warmup_total|database|runtime_mode|model_checks|local_runtime_diagnostics|'
+      r'legal_gate) elapsed_ms=([0-9]{1,9}) outcome=(ok|error)$',
+    ).firstMatch(rest);
+    if (match == null || match.end != rest.length) return null;
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'phase': match[1]!,
+      'elapsed_ms': int.parse(match[2]!),
+      'outcome': match[3]!,
+    });
+  }
+
   // CLOUD_ROUTING has a fully closed grammar. Never accept free-form values:
   // custom-provider identifiers are reduced to the literal "custom" before
   // they reach this boundary, and any extra field makes the event invalid.
@@ -144,6 +165,19 @@ String? publicLogProjection(String line) {
       'provider': routing[3]!,
       'decision': routing[4]!,
       'reason': routing[5]!,
+    });
+  }
+
+  // Direct Copilot HTTP 400 reason is an allowlisted category, never a body.
+  if (event == 'COPILOT_DIRECT_HTTP_400') {
+    final match = RegExp(
+      r'^reason=(unknown|modelNotAvailable|temperatureRejected|maxTokensRejected)$',
+    ).firstMatch(rest);
+    if (match == null) return null;
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': 'COPILOT_DIRECT_HTTP_400',
+      'reason': match[1]!,
     });
   }
 

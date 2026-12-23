@@ -54,6 +54,16 @@ class LocalRuntimeDiagnosticsService {
   String? get startupValidationMessage =>
       _hasRunStartupValidation ? monitor.state.message : null;
 
+  /// Keep the bootstrap barrier, but let the shell skip a second startup
+  /// validation when this check actually succeeded. A failed or unavailable
+  /// runtime is deliberately not latched: the shell retains its retry path.
+  Future<void> validateForBootstrap() async {
+    await refresh();
+    if (monitor.state.status == LocalRuntimeStatus.ready) {
+      _hasRunStartupValidation = true;
+    }
+  }
+
   Future<void> validateOnStartup() async {
     if (_hasRunStartupValidation) {
       _log(

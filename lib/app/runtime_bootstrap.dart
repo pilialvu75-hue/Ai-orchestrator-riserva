@@ -26,6 +26,21 @@ import 'package:ai_orchestrator/core/system/update/version_parser.dart';
 import 'package:ai_orchestrator/features/local_ai/domain/repositories/local_ai_repository.dart';
 import 'package:ai_orchestrator/injection_container.dart' as di;
 
+/// Android already performs its selected local validation through the LOCAL
+/// bootstrap barrier and the standard AppShell startup diagnostics. Its
+/// separate model prefetch discarded the result but delayed the first ready
+/// frame whenever model validation was expensive. Other platform startup
+/// behavior is retained.
+@visibleForTesting
+Future<void> prefetchSelectedModelBeforeStartup({
+  required bool isWeb,
+  required TargetPlatform platform,
+  required Future<void> Function() prefetch,
+}) async {
+  if (!isWeb && platform == TargetPlatform.android) return;
+  await prefetch();
+}
+
 class RuntimeBootstrap {
   const RuntimeBootstrap();
 
@@ -247,9 +262,13 @@ class RuntimeBootstrap {
       ),
       _critical(
         'model_checks',
-        () async {
-          await di.sl<LocalAiRepository>().getSelectedModel();
-        },
+        () => prefetchSelectedModelBeforeStartup(
+          isWeb: kIsWeb,
+          platform: defaultTargetPlatform,
+          prefetch: () async {
+            await di.sl<LocalAiRepository>().getSelectedModel();
+          },
+        ),
       ),
     ]);
 
@@ -269,7 +288,16 @@ class RuntimeBootstrap {
       if (runtimeMode != AiRuntimeMode.local) return;
       debugPrint('[STARTUP_WARN] AI mode=local — validating local runtime before first use…');
       final diagnostics = di.sl<LocalRuntimeDiagnosticsService>();
-      await _timed('local_runtime_diagnostics', diagnostics.refresh);
+      // AppShell already calls validateOnStartup. On Android count the
+      // awaited Local-mode check as that same startup validation, rather than
+      // starting a second check when the shell mounts. Keep the readiness
+      // barrier; an unawaited refresh could race the first inference.
+      await _timed(
+        'local_runtime_diagnostics',
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+            ? diagnostics.validateForBootstrap
+            : diagnostics.refresh,
+      );
       final state = diagnostics.monitor.state;
       if (state.status == LocalRuntimeStatus.ffiMissing ||
           state.status == LocalRuntimeStatus.modelMissing ||

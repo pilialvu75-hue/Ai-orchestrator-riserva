@@ -59,6 +59,12 @@ class _WorkshopWebGeneratorPageState extends State<WorkshopWebGeneratorPage> {
     'gemma-4-openrouter': 'Gemma 4 · OpenRouter',
     'gemini-4-hydrogen': 'Gemini 4 Hydrogen · Gemini',
     'nemotron-3-ultra-openrouter': 'Nemotron 3 Ultra · OpenRouter',
+    'gemini-helium': 'Gemini Helium · Gemini',
+    'particle-1-openrouter': 'Particle-1 · OpenRouter',
+    'flint-11-openrouter': 'Flint 1.1 · OpenRouter',
+    'nemotron-35-super-vl-openrouter': 'Nemotron 3.5 Super VL · OpenRouter',
+    'kimi-k31-pro-nvidia-probe': 'Kimi K3.1 Pro · Self-Test',
+    'nemotron-35-super-vl-nvidia-probe': 'Nemotron 3.5 Super VL · Self-Test',
   };
   String get _storageKey {
     final account = widget.accountScope;

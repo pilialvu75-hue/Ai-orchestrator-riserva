@@ -188,16 +188,16 @@ class AiRepositoryImpl implements AiRepository {
       );
       _logFailure(requested, request.taskType, failure);
       return const Left(failure);
-    } on CopilotInvalidTokenException {
-      const failure = CloudFailure(
-        'The configured GitHub Copilot token format is not supported. '
-        'Use a GitHub OAuth token (gho_), GitHub App token (ghu_), '
-        'or fine-grained PAT (github_pat_). Classic PAT (ghp_) is deprecated.',
-        kind: CloudFailureKind.authentication,
-      );
-      _logFailure(requested, request.taskType, failure);
-      return const Left(failure);
     } on CloudHttpException catch (e) {
+      if (requested == 'copilot' &&
+          e.provider == 'copilot' &&
+          e.statusCode == 400) {
+        CloudRoutingDiagnostics.copilotDirectBadRequest(
+          reason: e is CopilotBadRequestException
+              ? e.reason.name
+              : CopilotBadRequestReason.unknown.name,
+        );
+      }
       CloudRoutingDiagnostics.httpFailure(
         providerId: requested,
         modelId: request.modelId,

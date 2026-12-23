@@ -47,6 +47,8 @@ void main() {
 
       expect(json['model'], 'custom-model');
       expect(json['tools'], entity.tools);
+      expect(json['temperature'], 0.4);
+      expect(json['max_tokens'], 777);
       expect(messages, hasLength(4));
       expect(messages[0], <String, String>{
         'role': 'system',
@@ -91,26 +93,6 @@ void main() {
         <String, String>{'role': 'user', 'content': 'Current question'},
       ]);
       expect(model.combinedSystemPrompt, 'Base instructions\n\nProject rules');
-    });
-
-    test('Copilot payload omits temperature and max_tokens', () {
-      final model = AiRequestModel.fromEntity(entity);
-      final json = model.toCopilotJson();
-
-      expect(json['model'], 'custom-model');
-      expect(json['tools'], entity.tools);
-      expect(json.containsKey('temperature'), isFalse);
-      expect(json.containsKey('max_tokens'), isFalse);
-      final messages = json['messages'] as List<dynamic>;
-      expect(messages, hasLength(4));
-      expect(messages[0], <String, String>{
-        'role': 'system',
-        'content': 'Base instructions\n\nProject rules',
-      });
-      expect(messages[3], <String, String>{
-        'role': 'user',
-        'content': 'Current question',
-      });
     });
   });
 }

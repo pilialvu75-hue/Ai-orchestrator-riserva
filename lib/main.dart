@@ -11,6 +11,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'package:ai_orchestrator/app/app_shell_router.dart';
 import 'package:ai_orchestrator/app/runtime_bootstrap.dart';
+import 'package:ai_orchestrator/app/boot_phase_timer.dart';
 import 'package:ai_orchestrator/app/splash_screen.dart';
 import 'package:ai_orchestrator/app/startup_transition_controller.dart';
 import 'package:ai_orchestrator/app/startup_surface_transition.dart';
@@ -68,7 +69,8 @@ Future<void> main() async {
   // by a native crash (e.g. inside llama_bridge.cpp), the in-memory log is
   // lost with it, but everything already flushed to disk survives and can
   // be inspected on the next launch via Debug Lab → "Mostra log crash".
-  await RuntimeEventLog.instance.initPersistence();
+  await timeBootPhase('log_persistence', RuntimeEventLog.instance.initPersistence,
+      emit: RuntimeEventLog.instance.emit);
   unawaited(recordAndroidProcessExitHistory());
   unawaited(GitHubDiagnostics.instance.initialize());
 
@@ -153,7 +155,8 @@ class _StartupAppState extends State<StartupApp> {
 
   Future<void> _startBootstrap() async {
     try {
-      await _bootstrap.initialize();
+      await timeBootPhase('bootstrap_total', _bootstrap.initialize,
+          emit: RuntimeEventLog.instance.emit);
       if (!mounted) return;
       _transitionController.markReady();
     } catch (error) {
