@@ -19,8 +19,8 @@ The caller must first provision a **new**, local, non-reparse owner-only
 directory. This stage never changes any existing ACL, never uses a shared
 workspace or broad profile, and does not provide commands to modify the
 owner's machine. Production activation remains separate owner-authorized
-work. The adapter uses Windows PowerShell structured security descriptors
-and compares SID values rather than localized account names:
+work. The adapter uses Windows PowerShell's native .NET Directory.GetAccessControl security descriptor
+and compares SID values rather than localized account names. The fixed ACL helper uses ordinary Windows system/profile path variables solely to initialize PowerShell without any credential environment; actual Copilot runtime paths remain isolated:
 https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/get-acl.
 
 It verifies that the root and every ancestor are real directories with no
