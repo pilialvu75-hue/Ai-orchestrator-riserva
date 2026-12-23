@@ -26,14 +26,28 @@ class WorkshopWebAiCoderPage extends StatefulWidget {
   State<WorkshopWebAiCoderPage> createState() => _WorkshopWebAiCoderPageState();
 }
 
+// Preference only, never provider entitlement or a model ID.
+enum _CoderMode { savings, power }
+
 class _WorkshopWebAiCoderPageState extends State<WorkshopWebAiCoderPage> {
   final _prompt = TextEditingController();
-  final _drafts = <({String repository, String prompt})>[];
+  final _drafts = <({String repository, String prompt, _CoderMode mode})>[];
+  _CoderMode _mode = _CoderMode.savings;
   String _repository = WorkshopWebAiCoderPage.pilotRepository;
   late final _client = widget.accessClient ?? http.Client();
   late Future<bool> _ownerAccess = _checkOwner();
 
   String _tr(String source) => WorkshopWebLanguageScope.tr(context, source);
+
+  String _modeLabel(_CoderMode mode) => switch (mode) {
+    _CoderMode.savings => _tr('Risparmio'),
+    _CoderMode.power => _tr('Potenza'),
+  };
+
+  String _modeDescription(_CoderMode mode) => switch (mode) {
+    _CoderMode.savings => _tr('Prima Gemini, Nemotron e altre rotte gratuite verificate. Copilot solo come ultima riserva se la quota e il tetto autorizzato lo consentono.'),
+    _CoderMode.power => _tr('Prima Copilot se la quota e il tetto autorizzato lo consentono. Poi Gemini, Nemotron e altre rotte gratuite verificate.'),
+  };
 
   Future<bool> _checkOwner() async {
     try {
@@ -55,6 +69,7 @@ class _WorkshopWebAiCoderPageState extends State<WorkshopWebAiCoderPage> {
       // Do not preserve an earlier owner's draft through a renewed check.
       _drafts.clear();
       _prompt.clear();
+      _mode = _CoderMode.savings;
       _ownerAccess = _checkOwner();
     });
   }
@@ -63,7 +78,7 @@ class _WorkshopWebAiCoderPageState extends State<WorkshopWebAiCoderPage> {
     final text = _prompt.text.trim();
     if (text.isEmpty || text.length > 2000) return;
     setState(() {
-      _drafts.insert(0, (repository: _repository, prompt: text));
+      _drafts.insert(0, (repository: _repository, prompt: text, mode: _mode));
       if (_drafts.length > 10) _drafts.removeLast();
       _prompt.clear();
     });
@@ -136,9 +151,32 @@ class _WorkshopWebAiCoderPageState extends State<WorkshopWebAiCoderPage> {
                   const SizedBox(height: 8),
                   Text(_tr('Puoi preparare bozze in questa pagina. Nessun prompt viene inviato e nessun lavoro viene avviato.')),
                   const SizedBox(height: 8),
-                  Text(_tr('Ordine previsto: Copilot (crediti inclusi), Gemini, Nemotron e altre rotte gratuite verificate. Non ancora attivo in questa pagina.')),
+                  Text(_tr('La modalità è una preferenza per i futuri lavori. Questa pagina non controlla saldo, quota o disponibilità dei modelli. Nessun acquisto o modifica al tetto di spesa.')),
                 ],
               ))),
+              const SizedBox(height: 16),
+              Text(_tr('Modalità preferita'), style: Theme.of(context).textTheme.titleMedium),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                ChoiceChip(
+                  key: const Key('ai_coder_mode_savings'),
+                  label: Text(_modeLabel(_CoderMode.savings)),
+                  selected: _mode == _CoderMode.savings,
+                  onSelected: (selected) {
+                    if (selected) setState(() => _mode = _CoderMode.savings);
+                  },
+                ),
+                ChoiceChip(
+                  key: const Key('ai_coder_mode_power'),
+                  label: Text(_modeLabel(_CoderMode.power)),
+                  selected: _mode == _CoderMode.power,
+                  onSelected: (selected) {
+                    if (selected) setState(() => _mode = _CoderMode.power);
+                  },
+                ),
+              ]),
+              Text(_modeDescription(_mode), key: const Key('ai_coder_mode_description')),
+              const SizedBox(height: 8),
+              Text(_tr('Se nessuna rotta qualificata è disponibile, il lavoro resta in attesa. Non ancora attivo in questa pagina.')),
               const SizedBox(height: 16),
               Text(_tr('Repository di destinazione'), style: Theme.of(context).textTheme.titleMedium),
               DropdownButton<String>(
@@ -182,8 +220,10 @@ class _WorkshopWebAiCoderPageState extends State<WorkshopWebAiCoderPage> {
               for (var index = 0; index < _drafts.length; index++)
                 Card(child: ListTile(
                   title: SelectableText(_drafts[index].prompt),
-                  subtitle: Text(_drafts[index].repository == 'other'
-                    ? _tr('Altri repository (non collegati)') : _drafts[index].repository),
+                  subtitle: Text([_drafts[index].repository == 'other'
+                    ? _tr('Altri repository (non collegati)') : _drafts[index].repository,
+                    _modeLabel(_drafts[index].mode),
+                  ].join(' · ')),
                   trailing: IconButton(
                     tooltip: _tr('Elimina bozza'), icon: const Icon(Icons.delete_outline),
                     onPressed: () => setState(() => _drafts.removeAt(index)),
@@ -193,6 +233,7 @@ class _WorkshopWebAiCoderPageState extends State<WorkshopWebAiCoderPage> {
                 const Divider(height: 32),
                 Text(_tr('Pilot dimostrativo: prova manuale su GitHub'), style: Theme.of(context).textTheme.titleMedium),
                 Text(_tr('Il pilot accetta soltanto questo comando esatto. Non incollare altre richieste o dati privati.')),
+                Text(_tr('La modalità scelta qui non modifica la prova manuale su GitHub.')),
                 Text(_tr('Questa prova è già stata eseguita: controlla Actions e la PR prima di ripeterla.')),
                 const SizedBox(height: 8),
                 const SelectableText(WorkshopWebAiCoderPage.pilotCommand),

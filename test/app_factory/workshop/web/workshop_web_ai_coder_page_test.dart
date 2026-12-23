@@ -69,6 +69,67 @@ void main() {
     expect(requests, hasLength(1));
   });
 
+  testWidgets('Savings default, Power switch and immutable local draft modes', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final requests = <http.Request>[];
+    final client = MockClient((request) async {
+      requests.add(request);
+      return http.Response(jsonEncode(_owner), 200);
+    });
+    await tester.pumpWidget(MaterialApp(home: WorkshopWebAiCoderPage(accessClient: client)));
+    await tester.pumpAndSettle();
+    final savings = find.byKey(const Key('ai_coder_mode_savings'));
+    final power = find.byKey(const Key('ai_coder_mode_power'));
+    final description = find.byKey(const Key('ai_coder_mode_description'));
+    final submit = find.byKey(const Key('ai_coder_submit'));
+    expect(tester.widget<ChoiceChip>(savings).selected, isTrue);
+    expect(tester.widget<ChoiceChip>(power).selected, isFalse);
+    expect(tester.widget<Text>(description).data, startsWith('Prima Gemini'));
+    final prompt = find.byKey(const Key('ai_coder_prompt'));
+    final draft = find.byKey(const Key('ai_coder_prepare_draft'));
+    await tester.enterText(prompt, 'Bozza modalità risparmio');
+    await tester.tap(draft);
+    await tester.pumpAndSettle();
+    await tester.tap(power);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(savings).selected, isFalse);
+    expect(tester.widget<ChoiceChip>(power).selected, isTrue);
+    expect(tester.widget<Text>(description).data, startsWith('Prima Copilot'));
+    await tester.enterText(prompt, 'Bozza modalità potenza');
+    await tester.tap(draft);
+    await tester.pumpAndSettle();
+    await tester.tap(savings);
+    await tester.pumpAndSettle();
+    expect(find.text('${WorkshopWebAiCoderPage.pilotRepository} · Risparmio'), findsOneWidget);
+    expect(find.text('${WorkshopWebAiCoderPage.pilotRepository} · Potenza'), findsOneWidget);
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    expect(requests, hasLength(1));
+
+    // Reopening creates a new page session, not a stored user preference.
+    await tester.pumpWidget(MaterialApp(home: WorkshopWebAiCoderPage(
+      key: const ValueKey('reopened'), accessClient: client,
+    )));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(savings).selected, isTrue);
+    expect(find.text('Bozza modalità potenza'), findsNothing);
+    expect(find.text('Bozza modalità risparmio'), findsNothing);
+    expect(requests, hasLength(2));
+    expect(requests.every((request) => request.method == 'GET' && request.body.isEmpty), isTrue);
+  });
+
+  test('Mode labels and conditional route descriptions are translated', () {
+    for (final (code, savings, power) in [
+      ('fr', 'Économie', 'Puissance'), ('en', 'Economy', 'Power'), ('es', 'Ahorro', 'Potencia'),
+    ]) {
+      final language = WorkshopWebLanguage(initialCode: code);
+      expect(language.text('Risparmio'), savings);
+      expect(language.text('Potenza'), power);
+      const description = 'Prima Copilot se la quota e il tetto autorizzato lo consentono. Poi Gemini, Nemotron e altre rotte gratuite verificate.';
+      expect(language.text(description), isNot(description));
+    }
+  });
+
   testWidgets('Mobile layout remains scrollable and submission disabled', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -77,6 +138,12 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: WorkshopWebLanguageScope(language: language,
       child: WorkshopWebAiCoderPage(accessClient: client))));
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final power = find.byKey(const Key('ai_coder_mode_power'));
+    await tester.scrollUntilVisible(power, 160, scrollable: find.byType(Scrollable).first);
+    await tester.tap(power);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(power).selected, isTrue);
     expect(tester.takeException(), isNull);
     await tester.scrollUntilVisible(find.byKey(const Key('ai_coder_submit')), 200, scrollable: find.byType(Scrollable).first);
     expect(tester.widget<FilledButton>(find.byKey(const Key('ai_coder_submit'))).onPressed, isNull);
@@ -99,6 +166,8 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: WorkshopWebAiCoderPage(accessClient: client)));
       await tester.pumpAndSettle();
       expect(find.text('Accesso riservato al proprietario.'), findsOneWidget);
+      expect(find.byKey(const Key('ai_coder_mode_savings')), findsNothing);
+      expect(find.byKey(const Key('ai_coder_mode_power')), findsNothing);
       expect(find.byKey(const Key('ai_coder_prompt')), findsNothing);
       expect(find.byKey(const Key('ai_coder_repository')), findsNothing);
       expect(find.byKey(const Key('ai_coder_submit')), findsNothing);
