@@ -5,7 +5,7 @@ on:
     paths:
       - 'scripts/web/github_actions_oidc_cooldown.mjs'
       - 'scripts/web/d1_provider_cooldown_store.mjs'
-      - 'scripts/web/sql/022_ai_coder_provider_cooldown.sql'
+      - 'test/airlab/fixtures/ai_coder_provider_cooldown.sql'
       - 'test/airlab/web_ai_coder_cooldown.mjs'
       - 'test/airlab/web_ai_coder_cooldown_sqlite_test.py'
       - '.github/workflows/ai-coder-cooldown-offline.yml'

@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 JS = (ROOT / 'scripts/web/d1_provider_cooldown_store.mjs').read_text()
-SCHEMA = (ROOT / 'scripts/web/sql/022_ai_coder_provider_cooldown.sql').read_text()
+SCHEMA = (ROOT / 'test/airlab/fixtures/ai_coder_provider_cooldown.sql').read_text()
 NOW=1798000000
 
 def stmt(name):

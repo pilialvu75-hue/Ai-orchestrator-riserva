@@ -51,7 +51,7 @@ test('deny every route identity mutation, stale or oversized claims',async()=>{
 });
 function fixture(t, initialize=true) {
   const sqlite=new DatabaseSync(':memory:');
-  sqlite.exec(readFileSync(new URL('../../scripts/web/sql/022_ai_coder_provider_cooldown.sql',import.meta.url),'utf8'));
+  sqlite.exec(readFileSync(new URL('./fixtures/ai_coder_provider_cooldown.sql',import.meta.url),'utf8'));
   if(initialize)sqlite.prepare('INSERT INTO ai_coder_cooldown_clock VALUES (1,?)').run(now);
   t.after(()=>sqlite.close());
   let stamp=now, writes=0, batches=0;

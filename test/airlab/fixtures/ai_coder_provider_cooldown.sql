@@ -1,4 +1,4 @@
--- Source-only isolated AI Coder cooldown migration. Never automatically applied.
+-- Offline test schema only. Intentionally outside scripts/web/sql; never a production migration.
 CREATE TABLE ai_coder_cooldown_clock (
   id INTEGER PRIMARY KEY CHECK(id=1),
   watermark INTEGER NOT NULL CHECK(watermark BETWEEN 1 AND 253402297199)

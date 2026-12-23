@@ -16,8 +16,10 @@ are unchanged. The SQLite reference in AI-Coder-Pilot PR #12 remains separate.
   a trust configuration (never accept trust settings from HTTP JSON). No real
   token claims have been collected; the fixtures are synthetic and the
   contract will reject mismatches rather than weakening checks.
-* `scripts/web/sql/022_ai_coder_provider_cooldown.sql`: proposed schema,
-  distinct from existing 021 pilot jobs. It is not in migration automation.
+* `test/airlab/fixtures/ai_coder_provider_cooldown.sql`: offline test schema,
+  deliberately outside the production migration directory. It must not be copied
+  into the production SQL folder before a separately reviewed migration. Existing
+  021 pilot jobs and the local migration count contract are unchanged.
   Explicit initialization of singleton clock required; no implicit reset.
   State stores fixed provider IDs, typed status and UTC timestamps, plus
   hashes of JWT IDs for single-use receipts, no raw token, account secret,
