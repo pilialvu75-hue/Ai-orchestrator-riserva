@@ -16,6 +16,9 @@ class AppLocalizations {
 
   static const Map<String, Map<String, String>> _localizedValues = {
     'en': {
+      'local_models_checking': 'Checking installed models… Reopen the menu when ready.',
+      'local_models_check_failed': 'Model check failed. Retry under Models.',
+      'local_models_selection_changed': 'The list has changed. Reopen the menu.',
       'local_routing_title': 'Local model routing',
       'local_routing_manual': 'Manual',
       'local_routing_auto': 'Automatic',
@@ -272,6 +275,9 @@ class AppLocalizations {
       'installer_opened': 'Installer opened. Confirm installation on Android.',
     },
     'fr': {
+      'local_models_checking': 'Vérification des modèles installés… Rouvrez le menu ensuite.',
+      'local_models_check_failed': 'La vérification a échoué. Réessayez dans Modèles.',
+      'local_models_selection_changed': 'La liste a changé. Rouvrez le menu.',
       'local_routing_title': 'Orchestration des modèles LOCAL',
       'local_routing_manual': 'Manuelle',
       'local_routing_auto': 'Automatique',
@@ -497,6 +503,9 @@ class AppLocalizations {
           'Installateur ouvert. Confirmez l\u2019installation sur Android.',
     },
     'it': {
+      'local_models_checking': 'Verifica dei modelli installati… Riapri il menu al termine.',
+      'local_models_check_failed': 'Verifica dei modelli non riuscita. Riprova in Modelli.',
+      'local_models_selection_changed': 'La lista è cambiata. Riapri il menu.',
       'local_routing_title': 'Orchestrazione modelli LOCAL',
       'local_routing_manual': 'Manuale',
       'local_routing_auto': 'Automatica',
@@ -749,6 +758,9 @@ class AppLocalizations {
           'Installer aperto. Conferma l\u2019installazione su Android.',
     },
     'es': {
+      'local_models_checking': 'Verificando modelos instalados… Vuelve a abrir el menú al terminar.',
+      'local_models_check_failed': 'No se pudieron verificar los modelos. Reintenta en Modelos.',
+      'local_models_selection_changed': 'La lista cambió. Vuelve a abrir el menú.',
       'local_routing_title': 'Orquestación de modelos LOCAL',
       'local_routing_manual': 'Manual',
       'local_routing_auto': 'Automática',
@@ -974,6 +986,9 @@ class AppLocalizations {
           'Instalador abierto. Confirma la instalaci\u00f3n en Android.',
     },
     'de': {
+      'local_models_checking': 'Installierte Modelle werden geprüft… Öffne das Menü danach erneut.',
+      'local_models_check_failed': 'Modellprüfung fehlgeschlagen. Versuche es unter Modelle erneut.',
+      'local_models_selection_changed': 'Die Liste hat sich geändert. Öffne das Menü erneut.',
       'local_routing_title': 'LOCAL-Modellsteuerung',
       'local_routing_manual': 'Manuell',
       'local_routing_auto': 'Automatisch',

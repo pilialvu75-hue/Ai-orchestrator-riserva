@@ -50,6 +50,7 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/debug_lab_tap_t
 import 'package:ai_orchestrator/features/chat/presentation/debug/debug_overlay.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_input_bar.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_runtime_app_bar.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_local_model_menu.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_session_tile.dart';
 import 'package:ai_orchestrator/presentation/chat/components/high_performance_chat_list.dart';
 import 'package:ai_orchestrator/presentation/chat/components/chat_audio_playback_bar.dart';
@@ -1784,6 +1785,16 @@ class _ChatBodyState
           LocalModelSelectionMode.automatic,
         );
       } else {
+        // The popup is a snapshot: a refresh/removal may have invalidated the
+        // offered row while it was open. Do not select an unverified stale row.
+        final current = context.read<ModelDownloadBloc>().state;
+        if (!validatedLocalMenuModels(current)
+            .any((model) => model.id == selection)) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(context.l10n.t('local_models_selection_changed')),
+          ));
+          return;
+        }
         // Explicit model selection means MANUAL, even when previously in AUTO.
         context.read<ModelDownloadBloc>().add(
           SelectActiveModel(modelId: selection),
@@ -1809,12 +1820,7 @@ class _ChatBodyState
     return BlocBuilder<ModelDownloadBloc, ModelDownloadState>(
       builder: (context, state) {
         final loaded = state is ModelsLoaded ? state : null;
-        final installed = (loaded?.models ?? <AiModel>[])
-            .where((model) =>
-                model.isDownloaded &&
-                model.validationStatus == ModelValidationStatus.validatedOk &&
-                (model.localPath?.trim().isNotEmpty ?? false))
-            .toList(growable: false);
+        final installed = validatedLocalMenuModels(state);
         final activeId = automatic
             ? _lastSuccessfulLocalModelId
             : loaded?.selectedModelId;
@@ -1833,62 +1839,14 @@ class _ChatBodyState
                 : 'AUTO · $displayName'
             : displayName ?? l10n.t('local_routing_manual');
 
-        return PopupMenuButton<String>(
-          key: const Key('chat-local-model-selector'),
-          tooltip: [
-            automatic
-                ? l10n.t('local_routing_last_successful')
-                : l10n.t('local_routing_manual'),
-            if (compact && displayName != null) displayName,
-          ].join('\n'),
-          color: surfaceColor,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
+        return ChatLocalModelMenu(
+          state: state,
+          automatic: automatic,
+          automaticValue: _automaticLocalModelMenuValue,
+          displayName: displayName,
+          surfaceColor: surfaceColor,
+          compact: compact,
           onSelected: (value) => unawaited(_setLocalModelSelection(value)),
-          itemBuilder: (context) => <PopupMenuEntry<String>>[
-            PopupMenuItem<String>(
-              value: _automaticLocalModelMenuValue,
-              child: Row(children: [
-                SizedBox(
-                  width: 24,
-                  child: automatic
-                      ? const Icon(Icons.check, size: 18, color: Color(0xFF4ADE80))
-                      : null,
-                ),
-                Text(l10n.t('local_routing_auto')),
-              ]),
-            ),
-            const PopupMenuDivider(),
-            PopupMenuItem<String>(
-              enabled: false,
-              child: Text(l10n.t('local_routing_manual')),
-            ),
-            ...installed.map((model) => PopupMenuItem<String>(
-              value: model.id,
-              child: Row(children: [
-                SizedBox(
-                  width: 24,
-                  child: !automatic && loaded?.selectedModelId == model.id
-                      ? const Icon(Icons.check, size: 18, color: Color(0xFF4ADE80))
-                      : null,
-                ),
-                Flexible(child: Text(model.displayName)),
-              ]),
-            )),
-            if (installed.isEmpty)
-              PopupMenuItem<String>(
-                enabled: false,
-                child: Text(l10n.t('no_local_model')),
-              ),
-            if (automatic && displayName != null)
-              PopupMenuItem<String>(
-                enabled: false,
-                child: Text(
-                  '${l10n.t('local_routing_last_successful')}: $displayName',
-                ),
-              ),
-          ],
           child: compact
               ? ChatCompactRuntimeSelectorLabel(
                   label: chipLabel,
