@@ -43,7 +43,7 @@ class UnsignedWindowsOwnerQa(unittest.TestCase):
         self.assertNotIn("220000 +", W)
         self.assertIn("AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true", W)
         self.assertIn("AI_ORCHESTRATOR_WINDOWS_SMOKE_MODERN: '1'", W)
-        self.assertIn("Recheck no live release or tag before artifact upload", W)
+        self.assertIn("Recheck reviewed main, version slot and prior dispatch before artifact upload", W)
         self.assertIn("Packaged application version does not match", W)
         self.assertIn("app_exe_sha256 = $appHash", W)
         self.assertIn("recovery_helper_sha256 = $recoveryHash", W)
@@ -102,6 +102,22 @@ class UnsignedWindowsOwnerQa(unittest.TestCase):
         self.assertIn("Validate reviewed main and explicit owner acceptance", W)
         self.assertNotIn("persist-credentials: true", W)
 
+
+    def test_concurrency_and_duplicate_success_source_prevent_repeat_dispatches(self):
+        self.assertIn("group: windows-internal-qa-${{ github.ref }}", W)
+        self.assertIn("cancel-in-progress: false", W)
+        self.assertNotIn("actions: write", W)
+        self.assertEqual(W.count("runs?head_sha=$mainSha&event=workflow_dispatch&per_page=100"), 2)
+        self.assertEqual(W.count('select(.status == "completed" and .conclusion == "success")'), 2)
+        self.assertIn("Refusing duplicate build", W)
+        self.assertIn("Refusing duplicate upload", W)
+        start = W.index("      - name: Recheck reviewed main")
+        end = W.index("      - name: Preserve unsigned owner QA", start)
+        recheck = W[start:end]
+        self.assertIn("$mainSha -cne $env:EXPECTED_MAIN_SHA", recheck)
+        self.assertIn("$mainSha -cne $env:GITHUB_SHA", recheck)
+        self.assertIn("scripts/windows_internal_qa_version.py", recheck)
+        self.assertIn("Published build occupancy changed", recheck)
 
     def test_internal_version_between_actual_installed_and_existing_public_floor(self):
         tags = [

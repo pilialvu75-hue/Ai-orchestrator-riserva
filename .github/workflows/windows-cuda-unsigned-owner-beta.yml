@@ -27,9 +27,11 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
+# Main manual builds serialize; pull-request contract checks have their own ref.
 concurrency:
-  group: windows-cuda-unsigned-owner-beta-${{ github.ref }}
+  group: windows-internal-qa-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -52,6 +54,7 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: read
+      actions: read
     timeout-minutes: 90
     steps:
       - name: Validate reviewed main and explicit owner acceptance
@@ -72,6 +75,13 @@ jobs:
               $env:OWNER_ACCEPTS_UNSIGNED -cne 'true' -or
               $env:OWNER_INSTALLED_BUILD -notmatch '^[1-9][0-9]{0,9}$') {
             throw 'Explicit owner acceptance, installed build and exact reviewed main are required.'
+          }
+          # A successful dispatch for the same exact source is never rebuilt;
+          # one owner dispatch is sufficient and the artifact has explicit provenance.
+          $priorRuns = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/actions/workflows/windows-cuda-unsigned-owner-beta.yml/runs?head_sha=$mainSha&event=workflow_dispatch&per_page=100") --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot establish prior internal QA dispatch state.' }
+          if (@($priorRuns | Where-Object { $_ -and "$_" -cne $env:GITHUB_RUN_ID }).Count -ne 0) {
+            throw 'An internal QA dispatch already succeeded for this exact source. Refusing duplicate build.'
           }
           Write-Warning 'UNSIGNED INTERNAL QA ONLY, not a Release or Aggiorna. Repository Actions artifacts are readable according to repository access.'
           "main_sha=$mainSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -361,13 +371,36 @@ jobs:
           "exe=$exe" | Out-File $env:GITHUB_OUTPUT -Append
           "digest=$digest" | Out-File $env:GITHUB_OUTPUT -Append
           "receipt=$receipt" | Out-File $env:GITHUB_OUTPUT -Append
-      - name: Recheck no live release or tag before artifact upload
+      - name: Recheck reviewed main, version slot and prior dispatch before artifact upload
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          OWNER_INSTALLED_BUILD: ${{ inputs.owner_installed_build }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $mainSha = gh api "repos/$env:GITHUB_REPOSITORY/commits/main" --jq '.sha'
+          if ($LASTEXITCODE -ne 0 -or $mainSha -cne $env:EXPECTED_MAIN_SHA -or
+              $mainSha -cne $env:GITHUB_SHA -or $mainSha -cne '${{ steps.source.outputs.main_sha }}') {
+            throw 'Main moved or could not be verified; refusing upload of a superseded QA candidate.'
+          }
+          $priorRuns = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/actions/workflows/windows-cuda-unsigned-owner-beta.yml/runs?head_sha=$mainSha&event=workflow_dispatch&per_page=100") --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | .id'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot establish prior internal QA dispatch state.' }
+          if (@($priorRuns | Where-Object { $_ -and "$_" -cne $env:GITHUB_RUN_ID }).Count -ne 0) {
+            throw 'An internal QA dispatch already succeeded for this source. Refusing duplicate upload.'
+          }
           $version = '${{ steps.version.outputs.version }}'
+          $base = $version.Split('+')[0]
+          $publishedTags = & gh api --paginate ("repos/" + $env:GITHUB_REPOSITORY + "/releases?per_page=100") --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot recheck the published version floor.' }
+          $tagsPath = Join-Path $env:RUNNER_TEMP 'internal-qa-recheck-tags.txt'
+          Set-Content -LiteralPath $tagsPath -Value @($publishedTags) -Encoding utf8
+          $versionJson = & python scripts/windows_internal_qa_version.py --base $base --installed $env:OWNER_INSTALLED_BUILD --published-tags $tagsPath
+          if ($LASTEXITCODE -ne 0) { throw 'No safe internal version slot on recheck.' }
+          $decision = $versionJson | ConvertFrom-Json
+          if ("$base+$($decision.internal_build)" -cne $version) {
+            throw 'Published build occupancy changed; refusing stale internal QA version.'
+          }
           $tag = 'v' + $version.Replace('+', '-beta+')
           $encodedTag = [Uri]::EscapeDataString($tag)
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
