@@ -455,6 +455,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
             402 => CloudFailureKind.quota,
             429 => CloudFailureKind.rateLimit,
             408 => CloudFailureKind.timeout,
+            400 => CloudFailureKind.other,
             _ => CloudFailureKind.providerUnavailable,
           };
           classified = CloudFailure('Approved Cloud provider request failed.',
@@ -885,8 +886,11 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         case CloudFailureKind.quota:
           state.quotaBlockedUntil = now.add(delay ?? _quotaBackoff);
           return;
-        default:
-          break;
+        case CloudFailureKind.unsupported:
+        case CloudFailureKind.other:
+          // An explicitly classified request/model rejection is not an
+          // outage, rate limit or quota denial. Do not interpret its words.
+          return;
       }
     }
 
@@ -1034,6 +1038,11 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     // Keep quota and rate-limit semantics even when both use HTTP 429.
     // Only format known fields: never show raw provider payloads or secrets.
     if (error is CloudFailure) {
+      // Only this final, closed failure type can preserve direct Copilot
+      // guidance without allowing arbitrary upstream text into the UI.
+      if (error is CopilotDirectBadRequestFailure && provider == 'copilot') {
+        return error.message;
+      }
       final httpStatus = error.statusCode == null
           ? ''
           : ' (HTTP ${error.statusCode})';
@@ -1057,8 +1066,22 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
           return '${_providerDisplayName(provider)} quota unavailable$httpStatus.';
         case CloudFailureKind.rateLimit:
           return '${_providerDisplayName(provider)} rate limit reached$httpStatus.';
-        default:
-          break;
+        case CloudFailureKind.network:
+          return '${_providerDisplayName(provider)} network unavailable$httpStatus.';
+        case CloudFailureKind.providerUnavailable:
+          return '${_providerDisplayName(provider)} provider temporarily overloaded$httpStatus.';
+        case CloudFailureKind.unsupported:
+        case CloudFailureKind.other:
+          if (error.statusCode == 400) {
+            return '${_providerDisplayName(provider)} rejected the request$httpStatus.';
+          }
+          // Preserve existing typed application guidance without using it
+          // to infer a different failure class. A non-400 provider HTTP
+          // error is rendered only with its known status.
+          if (error.statusCode != null) {
+            return '${_providerDisplayName(provider)} API error$httpStatus.';
+          }
+          return error.message;
       }
     }
     final rawMessage = error is Failure ? error.message : error.toString();

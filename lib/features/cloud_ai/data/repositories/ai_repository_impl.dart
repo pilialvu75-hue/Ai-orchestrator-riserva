@@ -275,30 +275,7 @@ class AiRepositoryImpl implements AiRepository {
       final reason = error is CopilotBadRequestException
           ? error.reason
           : CopilotBadRequestReason.unknown;
-      final detail = switch (reason) {
-        CopilotBadRequestReason.modelNotAvailable =>
-          'GitHub Copilot reports that the selected model is unavailable. '
-              'Check the model list in the official Copilot client.',
-        CopilotBadRequestReason.temperatureRejected =>
-          'GitHub Copilot rejected the temperature option sent by this app. '
-              'Changing the token or spending settings will not fix this option.',
-        CopilotBadRequestReason.maxTokensRejected =>
-          'GitHub Copilot rejected the output-length option sent by this app. '
-              'Changing the token or spending settings will not fix this option.',
-        CopilotBadRequestReason.unknown =>
-          'This app connection does not use Copilot SDK login. '
-              'Verify model availability in the official Copilot client; '
-              'working there does not confirm access through this connection. '
-              'For this chat, choose another provider already configured in the app. '
-              'Do not change tokens or spending settings based on this error alone.',
-      };
-      return CloudFailure(
-        'GitHub Copilot rejected the direct request (HTTP 400). $detail',
-        kind: reason == CopilotBadRequestReason.modelNotAvailable
-            ? CloudFailureKind.unsupported
-            : CloudFailureKind.other,
-        statusCode: status,
-      );
+      return CopilotDirectBadRequestFailure(reason);
     }
     if (status == 402) {
       // Payment required must not look like a transient generic API error.
