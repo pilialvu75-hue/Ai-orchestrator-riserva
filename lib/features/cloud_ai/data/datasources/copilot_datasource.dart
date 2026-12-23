@@ -12,6 +12,18 @@ class CopilotModelRetiredException implements Exception {
   const CopilotModelRetiredException();
 }
 
+/// The direct provider has no configured credential; no request was sent.
+class CopilotCredentialMissingException implements Exception {
+  const CopilotCredentialMissingException();
+}
+
+/// The provided token is not a valid GitHub Copilot token format.
+/// Valid formats: gho_ (OAuth user), ghu_ (GitHub App user), github_pat_ (fine-grained PAT).
+/// Classic PAT (ghp_) is deprecated and not supported.
+class CopilotInvalidTokenException implements Exception {
+  const CopilotInvalidTokenException();
+}
+
 /// Only reasons we can surface without retaining untrusted provider text.
 enum CopilotBadRequestReason {
   unknown,
@@ -47,7 +59,7 @@ class CopilotDataSource {
   Future<AiResponseModel> complete(AiRequestModel request) async {
     final credential = apiKey;
     if (credential.isEmpty) {
-      throw const ServerException('Copilot credential not configured');
+      throw const CopilotCredentialMissingException();
     }
 
     final resolvedModel = _modelFor(request);
@@ -56,9 +68,14 @@ class CopilotDataSource {
     if (resolvedModel.trim().toLowerCase() == 'gpt-5.6-terra') {
       throw const CopilotModelRetiredException();
     }
+    // Validate token format: GitHub Copilot requires OAuth token (gho_, ghu_)
+    // or fine-grained PAT (github_pat_). Classic PAT (ghp_) is deprecated.
+    if (!_isValidCopilotToken(credential)) {
+      throw const CopilotInvalidTokenException();
+    }
     final uri = Uri.parse(AppConstants.copilotChatUrl);
     final body = jsonEncode(
-      request.toOpenAiJson(model: resolvedModel),
+      request.toCopilotJson(model: resolvedModel),
     );
 
     final response = await _client.post(
@@ -127,5 +144,21 @@ class CopilotDataSource {
   Duration? _retryAfter(http.Response response) {
     final seconds = int.tryParse(response.headers['retry-after'] ?? '');
     return seconds == null || seconds < 0 ? null : Duration(seconds: seconds);
+  }
+
+  /// Validates that the token is in a supported GitHub Copilot format.
+  /// Supported: gho_ (OAuth user), ghu_ (GitHub App user), github_pat_ (fine-grained PAT).
+  /// Not supported: ghp_ (classic PAT, deprecated).
+  bool _isValidCopilotToken(String token) {
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) return false;
+    // Classic PAT (ghp_) is deprecated and not supported by Copilot SDK
+    if (trimmed.startsWith('ghp_')) return false;
+    // Supported formats
+    if (trimmed.startsWith('gho_')) return true; // OAuth user access token
+    if (trimmed.startsWith('ghu_')) return true; // GitHub App user access token
+    if (trimmed.startsWith('github_pat_')) return true; // Fine-grained PAT
+    // Unknown format - allow but will likely fail at API level
+    return true;
   }
 }
