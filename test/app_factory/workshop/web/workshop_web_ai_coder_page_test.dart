@@ -7,11 +7,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_ai_coder_bridge.dart';
 
 const _owner = <String, Object>{'ok': true, 'role': 'owner', 'canUseStudio': true};
 
 void main() {
-  test('Web entry and drawer require owner; backend has not been wired', () {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('Web entry and drawer require owner; generic prompt path remains disabled', () {
     final entry = File('lib/web_main.dart').readAsStringSync().replaceAll('\r\n', '\n');
     final page = File('lib/app_factory/workshop/web/workshop_web_ai_coder_page.dart').readAsStringSync();
     expect(entry, contains("initialCoderPage: access.owner && Uri.base.queryParameters['view'] == 'ai-coder'"));
@@ -47,10 +50,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Richiesta generica privata: non inviare'), findsOneWidget);
     expect(tester.widget<FilledButton>(submit).onPressed, isNull);
-    expect(requests, hasLength(1));
-    expect(requests.single.method, 'GET');
-    expect(requests.single.url.path, '/api/cantiere/access/status');
-    expect(requests.single.body, isEmpty);
+    expect(requests, hasLength(2));
+    expect(requests.first.method, 'GET');
+    expect(requests.first.url.path, '/api/cantiere/access/status');
+    expect(requests.first.body, isEmpty);
+    expect(requests.last.url.queryParameters, {'capability':'1'});
     await tester.tap(find.byKey(const Key('ai_coder_repository')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Altri repository (non collegati)').last);
@@ -66,7 +70,7 @@ void main() {
     await tester.tap(issue);
     await tester.pumpAndSettle();
     expect(opened, <Uri>[Uri.parse(WorkshopWebAiCoderPage.pilotIssue)]);
-    expect(requests, hasLength(1));
+    expect(requests, hasLength(2));
   });
 
   testWidgets('Savings default, Power switch and immutable local draft modes', (tester) async {
@@ -136,7 +140,7 @@ void main() {
     await expectDraft('Bozza modalità risparmio', 'Risparmio');
     await reveal(submit, -160);
     expect(tester.widget<FilledButton>(submit).onPressed, isNull);
-    expect(requests, hasLength(1));
+    expect(requests, hasLength(2));
 
     // Reopening creates a new page session, not a stored user preference.
     await tester.pumpWidget(MaterialApp(home: WorkshopWebAiCoderPage(
@@ -150,7 +154,7 @@ void main() {
     expect(find.text('Nessuna bozza.'), findsOneWidget);
     expect(find.text('Bozza modalità potenza'), findsNothing);
     expect(find.text('Bozza modalità risparmio'), findsNothing);
-    expect(requests, hasLength(2));
+    expect(requests, hasLength(4));
     expect(requests.every((request) => request.method == 'GET' && request.body.isEmpty), isTrue);
   });
 
@@ -209,4 +213,70 @@ void main() {
       expect(find.byKey(const Key('ai_coder_submit')), findsNothing);
     });
   }
+  testWidgets('Only fixed synthetic command after explicit preview; unknown POST retains receipt', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280,1100));
+    addTearDown(()=>tester.binding.setSurfaceSize(null));
+    final requests=<http.Request>[];
+    http.Response json(Object data,int code)=>http.Response(jsonEncode(data),code,headers:{'content-type':'application/json'});
+    final client=MockClient((request) async {
+      requests.add(request);
+      if(request.url.path=='/api/cantiere/access/status') return json(_owner,200);
+      if(request.url.queryParameters['capability']=='1') return json({'version':1,'ok':true,'task':aiCoderTask,'ready':true},200);
+      if(request.method=='POST') return json({'version':1,'ok':false,'error':'dispatch_outcome_unavailable'},503);
+      return json({'version':1,'ok':false,'error':'job_not_found'},404);
+    });
+    await tester.pumpWidget(MaterialApp(home:WorkshopWebAiCoderPage(accessClient:client)));
+    await tester.pumpAndSettle();
+    final prompt=find.byKey(const Key('ai_coder_prompt'));
+    await tester.enterText(prompt,'Private draft not transmitted');
+    final power=find.byKey(const Key('ai_coder_mode_power'));
+    await tester.tap(power);
+    await tester.pumpAndSettle();
+    final pilotSubmit=find.byKey(const Key('ai_coder_pilot_submit'));
+    await tester.scrollUntilVisible(pilotSubmit,160,scrollable:find.byType(Scrollable).first);
+    expect(tester.widget<FilledButton>(pilotSubmit).onPressed,isNotNull);
+    await tester.tap(pilotSubmit);
+    await tester.pumpAndSettle();
+    expect(find.text(aiCoderPowerCommand),findsOneWidget);
+    expect(requests.where((r)=>r.method=='POST'),isEmpty);
+    await tester.tap(find.text('Annulla').last);
+    await tester.pumpAndSettle();
+    expect(requests.where((r)=>r.method=='POST'),isEmpty);
+    await tester.tap(pilotSubmit);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('ai_coder_confirm_pilot')));
+    await tester.pumpAndSettle();
+    final post=requests.where((r)=>r.method=='POST').single;
+    final data=jsonDecode(post.body) as Map<String,dynamic>;
+    expect(data.keys.toSet(),{'requestId','mode','task','command'});
+    expect(data['mode'],'power');
+    expect(data['command'],aiCoderCommand);
+    expect(post.body,isNot(contains('Private draft')));
+    expect(tester.widget<FilledButton>(pilotSubmit).onPressed,isNull);
+    final prefs=await SharedPreferences.getInstance();
+    expect(prefs.getString(AiCoderReceiptStore.key),contains(data['requestId']));
+    expect(prefs.getString(AiCoderReceiptStore.key),isNot(contains('Private draft')));
+    await tester.pumpWidget(MaterialApp(home:WorkshopWebAiCoderPage(key:const ValueKey('reopen-receipt'),accessClient:client)));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(pilotSubmit,180,scrollable:find.byType(Scrollable).first);
+    expect(tester.widget<FilledButton>(pilotSubmit).onPressed,isNull);
+    expect(requests.where((r)=>r.method=='POST'),hasLength(1));
+    expect(requests.any((r)=>r.url.queryParameters['requestId']==data['requestId']),isTrue);
+  });
+
+  test('receipt reserve never overwrites unknown outcome; only verified job can close', () async {
+    final store=AiCoderReceiptStore();
+    final receipt=await store.reserve('savings');
+    await expectLater(store.reserve('power'),throwsStateError);
+    final replay=await store.reserve('savings',retry:receipt);
+    expect(replay.requestId,receipt.requestId);
+    final job=AiCoderJob.parse({
+      'version':1,'ok':true,'task':aiCoderTask,'mode':'savings','requestId':receipt.requestId,
+      'jobId':'12345678-1234-4123-8123-123456789abc','state':'comment_submitted','workflowStatus':'not_verified',
+      'githubCommentId':17,'githubCommentUrl':'$aiCoderIssue#issuecomment-17',
+    },receipt);
+    expect(job.commentUrl,'$aiCoderIssue#issuecomment-17');
+    await store.clearConfirmed(receipt,job);
+    expect(await store.load(),isNull);
+  });
 }
