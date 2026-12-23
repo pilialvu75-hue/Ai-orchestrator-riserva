@@ -45,6 +45,45 @@ class ResidentRuntimeShutdownPending implements Exception {}
 /// The engine completed transport but exhausted the requested output budget.
 class ResidentGenerationLimitReached implements Exception {}
 
+/// Closed startup phases retained in diagnostics; never attach error text,
+/// process arguments, model paths, session IDs, ports or authentication data.
+enum _ResidentStartupStage {
+  preflight,
+  previousShutdown,
+  loopbackAllocation,
+  authSetup,
+  resourceCheck,
+  executableLaunch,
+  processOwnership,
+  healthWait,
+  processExited,
+}
+
+void _logStartupFailure(_ResidentStartupStage stage, Object error,
+    Stopwatch watch, CancellationToken cancellation) {
+  final kind = switch (error) {
+    WindowsMemoryPressure() => 'memory_pressure',
+    ResidentRuntimeShutdownPending() => 'shutdown_pending',
+    _ when cancellation.isCancelled => 'cancelled',
+    ProcessException() => 'process_exception',
+    SocketException() => 'socket_exception',
+    TimeoutException() => 'timeout',
+    _ResidentStartupExit() => 'early_exit',
+    ArgumentError() => 'argument_error',
+    IOException() => 'io_exception',
+    _ => 'unexpected',
+  };
+  RuntimeEventLog.instance.emit(
+    '[ASSISTANT_RESIDENT_START_FAILURE] stage=${stage.name} kind=$kind '
+    'elapsed_ms=${watch.elapsedMilliseconds}');
+}
+
+/// Preserves the existing StateError contract while distinguishing an exited
+/// startup child from an unexpected Dart error; no exit code is logged.
+class _ResidentStartupExit extends StateError {
+  _ResidentStartupExit() : super('Local runtime failed to start.');
+}
+
 /// One local, authenticated process and one cache slot. Nothing is persisted.
 /// A different model or conversation always starts a fresh process.
 class ResidentCompletionRuntime {
@@ -87,12 +126,18 @@ class ResidentCompletionRuntime {
     _busy = true;
     _idle?.cancel();
     final memory = _memoryGuard();
+    final cancellation = CancellationToken();
+    final startupWatch = Stopwatch()..start();
+    var stage = _ResidentStartupStage.preflight;
     try {
       await memory?.start();
       await _ensureStarted(executable, modelPath, sessionId, threads,
-          CancellationToken(), batchSize, ubatchSize, device, flashAttention, memory, null);
+          cancellation, batchSize, ubatchSize, device, flashAttention, memory,
+          null, (next) => stage = next);
+      stage = _ResidentStartupStage.resourceCheck;
       memory?.check();
-    } catch (_) {
+    } catch (error) {
+      _logStartupFailure(stage, error, startupWatch, cancellation);
       await close();
       memory?.check();
       rethrow;
@@ -135,6 +180,9 @@ class ResidentCompletionRuntime {
     final memory = _memoryGuard();
     var transportCompleted = false;
     var shutdownAttempted = false;
+    final startupWatch = Stopwatch()..start();
+    var stage = _ResidentStartupStage.preflight;
+    var startupComplete = false;
     try {
       await memory?.start();
       if (batchSize != null && (batchSize < 1 || batchSize > 2048)) {
@@ -151,8 +199,11 @@ class ResidentCompletionRuntime {
       final firstContentWatch = Stopwatch()..start();
       var sawContent = false;
       await _ensureStarted(executable, modelPath, sessionId, threads, cancellation,
-          batchSize, ubatchSize, device, flashAttention, memory, gpuLayers);
+          batchSize, ubatchSize, device, flashAttention, memory, gpuLayers,
+          (next) => stage = next);
+      stage = _ResidentStartupStage.resourceCheck;
       memory?.check();
+      startupComplete = true;
       if (cancellation.isCancelled) throw StateError('Inference cancelled.');
       final request = await _request('POST', '/completion');
       request.headers.contentType = ContentType.json;
@@ -204,6 +255,9 @@ class ResidentCompletionRuntime {
       if (rejectTokenLimit && tokenLimitReached) throw ResidentGenerationLimitReached();
       _lastGenerationMetrics = terminalMetrics;
     } catch (error) {
+      if (!startupComplete) {
+        _logStartupFailure(stage, error, startupWatch, cancellation);
+      }
       if (error is! ResidentGenerationLimitReached || memory?.tripped == true) {
         shutdownAttempted = true;
         await close();
@@ -242,22 +296,26 @@ class ResidentCompletionRuntime {
 
   Future<void> _ensureStarted(String executable, String model, String session,
       int threads, CancellationToken cancellation, int? batchSize, int? ubatchSize,
-      String? device, bool flashAttention, WindowsMemoryGuard? memory, int? gpuLayers) async {
+      String? device, bool flashAttention, WindowsMemoryGuard? memory,
+      int? gpuLayers, void Function(_ResidentStartupStage) setStage) async {
     final layers = resolveGpuLayers(device, gpuLayers);
     final identity = '$executable\u0000$model\u0000$session\u0000$batchSize\u0000$ubatchSize\u0000$device\u0000$flashAttention\u0000$layers';
     if (_process != null && _identity == identity) return;
     final startupWatch = Stopwatch()..start();
+    setStage(_ResidentStartupStage.previousShutdown);
     await close();
     if (cancellation.isCancelled) throw StateError('Inference cancelled.');
-    final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    _port = probe.port;
-    await probe.close();
+    setStage(_ResidentStartupStage.loopbackAllocation);
+    _port = await allocateLoopbackPort();
+    setStage(_ResidentStartupStage.authSetup);
     final random = Random.secure();
     _key = List.generate(32, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
     _client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    setStage(_ResidentStartupStage.resourceCheck);
     memory?.check();
     if (cancellation.isCancelled) throw StateError('Inference cancelled.');
-    final process = await Process.start(executable, [
+    setStage(_ResidentStartupStage.executableLaunch);
+    final process = await launchResidentProcess(executable, [
       '-m', model, '--host', '127.0.0.1', '--port', '$_port', '--api-key', _key!,
       '-c', '$contextSize', '-t', '${threads.clamp(1, 8)}', '-ngl', '$layers', '--parallel', '1',
       // Avoid an extra synthetic generation before the first real request.
@@ -272,6 +330,7 @@ class ResidentCompletionRuntime {
     ]);
     RuntimeEventLog.instance.emit('[ASSISTANT_RESIDENT_PHASE] phase=process_started elapsed_ms=${startupWatch.elapsedMilliseconds}');
     _process = process;
+    setStage(_ResidentStartupStage.processOwnership);
     WindowsEngineProcessTracker.instance.track(process);
     _lease = ResidentProcessLease.attach(process.pid);
     _identity = identity;
@@ -288,11 +347,15 @@ class ResidentCompletionRuntime {
       }
     }));
     memory?.check();
-    final deadline = DateTime.now().add(const Duration(minutes: 2));
+    setStage(_ResidentStartupStage.healthWait);
+    final deadline = DateTime.now().add(residentStartupTimeout);
     while (DateTime.now().isBefore(deadline)) {
       memory?.check();
       if (cancellation.isCancelled) throw StateError('Inference cancelled.');
-      if (exitCode != null) throw StateError('Local runtime failed to start.');
+      if (exitCode != null) {
+        setStage(_ResidentStartupStage.processExited);
+        throw _ResidentStartupExit();
+      }
       try {
         final request = await _request('GET', '/health');
         final response = await request.close().timeout(const Duration(seconds: 2));
@@ -311,6 +374,25 @@ class ResidentCompletionRuntime {
     }
     throw TimeoutException('Local model startup timed out.');
   }
+
+  /// Production budget remains unchanged. Tests may use a bounded synthetic
+  /// child which never becomes ready without waiting two minutes.
+  Duration get residentStartupTimeout => const Duration(minutes: 2);
+
+  /// Native loopback allocation seam for deterministic startup-failure tests.
+  Future<int> allocateLoopbackPort() async {
+    final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    try {
+      return probe.port;
+    } finally {
+      await probe.close();
+    }
+  }
+
+  /// Real launch remains the default; tests may substitute a short-lived
+  /// owned child without downloading any model or exposing its arguments.
+  Future<Process> launchResidentProcess(String executable,
+      List<String> arguments) => Process.start(executable, arguments);
 
   /// Only an idle resident can be released for a new memory admission.
   Future<void> releaseForAdmission() async {

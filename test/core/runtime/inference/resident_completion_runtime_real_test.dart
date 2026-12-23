@@ -5,9 +5,71 @@ import 'package:path/path.dart' as p;
 import 'package:ai_orchestrator/core/runtime/inference/assistant_resident_local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_process_lease.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+
+class _StartupFixture extends ResidentCompletionRuntime {
+  _StartupFixture(this.failure);
+  final String failure;
+  int allocated = 0;
+  int launched = 0;
+  Process? child;
+
+  @override
+  Duration get residentStartupTimeout => failure == 'health_timeout'
+      ? const Duration(milliseconds: 300)
+      : super.residentStartupTimeout;
+
+  @override
+  Future<int> allocateLoopbackPort() async {
+    allocated++;
+    if (failure == 'loopback') {
+      throw const SocketException('synthetic-private-loopback-detail');
+    }
+    return super.allocateLoopbackPort();
+  }
+
+  @override
+  Future<Process> launchResidentProcess(String executable,
+      List<String> arguments) async {
+    launched++;
+    if (failure == 'launch') {
+      throw ProcessException('synthetic-private-executable', arguments,
+          'synthetic-private-launch-detail');
+    }
+    // Real, owned child which never serves /health. Delay exit sufficiently
+    // for the production process tracker and Windows lifetime lease to attach.
+    final seconds = failure == 'health_timeout' ? 30 : 3;
+    final process = await (Platform.isWindows
+        ? Process.start('powershell.exe', ['-NoProfile', '-NonInteractive',
+            '-Command', 'Start-Sleep -Seconds $seconds; exit 7'])
+        : Process.start('/bin/sh', ['-c', 'exec sleep $seconds']));
+    child = process;
+    return process;
+  }
+}
+
+class _RecordingFallback extends LocalRuntimeProvider {
+  int calls = 0;
+
+  @override
+  Stream<InferenceResponse> streamInference({
+    required InferenceRequest request,
+    required CancellationToken cancellationToken,
+  }) async* {
+    calls++;
+    yield InferenceResponse.token(text: 'CLI', model: request.modelId);
+    yield InferenceResponse.finalChunk(
+        text: 'CLI', tokensGenerated: 1, model: request.modelId);
+  }
+}
+
+List<String> _startupFailures() => RuntimeEventLog.instance.entries
+    .where((entry) => entry.tag == 'ASSISTANT_RESIDENT_START_FAILURE')
+    .map((entry) => entry.message).toList();
 
 class _NoCliProvider extends LocalRuntimeProvider {
   @override
@@ -46,6 +108,101 @@ void main() {
   final model = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_MODEL'];
   final server = helper == null ? null : p.join(p.dirname(helper), 'runtime-modern', 'llama-server.exe');
   final skip = !Platform.isWindows || server == null || model == null || !File(server).existsSync();
+
+  for (final scenario in ['preflight', 'loopback', 'launch', 'health_exit', 'health_timeout']) {
+    test('resident startup failure stage is bounded and private: $scenario',
+        () async {
+      final runtime = _StartupFixture(scenario);
+      RuntimeEventLog.instance.clear();
+      try {
+        final output = runtime.generate(
+          executable: 'synthetic-private-executable',
+          modelPath: 'synthetic-private-model',
+          sessionId: 'synthetic-private-session',
+          prompt: 'synthetic-private-prompt',
+          maxTokens: 8, temperature: 0, topP: 0.9, repeatPenalty: 1.1,
+          threads: 2, gpuLayers: 0,
+          batchSize: scenario == 'preflight' ? 0 : 128,
+          cancellation: CancellationToken(),
+        ).join();
+        if (scenario == 'preflight') {
+          await expectLater(output, throwsArgumentError);
+        } else if (scenario == 'loopback') {
+          await expectLater(output, throwsA(isA<SocketException>()));
+        } else if (scenario == 'launch') {
+          await expectLater(output, throwsA(isA<ProcessException>()));
+        } else if (scenario == 'health_timeout') {
+          await expectLater(output, throwsA(isA<TimeoutException>()));
+        } else {
+          await expectLater(output, throwsStateError);
+        }
+        final expected = switch (scenario) {
+          'preflight' => 'stage=preflight kind=argument_error',
+          'loopback' => 'stage=loopbackAllocation kind=socket_exception',
+          'launch' => 'stage=executableLaunch kind=process_exception',
+          'health_timeout' => 'stage=healthWait kind=timeout',
+          _ => 'stage=processExited kind=early_exit',
+        };
+        expect(_startupFailures(), hasLength(1));
+        final entry = _startupFailures().single;
+        expect(entry, matches(RegExp(
+          r'^\[ASSISTANT_RESIDENT_START_FAILURE\] ' +
+              expected + r' elapsed_ms=\d+$')));
+        expect(entry, isNot(contains('synthetic-private')));
+        expect(runtime.allocated, scenario == 'preflight' ? 0 : 1);
+        expect(runtime.launched,
+            scenario == 'preflight' || scenario == 'loopback' ? 0 : 1);
+        expect(runtime.processId, isNull);
+        if (runtime.child != null) {
+          await runtime.child!.exitCode.timeout(const Duration(seconds: 5));
+        }
+      } finally {
+        await runtime.close();
+      }
+    }, timeout: const Timeout(Duration(seconds: 15)));
+  }
+
+  test('startup failure diagnostic preserves the exact Solo CPU recovery route',
+      () async {
+    final temp = await Directory.systemTemp.createTemp('resident-stage-test-');
+    final fixtureModel = File(p.join(temp.path, 'fixture.gguf'));
+    await fixtureModel.writeAsBytes([71, 71, 85, 70]);
+    final runtime = _StartupFixture('launch');
+    final delegate = _RecordingFallback();
+    final provider = AssistantResidentLocalRuntimeProvider(
+      delegate: delegate,
+      runtime: runtime,
+      executable: () => 'synthetic-private-executable',
+      isWindowsHost: () => true,
+      isModernWindowsHost: () => true,
+      windowsCpuOnly: () => true,
+    );
+    RuntimeEventLog.instance.clear();
+    try {
+      final responses = await provider.streamInference(
+        request: InferenceRequest(sessionId: 'synthetic-private-session',
+          prompt: 'test', modelId: 'qwen2_5_3b_instruct',
+          modelPath: fixtureModel.path, maxTokens: 8, temperature: 0),
+        cancellationToken: CancellationToken(),
+      ).toList();
+      expect(runtime.launched, 1);
+      expect(delegate.calls, 1);
+      expect(responses.last.text, 'CLI');
+      expect(responses.last.isError, isFalse);
+      final messages = RuntimeEventLog.instance.entries.map((e) => e.message).toList();
+      final failure = messages.indexWhere((m) =>
+          m.startsWith('[ASSISTANT_RESIDENT_START_FAILURE]'));
+      final fallback = messages.indexWhere((m) =>
+          m == '[ASSISTANT_LOCAL_CACHE] status=unavailable action=cli_fallback');
+      expect(failure, greaterThanOrEqualTo(0));
+      expect(fallback, greaterThan(failure));
+      expect(messages[failure], contains('stage=executableLaunch kind=process_exception'));
+      expect(messages[failure], isNot(contains('synthetic-private')));
+    } finally {
+      await provider.dispose();
+      await temp.delete(recursive: true);
+    }
+  });
 
   test('shutdown waits for confirmed forced exit and reports unconfirmed exit', () async {
     final exit = Completer<int>();
