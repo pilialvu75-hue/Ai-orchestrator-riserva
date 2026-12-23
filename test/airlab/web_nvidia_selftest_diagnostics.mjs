@@ -356,3 +356,97 @@ test('new NVIDIA prototype routes never receive ordinary project input', async t
     assert.equal(fetch.mock.callCount(),before+1);
   }
 });
+
+const prototypePollEnv = {
+  AIVEXUS_WEB_NVIDIA_PROTOTYPE_API_KEY: 'synthetic-key',
+  AIVEXUS_WEB_NVIDIA_PROTOTYPE_MODELS_VERIFIED: 'true',
+};
+const prototypePollRoute = 'kimi-k31-pro-nvidia-probe';
+const prototypePollModel = 'moonshotai/kimi-k3.1-pro';
+const pollRequestId = '12345678';
+const pollResponse = () => new Response(null, {
+  status: 202, headers: { 'NVCF-REQID': pollRequestId },
+});
+const prototypeProbe = () => onRequest({
+  env: prototypePollEnv,
+  request: new Request('https://aivexus.pages.dev/api/cantiere/inference', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version: 1, capability: 'orchestration',
+      routeId: prototypePollRoute, selfTest: true }),
+  }),
+}, { productionOwner: true });
+const flushAsync = () => new Promise(resolve => setImmediate(resolve));
+
+test('prototype 202 polling uses the same deadline and rejects redirects', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, options });
+    if (options.method === 'POST') return pollResponse();
+    return Response.json({
+      model: prototypePollModel,
+      choices: [{ finish_reason: 'stop', message: { content: marker } }],
+    });
+  });
+  const resultPromise = prototypeProbe();
+  await flushAsync();
+  t.mock.timers.tick(1000);
+  const result = await resultPromise;
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).text, marker);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, 'https://integrate.api.nvidia.com/v1/status/' + pollRequestId);
+  assert.equal(calls[1].options.method, 'GET');
+  assert.equal(calls[1].options.signal, calls[0].options.signal);
+  assert.equal(calls[1].options.redirect, 'error');
+});
+
+test('prototype status fetch is aborted within the original POST budget', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let postSignal;
+  let getSignal;
+  let polls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    if (options.method === 'POST') {
+      postSignal = options.signal;
+      return pollResponse();
+    }
+    polls += 1;
+    getSignal = options.signal;
+    if (!getSignal) throw new Error('status fetch has no abort signal');
+    return new Promise((_resolve, reject) => {
+      getSignal.addEventListener('abort', () => reject(getSignal.reason), { once: true });
+    });
+  });
+  const resultPromise = prototypeProbe();
+  await flushAsync();
+  t.mock.timers.tick(1000);
+  await flushAsync();
+  assert.equal(polls, 1);
+  assert.equal(getSignal, postSignal);
+  assert.equal(getSignal.aborted, false);
+  t.mock.timers.tick(79000);
+  const result = await resultPromise;
+  assert.equal(getSignal.aborted, true);
+  assert.equal(result.status, 503);
+  assert.equal((await result.json()).error.failureKind, 'upstream_timeout');
+  assert.equal(polls, 1);
+});
+
+test('prototype deadline cancels the polling delay without another request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(options.method, 'POST');
+    await new Promise(resolve => setTimeout(resolve, 79500));
+    return pollResponse();
+  });
+  const resultPromise = prototypeProbe();
+  await flushAsync();
+  t.mock.timers.tick(79500);
+  await flushAsync();
+  t.mock.timers.tick(500);
+  const result = await resultPromise;
+  assert.equal(result.status, 503);
+  assert.equal((await result.json()).error.failureKind, 'upstream_timeout');
+  assert.equal(fetch.mock.callCount(), 1);
+});

@@ -307,8 +307,21 @@ function retryDelayMs(response, attempt) {
   return Math.min(MAX_RETRY_DELAY_MS, 250 * (attempt + 1));
 }
 
-function sleep(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+function sleep(milliseconds, signal) {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    function abort() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason);
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, milliseconds);
+    signal.addEventListener('abort', abort, { once: true });
+  });
 }
 
 async function pendingRequestId(response) {
@@ -329,10 +342,12 @@ async function resolvePendingResponse({
   response,
   route,
   apiKey,
+  signal,
 }) {
   if (response.status !== 202) return response;
 
   const requestId = await pendingRequestId(response);
+  if (signal?.aborted) throw signal.reason;
   if (!requestId || !/^[0-9a-f-]{8,64}$/i.test(requestId)) {
     return null;
   }
@@ -343,20 +358,25 @@ async function resolvePendingResponse({
   ).toString();
 
   for (let poll = 0; poll < MAX_PENDING_POLLS; poll += 1) {
-    await sleep(PENDING_POLL_DELAY_MS);
+    await sleep(PENDING_POLL_DELAY_MS, signal);
+    if (signal?.aborted) throw signal.reason;
 
     let polled;
     try {
       polled = await fetch(statusUrl, {
         method: 'GET',
+        signal,
+        ...(route.provider ? { redirect: 'error' } : {}),
         headers: {
           Accept: 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
       });
     } catch (_) {
+      if (signal?.aborted) throw signal.reason;
       return null;
     }
+    if (signal?.aborted) throw signal.reason;
 
     if (polled.status === 202) {
       continue;
@@ -425,6 +445,7 @@ async function callRoute(route, request) {
         response,
         route,
         apiKey,
+        signal: controller.signal,
       });
       if (resolvedResponse == null) {
         return {
@@ -457,6 +478,7 @@ async function callRoute(route, request) {
       try {
         decoded = await response.json();
       } catch (_) {
+        if (controller.signal.aborted) throw controller.signal.reason;
         return { ok: false, status: 502, failureKind: 'upstream_invalid_json' };
       }
 

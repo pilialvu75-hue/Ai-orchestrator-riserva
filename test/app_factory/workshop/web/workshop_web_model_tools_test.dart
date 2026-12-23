@@ -4,8 +4,11 @@ import 'dart:io';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_self_test.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_models.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_tools_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -109,6 +112,140 @@ void main() {
     ));
     expect(preference.automatic, isTrue);
     expect(prefs.getString(WorkshopWebModelPreference.storageKey), isNull);
+  });
+
+
+  test('Prototype routes cannot become or remain the ordinary preference',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final preference = WorkshopWebModelPreference(preferences: prefs);
+    const ordinary = WorkshopWebModelRoute(
+      routeId: 'safe-nim', model: 'example', provider: 'NVIDIA NIM',
+      bindingPresent: true, testApproved: true, selectable: true,
+    );
+    const prototype = WorkshopWebModelRoute(
+      routeId: 'kimi-k31-pro-nvidia-probe', model: 'test-example',
+      provider: 'NVIDIA NIM', bindingPresent: true, testApproved: true,
+      selectable: true, manualOnly: true, prototypeOnly: true,
+    );
+    final catalogue = WorkshopWebModelCatalogue(
+      configStatus: 'configured', models: const [ordinary, prototype],
+    );
+    await preference.select(ordinary);
+    await preference.select(prototype);
+    expect(preference.routeId, ordinary.routeId);
+    expect(prefs.getString(WorkshopWebModelPreference.storageKey),
+        ordinary.routeId);
+    await preference.reconcile(catalogue);
+    expect(preference.routeId, ordinary.routeId);
+
+    // Repair a diagnostic alias saved by an earlier client.
+    await prefs.setString(WorkshopWebModelPreference.storageKey,
+        prototype.routeId);
+    final restored = await WorkshopWebModelPreference.open();
+    await restored.reconcile(catalogue);
+    expect(restored.automatic, isTrue);
+    expect(prefs.getString(WorkshopWebModelPreference.storageKey), isNull);
+  });
+
+  testWidgets('Self-Test selects a prototype separately from chat and builder',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final prefs = await SharedPreferences.getInstance();
+    final preference = WorkshopWebModelPreference(preferences: prefs);
+    const ordinary = WorkshopWebModelRoute(
+      routeId: 'safe-nim', model: 'example', provider: 'NVIDIA NIM',
+      bindingPresent: true, testApproved: true, selectable: true,
+    );
+    await preference.select(ordinary);
+    const prototypeId = 'kimi-k31-pro-nvidia-probe';
+    final requests = <Map<String, dynamic>>[];
+    final catalogueClient = WorkshopWebModelCatalogueClient(
+      baseUri: Uri.parse('https://example.invalid/'),
+      client: MockClient((req) async => http.Response(jsonEncode({
+        'version': 1,
+        'capability': 'orchestration',
+        'configStatus': 'configured',
+        'models': [
+          {
+            'routeId': ordinary.routeId, 'model': ordinary.model,
+            'provider': ordinary.provider, 'bindingPresent': true,
+            'testApproved': true, 'selectable': true,
+          },
+          {
+            'routeId': prototypeId,
+            'model': 'prototype-example', 'provider': 'NVIDIA NIM',
+            'bindingPresent': true, 'testApproved': true, 'selectable': true,
+            'manualOnly': true, 'prototypeOnly': true,
+          },
+          {
+            'routeId': 'prototype-disabled',
+            'model': 'disabled-example', 'provider': 'NVIDIA NIM',
+            'bindingPresent': true, 'testApproved': false, 'selectable': false,
+            'manualOnly': true, 'prototypeOnly': true,
+          },
+        ],
+      }), 200)),
+    );
+    final testClient = WorkshopWebCloudSelfTestClient(
+      baseUri: Uri.parse('https://example.invalid/'),
+      client: MockClient((req) async {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        requests.add(body);
+        return http.Response(jsonEncode({
+          'version': 1,
+          'text': WorkshopWebCloudSelfTestClient.expectedMarker,
+          'model': 'configured', 'reportedModel': 'upstream',
+          'provider': 'NVIDIA NIM', 'routeId': body['routeId'],
+        }), 200);
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(home: WorkshopWebCloudToolsPage(
+      initialTab: 1,
+      language: WorkshopWebLanguage(),
+      preference: preference,
+      cloudHealth: Future.value(const WorkshopWebCloudBrokerHealth(
+        capabilities: <WorkshopWebCloudCapability>{},
+      )),
+      catalogueClient: catalogueClient,
+      selfTestClient: testClient,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('web_model_safe-nim')), findsOneWidget);
+    expect(find.byKey(const Key('web_model_kimi-k31-pro-nvidia-probe')),
+        findsNothing);
+
+    await tester.tap(find.widgetWithText(Tab, 'Self-Test'));
+    await tester.pumpAndSettle();
+    final choice = find.byKey(const Key('web_self_test_route_kimi-k31-pro-nvidia-probe'));
+    expect(choice, findsOneWidget);
+    expect(tester.widget<ListTile>(find.byKey(
+      const Key('web_self_test_route_prototype-disabled'))).enabled, isFalse);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    final run = find.byKey(const Key('web_run_cloud_self_test'));
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    expect(requests.single['selfTest'], isTrue);
+    expect(requests.single['routeId'], prototypeId);
+    expect(requests.single.containsKey('messages'), isFalse);
+    expect(preference.routeId, ordinary.routeId);
+    expect(prefs.getString(WorkshopWebModelPreference.storageKey),
+        ordinary.routeId);
+
+    final defaultRoute = find.byKey(const Key('web_self_test_default'));
+    await tester.ensureVisible(defaultRoute);
+    await tester.tap(defaultRoute);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(requests.last['routeId'], ordinary.routeId);
+    expect(preference.routeId, ordinary.routeId);
   });
 
   test('Manual orchestration request sends route alias only', () async {

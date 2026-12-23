@@ -162,7 +162,8 @@ final class WorkshopWebModelPreference extends ChangeNotifier {
   }
 
   Future<void> select(WorkshopWebModelRoute? route) async {
-    if (route != null && (!route.selectable || !validId(route.routeId))) {
+    if (route != null &&
+        (!route.selectable || route.prototypeOnly || !validId(route.routeId))) {
       return;
     }
     final next = route?.routeId;
@@ -181,7 +182,8 @@ final class WorkshopWebModelPreference extends ChangeNotifier {
     final id = _routeId;
     if (id != null &&
         catalogue.errorCode == null &&
-        !catalogue.models.any((r) => r.routeId == id && r.selectable)) {
+        !catalogue.models.any((r) =>
+            r.routeId == id && r.selectable && !r.prototypeOnly)) {
       await select(null);
     }
   }

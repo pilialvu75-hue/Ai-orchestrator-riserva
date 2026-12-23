@@ -8,7 +8,7 @@ This adds optional **manual** routes, without changing Cloudflare Gemma AUTO, ex
 | particle-1-openrouter, flint-11-openrouter, nemotron-35-super-vl-openrouter | Existing OpenRouter key AND new-model free/data-policy verification | Manual text/chat and builder with zero max_price and closed privacy routing |
 | kimi-k31-pro-nvidia-probe, nemotron-35-super-vl-nvidia-probe | Dedicated NVIDIA prototype key AND prototype entitlement flag | Fixed synthetic self-test only, never ordinary app prompts |
 
-The operator can verify the route configuration before switching on the model-specific flags. Do not copy credentials from the standalone AI Coder pilot. The UI lists blocked routes as unavailable: presence is not entitlement. The VL models are text-route catalogue entries for now; image uploads require a separate consent-preserving input path and synthetic visual test.
+The operator can verify the route configuration before switching on the model-specific flags. Do not copy credentials from the standalone AI Coder pilot. The UI lists blocked routes as unavailable: presence is not entitlement. Prototype routes can be selected only on the Self-Test tab and are never saved as the ordinary model preference. The POST timeout also covers status polling and delay for HTTP 202 responses. The VL models are text-route catalogue entries for now; image uploads require a separate consent-preserving input path and synthetic visual test.
 
 **Not added:** Mistral direct Free mode no longer includes API use; DeepSeek V4.1 Flash direct NVIDIA endpoint is deprecated. Particle-1 is a coding-tuned derivative exposed as a free OpenRouter variant. Never silently substitute a paid model or route.
 
