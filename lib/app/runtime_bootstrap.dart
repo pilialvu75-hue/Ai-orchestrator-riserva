@@ -269,7 +269,16 @@ class RuntimeBootstrap {
       if (runtimeMode != AiRuntimeMode.local) return;
       debugPrint('[STARTUP_WARN] AI mode=local — validating local runtime before first use…');
       final diagnostics = di.sl<LocalRuntimeDiagnosticsService>();
-      await _timed('local_runtime_diagnostics', diagnostics.refresh);
+      // AppShell already calls validateOnStartup. On Android count the
+      // awaited Local-mode check as that same startup validation, rather than
+      // starting a second check when the shell mounts. Keep the readiness
+      // barrier; an unawaited refresh could race the first inference.
+      await _timed(
+        'local_runtime_diagnostics',
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+            ? diagnostics.validateForBootstrap
+            : diagnostics.refresh,
+      );
       final state = diagnostics.monitor.state;
       if (state.status == LocalRuntimeStatus.ffiMissing ||
           state.status == LocalRuntimeStatus.modelMissing ||

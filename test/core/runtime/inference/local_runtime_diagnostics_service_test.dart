@@ -73,6 +73,56 @@ void main() {
       );
     });
 
+    test('bootstrap then AppShell share one startup validation', () async {
+      final validationCompleter = Completer<LocalRuntimeState>();
+      when(() => runtimeProvider.lifecycleRuntimeStateName)
+          .thenReturn(LocalRuntimeStatus.ready.name);
+      when(() => localAiRepository.getSelectedModel())
+          .thenAnswer((_) async => const Right<Failure, AiModel?>(selectedModel));
+      when(() => runtimeProvider.validateRuntime(selectedModel: selectedModel))
+          .thenAnswer((_) => validationCompleter.future);
+      final service = LocalRuntimeDiagnosticsService(
+        runtimeProvider: runtimeProvider,
+        localAiRepository: localAiRepository,
+      );
+      var bootstrapComplete = false;
+      final startup = service.validateForBootstrap().then((_) {
+        bootstrapComplete = true;
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(bootstrapComplete, isFalse);
+      validationCompleter.complete(const LocalRuntimeState(
+        status: LocalRuntimeStatus.ready,
+        message: 'ready',
+      ));
+      await startup;
+      expect(service.startupValidationMessage, 'ready');
+      await service.validateOnStartup();
+      expect(service.monitor.state.status, LocalRuntimeStatus.ready);
+      verify(() => runtimeProvider.validateRuntime(selectedModel: selectedModel))
+          .called(1);
+    });
+
+    test('failed bootstrap does not suppress the shell retry', () async {
+      when(() => runtimeProvider.lifecycleRuntimeStateName)
+          .thenReturn(LocalRuntimeStatus.ready.name);
+      when(() => localAiRepository.getSelectedModel())
+          .thenAnswer((_) async => const Right<Failure, AiModel?>(selectedModel));
+      when(() => runtimeProvider.validateRuntime(selectedModel: selectedModel))
+          .thenAnswer((_) async => const LocalRuntimeState(
+            status: LocalRuntimeStatus.runtimeUnavailable,
+            message: 'not verified',
+          ));
+      final service = LocalRuntimeDiagnosticsService(
+        runtimeProvider: runtimeProvider,
+        localAiRepository: localAiRepository,
+      );
+      await service.validateForBootstrap();
+      expect(service.startupValidationMessage, isNull);
+      await service.validateOnStartup();
+      expect(service.startupValidationMessage, 'not verified');
+    });
+
     test('does not run concurrent refresh validations', () async {
       final validationCompleter = Completer<LocalRuntimeState>();
       when(() => runtimeProvider.lifecycleRuntimeStateName)
