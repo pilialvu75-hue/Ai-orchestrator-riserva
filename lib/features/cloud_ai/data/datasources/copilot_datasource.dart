@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/error/exceptions.dart';
+import 'package:ai_orchestrator/core/error/failures.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_credential_store.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_request_model.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_response_model.dart';
@@ -15,14 +16,6 @@ class CopilotModelRetiredException implements Exception {
 /// The direct provider has no configured credential; no request was sent.
 class CopilotCredentialMissingException implements Exception {
   const CopilotCredentialMissingException();
-}
-
-/// Only reasons we can surface without retaining untrusted provider text.
-enum CopilotBadRequestReason {
-  unknown,
-  modelNotAvailable,
-  temperatureRejected,
-  maxTokensRejected,
 }
 
 class CopilotBadRequestException extends CloudHttpException {

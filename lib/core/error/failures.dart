@@ -58,6 +58,50 @@ class CloudFailure extends Failure {
       ];
 }
 
+/// The only supported categories from a structured direct Copilot HTTP 400.
+/// They are not claims about the eligibility of the legacy endpoint.
+enum CopilotBadRequestReason {
+  unknown,
+  modelNotAvailable,
+  temperatureRejected,
+  maxTokensRejected,
+}
+
+/// A fixed-text failure, incapable of carrying an upstream response body.
+/// Keep this type through the runtime mapper rather than guessing from words
+/// such as "connection" or "unavailable" in its actionable description.
+final class CopilotDirectBadRequestFailure extends CloudFailure {
+  CopilotDirectBadRequestFailure(this.reason)
+      : super(
+          'GitHub Copilot rejected the direct request (HTTP 400). '
+          '${_detail(reason)}',
+          kind: reason == CopilotBadRequestReason.modelNotAvailable
+              ? CloudFailureKind.unsupported
+              : CloudFailureKind.other,
+          statusCode: 400,
+        );
+
+  final CopilotBadRequestReason reason;
+
+  static String _detail(CopilotBadRequestReason reason) => switch (reason) {
+        CopilotBadRequestReason.modelNotAvailable =>
+          'GitHub Copilot reports that the selected model is unavailable. '
+              'Check the model list in the official Copilot client.',
+        CopilotBadRequestReason.temperatureRejected =>
+          'GitHub Copilot rejected the temperature option sent by this app. '
+              'Changing the token or spending settings will not fix this option.',
+        CopilotBadRequestReason.maxTokensRejected =>
+          'GitHub Copilot rejected the output-length option sent by this app. '
+              'Changing the token or spending settings will not fix this option.',
+        CopilotBadRequestReason.unknown =>
+          'This app connection does not use Copilot SDK login. '
+              'Verify model availability in the official Copilot client; '
+              'working there does not confirm access through this connection. '
+              'For this chat, choose another provider already configured in the app. '
+              'Do not change tokens or spending settings based on this error alone.',
+      };
+}
+
 /// Failure when the device has no network connection.
 class NetworkFailure extends Failure {
   const NetworkFailure([super.message]);

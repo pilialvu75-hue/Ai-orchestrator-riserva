@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
 import 'package:ai_orchestrator/core/error/failures.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/datasources/claude_datasource.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/datasources/copilot_datasource.dart';
@@ -240,4 +244,154 @@ void main() {
       expect(cloud.message, contains('Do not change tokens or spending settings'));
     }, (_) => fail('HTTP 400 must not report success.'));
   });
+
+  const pinnedCloud = InferenceRequest(
+    sessionId: 'offline-runtime-fixture',
+    prompt: 'hello',
+    routeDirective: InferenceRouteDirective.cloudOnly,
+    cloudProviderId: 'copilot',
+    allowCloudProviderFailover: false,
+    maxTokens: 1000,
+    temperature: 0.7,
+  );
+
+  final runtimeReasons = <(String, Object?, String)>[
+    ('unrecognized_code', null, 'does not use Copilot SDK login'),
+    ('model_not_found', 'model', 'selected model is unavailable'),
+    ('unsupported_parameter', 'temperature', 'rejected the temperature option'),
+    ('unsupported_parameter', 'max_tokens', 'rejected the output-length option'),
+  ];
+  for (final (code, param, expected) in runtimeReasons) {
+    test('Copilot 400 keeps its category on two explicit Cloud turns: $code/$param',
+        () async {
+      final calls = <String>[];
+      var requests = 0;
+      final repository = _repository(MockClient((request) async {
+        requests++;
+        final payload = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(payload['model'], 'fixture-model');
+        expect(payload['temperature'], 0.7);
+        expect(payload['max_tokens'], 1000);
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': code,
+              'param': param,
+              'message': 'private network connection quota credential',
+            },
+          }),
+          400,
+        );
+      }));
+      final runtime = CloudRuntimeProvider(
+        sendQuery: (provider, request) async {
+          calls.add(provider);
+          expect(provider, 'copilot');
+          final result = await repository.sendQueryWithProvider(provider, request);
+          return result.fold((failure) => throw failure, (response) => response);
+        },
+        supportedProviders: () => const ['copilot', 'gemini'],
+        isProviderAvailable: (_) => true,
+        providerDisplayName: ([name]) =>
+            name == 'copilot' ? 'GitHub Copilot' : 'Gemini',
+        modelForProvider: (_) => 'fixture-model',
+        automaticUseAllowed: (_) => true,
+      );
+
+      for (var turn = 1; turn <= 2; turn++) {
+        final responses = await runtime.streamInference(
+          request: pinnedCloud,
+          cancellationToken: CancellationToken(),
+        ).toList();
+        expect(responses.first.runtimeNotice, 'cloud_provider:copilot');
+        final result = responses.last;
+        expect(result.isFinal, isTrue);
+        expect(result.isError, isTrue);
+        expect(result.terminalState, InferenceTerminalState.failed);
+        expect(result.providerId, 'copilot');
+        expect(result.errorMessage, contains('HTTP 400'));
+        expect(result.errorMessage, contains(expected));
+        expect(result.errorMessage, isNot(contains('private')));
+        expect(result.errorMessage, isNot(contains('network unavailable')));
+        expect(runtime.shouldFallBackToLocal(result.errorMessage), isFalse);
+        expect(requests, turn); // exactly one attempt per explicit user turn
+        expect(calls, List<String>.filled(turn, 'copilot'));
+        final status = runtime.providerStatuses.singleWhere(
+          (entry) => entry.providerId == 'copilot',
+        );
+        expect(status.state, CloudProviderOperationalState.error);
+        expect(status.retryAt, isNull);
+        expect(runtime.canInferFor(pinnedCloud), isTrue);
+      }
+    });
+  }
+
+  test('unclassified typed HTTP 400 is redacted and does not invent a cooldown',
+      () async {
+    var calls = 0;
+    final runtime = CloudRuntimeProvider(
+      sendQuery: (_, __) async {
+        calls++;
+        throw const CloudFailure(
+          'private network unavailable, quota, 429, authentication',
+          kind: CloudFailureKind.other,
+          statusCode: 400,
+        );
+      },
+      supportedProviders: () => const ['copilot'],
+      isProviderAvailable: (_) => true,
+      providerDisplayName: ([name]) => 'GitHub Copilot',
+      automaticUseAllowed: (_) => true,
+    );
+    for (var turn = 1; turn <= 2; turn++) {
+      final result = (await runtime.streamInference(
+        request: pinnedCloud,
+        cancellationToken: CancellationToken(),
+      ).toList()).last;
+      expect(result.errorMessage, 'GitHub Copilot rejected the request (HTTP 400).');
+      expect(calls, turn);
+      expect(runtime.providerStatuses.single.state, CloudProviderOperationalState.error);
+      expect(runtime.providerStatuses.single.retryAt, isNull);
+    }
+  });
+
+  test('genuine typed 503 still keeps provider cooldown and does not fail over',
+      () async {
+    final calls = <String>[];
+    final repository = _repository(MockClient((_) async =>
+      http.Response('private response', 503, headers: {'retry-after': '30'})));
+    final runtime = CloudRuntimeProvider(
+      sendQuery: (provider, request) async {
+        calls.add(provider);
+        expect(provider, 'copilot');
+        final result = await repository.sendQueryWithProvider(provider, request);
+        return result.fold((failure) => throw failure, (response) => response);
+      },
+      supportedProviders: () => const ['copilot', 'gemini'],
+      isProviderAvailable: (_) => true,
+      providerDisplayName: ([name]) =>
+          name == 'copilot' ? 'GitHub Copilot' : 'Gemini',
+      modelForProvider: (_) => 'fixture-model',
+      automaticUseAllowed: (_) => true,
+    );
+    final first = (await runtime.streamInference(
+      request: pinnedCloud,
+      cancellationToken: CancellationToken(),
+    ).toList()).last;
+    expect(first.errorMessage, contains('HTTP 503'));
+    expect(first.errorMessage, isNot(contains('private')));
+    final status = runtime.providerStatuses.singleWhere(
+      (entry) => entry.providerId == 'copilot',
+    );
+    expect(status.state, CloudProviderOperationalState.temporarilyUnavailable);
+    expect(status.retryAt, isNotNull);
+    expect(runtime.canInferFor(pinnedCloud), isFalse);
+    final second = (await runtime.streamInference(
+      request: pinnedCloud,
+      cancellationToken: CancellationToken(),
+    ).toList()).last;
+    expect(second.errorMessage, contains('temporarily unavailable'));
+    expect(calls, ['copilot']);
+  });
+
 }
