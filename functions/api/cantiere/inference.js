@@ -48,10 +48,46 @@ const FREE_PROVIDER_ROUTES = Object.freeze([
     provider: 'OpenRouter',
     manualOnly: true,
   },
+
+  // New choices are manual only, and remain disabled until an operator
+  // verifies the free entitlement and the provider's data policy. This is
+  // deliberately NOT an expansion of AUTO or tester access.
+  {
+    id: 'gemini-helium',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemini-helium',
+    apiKeySecret: 'AIVEXUS_WEB_GEMINI_FREE_PROJECT_KEY',
+    freeProjectFlag: 'AIVEXUS_WEB_GEMINI_HELIUM_FREE_VERIFIED',
+    additionalFreeProjectFlag: 'AIVEXUS_WEB_GEMINI_FREE_PROJECT_VERIFIED',
+    provider: 'Gemini',
+    manualOnly: true,
+  },
+  ...[
+    ['particle-1-openrouter', 'particle-ai/particle-1:free'],
+    ['flint-11-openrouter', 'recursive/flint-v1.1:free'],
+    ['nemotron-35-super-vl-openrouter', 'nvidia/nemotron-3.5-super-vl:free'],
+  ].map(([id, model]) => ({
+    id, model, endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    apiKeySecret: 'AIVEXUS_WEB_OPENROUTER_API_KEY',
+    freeProjectFlag: 'AIVEXUS_WEB_OPENROUTER_NEW_MODELS_VERIFIED',
+    provider: 'OpenRouter', manualOnly: true, strictFreePrivacy: true,
+  })),
+  // NVIDIA's hosted trial is for internal evaluation. These routes can
+  // receive only the fixed synthetic marker, never ordinary app/user input.
+  ...[
+    ['kimi-k31-pro-nvidia-probe', 'moonshotai/kimi-k3.1-pro'],
+    ['nemotron-35-super-vl-nvidia-probe', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
+  ].map(([id, model]) => ({
+    id, model, endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+    apiKeySecret: 'AIVEXUS_WEB_NVIDIA_PROTOTYPE_API_KEY',
+    freeProjectFlag: 'AIVEXUS_WEB_NVIDIA_PROTOTYPE_MODELS_VERIFIED',
+    provider: 'NVIDIA NIM', manualOnly: true, prototypeOnly: true,
+  })),
 ]);
 
 function providerRouteAuthorized(route, env) {
-  return !route.freeProjectFlag || env[route.freeProjectFlag] === 'true';
+  return (!route.freeProjectFlag || env[route.freeProjectFlag] === 'true') &&
+    (!route.additionalFreeProjectFlag || env[route.additionalFreeProjectFlag] === 'true');
 }
 
 export function freeProviderModels(env) {
@@ -62,7 +98,8 @@ export function freeProviderModels(env) {
       routeId: route.id, model: route.model, provider: route.provider,
       bindingPresent, testApproved, manualOnly: route.manualOnly === true,
       selectable: bindingPresent && testApproved,
-      builderAvailable: bindingPresent && testApproved,
+      ...(route.prototypeOnly ? { prototypeOnly: true } : {}),
+      builderAvailable: !route.prototypeOnly && bindingPresent && testApproved,
     };
   });
 }
@@ -270,8 +307,21 @@ function retryDelayMs(response, attempt) {
   return Math.min(MAX_RETRY_DELAY_MS, 250 * (attempt + 1));
 }
 
-function sleep(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+function sleep(milliseconds, signal) {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, milliseconds));
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    function abort() {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason);
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, milliseconds);
+    signal.addEventListener('abort', abort, { once: true });
+  });
 }
 
 async function pendingRequestId(response) {
@@ -292,10 +342,12 @@ async function resolvePendingResponse({
   response,
   route,
   apiKey,
+  signal,
 }) {
   if (response.status !== 202) return response;
 
   const requestId = await pendingRequestId(response);
+  if (signal?.aborted) throw signal.reason;
   if (!requestId || !/^[0-9a-f-]{8,64}$/i.test(requestId)) {
     return null;
   }
@@ -306,20 +358,25 @@ async function resolvePendingResponse({
   ).toString();
 
   for (let poll = 0; poll < MAX_PENDING_POLLS; poll += 1) {
-    await sleep(PENDING_POLL_DELAY_MS);
+    await sleep(PENDING_POLL_DELAY_MS, signal);
+    if (signal?.aborted) throw signal.reason;
 
     let polled;
     try {
       polled = await fetch(statusUrl, {
         method: 'GET',
+        signal,
+        ...(route.provider ? { redirect: 'error' } : {}),
         headers: {
           Accept: 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
       });
     } catch (_) {
+      if (signal?.aborted) throw signal.reason;
       return null;
     }
+    if (signal?.aborted) throw signal.reason;
 
     if (polled.status === 202) {
       continue;
@@ -370,8 +427,14 @@ async function callRoute(route, request) {
           temperature: params.temperature,
           top_p: params.topP,
           stream: false,
+          ...(request.selfTest && route.prototypeOnly &&
+              route.model === 'moonshotai/kimi-k3.1-pro'
+            ? { reasoning_effort: 'low' } : {}),
           ...(route.provider === 'OpenRouter' ? {
-            provider: { max_price: { prompt: 0, completion: 0 } },
+            provider: route.strictFreePrivacy ? {
+              max_price: { prompt: 0, completion: 0, request: 0 },
+              data_collection: 'deny', zdr: true, allow_fallbacks: false,
+            } : { max_price: { prompt: 0, completion: 0 } },
           } : {}),
         }),
         signal: controller.signal,
@@ -382,6 +445,7 @@ async function callRoute(route, request) {
         response,
         route,
         apiKey,
+        signal: controller.signal,
       });
       if (resolvedResponse == null) {
         return {
@@ -414,6 +478,7 @@ async function callRoute(route, request) {
       try {
         decoded = await response.json();
       } catch (_) {
+        if (controller.signal.aborted) throw controller.signal.reason;
         return { ok: false, status: 502, failureKind: 'upstream_invalid_json' };
       }
 
@@ -521,7 +586,7 @@ export function createWebBuilderInference(env) {
     id => approvedLargeNimBuilderRoute(env, id) !== null,
   );
   const externalRoutes = FREE_PROVIDER_ROUTES.filter(route =>
-    env[route.apiKeySecret] && providerRouteAuthorized(route, env));
+    !route.prototypeOnly && env[route.apiKeySecret] && providerRouteAuthorized(route, env));
   const autoRoutes = externalRoutes.filter(route => !route.manualOnly);
   if (!cloudflareFree && !largeModelsAvailable && !externalRoutes.length) return null;
   const model = '@cf/google/gemma-4-26b-a4b-it';
@@ -721,7 +786,8 @@ export async function onRequestBroker(context, { productionOwner = false } = {})
   }
 
   const externalRoutes = FREE_PROVIDER_ROUTES
-    .filter(route => context.env[route.apiKeySecret] && providerRouteAuthorized(route, context.env))
+    .filter(route => (!route.prototypeOnly || selfTest) &&
+      context.env[route.apiKeySecret] && providerRouteAuthorized(route, context.env))
     .map(route => ({ ...route, selfTestFree: true }));
   const configuredRoutes = [
     ...externalRoutes,
