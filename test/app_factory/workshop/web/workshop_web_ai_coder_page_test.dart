@@ -88,21 +88,53 @@ void main() {
     expect(tester.widget<Text>(description).data, startsWith('Prima Gemini'));
     final prompt = find.byKey(const Key('ai_coder_prompt'));
     final draft = find.byKey(const Key('ai_coder_prepare_draft'));
-    await tester.enterText(prompt, 'Bozza modalità risparmio');
-    await tester.tap(draft);
-    await tester.pumpAndSettle();
+    final outerScroll = find.byType(Scrollable).first;
+
+    // ListView lays out descendants lazily. Scroll before interacting and
+    // assert each saved mode within its own draft tile, not merely among the
+    // widgets that happen to be built in the current viewport.
+    Future<void> reveal(Finder target, double delta) async {
+      await tester.scrollUntilVisible(target, delta, scrollable: outerScroll);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> save(String text) async {
+      await reveal(prompt, 160);
+      await tester.enterText(prompt, text);
+      await reveal(draft, 160);
+      expect(tester.widget<OutlinedButton>(draft).onPressed, isNotNull);
+      await tester.tap(draft);
+      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(draft).onPressed, isNull);
+    }
+
+    Future<void> expectDraft(String text, String mode) async {
+      final title = find.text(text);
+      await reveal(title, 160);
+      final tile = find.ancestor(of: title, matching: find.byType(ListTile));
+      expect(tile, findsOneWidget);
+      expect(find.descendant(
+        of: tile,
+        matching: find.text('${WorkshopWebAiCoderPage.pilotRepository} · $mode'),
+      ), findsOneWidget);
+    }
+
+    await save('Bozza modalità risparmio');
+    await reveal(power, -160);
     await tester.tap(power);
     await tester.pumpAndSettle();
     expect(tester.widget<ChoiceChip>(savings).selected, isFalse);
     expect(tester.widget<ChoiceChip>(power).selected, isTrue);
     expect(tester.widget<Text>(description).data, startsWith('Prima Copilot'));
-    await tester.enterText(prompt, 'Bozza modalità potenza');
-    await tester.tap(draft);
-    await tester.pumpAndSettle();
+    await save('Bozza modalità potenza');
+    await reveal(savings, -160);
     await tester.tap(savings);
     await tester.pumpAndSettle();
-    expect(find.text('${WorkshopWebAiCoderPage.pilotRepository} · Risparmio'), findsOneWidget);
-    expect(find.text('${WorkshopWebAiCoderPage.pilotRepository} · Potenza'), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(savings).selected, isTrue);
+    // Newest draft is first; check both individually after switching back.
+    await expectDraft('Bozza modalità potenza', 'Potenza');
+    await expectDraft('Bozza modalità risparmio', 'Risparmio');
+    await reveal(submit, -160);
     expect(tester.widget<FilledButton>(submit).onPressed, isNull);
     expect(requests, hasLength(1));
 
@@ -111,7 +143,11 @@ void main() {
       key: const ValueKey('reopened'), accessClient: client,
     )));
     await tester.pumpAndSettle();
+    await reveal(savings, -160);
     expect(tester.widget<ChoiceChip>(savings).selected, isTrue);
+    // The empty-list message must be visible, not just absence of offscreen text.
+    await reveal(find.text('Nessuna bozza.'), 160);
+    expect(find.text('Nessuna bozza.'), findsOneWidget);
     expect(find.text('Bozza modalità potenza'), findsNothing);
     expect(find.text('Bozza modalità risparmio'), findsNothing);
     expect(requests, hasLength(2));
