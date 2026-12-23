@@ -27,9 +27,13 @@ async function sign(changes={}, header={}) {
 const verify=(token,options={})=>verifyGithubCooldownIdentity({token,config,jwks:{keys:[jwk]},nowSeconds:now,...options});
 test('exact signed identity and no raw claim return',async()=>{
   const result=await verify(await sign());
-  assert.deepEqual(Object.keys(result),['ok','receiptDigest','tokenExpires']);
+  assert.deepEqual(Object.keys(result),['ok','receiptDigest','runDigest','tokenExpires']);
   assert.equal(result.ok,true); assert.match(result.receiptDigest,/^[a-f0-9]{64}$/);
   assert.equal(result.tokenExpires,now+300);
+  const another=await verify(await sign({jti:'another-jti'}));
+  assert.notEqual(another.receiptDigest,result.receiptDigest);
+  assert.equal(another.runDigest,result.runDigest);
+  assert.notEqual((await verify(await sign({run_id:'124'}))).runDigest,result.runDigest);
 });
 test('deny every route identity mutation, stale or oversized claims',async()=>{
   for(const [key,value] of Object.entries({iss:'https://example.test',aud:'other',sub:'other',
