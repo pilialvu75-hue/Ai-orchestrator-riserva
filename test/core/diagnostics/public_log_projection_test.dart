@@ -6,6 +6,41 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const time = '[2026-09-06T02:57:18.238076]';
 
+  group('Boot phase public diagnostics', () {
+    test('exports closed boot receipts and accepts repeated logger tag', () {
+      for (final phase in <String>[
+        'log_persistence', 'bootstrap_total', 'services_total', 'package_info',
+        'custom_providers', 'cloud_credentials', 'dependencies', 'updater_setup',
+        'routing', 'warmup_total', 'database', 'runtime_mode', 'model_checks',
+        'local_runtime_diagnostics', 'legal_gate',
+      ]) {
+        final row = jsonDecode(publicLogProjection(
+          '$time [BOOT_PHASE] [BOOT_PHASE] phase=$phase elapsed_ms=1234 outcome=ok',
+        )!) as Map<String, dynamic>;
+        expect(row, {
+          'time': '2026-09-06T02:57:18.238076',
+          'event': 'BOOT_PHASE', 'phase': phase, 'elapsed_ms': 1234,
+          'outcome': 'ok',
+        });
+      }
+      expect(jsonDecode(publicLogProjection(
+        '$time [BOOT_PHASE] phase=database elapsed_ms=0 outcome=error',
+      )!)['outcome'], 'error');
+    });
+    test('rejects unknown phases, invalid metrics and extra fields', () {
+      for (final payload in <String>[
+        'phase=secret elapsed_ms=1 outcome=ok',
+        'phase=database elapsed_ms=-1 outcome=ok',
+        'phase=database elapsed_ms=9999999999 outcome=ok',
+        'phase=database elapsed_ms=1 outcome=private',
+        'phase=database elapsed_ms=1 outcome=ok path=/private/file',
+        'phase=database elapsed_ms=1 outcome=ok\nprivate text',
+      ]) {
+        expect(publicLogProjection('$time [BOOT_PHASE] $payload'), isNull);
+      }
+    });
+  });
+
   group('Android prompt budget public diagnostics', () {
     test('exports the closed generation stage without error text', () {
       final result = jsonDecode(publicLogProjection(

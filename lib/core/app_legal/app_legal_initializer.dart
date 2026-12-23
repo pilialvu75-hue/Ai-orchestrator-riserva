@@ -21,6 +21,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ai_orchestrator/app/splash_screen.dart';
+import 'package:ai_orchestrator/app/boot_phase_timer.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 
 import 'package:ai_orchestrator/core/app_legal/services/eula_service.dart';
 import 'package:ai_orchestrator/core/app_legal/ui/eula_page.dart';
@@ -55,7 +57,8 @@ class _AppLegalInitializerState extends State<AppLegalInitializer> {
 
   Future<void> _initialize() async {
     final startedAt = DateTime.now();
-    await widget.eulaService.initialize();
+    await timeBootPhase('legal_gate', widget.eulaService.initialize,
+        emit: RuntimeEventLog.instance.emit);
     // Native Android has already displayed its launch screen. Keep the
     // consent check above, but show its resolved state without a second hold.
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
