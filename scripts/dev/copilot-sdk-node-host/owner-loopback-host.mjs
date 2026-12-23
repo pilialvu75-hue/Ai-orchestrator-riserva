@@ -4,6 +4,7 @@ import { createPinnedCopilotSdkHost } from '../copilot_sdk_backend_host.mjs';
 import { createLocalSdkDependencies } from './adapter.mjs';
 import { createWindowsSdkDependencies } from './windows-adapter.mjs';
 import { createOwnerLogin } from './owner-login.mjs';
+import { createGitHubAppOwnerExchange } from './github-owner-oauth.mjs';
 
 const MAX_BODY=50000;
 const PORT=/^[1-9][0-9]{0,4}$/;
@@ -74,11 +75,13 @@ export function createOwnerLoopbackHandler({port,login,contract,enabled=false}={
  * and verified account budget proof; no built-in provider/auth shortcut.
  */
 export async function prepareOwnerLoopbackHost({
-  enabled=false, port, ownerId, clientId, exchangeAndVerifyUser,
+  enabled=false, port, ownerId, clientId, exchangeAndVerifyUser, getGitHubAppClientSecret,
   isolationRoot, authorizeBudget, attestOwnerHost,
 }={}) {
+  const officialFlow=typeof getGitHubAppClientSecret==='function';
+  const injectedFlow=typeof exchangeAndVerifyUser==='function';
   if(enabled!==true || typeof attestOwnerHost!=='function' ||
-    typeof authorizeBudget!=='function' || typeof exchangeAndVerifyUser!=='function')
+    typeof authorizeBudget!=='function' || officialFlow===injectedFlow)
     throw new Error('Owner host disabled');
   if(!PORT.test(String(port)) || Number(port)<1024 || Number(port)>65535) throw new Error('Exact loopback port required');
   const attestation=await attestOwnerHost();
@@ -87,8 +90,11 @@ export async function prepareOwnerLoopbackHost({
     throw new Error('Owner host prerequisites unverified');
   const makeDependencies=process.platform==='win32' ? createWindowsSdkDependencies : createLocalSdkDependencies;
   const deps=await makeDependencies({enabled:true,isolationRoot});
-  const login=createOwnerLogin({enabled:true,ownerId,clientId,
-    redirectUri:'http://127.0.0.1:'+port+'/oauth/callback',exchangeAndVerifyUser});
+  const redirectUri='http://127.0.0.1:'+port+'/oauth/callback';
+  const exchange=officialFlow ? createGitHubAppOwnerExchange({enabled:true,ownerId,clientId,redirectUri,
+    getClientSecret:getGitHubAppClientSecret}) : exchangeAndVerifyUser;
+  const login=createOwnerLogin({enabled:true,ownerId,clientId,redirectUri,
+    exchangeAndVerifyUser:exchange,requestExpiringGitHubApp:officialFlow});
   const contract=createCopilotBackendContract({enabled:true,
     verifyAppSession:login.verifyAppSession,getAuthorizedOAuth:login.getAuthorizedOAuth,
     authorizeBudget,sdkHost:createPinnedCopilotSdkHost(deps)});

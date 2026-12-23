@@ -16,6 +16,7 @@ const oauthTTL = 5*60*1000;
  */
 export function createOwnerLogin({
   enabled=false, ownerId, clientId, redirectUri, exchangeAndVerifyUser,
+  requestExpiringGitHubApp=false,
   now=()=>Date.now(),
 }={}) {
   let pending=null, authenticated=null, session=null, exchanging=false, generation=0;
@@ -34,7 +35,7 @@ export function createOwnerLogin({
     const url=new URL('https://github.com/login/oauth/authorize');
     url.search=new URLSearchParams({client_id:clientId,redirect_uri:redirectUri,
       state,code_challenge:createHash('sha256').update(verifier).digest('base64url'),
-      code_challenge_method:'S256'}).toString();
+      code_challenge_method:'S256', ...(requestExpiringGitHubApp===true?{scope:'offline_access',allow_signup:'false'}:{})}).toString();
     return {status:'authorization_started',url:url.toString()};
   }
   async function callback({state,code}={}) {
@@ -47,7 +48,7 @@ export function createOwnerLogin({
     try {
       const result=await exchangeAndVerifyUser({code,codeVerifier:attempt.verifier,redirectUri});
       if(!isNumericId(result?.ownerId) || result.ownerId!==ownerId ||
-        !isToken(result.accessToken) || result.source!=='official-github-user-oauth' ||
+        !isToken(result.accessToken) || (requestExpiringGitHubApp===true && !result.accessToken.startsWith('ghu_')) || result.source!=='official-github-user-oauth' ||
         !Number.isSafeInteger(result.expiresAt) || result.expiresAt<=now() ||
         now()>=attempt.expiresAt || epoch!==generation) return {status:'authorization_required'};
       authenticated={ownerId,source:result.source,accessToken:result.accessToken,

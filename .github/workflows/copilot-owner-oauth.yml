@@ -1,0 +1,24 @@
+name: Verify official GitHub App owner OAuth offline
+on:
+  pull_request:
+    paths:
+      - 'scripts/dev/copilot-sdk-node-host/github-owner-oauth*.mjs'
+      - 'scripts/dev/copilot-sdk-node-host/owner-login.mjs'
+      - 'scripts/dev/copilot-sdk-node-host/owner-loopback-host.mjs'
+      - '.github/workflows/copilot-owner-oauth.yml'
+      - 'docs/copilot-owner-oauth.md'
+permissions:
+  contents: read
+jobs:
+  oauth-synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Test official OAuth request contract with injected synthetic fetch only
+        run: node --test scripts/dev/copilot-sdk-node-host/github-owner-oauth.test.mjs scripts/dev/copilot-sdk-node-host/owner-loopback-host.test.mjs
