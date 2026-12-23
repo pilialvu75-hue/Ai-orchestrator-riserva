@@ -57,6 +57,15 @@ void _stubMemory(_Memory memory) {
   )).thenAnswer((_) async {});
 }
 
+Future<void> _turn() => Future<void>.delayed(Duration.zero);
+
+Future<ChatLoaded> _waitLoaded(OrchestratorStateEngine engine) async {
+  final state = engine.state;
+  if (state is ChatLoaded) return state;
+  return (await engine.stream.firstWhere((state) => state is ChatLoaded)
+      .timeout(const Duration(seconds: 5))) as ChatLoaded;
+}
+
 void main() {
   setUpAll(() {
     registerFallbackValue(const InferenceRequest(
@@ -65,8 +74,8 @@ void main() {
   });
 
   for (final startedStreaming in [false, true]) {
-    testWidgets('exact stop before or during stream (streaming=$startedStreaming) waits for cleanup',
-        (tester) async {
+    test('exact stop before or during stream (streaming=$startedStreaming) waits for cleanup',
+        () async {
       final store = _Store();
       final memory = _Memory();
       final runtime = _Runtime();
@@ -112,7 +121,7 @@ void main() {
       final engine = OrchestratorStateEngine(chatRepository: repo);
       const event = SendMessageEvent(sessionId: 'test', userPrompt: 'Hello');
       engine.add(event);
-      await tester.pump();
+      await _turn();
       expect(entered, true);
       expect(store.rows.map((r) => r.role), ['user']);
       final pending = engine.state as ChatSending;
@@ -122,10 +131,10 @@ void main() {
 
       engine.add(StopChatInferenceEvent(sessionId: 'other', requestId: requestId));
       engine.add(const StopChatInferenceEvent(sessionId: 'test', requestId: 'stale'));
-      await tester.pump();
+      await _turn();
       expect(stopCalls, 0);
       engine.add(StopChatInferenceEvent(sessionId: 'test', requestId: requestId));
-      await tester.pump();
+      await _turn();
       expect(stopCalls, 1);
       expect((engine.state as ChatSending).stopRequested, true);
       expect((engine.state as ChatSending).runtimeMessage,
@@ -136,28 +145,28 @@ void main() {
       engine.add(StopChatInferenceEvent(sessionId: 'test', requestId: requestId));
       engine.add(event);
       engine.add(const RecoverFromStuckUiEvent(sessionId: 'test', runtimeMessage: 'UI recovered'));
-      await tester.pump();
+      await _turn();
       expect(stopCalls, 1);
       expect(calls, 1);
       expect(engine.state, isA<ChatSending>());
       cleanup.complete();
-      await tester.pump();
-      final loaded = engine.state as ChatLoaded;
+      await _turn();
+      final loaded = await _waitLoaded(engine);
       expect(loaded.runtimeMessage, OrchestratorStateEngine.responseStoppedNotice);
       expect(loaded.messages.map((r) => r.role), ['user']);
       expect(store.rows.map((r) => r.role), ['user']);
 
       engine.add(event);
-      await tester.pump();
+      await _turn();
       expect(calls, 2);
-      expect((engine.state as ChatLoaded).messages.last.content, 'Independent reply');
+      expect((await _waitLoaded(engine)).messages.last.content, 'Independent reply');
       expect(store.rows.map((r) => r.role), ['user', 'user', 'assistant']);
       expect(stopCalls, 1);
-      await tester.runAsync(engine.close);
+      await engine.close();
     });
   }
 
-  testWidgets('unbound device action is not falsely cancelled', (tester) async {
+  test('unbound device action is not falsely cancelled', () async {
     final store = _Store();
     final memory = _Memory();
     final runtime = _Runtime();
@@ -171,21 +180,21 @@ void main() {
         conversationMemoryService: memory, orchestrator: orchestrator);
     final engine = OrchestratorStateEngine(chatRepository: repo);
     engine.add(const SendMessageEvent(sessionId: 'test', userPrompt: 'Apri prova'));
-    await tester.pump();
+    await _turn();
     final requestId = (engine.state as ChatSending).requestId!;
     engine.add(StopChatInferenceEvent(sessionId: 'test', requestId: requestId));
-    await tester.pump();
+    await _turn();
     expect((engine.state as ChatSending).stopRequested, false);
     expect((engine.state as ChatSending).runtimeMessage,
         OrchestratorStateEngine.stopUnavailableNotice);
     command.complete('Action completed');
-    await tester.pump();
-    expect((engine.state as ChatLoaded).messages.last.content, 'Action completed');
+    await _turn();
+    expect((await _waitLoaded(engine)).messages.last.content, 'Action completed');
     verifyNever(() => runtime.stream(any()));
-    await tester.runAsync(engine.close);
+    await engine.close();
   });
 
-  testWidgets('unexpected terminal failure after Stop remains an error', (tester) async {
+  test('unexpected terminal failure after Stop remains an error', () async {
     final store = _Store();
     final memory = _Memory();
     final runtime = _Runtime();
@@ -211,14 +220,14 @@ void main() {
         conversationMemoryService: memory, orchestrator: orchestrator);
     final engine = OrchestratorStateEngine(chatRepository: repo);
     engine.add(const SendMessageEvent(sessionId: 'test', userPrompt: 'Hello'));
-    await tester.pump();
+    await _turn();
     final requestId = (engine.state as ChatSending).requestId!;
     engine.add(StopChatInferenceEvent(sessionId: 'test', requestId: requestId));
-    await tester.pump();
-    final failed = engine.state as ChatLoaded;
+    await _turn();
+    final failed = await _waitLoaded(engine);
     expect(failed.runtimeMessage, contains('Synthetic cleanup failure'));
     expect(failed.runtimeMessage, isNot(OrchestratorStateEngine.responseStoppedNotice));
     expect(store.rows.map((r) => r.role), ['user']);
-    await tester.runAsync(engine.close);
+    await engine.close();
   });
 }
