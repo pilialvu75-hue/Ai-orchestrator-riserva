@@ -1,0 +1,28 @@
+name: Verify Web AI Coder pilot bridge
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/web/ai_coder_pilot_bridge.mjs'
+      - 'scripts/web/sql/021_web_ai_coder_pilot_jobs.sql'
+      - 'functions/api/cantiere/ai-coder/jobs.js'
+      - 'test/airlab/web_ai_coder_pilot_bridge.mjs'
+      - 'scripts/web/cloudflare_access_*.mjs'
+      - 'scripts/web/web_owner_role.mjs'
+      - '.github/workflows/web-ai-coder-pilot-verify.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  offline-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - run: node --test test/airlab/web_ai_coder_pilot_bridge.mjs
