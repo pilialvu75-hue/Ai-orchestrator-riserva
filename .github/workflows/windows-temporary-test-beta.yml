@@ -37,6 +37,39 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s test/scripts -p test_windows_temporary_test_beta.py
+      - name: Parse workflow YAML and syntax-check every run script without executing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts="$RUNNER_TEMP/test-beta-syntax"
+          mkdir -p "$scripts"
+          ruby -ryaml -e '
+            jobs = YAML.safe_load_file(ARGV[0]).fetch("jobs")
+            count = 0
+            jobs.each_value do |job|
+              job.fetch("steps", []).each do |step|
+                next unless step["run"]
+                shell = step["shell"] || (job.fetch("runs-on").start_with?("windows-") ? "pwsh" : "bash")
+                abort("Unexpected shell: #{shell}") unless ["pwsh", "bash"].include?(shell)
+                ext = shell == "pwsh" ? "ps1" : "sh"
+                # Replace only GitHub expressions; bracket/quote syntax is parsed below.
+                source = step.fetch("run").gsub(/\$\{\{.*?\}\}/m, "GHA_EXPRESSION")
+                File.write(File.join(ARGV[1], "#{count}.#{ext}"), source)
+                count += 1
+              end
+            end
+            abort("No script blocks parsed") if count == 0
+            puts "Parsed #{count} script blocks from workflow YAML"
+          ' .github/workflows/windows-temporary-test-beta.yml "$scripts"
+          for file in "$scripts"/*.sh; do bash -n "$file"; done
+          for file in "$scripts"/*.ps1; do
+            SCRIPT_TO_PARSE="$file" pwsh -NoProfile -NonInteractive -Command '
+              $tokens = $null; $errors = $null
+              [Management.Automation.Language.Parser]::ParseFile($env:SCRIPT_TO_PARSE, [ref]$tokens, [ref]$errors) | Out-Null
+              if ($errors.Count -ne 0) { $errors | Out-String | Write-Error; exit 1 }
+            '
+          done
+          echo "YAML, Bash and PowerShell parse checks passed."
 
   build:
     # Build only. No repository write, attestations or signing credentials in this job.
@@ -554,7 +587,7 @@ jobs:
           set -euo pipefail
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$SOURCE_SHA" ]]
           gh release create "$TAG" dist/AI-Orchestrator-Setup-x64.exe dist/AI-Orchestrator-Setup-x64.exe.sha256 dist/TEST-BETA-RECEIPT.json \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --target "$SOURCE_SHA" --draft --prerelease --latest=false \
             --title "AIVEXUS Windows TEST beta $TAG — NON FIRMATA Authenticode" \
             --notes "Temporary owner-authorized public TEST beta, not production. Installer is NOT Authenticode-signed. GitHub build provenance was independently verified; it does not replace Windows publisher trust. Windows may block installation. Do not disable or bypass Smart App Control, Defender, or any OS protections. Stop if Windows rejects installation. Real CI Windows modern CPU inference, CUDA dependency audit, updater upgrade and rollback passed; physical ASUS/S24 and RTX 4060 inference remain unverified. No Android installer."
           mkdir verified-download
@@ -576,3 +609,82 @@ jobs:
           PY
           # This release is unique and the exact assets were retrieved and compared.
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+
+      - name: Verify the actual public TEST beta via unauthenticated HTTPS only
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          # Never publish again here, even if public propagation is delayed.
+          # The published release may already exist if this readback fails.
+          unset GH_TOKEN GITHUB_TOKEN
+          mkdir public-readback
+          encoded_tag="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$TAG")"
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          fetch_public() {
+            local status code
+            if status="$(curl --silent --show-error --proto '=https' --proto-redir '=https' \
+              --location --connect-timeout 15 --max-time "$1" --output "$2" --write-out '%{http_code}' "$3")"; then
+              case "$status" in
+                200) return 0 ;;
+                404|408|5??) return 75 ;;
+                *) echo "::error::Public readback unexpected HTTP $status; stop instead of retrying."; return 1 ;;
+              esac
+            else
+              code=$?
+              case "$code" in
+                6|7|28|52|56) return 75 ;;
+                *) echo "::error::Public readback transport failure $code; stop."; return 1 ;;
+              esac
+            fi
+          }
+          metadata_ok=false
+          for attempt in 1 2 3 4 5; do
+            if fetch_public 30 public-readback/release.json "$api/releases/tags/$encoded_tag" &&
+               fetch_public 30 public-readback/tag.json "$api/git/ref/tags/$encoded_tag"; then
+              # Metadata exists. Fail closed on any mismatch, not just 404 or delay.
+              jq -e --arg tag "$TAG" --arg sha "$SOURCE_SHA" '
+                .tag_name == $tag and (.target_commitish == $sha or .target_commitish == "main") and
+                .draft == false and .prerelease == true and
+                (.assets|length) == 3 and
+                (.assets|map(.name)|sort) == ["AI-Orchestrator-Setup-x64.exe","AI-Orchestrator-Setup-x64.exe.sha256","TEST-BETA-RECEIPT.json"]
+              ' public-readback/release.json
+              jq -e --arg tag "refs/tags/$TAG" --arg sha "$SOURCE_SHA" '
+                .ref == $tag and .object.type == "commit" and .object.sha == $sha
+              ' public-readback/tag.json
+              metadata_ok=true
+              break
+            else
+              [[ $? == 75 ]] || exit 1
+            fi
+            sleep 10
+          done
+          [[ "$metadata_ok" == true ]] || { echo "::error::Release may be published; unauthenticated metadata readback did not propagate. Do not republish."; exit 1; }
+          for file in AI-Orchestrator-Setup-x64.exe AI-Orchestrator-Setup-x64.exe.sha256 TEST-BETA-RECEIPT.json; do
+            local_hash="$(sha256sum "dist/$file" | cut -d' ' -f1)"
+            local_bytes="$(stat -c %s "dist/$file")"
+            # GitHub's published release asset digest is an additional independent
+            # integrity check. Do not guess missing metadata or ignore mismatches.
+            jq -e --arg file "$file" --arg digest "sha256:$local_hash" --argjson bytes "$local_bytes" '
+              [.assets[] | select(.name == $file)] as $a |
+              ($a|length) == 1 and $a[0].state == "uploaded" and
+              $a[0].digest == $digest and $a[0].size == $bytes
+            ' public-readback/release.json
+            # Build the known GitHub HTTPS public URL, never consume an arbitrary
+            # URL or authenticated download target from a release body.
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$encoded_tag/$file"
+            download_ok=false
+            for attempt in 1 2 3; do
+              if fetch_public 100 "public-readback/$file" "$url"; then
+                cmp "dist/$file" "public-readback/$file"
+                download_ok=true
+                break
+              else
+                [[ $? == 75 ]] || exit 1
+              fi
+              sleep 10
+            done
+            [[ "$download_ok" == true ]] || { echo "::error::Release may be published; public asset readback failed for $file. Do not republish."; exit 1; }
+          done
+          (cd public-readback && sha256sum --strict -c AI-Orchestrator-Setup-x64.exe.sha256)
+          echo "Public TEST beta readback passed for exact tag, source, all asset digests and bytes. Windows trust remains unverified on ASUS."
