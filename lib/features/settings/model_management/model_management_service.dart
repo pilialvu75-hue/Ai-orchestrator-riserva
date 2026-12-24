@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:ai_orchestrator/core/system/background_download.dart';
 import 'package:ai_orchestrator/core/voice/kokoro_assets.dart';
+import 'package:ai_orchestrator/core/voice/stt_asset_inspection.dart';
+import 'package:ai_orchestrator/core/voice/voice_model_downloader.dart';
 
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
@@ -54,6 +56,8 @@ class ModelDownloadFailureException implements Exception {
 class ModelManagementService {
   ModelManagementService({
     Dio? dio,
+    RuntimeModelPathResolver? pathResolver,
+    VoiceModelDownloader? voiceModelDownloader,
     required LocalAiRepository localAiRepository,
   }) : _dio = dio ??
             Dio(
@@ -64,11 +68,14 @@ class ModelManagementService {
                 headers: const <String, dynamic>{},
               ),
             ),
-       _localAiRepository = localAiRepository;
+       _localAiRepository = localAiRepository,
+       _pathResolver = pathResolver ?? const RuntimeModelPathResolver(),
+       _voiceModelDownloader = voiceModelDownloader;
 
   final Dio _dio;
   final LocalAiRepository _localAiRepository;
-  final RuntimeModelPathResolver _pathResolver = const RuntimeModelPathResolver();
+  final RuntimeModelPathResolver _pathResolver;
+  final VoiceModelDownloader? _voiceModelDownloader;
 
   // Minimum acceptable fraction of expectedBytes for a file to be considered
   // present and usable.  Files below this threshold are treated as incomplete
@@ -93,6 +100,27 @@ class ModelManagementService {
             : ModelFileIntegrityStatus.presentInternalStorage,
         path: paths?['model'] ?? (await KokoroAssets.directory()).path,
         message: paths == null ? 'Scarica o ripara il pacchetto Kokoro.' : 'Pacchetto Kokoro verificato.',
+      );
+    }
+    if (spec.section == ModelManagementSection.voiceStt) {
+      final assets = await SttAssetInspection.resolve(_pathResolver);
+      final hasCorrupt = assets.problems.values.contains(SttAssetProblem.compressedArchive);
+      final hasUnreadable = assets.problems.values.contains(SttAssetProblem.unreadable);
+      final status = assets.complete
+          ? (assets.publicStorage ? ModelFileIntegrityStatus.presentPublicStorage
+              : ModelFileIntegrityStatus.presentInternalStorage)
+          : hasUnreadable ? ModelFileIntegrityStatus.failed
+          : hasCorrupt ? ModelFileIntegrityStatus.corrupted
+          : assets.anyPresent ? ModelFileIntegrityStatus.incomplete
+          : ModelFileIntegrityStatus.missing;
+      return ModelFileInspection(
+        spec: spec,
+        status: status,
+        path: assets.files[spec.fileName]?.path ?? '',
+        actualBytes: assets.bytes.isEmpty ? null : assets.bytes.values.fold<int>(0, (a, b) => a + b),
+        message: assets.complete
+            ? 'Quattro file STT presenti; avvia il riconoscitore per la verifica operativa.'
+            : 'Pacchetto STT non disponibile: ${assets.details}.',
       );
     }
     final resolution = await _resolveFile(spec);
@@ -167,6 +195,15 @@ class ModelManagementService {
   }) async {
     if (spec.section == ModelManagementSection.voiceTtsItalian) {
       await KokoroAssets.install(onProgress);
+      return inspect(spec);
+    }
+    if (spec.section == ModelManagementSection.voiceStt) {
+      // Nemotron download is a tar.bz2 bundle, NEVER a raw encoder.onnx.
+      // The dedicated pipeline extracts/validates all four members before install.
+      final downloader = _voiceModelDownloader ?? VoiceModelDownloader(
+        dio: _dio, pathResolver: _pathResolver,
+      );
+      await downloader.downloadSttModels(onProgress: onProgress);
       return inspect(spec);
     }
     final destination = await _resolvePrivateFile(spec);
