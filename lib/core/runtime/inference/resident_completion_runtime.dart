@@ -85,17 +85,26 @@ class _ResidentStartupExit extends StateError {
 }
 
 /// One local, authenticated process and one cache slot. Nothing is persisted.
-/// A different model or conversation always starts a fresh process.
+/// A different model or conversation starts a fresh process by default.
+/// The test-only opt-in below qualifies pinned CPU session isolation.
 class ResidentCompletionRuntime {
   ResidentCompletionRuntime({
     this.idleTimeout = const Duration(minutes: 5),
     this.contextSize = 4096,
     this.windowsResources,
+    this.qualifyIsolatedCpuSessionReuse = false,
   }) : assert(contextSize > 0);
 
   final Duration idleTimeout;
   final int contextSize;
   final ResourceMonitor? windowsResources;
+
+  /// Experimental qualification only. No application provider enables this.
+  /// Pinned llama.cpp b11753 resets KV on cache_prompt:false; do not enable
+  /// this for arbitrary binaries or GPU routes without separate evidence.
+  final bool qualifyIsolatedCpuSessionReuse;
+  bool _isolatedReuseActive = false;
+  String? _cacheSession;
 
   WindowsMemoryGuard? _memoryGuard() {
     final resources = windowsResources;
@@ -205,12 +214,15 @@ class ResidentCompletionRuntime {
       memory?.check();
       startupComplete = true;
       if (cancellation.isCancelled) throw StateError('Inference cancelled.');
+      final resetSession = _isolatedReuseActive && _cacheSession != sessionId;
+      var resetVerified = !resetSession;
       final request = await _request('POST', '/completion');
       request.headers.contentType = ContentType.json;
       request.write(jsonEncode({
         'prompt': prompt, 'n_predict': maxTokens, 'temperature': temperature,
         'top_p': topP, 'top_k': 40, 'repeat_penalty': repeatPenalty,
-        'cache_prompt': true, 'id_slot': 0, 'stream': true,
+        'cache_prompt': !resetSession, 'id_slot': 0, 'stream': true,
+        if (resetSession) 'return_progress': true,
       }));
       final response = await request.close().timeout(const Duration(minutes: 4));
       if (response.statusCode != HttpStatus.ok) {
@@ -229,7 +241,22 @@ class ResidentCompletionRuntime {
         if (raw == '[DONE]') continue;
         final value = jsonDecode(raw) as Map<String, dynamic>;
         if (value.containsKey('error')) throw StateError('Local generation failed.');
+        if (resetSession && value.containsKey('prompt_progress')) {
+          final progress = value['prompt_progress'];
+          // b11753 reports cache size before the first generated token.
+          // Do not forward text without explicit zero-cache proof.
+          if (progress is! Map || progress['cache'] is! int || progress['cache'] != 0) {
+            throw StateError('Local session cache reset could not be verified.');
+          }
+          if (!resetVerified) {
+            resetVerified = true;
+            RuntimeEventLog.instance.emit('[ASSISTANT_RESIDENT_SESSION] reset=verified');
+          }
+        }
         final content = value['content'] as String? ?? '';
+        if (content.isNotEmpty && !resetVerified) {
+          throw StateError('Local session cache reset could not be verified.');
+        }
         if (content.isNotEmpty) {
           if (!sawContent) {
             sawContent = true;
@@ -241,6 +268,10 @@ class ResidentCompletionRuntime {
           stopped = true;
           tokenLimitReached = value['stop_type'] == 'limit';
           final timings = value['timings'];
+          if (resetSession && (!resetVerified || timings is! Map ||
+              timings['cache_n'] is! int || timings['cache_n'] != 0)) {
+            throw StateError('Local session cache reset could not be verified.');
+          }
           terminalMetrics = ResidentGenerationMetrics.fromTimings(timings);
           if (timings is Map) {
             onPromptUsage?.call((timings['cache_n'] as num?)?.toInt() ?? 0,
@@ -252,6 +283,7 @@ class ResidentCompletionRuntime {
       memory?.check();
       if (!stopped) throw StateError('Local inference ended without completion.');
       transportCompleted = true;
+      if (_isolatedReuseActive) _cacheSession = sessionId;
       if (rejectTokenLimit && tokenLimitReached) throw ResidentGenerationLimitReached();
       _lastGenerationMetrics = terminalMetrics;
     } catch (error) {
@@ -299,7 +331,15 @@ class ResidentCompletionRuntime {
       String? device, bool flashAttention, WindowsMemoryGuard? memory,
       int? gpuLayers, void Function(_ResidentStartupStage) setStage) async {
     final layers = resolveGpuLayers(device, gpuLayers);
-    final identity = '$executable\u0000$model\u0000$session\u0000$batchSize\u0000$ubatchSize\u0000$device\u0000$flashAttention\u0000$layers';
+    final isolatedReuse = qualifyIsolatedCpuSessionReuse && device == null && layers == 0;
+    // Only the opt-in proof shares the process across sessions. Include the
+    // model file revision and thread count in its engine identity.
+    String sessionOrRevision = session;
+    if (isolatedReuse) {
+      final file = await File(model).stat();
+      sessionOrRevision = '${file.size}:${file.modified.microsecondsSinceEpoch}:$threads';
+    }
+    final identity = '$executable\u0000$model\u0000$sessionOrRevision\u0000$batchSize\u0000$ubatchSize\u0000$device\u0000$flashAttention\u0000$layers\u0000$isolatedReuse';
     if (_process != null && _identity == identity) return;
     final startupWatch = Stopwatch()..start();
     setStage(_ResidentStartupStage.previousShutdown);
@@ -326,6 +366,9 @@ class ResidentCompletionRuntime {
       // Bound recurrent-state rollback only for an explicitly measured profile.
       if (batchSize != null) ...['--batch-size', '$batchSize'],
       if (ubatchSize != null) ...['--ubatch-size', '$ubatchSize'],
+      // Keep authenticated loopback and no slot-save endpoint. Disable the
+      // server-wide RAM cache, which otherwise may restore another prompt.
+      if (isolatedReuse) ...['--cache-ram', '0', '--no-cache-idle-slots'],
       '--no-slots', '--sleep-idle-seconds', '${idleTimeout.inSeconds.clamp(1, 86400)}',
     ]);
     RuntimeEventLog.instance.emit('[ASSISTANT_RESIDENT_PHASE] phase=process_started elapsed_ms=${startupWatch.elapsedMilliseconds}');
@@ -334,6 +377,8 @@ class ResidentCompletionRuntime {
     WindowsEngineProcessTracker.instance.track(process);
     _lease = ResidentProcessLease.attach(process.pid);
     _identity = identity;
+    _isolatedReuseActive = isolatedReuse;
+    _cacheSession = null;
     // Drain both pipes. Neither prompts, process arguments nor credentials go
     // to diagnostics. The API returns only bounded error status to callers.
     unawaited(process.stdout.drain<void>().catchError((Object _) {}));
@@ -344,6 +389,8 @@ class ResidentCompletionRuntime {
       if (identical(_process, process)) {
         _process = null;
         _identity = null;
+        _isolatedReuseActive = false;
+        _cacheSession = null;
       }
     }));
     memory?.check();
@@ -433,6 +480,8 @@ class ResidentCompletionRuntime {
     _terminating = process;
     _process = null;
     _identity = null;
+    _isolatedReuseActive = false;
+    _cacheSession = null;
     _client?.close(force: true);
     _client = null;
     _key = null;
