@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -92,6 +93,55 @@ class _CompletedRuntime extends ResidentCompletionRuntime {
   }) async* {
     expect(rejectTokenLimit, isTrue);
     yield 'OK';
+  }
+}
+
+
+class _IsolationQualificationRuntime extends ResidentCompletionRuntime {
+  _IsolationQualificationRuntime() : super(qualifyIsolatedCpuSessionReuse: true);
+  final launches = <List<String>>[];
+
+  @override
+  Future<Process> launchResidentProcess(String executable,
+      List<String> arguments) {
+    launches.add(List.of(arguments));
+    return super.launchResidentProcess(executable, arguments);
+  }
+}
+
+// An owned process and a loopback HTTP fixture exercise the actual client
+// parser; even a server which sends content before proof must not emit it.
+class _InvalidCacheProofRuntime extends ResidentCompletionRuntime {
+  _InvalidCacheProofRuntime(this.proof)
+      : super(qualifyIsolatedCpuSessionReuse: true);
+  final Object? proof;
+  HttpServer? fixture;
+  Map<String, dynamic>? requestPayload;
+
+  @override
+  Future<Process> launchResidentProcess(String executable,
+      List<String> arguments) async {
+    final port = int.parse(arguments[arguments.indexOf('--port') + 1]);
+    fixture = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    fixture!.listen((request) async {
+      if (request.uri.path == '/health') {
+        request.response.statusCode = HttpStatus.ok;
+        await request.response.close();
+        return;
+      }
+      requestPayload = jsonDecode(await utf8.decoder.bind(request).join())
+          as Map<String, dynamic>;
+      request.response.headers.contentType = ContentType('text', 'event-stream');
+      request.response.write('data: ${jsonEncode(<String, dynamic>{
+        if (proof != null) 'prompt_progress': proof,
+        'content': 'MUST_NOT_EMIT', 'stop': false,
+      })}\n\n');
+      await request.response.close();
+    });
+    return Platform.isWindows
+        ? Process.start('powershell.exe', ['-NoProfile', '-NonInteractive',
+            '-Command', 'Start-Sleep -Seconds 15'])
+        : Process.start('/bin/sh', ['-c', 'exec sleep 15']);
   }
 }
 
@@ -296,6 +346,77 @@ void main() {
       expect(runtime.lastGenerationMetrics, isNull);
     } finally { await runtime.close(); }
   }, skip: skip, timeout: const Timeout(Duration(minutes: 3)));
+
+
+  test('pinned CPU opt-in keeps weights but proves zero session cache before text', () async {
+    final runtime = _IsolationQualificationRuntime();
+    final baseline = _IsolationQualificationRuntime();
+    final cached = <int>[];
+    Future<String> reply(ResidentCompletionRuntime engine, String session,
+        String prompt, {bool record = true}) => engine.generate(
+      executable: server!, modelPath: model!, sessionId: session, prompt: prompt,
+      maxTokens: 8, temperature: 0, topP: 0.9, repeatPenalty: 1.1,
+      threads: 2, batchSize: 128, cancellation: CancellationToken(),
+      onPromptUsage: (cache, _) { if (record) cached.add(cache); },
+    ).join();
+    const prefix = 'Once upon a time';
+    const privateFirst = '$prefix, the private code is AIVEXUS_SENTINEL_8461.';
+    try {
+      final reference = await reply(baseline, 'fresh-B', prefix, record: false);
+      await baseline.close();
+      await runtime.prepare(executable: server!, modelPath: model!,
+          sessionId: 'prewarm', threads: 2, batchSize: 128);
+      final pid = runtime.processId;
+      expect(pid, isNotNull);
+      final first = await reply(runtime, 'chat-A', privateFirst);
+      expect(first.trim(), isNotEmpty);
+      expect(runtime.processId, pid, reason: 'Prewarm must not reload on real chat');
+      final warm = await reply(runtime, 'chat-A', '$privateFirst$first');
+      expect(warm.trim(), isNotEmpty);
+      expect(cached[1], greaterThan(0), reason: 'Same chat retains its own KV');
+      final second = await reply(runtime, 'chat-B', prefix);
+      expect(runtime.processId, pid, reason: 'Same weights, different chat');
+      expect(second.trim(), isNotEmpty);
+      expect(cached[2], 0, reason: 'Overlapping prefix from A cannot be inherited');
+      expect(second, reference, reason: 'Greedy B output must match an isolated fresh engine');
+      expect(second, isNot(contains('AIVEXUS_SENTINEL_8461')));
+      await reply(runtime, 'chat-A', privateFirst);
+      expect(cached[3], 0, reason: 'Returning to A must not restore a saved prompt');
+      expect(runtime.processId, pid);
+      expect(runtime.launches, hasLength(1));
+      final args = runtime.launches.single;
+      expect(args, containsAllInOrder(['--cache-ram', '0', '--no-cache-idle-slots']));
+      expect(args, contains('--no-slots'));
+      expect(args, isNot(contains('--slot-save-path')));
+      expect(args, containsAllInOrder(['--host', '127.0.0.1']));
+      expect(args, contains('--api-key'));
+    } finally { await baseline.close(); await runtime.close(); }
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 4)));
+
+  for (final proof in <Object?>[null, {'cache': 1}, {'cache': '0'}]) {
+    test('CPU reuse fails closed before text when cache proof is missing/invalid: $proof',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('isolated-cache-proof');
+      final model = await File(p.join(dir.path, 'fixture.gguf')).writeAsBytes([71, 71, 85, 70]);
+      final runtime = _InvalidCacheProofRuntime(proof);
+      final visible = <String>[];
+      try {
+        await expectLater(runtime.generate(
+          executable: 'fixture', modelPath: model.path, sessionId: 'fresh',
+          prompt: 'new prompt', maxTokens: 8, temperature: 0, topP: 0.9,
+          repeatPenalty: 1.1, threads: 2, cancellation: CancellationToken(),
+        ).forEach(visible.add), throwsStateError);
+        expect(visible, isEmpty);
+        expect(runtime.processId, isNull);
+        expect(runtime.requestPayload?['cache_prompt'], isFalse);
+        expect(runtime.requestPayload?['return_progress'], isTrue);
+      } finally {
+        await runtime.close();
+        await runtime.fixture?.close(force: true);
+        await dir.delete(recursive: true);
+      }
+    }, timeout: const Timeout(Duration(seconds: 20)));
+  }
 
   test('Solo CPU starts the actual modern resident and never uses the CLI', () async {
     final delegate = _NoCliProvider();
