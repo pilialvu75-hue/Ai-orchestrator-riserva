@@ -140,6 +140,8 @@ jobs:
           ccache --version
 
 
+      - name: Test offline Android startup lifecycle classifications
+        run: python3 scripts/android_startup_lifecycle.py --self-test
       - name: Verify Android 17 background audio service contract
         run: python3 scripts/check_android_read_aloud_service.py
       - name: Resolve locked dependencies
