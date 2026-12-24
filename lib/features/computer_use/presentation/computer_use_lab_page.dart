@@ -19,6 +19,7 @@ import 'package:ai_orchestrator/features/computer_use/computer_use_build_policy.
 import 'package:ai_orchestrator/features/computer_use/computer_use_game_catalog.dart';
 import 'package:ai_orchestrator/features/computer_use/computer_use_preview_policy.dart';
 import 'package:ai_orchestrator/features/computer_use/computer_use_session.dart';
+import 'package:ai_orchestrator/app/desktop/desktop_workspace_scope.dart';
 import 'package:ai_orchestrator/features/computer_use/computer_use_smoke_scenario.dart';
 import 'package:ai_orchestrator/features/computer_use/android_computer_use_adapter.dart';
 import 'package:ai_orchestrator/features/computer_use/mac_computer_use_adapter.dart';
@@ -82,6 +83,20 @@ class _ComputerUseLabPageState extends State<ComputerUseLabPage> {
   ComputerUse2048Benchmark? _previousGameScore;
   ComputerUseAgentRunner? _gameRunner;
   String _message = 'Nessuna sessione attiva.';
+  bool _desktopWorkspaceActive = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = DesktopWorkspaceScope.maybeOf(context)?.isActive ?? true;
+    final wasActive = _desktopWorkspaceActive;
+    _desktopWorkspaceActive = active;
+    if (wasActive && !active && (_session.isActive || _busy)) {
+      // A parked tab never carries an active manual capture/input grant.
+      // Returning to it requires the existing explicit authorization again.
+      _stop();
+    }
+  }
 
   @override
   void dispose() {
@@ -370,7 +385,7 @@ class _ComputerUseLabPageState extends State<ComputerUseLabPage> {
   }
 
   Future<void> _begin({required bool interactive}) async {
-    if (!ComputerUseLabBuildPolicy.enabled) return;
+    if (!ComputerUseLabBuildPolicy.enabled || !_desktopWorkspaceActive) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -395,7 +410,7 @@ class _ComputerUseLabPageState extends State<ComputerUseLabPage> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || !_desktopWorkspaceActive) return;
     await _run(() async {
       if (_isAndroid && !await _requestAndroidProjection()) {
         if (mounted) {
@@ -409,6 +424,10 @@ class _ComputerUseLabPageState extends State<ComputerUseLabPage> {
               'Consenti Registrazione schermo nelle Impostazioni macOS. '
               'Potrebbe essere necessario riavviare Aivexus.');
         }
+        return;
+      }
+      if (!mounted || !_desktopWorkspaceActive) {
+        await _releaseProjection();
         return;
       }
       try {
