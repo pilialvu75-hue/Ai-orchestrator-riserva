@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_orchestrator/app_factory/workspace/workspace_session.dart';
@@ -80,6 +82,35 @@ void main() {
         await autoAdvance();
       }
       expect(calls, 2);
+    });
+
+    test('late exception from an old project does not latch the newly selected one', () async {
+      final gate = WorkshopFinalBuildAttemptGate();
+      final build = Completer<void>();
+      var activeProjectId = 'project:old';
+      Future<void> startBuild() async {
+        final capturedProjectId = activeProjectId;
+        try {
+          await build.future;
+        } catch (error) {
+          gate.recordFailure(capturedProjectId, error.toString());
+        }
+      }
+
+      final pending = startBuild();
+      activeProjectId = 'project:new';
+      build.completeError(StateError('old project failed'));
+      await pending;
+      expect(gate.failureFor('project:old'), contains('old project failed'));
+      expect(gate.failureFor(activeProjectId), isNull);
+      expect(
+        gate.canAutoBuild(
+          projectId: activeProjectId,
+          projectReadyForBuild: true,
+          hasBuildResult: false,
+        ),
+        isTrue,
+      );
     });
 
     test('normal automatic advance and other projects remain eligible', () {
