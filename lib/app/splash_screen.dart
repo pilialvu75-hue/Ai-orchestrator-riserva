@@ -7,7 +7,10 @@ import 'package:flutter/material.dart';
 /// cursor on the status line, and a thin progress bar — all non-blocking.
 /// Runtime bootstrapping happens outside this widget.
 class SplashScreen extends StatelessWidget {
-  const SplashScreen({super.key});
+  const SplashScreen({super.key, this.resumePresentation = false});
+
+  /// Continue a previous decorated intro without replaying fade or progress.
+  final bool resumePresentation;
 
   static const surfaceColor = Color(0xFF0D0D0D);
 
@@ -53,12 +56,16 @@ class SplashScreen extends StatelessWidget {
         ),
       );
     }
-    return const _DecoratedSplashScreen();
+    return _DecoratedSplashScreen(
+      resumePresentation: resumePresentation,
+    );
   }
 }
 
 class _DecoratedSplashScreen extends StatefulWidget {
-  const _DecoratedSplashScreen();
+  const _DecoratedSplashScreen({required this.resumePresentation});
+
+  final bool resumePresentation;
 
   @override
   State<_DecoratedSplashScreen> createState() => _DecoratedSplashScreenState();
@@ -107,8 +114,13 @@ class _DecoratedSplashScreenState extends State<_DecoratedSplashScreen>
       CurvedAnimation(parent: _progressController, curve: Curves.easeOut),
     );
 
-    _entryController.forward();
-    _progressController.forward();
+    if (widget.resumePresentation) {
+      _entryController.value = 1.0;
+      _progressController.value = 1.0;
+    } else {
+      _entryController.forward();
+      _progressController.forward();
+    }
   }
 
   @override
