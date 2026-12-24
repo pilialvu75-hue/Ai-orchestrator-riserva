@@ -3,11 +3,13 @@ import 'dart:io';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/native/runtime/windows/windows_llama_runtime.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _BundledProvider extends LocalRuntimeProvider {
-  _BundledProvider(this.helper);
+  _BundledProvider(this.helper, ResourceMonitor resources)
+      : super(windowsResources: resources);
   final String helper;
   @override
   Future<Process> startRuntimeProcess(String executable, List<String> arguments) {
@@ -31,7 +33,14 @@ void main() {
   final helper = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_HELPER'];
   final model = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_MODEL'];
   test('bundled Windows provider generates real GGUF text repeatedly', () async {
-    final provider = _BundledProvider(helper!);
+    // Native engine is real; the Flutter test runner has no resource MethodChannel.
+    // Supply deterministic admission telemetry, not a purported hardware reading.
+    final resources = ResourceMonitor(sampler: () async => <Object?, Object?>{
+      'windowsSample': true, 'totalBytes': 16 * 1073741824,
+      'availableBytes': 8 * 1073741824, 'windowsCommitAvailableBytes': 8 * 1073741824,
+    }, logger: (_) {});
+    addTearDown(resources.dispose);
+    final provider = _BundledProvider(helper!, resources);
     for (var turn = 0; turn < 2; turn++) {
       final responses = await provider.streamInference(
         request: InferenceRequest(

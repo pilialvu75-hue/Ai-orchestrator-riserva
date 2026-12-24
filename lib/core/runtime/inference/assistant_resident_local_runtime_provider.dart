@@ -570,7 +570,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         yield InferenceResponse.error('Previous local engine has not exited. Retry after shutdown completes.');
       } else if (error is WindowsMemoryPressure) {
         RuntimeEventLog.instance.emit('[WINDOWS_MEMORY_GUARD] stage=generation action=stop_no_fallback');
-        yield InferenceResponse.error(WindowsMemoryPressure.message);
+        yield InferenceResponse.error(error.toString());
       } else if (cancellationToken.isCancelled) {
         yield InferenceResponse.error('Inference cancelled.', state: InferenceTerminalState.cancelled);
       } else if (error is ResidentRuntimeBusy) {
