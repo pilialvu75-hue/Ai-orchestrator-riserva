@@ -67,6 +67,7 @@ final class WorkshopPublicWebPageFetcher {
     this.maxBytes = 256 * 1024,
     this.maxTextChars = 24000,
     this.maxRedirects = 3,
+    this.preferMainContent = false,
   })  : assert(timeout.inMicroseconds > 0),
         assert(maxBytes > 0),
         assert(maxTextChars > 0),
@@ -80,6 +81,9 @@ final class WorkshopPublicWebPageFetcher {
   final int maxBytes;
   final int maxTextChars;
   final int maxRedirects;
+  /// Assistant excerpts prioritize the page title and semantic main area;
+  /// Cantiere keeps its existing full-page extraction by default.
+  final bool preferMainContent;
 
   Future<WorkshopWebPageFetchResult> fetch(
     String rawUrl, {
@@ -473,8 +477,19 @@ final class WorkshopPublicWebPageFetcher {
           RegExp(r'<noscript\b[^>]*>[\s\S]*?</noscript>', caseSensitive: false),
           ' ',
         )
-        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ')
-        .replaceAll(
+        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ');
+
+    if (preferMainContent) {
+      final main = RegExp(r'<main\b[^>]*>([\s\S]*?)</main\s*>',
+          caseSensitive: false).firstMatch(output)?.group(1)?.trim();
+      if (main != null && main.isNotEmpty) {
+        final title = RegExp(r'<title\b[^>]*>([\s\S]*?)</title\s*>',
+            caseSensitive: false).firstMatch(output)?.group(1)?.trim() ?? '';
+        output = '<header>$title</header>\n$main';
+      }
+    }
+
+    output = output.replaceAll(
           RegExp(
             r'</?(?:p|div|br|li|h[1-6]|tr|td|th|article|section|main|header|footer)\b[^>]*>',
             caseSensitive: false,

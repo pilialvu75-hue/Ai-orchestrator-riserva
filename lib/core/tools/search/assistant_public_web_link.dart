@@ -67,10 +67,14 @@ final class AssistantPublicWebExcerpt {
   const AssistantPublicWebExcerpt({
     required this.host,
     required this.text,
+    this.sourceUrl,
   });
 
   final String host;
   final String text;
+  /// The final URL actually opened, after the reader's checked redirects.
+  /// Optional only for existing synthetic/injected readers.
+  final Uri? sourceUrl;
 }
 
 /// The implementation lives in the application layer, where the hardened

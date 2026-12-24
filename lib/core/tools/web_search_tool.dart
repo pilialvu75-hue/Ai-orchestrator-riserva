@@ -254,9 +254,16 @@ class WebSearchTool implements Tool {
           if (isRequestActive?.call() == false || page == null) return null;
           final text = page.text.trim();
           if (text.isEmpty) return null;
+          final source = AssistantPublicWebLink.fromSearchResult(
+            (page.sourceUrl ?? link.url).toString(),
+          );
+          // The final destination must still be a shareable ranked-source URL.
+          // Never cite a redirect target carrying query credentials or tokens.
+          if (source == null) return null;
           return <String, String>{
-            'url': link.url.toString(),
-            'host': page.host,
+            'url': source.url.toString(),
+            if (source.url != link.url) 'requested_url': link.url.toString(),
+            'host': source.url.host,
             'text': text.length <= _maxPageChars
                 ? text
                 : '${text.substring(0, _maxPageChars)} [truncated]',
