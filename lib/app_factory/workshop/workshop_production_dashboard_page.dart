@@ -872,12 +872,13 @@ class _WorkshopProductionDashboardPageState
         // Unlike a normal failed build result, an exception can leave
         // lastBuildResult null. Latch it before the finally block schedules
         // another frame, including an exception while preparing a repair.
+        // Record only the identity captured before the asynchronous build.
+        // Another active project (including a newly prepared repair plan)
+        // has its own lifecycle and must never inherit this exception latch.
         _finalBuildAttemptGate.recordFailure(failedPlan.id, message);
-        final currentProjectId = _activePlan?.id;
-        if (currentProjectId != null) {
-          _finalBuildAttemptGate.recordFailure(currentProjectId, message);
+        if (_activePlan?.id == failedPlan.id) {
+          setState(() => _error = message);
         }
-        setState(() => _error = message);
       }
     } finally {
       if (mounted) {
