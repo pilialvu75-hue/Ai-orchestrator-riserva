@@ -4,9 +4,23 @@
 /// public-address-validated, DNS-pinned HTTP transport. It never interprets
 /// links that appear only in documents, assistant replies or older context.
 final class AssistantPublicWebLink {
-  const AssistantPublicWebLink._(this.url);
+  const AssistantPublicWebLink._(this.url, {
+    this.isRankedSearchResult = false,
+    this.requestActivity,
+  });
 
   final Uri url;
+  /// Ranked discovery is stricter than a URL explicitly supplied by the user.
+  final bool isRankedSearchResult;
+  /// Transient approval/activity lease for bounded ranked-source retrieval.
+  /// Never serialized into the tool contract or sent to a destination.
+  final bool Function()? requestActivity;
+
+  AssistantPublicWebLink withRequestActivity(bool Function() isActive) =>
+      AssistantPublicWebLink._(url,
+        isRankedSearchResult: isRankedSearchResult,
+        requestActivity: isActive,
+      );
 
   /// Ranked public search destinations have a separate, stricter boundary.
   /// Never fetch query-bearing URLs automatically (they may contain tracking
@@ -19,7 +33,9 @@ final class AssistantPublicWebLink {
     }
     final uri = Uri.tryParse(raw);
     if (uri == null || uri.hasQuery) return null;
-    return fromUserMessage(raw);
+    final admitted = fromUserMessage(raw);
+    if (admitted == null) return null;
+    return AssistantPublicWebLink._(admitted.url, isRankedSearchResult: true);
   }
 
   static AssistantPublicWebLink? fromUserMessage(String input) {

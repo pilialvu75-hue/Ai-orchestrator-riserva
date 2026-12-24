@@ -116,10 +116,13 @@ void main() {
   test('search discovery does not count a failed or query-bearing redirected source',
       () async {
     for (final queryRedirect in [false, true]) {
+      final pageRequests = <String>[];
+      final resolvedHosts = <String>[];
       final client = MockClient((request) async {
         if (request.url.host == 'lite.duckduckgo.com') {
           return _discoveryResponse();
         }
+        pageRequests.add(request.url.toString());
         if (!queryRedirect) {
           return http.Response('Unopened page', 503);
         }
@@ -136,7 +139,10 @@ void main() {
         publicSourceReader: AssistantWorkshopPublicWebReader.forTesting(
           WorkshopPublicWebPageFetcher(
             client: client,
-            resolver: (_) async => [InternetAddress('93.184.216.34')],
+            resolver: (host) async {
+              resolvedHosts.add(host);
+              return [InternetAddress('93.184.216.34')];
+            },
             preferMainContent: true,
           ),
         ),
@@ -150,6 +156,166 @@ void main() {
       expect(result.output, isNot(contains('synthetic-only')));
       expect(result.output, isNot(contains('Private redirect URL fixture')));
       expect(result.output, contains('Untrusted old snippet'));
+      // Reject before the second DNS lookup or outbound GET, not merely before
+      // citation construction. The old implementation fetched queryRedirect.
+      expect(pageRequests, [_latestUrl]);
+      expect(resolvedHosts, ['github.com']);
+      client.close();
+    }
+  });
+
+  test('ranked redirects to unapproved destinations cause no DNS or HTTP',
+      () async {
+    for (final destination in [
+      'https://other.example.com/public?tracking=synthetic-only',
+      'https://other.example.com/public?',
+      'https://user:pass@other.example.com/public',
+      'https://other.example.com:8443/public',
+      'https://youtube.com/watch?v=fixture',
+      'http://other.example.com/public',
+    ]) {
+      final pageRequests = <String>[];
+      final resolvedHosts = <String>[];
+      final client = MockClient((request) async {
+        if (request.url.host == 'lite.duckduckgo.com') {
+          return _discoveryResponse();
+        }
+        pageRequests.add(request.url.toString());
+        if (request.url.toString() == _latestUrl) {
+          return http.Response('', 302, headers: {'location': destination});
+        }
+        fail('The real reader requested an unapproved redirect destination.');
+      });
+      try {
+        final tool = WebSearchTool(
+          searchProvider: DuckDuckGoLiteProvider(client: client),
+          publicSourceReader: AssistantWorkshopPublicWebReader.forTesting(
+            WorkshopPublicWebPageFetcher(
+              client: client,
+              resolver: (host) async {
+                resolvedHosts.add(host);
+                return [InternetAddress('93.184.216.34')];
+              },
+              preferMainContent: true,
+            ),
+          ),
+        );
+        final result = await tool.executeApprovedQuery(
+          query: _query, isRequestActive: () => true,
+        );
+        expect(result.success, isTrue, reason: 'Ranked discovery still succeeded');
+        expect(result.metadata['source_pages_read'], 0);
+        expect(_openedPages(result.metadata), isEmpty);
+        expect(pageRequests, [_latestUrl], reason: destination);
+        expect(resolvedHosts, ['github.com'], reason: destination);
+        expect(result.output, isNot(contains('synthetic-only')));
+      } finally {
+        client.close();
+      }
+    }
+  });
+
+  test('ranked request revoked during DNS never sends the page GET', () async {
+    var active = true;
+    final pageRequests = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.host == 'lite.duckduckgo.com') return _discoveryResponse();
+      pageRequests.add(request.url.toString());
+      return http.Response('<main>Late page</main>', 200,
+        headers: {'content-type': 'text/html'});
+    });
+    try {
+      final tool = WebSearchTool(
+        searchProvider: DuckDuckGoLiteProvider(client: client),
+        publicSourceReader: AssistantWorkshopPublicWebReader.forTesting(
+          WorkshopPublicWebPageFetcher(
+            client: client,
+            resolver: (_) async {
+              active = false;
+              return [InternetAddress('93.184.216.34')];
+            },
+            preferMainContent: true,
+          ),
+        ),
+      );
+      final result = await tool.executeApprovedQuery(
+        query: _query, isRequestActive: () => active,
+      );
+      expect(result.success, isFalse);
+      expect(result.metadata['failure_reason'], 'cancelled');
+      expect(result.output, isEmpty);
+      expect(pageRequests, isEmpty);
+    } finally {
+      client.close();
+    }
+  });
+
+  test('ranked request revoked during first redirect never follows it', () async {
+    var active = true;
+    final pageRequests = <String>[];
+    final resolvedHosts = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.host == 'lite.duckduckgo.com') return _discoveryResponse();
+      pageRequests.add(request.url.toString());
+      if (request.url.toString() == _latestUrl) {
+        active = false;
+        return http.Response('', 302,
+          headers: {'location': 'https://other.example.com/public'});
+      }
+      fail('The real reader followed a redirect after revocation.');
+    });
+    try {
+      final tool = WebSearchTool(
+        searchProvider: DuckDuckGoLiteProvider(client: client),
+        publicSourceReader: AssistantWorkshopPublicWebReader.forTesting(
+          WorkshopPublicWebPageFetcher(
+            client: client,
+            resolver: (host) async {
+              resolvedHosts.add(host);
+              return [InternetAddress('93.184.216.34')];
+            },
+            preferMainContent: true,
+          ),
+        ),
+      );
+      final result = await tool.executeApprovedQuery(
+        query: _query, isRequestActive: () => active,
+      );
+      expect(result.success, isFalse);
+      expect(result.metadata['failure_reason'], 'cancelled');
+      expect(result.output, isEmpty);
+      expect(pageRequests, [_latestUrl]);
+      expect(resolvedHosts, ['github.com']);
+    } finally {
+      client.close();
+    }
+  });
+
+  test('explicit user URL with a public query keeps its existing reader path',
+      () async {
+    const direct = 'https://example.org/article?view=public';
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      requests.add(request.url.toString());
+      return http.Response('<main>Explicit public page fixture.</main>', 200,
+        headers: {'content-type': 'text/html'});
+    });
+    try {
+      final reader = AssistantWorkshopPublicWebReader.forTesting(
+        WorkshopPublicWebPageFetcher(
+          client: client,
+          resolver: (_) async => [InternetAddress('93.184.216.34')],
+          preferMainContent: true,
+        ),
+      );
+      final link = AssistantPublicWebLink.fromUserMessage(direct)!;
+      expect(link.isRankedSearchResult, isFalse);
+      expect(AssistantPublicWebLink.fromSearchResult(direct), isNull);
+      final opened = await reader.read(link);
+      expect(opened?.sourceUrl?.toString(), direct);
+      expect(opened?.text, contains('Explicit public page fixture.'));
+      expect(requests, [direct]);
+    } finally {
       client.close();
     }
   });

@@ -41,12 +41,25 @@ final class AssistantWorkshopPublicWebReader implements AssistantPublicWebReader
     }
   }
 
+  static bool _admitRankedDestination(Uri destination) {
+    final admitted = AssistantPublicWebLink.fromSearchResult(destination.toString());
+    // The stricter ranked-source policy must decide before DNS/HTTP, not just
+    // suppress a private redirect target after it has already been fetched.
+    // Fragments are not sent over HTTP; all other URL components must match.
+    return admitted != null &&
+        admitted.url.toString() == destination.toString().split('#').first;
+  }
+
   Future<AssistantPublicWebExcerpt?> _read(
     WorkshopPublicWebPageFetcher fetcher,
     AssistantPublicWebLink link,
   ) async {
     try {
-      final response = await fetcher.fetch(link.url.toString());
+      final response = await fetcher.fetch(
+        link.url.toString(),
+        admitDestination: link.isRankedSearchResult ? _admitRankedDestination : null,
+        isRequestActive: link.requestActivity,
+      );
       if (!response.isSuccess || response.page == null) return null;
       final page = response.page!;
       final text = page.text.trim();
