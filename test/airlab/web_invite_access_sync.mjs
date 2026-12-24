@@ -47,8 +47,8 @@ function fake(opts={}){
       {result_info:{total_count:opts.extraPolicy?3:2}});
     if(path.endsWith('/access/policies/'+id(4))) return response({...owner,...opts.owner});
     if(path.endsWith('/access/policies/'+id(3)+'/usage')) return response(
-      {apps:[{id:id(2)}],cross_account:opts.crossAccount?[{account_tag:'x',app_count:1}]:[]},
-      {result_info:{total_count:1}});
+      {apps:[{id:id(2)}],cross_account:opts.crossAccount?[{account_tag:'x',app_count:1}]:[],...opts.usage},
+      {result_info:{total_count:1,...opts.usageInfo}});
     assert.ok(path.endsWith('/access/policies/'+id(3)));
     if(req.method==='PUT'){
       puts++;
@@ -118,4 +118,36 @@ test('safe error diagnostics report stage and status, never upstream response or
     return true;
   });
   assert.equal(safeSyncFailureCode(new Error('private-credential-or-address')),'unexpected_failure');
+});
+
+test('optional reusable-policy metadata may be omitted only with independent usage proof',async()=>{
+  // JSON.stringify omits undefined keys; live optional metadata may be absent.
+  const policy={reusable:undefined,app_count:undefined,account_id:undefined};
+  const admitted=fake({policy});
+  assert.deepEqual(await syncInvitations({env,fetcher:admitted.fetcher}),
+    {status:'audit',active:1,add:1,remove:1});
+  assert.equal(admitted.puts,0);
+  assert.equal((await syncInvitations({env,mode:'apply',fetcher:admitted.fetcher})).status,
+    'applied_verified');
+  assert.equal(admitted.puts,1);
+  for(const opts of [{crossAccount:true},{usage:{apps:[{id:id(9)}]}},
+    {usage:{cross_account:undefined}},{usageInfo:{total_count:undefined}},
+    {usageInfo:{total_count:2}},{extraPolicy:true}]){
+    const denied=fake({policy,...opts});
+    await assert.rejects(syncInvitations({env,mode:'apply',fetcher:denied.fetcher}));
+    assert.equal(denied.puts,0);
+  }
+});
+for(const [field,value,code] of [
+  ['name','Other policy','name'],['decision','bypass','decision'],
+  ['reusable',false,'reusable'],['account_id','b'.repeat(32),'account'],
+  ['app_count',2,'app_count'],['reusable',null,'reusable'],
+  ['account_id',null,'account'],['app_count',null,'app_count'],
+]) test('contradictory tester policy '+field+' rejected with safe diagnostic',async()=>{
+  const denied=fake({policy:{[field]:value}});
+  await assert.rejects(syncInvitations({env,mode:'apply',fetcher:denied.fetcher}),error=>{
+    assert.equal(safeSyncFailureCode(error),'wrong_tester_policy_'+code);
+    return true;
+  });
+  assert.equal(denied.puts,0);
 });
