@@ -44,6 +44,7 @@ final class WorkshopProductionDashboardPage extends StatefulWidget {
     required this.executionController,
     required this.chatController,
     this.recoveryCoordinator,
+    this.startNewDraftScope,
     this.emissionStore,
     this.localOnly = false,
     this.openEmittedApp,
@@ -56,6 +57,7 @@ final class WorkshopProductionDashboardPage extends StatefulWidget {
   final WorkshopProductionExecutionController executionController;
   final WorkshopChatController chatController;
   final WorkshopProductionRecoveryCoordinator? recoveryCoordinator;
+  final VoidCallback? startNewDraftScope;
   final WorkshopAppEmissionStore? emissionStore;
   final bool localOnly;
   final WorkshopEmissionAction? openEmittedApp;
@@ -1332,6 +1334,8 @@ class _WorkshopProductionDashboardPageState
                     workspaceProjectId: draft.workspaceProjectId,
                   ),
             loadPendingPrompt: widget.recoveryCoordinator?.loadPendingPrompt,
+            loadSavedDrafts: widget.recoveryCoordinator?.listSavedDrafts,
+            startNewDraftScope: widget.startNewDraftScope,
             clearPendingPrompt: widget.recoveryCoordinator?.clearPendingPrompt,
             persistCurrentProject: widget.recoveryCoordinator == null
                 ? null

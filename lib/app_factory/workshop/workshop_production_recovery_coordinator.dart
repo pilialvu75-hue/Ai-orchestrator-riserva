@@ -84,17 +84,26 @@ final class WorkshopProductionRecoveryCoordinator {
   WorkshopProductionRecoveryCoordinator({
     required WorkshopCheckpointStore checkpointStore,
     List<WorkshopModelAssignment> Function()? modelAssignmentsProvider,
+    WorkshopDraftScope? draftScope,
   })  : _checkpointStore = checkpointStore,
-        _modelAssignmentsProvider = modelAssignmentsProvider;
+        _modelAssignmentsProvider = modelAssignmentsProvider,
+        _draftScope = draftScope;
 
   static const String _legacyJobId = 'workshop-production:active:v1';
   static const String _projectJobPrefix = 'workshop-production:project:v2:';
   static const String _payloadPrefix = 'workshop-production-state-v1:';
-  static const String _draftJobId = 'workshop-production:draft:v1';
+  static const String _legacyDraftJobId = 'workshop-production:draft:v1';
+  static const String _draftJobPrefix = 'workshop-production:draft:v2:';
   static const String _draftPayloadPrefix = 'workshop-production-draft-v1:';
 
   final WorkshopCheckpointStore _checkpointStore;
   final List<WorkshopModelAssignment> Function()? _modelAssignmentsProvider;
+  final WorkshopDraftScope? _draftScope;
+
+  String get _draftJobId {
+    final scope = _draftScope;
+    return scope == null ? _legacyDraftJobId : '$_draftJobPrefix${scope.id}';
+  }
 
   WorkshopDashboardController? _controller;
   void Function()? _listener;
@@ -333,10 +342,11 @@ final class WorkshopProductionRecoveryCoordinator {
     }
 
     final updatedAt = DateTime.now().toUtc();
+    final jobId = _draftJobId; // Capture before the queued write.
     await _runSerializedPersistence(
       () => _checkpointStore.save(
         WorkshopBackgroundCheckpoint(
-          jobId: _draftJobId,
+          jobId: jobId,
           requestId: 'draft:${updatedAt.microsecondsSinceEpoch}',
           status: WorkshopBackgroundStatus.paused,
           updatedAt: updatedAt,
@@ -349,6 +359,33 @@ final class WorkshopProductionRecoveryCoordinator {
 
   Future<WorkshopPendingPromptDraft?> loadPendingPrompt() async {
     final checkpoint = await _checkpointStore.load(_draftJobId);
+    return _decodePendingPrompt(checkpoint);
+  }
+
+  /// Legacy and parked drafts can only be copied by explicit owner selection.
+  /// Never expose another live tab's draft to recovery.
+  Future<List<WorkshopPendingPromptDraft>> listSavedDrafts() async {
+    final currentJobId = _draftJobId;
+    final checkpoints = await _checkpointStore.loadAll();
+    final drafts = <WorkshopPendingPromptDraft>[];
+    for (final checkpoint in checkpoints) {
+      final jobId = checkpoint.jobId;
+      if (jobId == currentJobId) continue;
+      if (jobId != _legacyDraftJobId) {
+        if (!jobId.startsWith(_draftJobPrefix)) continue;
+        final scopeId = jobId.substring(_draftJobPrefix.length);
+        if (WorkshopDraftScope.isActive(scopeId)) continue;
+      }
+      final draft = _decodePendingPrompt(checkpoint);
+      if (draft != null) drafts.add(draft);
+    }
+    drafts.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return List.unmodifiable(drafts);
+  }
+
+  WorkshopPendingPromptDraft? _decodePendingPrompt(
+    WorkshopBackgroundCheckpoint? checkpoint,
+  ) {
     final raw = checkpoint?.message?.trim();
     if (checkpoint == null ||
         raw == null ||
@@ -378,15 +415,18 @@ final class WorkshopProductionRecoveryCoordinator {
     }
   }
 
-  Future<void> clearPendingPrompt() =>
-      _runSerializedPersistence(() => _checkpointStore.remove(_draftJobId));
+  Future<void> clearPendingPrompt() {
+    final jobId = _draftJobId; // Never clear a newly selected conversation.
+    return _runSerializedPersistence(() => _checkpointStore.remove(jobId));
+  }
 
   Future<void> clear() async {
+    final draftJobId = _draftJobId;
     await _runSerializedPersistence(() async {
       final checkpoints = await _checkpointStore.loadAll();
       for (final checkpoint in checkpoints) {
         if (_isProductionCheckpoint(checkpoint.jobId) ||
-            checkpoint.jobId == _draftJobId) {
+            checkpoint.jobId == draftJobId) {
           await _checkpointStore.remove(checkpoint.jobId);
         }
       }
