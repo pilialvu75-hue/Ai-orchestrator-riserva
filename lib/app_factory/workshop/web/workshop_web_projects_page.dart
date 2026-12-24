@@ -19,6 +19,7 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
     required this.storage,
     this.onOpenWebStudio,
     this.newProjectRequest = 0,
+    this.newProjectKind = AivexusProjectKind.software,
   });
 
   final WorkshopChatController controller;
@@ -26,6 +27,9 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
   final void Function(String projectId, String brief)? onOpenWebStudio;
   /// Change this token to open the existing new-project chooser from navigation.
   final int newProjectRequest;
+  /// Optional domain selected in Costruttore. Existing New Project defaults
+  /// to software and the original editable chooser remains available.
+  final AivexusProjectKind newProjectKind;
 
   @override
   State<WorkshopWebProjectsPage> createState() =>
@@ -81,7 +85,7 @@ final class _WorkshopWebProjectsPageState
       _reload();
     }
     if (widget.newProjectRequest != oldWidget.newProjectRequest) {
-      _startNewProject();
+      if (!_busy) _startNewProject(kind: widget.newProjectKind);
     }
   }
 
@@ -245,12 +249,12 @@ final class _WorkshopWebProjectsPageState
     );
   }
 
-  void _startNewProject() {
+  void _startNewProject({AivexusProjectKind kind = AivexusProjectKind.software}) {
     widget.controller.clearConversation();
     _titleController.clear();
     _goalController.clear();
     _selectedPlatforms.clear();
-    _newProjectKind = AivexusProjectKind.software;
+    _newProjectKind = kind;
     _cadFromPhoto = false;
     _editingProject = null;
     setState(() {
