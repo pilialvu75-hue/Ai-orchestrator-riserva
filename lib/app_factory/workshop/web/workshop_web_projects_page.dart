@@ -714,9 +714,11 @@ proposta breve, concreta e approvabile.
                     icon: const Icon(Icons.arrow_back),
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    _tr('Nuovo progetto'),
-                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+                  Expanded(
+                    child: Text(
+                      _tr('Nuovo progetto'),
+                      style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ],
               ),
