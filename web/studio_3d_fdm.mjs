@@ -9,6 +9,65 @@ export function checkOpenBoxFdm({ width, depth, height, wall, floor }, profile =
   return { profile, fitsVolume, wallMeetsMinimum, floorMeetsMinimum };
 }
 
+
+// Read-only exact edge-incidence check for the locally generated binary STL.
+// This is intentionally narrower than a printability certification: vertex
+// manifoldness, self-intersections and actual wall thickness are not measured.
+export function inspectPhotoStlTopology(source) {
+  if (!(source instanceof ArrayBuffer) || source.byteLength < 84) {
+    throw new RangeError('STL non valido.');
+  }
+  const view = new DataView(source);
+  const triangles = view.getUint32(80, true);
+  // Match the existing preview limit; avoid unbounded browser allocations.
+  if (!triangles || triangles > 300000 || source.byteLength !== 84 + 50*triangles) {
+    throw new RangeError('STL non valido.');
+  }
+  const vertices = new Map(), edges = new Map();
+  // Maximum vertex IDs = 3*triangles. Integer edge keys stay below 2^53.
+  const stride = 3*triangles + 1;
+  // Pack incidence and positively directed incidence in one safe integer.
+  const incidenceBase = 1048576;
+  function vertex(point) {
+    // Exact float32 coordinates; no tolerance weld that could hide a gap.
+    const key = point.join(',');
+    let id = vertices.get(key);
+    if (id === undefined) { id = vertices.size; vertices.set(key, id); }
+    return id;
+  }
+  function edge(from, to) {
+    const low = Math.min(from, to), high = Math.max(from, to);
+    const key = low*stride + high;
+    edges.set(key, (edges.get(key) || 0) + incidenceBase + (from < to ? 1 : 0));
+  }
+  let degenerateFaces = 0;
+  for (let i=0; i<triangles; i++) {
+    const start = 96+50*i;
+    const points = [0,1,2].map(j =>
+      [0,1,2].map(k => view.getFloat32(start+12*j+4*k, true)));
+    if (points.some(point => point.some(value => !Number.isFinite(value)))) {
+      throw new RangeError('Vertice non valido.');
+    }
+    const [a,b,c] = points;
+    const u = b.map((value,k) => value-a[k]), v = c.map((value,k) => value-a[k]);
+    const cross = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]];
+    if (cross.every(value => value === 0)) { degenerateFaces++; continue; }
+    const [x,y,z] = points.map(vertex);
+    edge(x,y); edge(y,z); edge(z,x);
+  }
+  let openEdges = 0, nonManifoldEdges = 0, inconsistentEdges = 0;
+  for (const packed of edges.values()) {
+    const count = Math.floor(packed/incidenceBase), forward = packed % incidenceBase;
+    if (count === 1) openEdges++;
+    else if (count > 2) nonManifoldEdges++;
+    else if (count === 2 && forward !== 1) inconsistentEdges++;
+  }
+  return {
+    triangles, openEdges, nonManifoldEdges, inconsistentEdges, degenerateFaces,
+    edgeCheckPassed: !openEdges && !nonManifoldEdges && !inconsistentEdges && !degenerateFaces,
+  };
+}
+
 // Only for the locally generated binary mesh, whose coordinates start at the origin.
 export function fitPhotoStl(source, bed) {
   const view = new DataView(source);

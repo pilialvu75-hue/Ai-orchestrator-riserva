@@ -1,9 +1,22 @@
 import { mountPhoneStandPilot } from './studio_3d_phone_stand.mjs';
-import { fitPhotoStl, checkOpenBoxFdm } from './studio_3d_fdm.mjs';
+import { fitPhotoStl, checkOpenBoxFdm, inspectPhotoStlTopology } from './studio_3d_fdm.mjs';
 import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
 const french = Object.freeze({
+  "Modello originale: ": "Modèle original : ",
+  "Copia con base (prima della scala): ": "Copie avec socle (avant redimensionnement) : ",
+  "Volume non affidabile: il controllo dei bordi o delle facce ha rilevato problemi.": "Volume non fiable : le contrôle des arêtes ou des faces a détecté des problèmes.",
+  "Controllo dei bordi superato": "Contrôle des arêtes réussi",
+  "Problemi nei bordi o nelle facce": "Problèmes d’arêtes ou de faces",
+  "triangoli": "triangles",
+  "bordi aperti": "arêtes ouvertes",
+  "bordi non-manifold": "arêtes non-manifold",
+  "orientamento incoerente": "orientation incohérente",
+  "facce degeneri": "faces dégénérées",
+  "Il controllo dei bordi non certifica la stampabilità. Spessori minimi, vertici non-manifold e autointersezioni non verificati; controlla il file nello slicer.": "Le contrôle des arêtes ne certifie pas l’imprimabilité. Épaisseurs minimales, sommets non-manifold et auto-intersections non vérifiés ; inspectez le fichier dans le trancheur.",
+  "Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.": "Analyse géométrique indisponible pour ce STL. Le fichier original reste disponible.",
+  "Analisi della copia con base non disponibile.": "Analyse de la copie avec socle indisponible.",
   "Generazione STL in corso…": "Génération STL en cours…",
   "Analizza / cerca viste pubbliche": "Analyser / chercher des vues publiques",
   "Genera STL dopo la conferma": "Générer le STL après confirmation",
@@ -338,6 +351,23 @@ class AivexusStlPreview extends HTMLElement {
     const printForm = printPanel.querySelector('form');
     const printReport = printPanel.querySelector('ul');
     let printParameters;
+    // The local generation passes an immutable buffer (original or base).
+    // Only the report is cached; printer form edits need not repeat topology.
+    const topologyReports = new WeakMap();
+    function reportTopology(source, label, line) {
+      let report = topologyReports.get(source);
+      if (!report) {
+        report = inspectPhotoStlTopology(source);
+        topologyReports.set(source, report);
+      }
+      line(t(label) + t(report.edgeCheckPassed ? 'Controllo dei bordi superato' : 'Problemi nei bordi o nelle facce') +
+        ' (' + report.triangles + ' ' + t('triangoli') + '): ' +
+        report.openEdges + ' ' + t('bordi aperti') + ', ' +
+        report.nonManifoldEdges + ' ' + t('bordi non-manifold') + ', ' +
+        report.inconsistentEdges + ' ' + t('orientamento incoerente') + ', ' +
+        report.degenerateFaces + ' ' + t('facce degeneri') + '.');
+      return report;
+    }
     function updatePrintReport() {
       clearFit();
       printReport.replaceChildren();
@@ -347,13 +377,23 @@ class AivexusStlPreview extends HTMLElement {
       const bedMm = [...printForm.querySelectorAll('[data-bed]')].map(field => field.valueAsNumber);
       const material = printForm.querySelector('[data-material]').value;
       if (printParameters instanceof ArrayBuffer) {
-        const {size,scale,copy,overhang,contact,volume} = fitPhotoStl(printParameters,bedMm);
         const line = text => {
           const item = document.createElement('li');
           item.textContent = text;
           printReport.append(item);
         };
-        line('Volume geometrico ' + (volume/1000).toFixed(1) + ' cm³. Verifica il consumo effettivo nello slicer.');
+        line(t('Il controllo dei bordi non certifica la stampabilità. Spessori minimi, vertici non-manifold e autointersezioni non verificati; controlla il file nello slicer.'));
+        let fit, topology;
+        try {
+          topology = reportTopology(printParameters, 'Modello originale: ', line);
+          fit = fitPhotoStl(printParameters,bedMm);
+        } catch {
+          line(t('Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.'));
+          return;
+        }
+        const {size,scale,copy,overhang,contact,volume} = fit;
+        if (topology.edgeCheckPassed) line('Volume geometrico ' + (volume/1000).toFixed(1) + ' cm³. Verifica il consumo effettivo nello slicer.');
+        else line(t('Volume non affidabile: il controllo dei bordi o delle facce ha rilevato problemi.'));
         if (copy) {
           line('Il modello originale supera il piano. Copia al ' + (100*scale).toFixed(1) +
                '% con margine del 2%: ' + size.map(n => (scale*n).toFixed(1)).join(' × ') + ' mm.');
@@ -361,14 +401,17 @@ class AivexusStlPreview extends HTMLElement {
           fitDownload.hidden = false;
         } else line(t('Compatibile con il volume scelto.'));
         if (basedSource) {
+          try {
           const base = fitPhotoStl(basedSource,bedMm);
           if (base.contact > contact) {
+            reportTopology(basedSource, 'Copia con base (prima della scala): ', line);
             baseDownload.href = URL.createObjectURL(new Blob([base.copy || basedSource],{type:'model/stl'}));
             baseDownload.hidden = false;
             baseDownload.textContent = 'Scarica STL con base · ' + (base.size[2]*base.scale).toFixed(1) + ' mm totali';
             line('Base integrata compresa nell’altezza. Appoggio stimato ' +
               Math.round(base.contact*base.scale**2) + ' mm². La figura è ridotta per lasciare spazio alla base.');
           }
+          } catch { line(t('Analisi della copia con base non disponibile.')); }
         }
         if (overhang) line('Sbalzi oltre 45°. Verifica i supporti nello slicer.');
         if (contact*scale*scale < 0.01*size[0]*size[1]*scale*scale) line('Appoggio ridotto. Valuta una base o un brim.');
