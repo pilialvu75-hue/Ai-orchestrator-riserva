@@ -37,6 +37,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s test/scripts -p test_windows_temporary_test_beta.py
+      - run: python3 -m unittest discover -s test/scripts -p test_windows_release_recovery_contract.py -v
       - name: Parse workflow YAML and syntax-check every run script without executing it
         shell: bash
         run: |
@@ -163,6 +164,12 @@ jobs:
           flutter-version: '3.47.5'
           channel: stable
           cache: true
+
+      - name: Verify unchanged source recovery contract before version stamp
+        shell: pwsh
+        run: |
+          python -m unittest discover -s test/scripts -p test_windows_release_recovery_contract.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Recovery contract failed' }
 
       - name: Stamp NEW updater-detectable Windows beta version
         id: version
@@ -305,8 +312,6 @@ jobs:
       - name: Verify installer/update and recovery contracts
         shell: pwsh
         run: |
-          python -m unittest discover -s test/scripts -p test_windows_release_recovery_contract.py -v
-          if ($LASTEXITCODE -ne 0) { throw 'Recovery contract failed' }
           python -m unittest discover -s test/scripts -p test_windows_selective_gpu_installation.py -v
           if ($LASTEXITCODE -ne 0) { throw 'GPU selection contract failed' }
           .\tool\windows_rollback\test_recovery.ps1

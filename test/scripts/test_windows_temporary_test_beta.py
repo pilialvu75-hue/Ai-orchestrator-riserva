@@ -49,6 +49,17 @@ class TemporaryTestBetaTest(unittest.TestCase):
         self.assertLess(self.build.index("Exercise normal in-place installer upgrade"),
                         self.build.index("Upload exact TEST beta build"))
 
+    def test_source_recovery_contract_runs_before_version_stamp(self):
+        # The recovery contract verifies the committed Windows 8.1 QA version.
+        # The TEST beta intentionally stamps a distinct monotonic build later.
+        gate = "test_windows_release_recovery_contract.py"
+        self.assertEqual(self.build.count(gate), 1)
+        self.assertLess(self.build.index(gate),
+                        self.build.index("Stamp NEW updater-detectable Windows beta version"))
+        self.assertLess(self.build.index("Stamp NEW updater-detectable Windows beta version"),
+                        self.build.index("Build AIVEXUS Windows"))
+        self.assertIn(gate, self.workflow.split("  build:", 1)[0])
+
     def test_exact_hashes_and_attested_source(self):
         self.assertIn("subject-path: dist/*", self.attest)
         for option in ("--source-ref refs/heads/main", '--source-digest "$SOURCE_SHA"',
