@@ -1003,6 +1003,9 @@ test('local binary topology rejects malformed size and nonfinite coordinates', (
   assert.throws(() => inspectPhotoStlTopology(source.slice(0,-1)), /STL/);
   assert.throws(() => inspectPhotoStlTopology(new ArrayBuffer(12)), /STL/);
   assert.throws(() => inspectPhotoStlTopology(topologyFixture([])), /STL/);
+  const excessive = new ArrayBuffer(84);
+  new DataView(excessive).setUint32(80,300001,true);
+  assert.throws(() => inspectPhotoStlTopology(excessive), /STL/);
   new DataView(source).setFloat32(96,Infinity,true);
   assert.throws(() => inspectPhotoStlTopology(source), /Vertice/);
 });

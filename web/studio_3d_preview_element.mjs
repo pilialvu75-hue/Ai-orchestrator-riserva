@@ -16,6 +16,9 @@ const french = Object.freeze({
   "facce degeneri": "faces dégénérées",
   "Il controllo dei bordi non certifica la stampabilità. Spessori minimi, vertici non-manifold e autointersezioni non verificati; controlla il file nello slicer.": "Le contrôle des arêtes ne certifie pas l’imprimabilité. Épaisseurs minimales, sommets non-manifold et auto-intersections non vérifiés ; inspectez le fichier dans le trancheur.",
   "Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.": "Analyse géométrique indisponible pour ce STL. Le fichier original reste disponible.",
+  "Controllo dei bordi non verificato per questo STL; il risultato geometrico non prova la chiusura.": "Contrôle des arêtes non vérifié pour ce STL ; le résultat géométrique ne prouve pas sa fermeture.",
+  "Volume non verificato: controllo dei bordi indisponibile.": "Volume non vérifié : contrôle des arêtes indisponible.",
+  "Controllo dei bordi non verificato per la copia con base.": "Contrôle des arêtes non vérifié pour la copie avec socle.",
   "Analisi della copia con base non disponibile.": "Analyse de la copie avec socle indisponible.",
   "Generazione STL in corso…": "Génération STL en cours…",
   "Analizza / cerca viste pubbliche": "Analyser / chercher des vues publiques",
@@ -355,11 +358,12 @@ class AivexusStlPreview extends HTMLElement {
     // Only the report is cached; printer form edits need not repeat topology.
     const topologyReports = new WeakMap();
     function reportTopology(source, label, line) {
-      let report = topologyReports.get(source);
-      if (!report) {
-        report = inspectPhotoStlTopology(source);
-        topologyReports.set(source, report);
+      if (!topologyReports.has(source)) {
+        try { topologyReports.set(source, inspectPhotoStlTopology(source)); }
+        catch { topologyReports.set(source, null); }
       }
+      const report = topologyReports.get(source);
+      if (!report) throw new RangeError('STL topology unavailable');
       line(t(label) + t(report.edgeCheckPassed ? 'Controllo dei bordi superato' : 'Problemi nei bordi o nelle facce') +
         ' (' + report.triangles + ' ' + t('triangoli') + '): ' +
         report.openEdges + ' ' + t('bordi aperti') + ', ' +
@@ -384,16 +388,19 @@ class AivexusStlPreview extends HTMLElement {
         };
         line(t('Il controllo dei bordi non certifica la stampabilità. Spessori minimi, vertici non-manifold e autointersezioni non verificati; controlla il file nello slicer.'));
         let fit, topology;
-        try {
-          topology = reportTopology(printParameters, 'Modello originale: ', line);
-          fit = fitPhotoStl(printParameters,bedMm);
-        } catch {
+        // Topology diagnostics must not remove the independently available
+        // original size/fit path if a report is unavailable.
+        try { topology = reportTopology(printParameters, 'Modello originale: ', line); }
+        catch { line(t('Controllo dei bordi non verificato per questo STL; il risultato geometrico non prova la chiusura.')); }
+        try { fit = fitPhotoStl(printParameters,bedMm); }
+        catch {
           line(t('Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.'));
           return;
         }
         const {size,scale,copy,overhang,contact,volume} = fit;
-        if (topology.edgeCheckPassed) line('Volume geometrico ' + (volume/1000).toFixed(1) + ' cm³. Verifica il consumo effettivo nello slicer.');
-        else line(t('Volume non affidabile: il controllo dei bordi o delle facce ha rilevato problemi.'));
+        if (topology?.edgeCheckPassed) line('Volume geometrico ' + (volume/1000).toFixed(1) + ' cm³. Verifica il consumo effettivo nello slicer.');
+        else if (topology) line(t('Volume non affidabile: il controllo dei bordi o delle facce ha rilevato problemi.'));
+        else line(t('Volume non verificato: controllo dei bordi indisponibile.'));
         if (copy) {
           line('Il modello originale supera il piano. Copia al ' + (100*scale).toFixed(1) +
                '% con margine del 2%: ' + size.map(n => (scale*n).toFixed(1)).join(' × ') + ' mm.');
@@ -404,7 +411,8 @@ class AivexusStlPreview extends HTMLElement {
           try {
           const base = fitPhotoStl(basedSource,bedMm);
           if (base.contact > contact) {
-            reportTopology(basedSource, 'Copia con base (prima della scala): ', line);
+            try { reportTopology(basedSource, 'Copia con base (prima della scala): ', line); }
+            catch { line(t('Controllo dei bordi non verificato per la copia con base.')); }
             baseDownload.href = URL.createObjectURL(new Blob([base.copy || basedSource],{type:'model/stl'}));
             baseDownload.hidden = false;
             baseDownload.textContent = 'Scarica STL con base · ' + (base.size[2]*base.scale).toFixed(1) + ' mm totali';
