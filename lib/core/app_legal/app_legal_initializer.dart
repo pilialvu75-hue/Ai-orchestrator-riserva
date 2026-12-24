@@ -59,9 +59,12 @@ class _AppLegalInitializerState extends State<AppLegalInitializer> {
     final startedAt = DateTime.now();
     await timeBootPhase('legal_gate', widget.eulaService.initialize,
         emit: RuntimeEventLog.instance.emit);
-    // Native Android has already displayed its launch screen. Keep the
-    // consent check above, but show its resolved state without a second hold.
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    // Android and Windows have already displayed their startup surface.
+    // Consent remains mandatory, but a resolved check must not add another
+    // artificial hold on those native platforms.
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.windows)) {
       final elapsed = DateTime.now().difference(startedAt);
       const minIntroDuration = Duration(milliseconds: 1600);
       final remaining = minIntroDuration - elapsed;
@@ -115,6 +118,9 @@ class _LoadingGate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const SplashScreen();
+    return SplashScreen(
+      resumePresentation:
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
+    );
   }
 }
