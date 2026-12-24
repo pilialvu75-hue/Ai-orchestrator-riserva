@@ -6,15 +6,16 @@ import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tr
 import 'package:ai_orchestrator/core/runtime/inference/windows_gpu_metrics.dart';
 
 class ResourceMetricsPanel extends StatefulWidget {
-  const ResourceMetricsPanel({super.key, this.windowsGeneration});
+  const ResourceMetricsPanel({super.key, this.windowsGeneration, this.windowsGpuMetrics});
   final WindowsGenerationMetrics? windowsGeneration;
+  final WindowsGpuMetrics? windowsGpuMetrics;
   @override
   State<ResourceMetricsPanel> createState() => _ResourceMetricsPanelState();
 }
 
 class _ResourceMetricsPanelState extends State<ResourceMetricsPanel> {
   final monitor = ResourceMonitor.instance;
-  final gpuMonitor = WindowsGpuMetrics.instance;
+  late final gpuMonitor = widget.windowsGpuMetrics ?? WindowsGpuMetrics.instance;
   bool _gpuRetained = false;
   @override
   void initState() {
