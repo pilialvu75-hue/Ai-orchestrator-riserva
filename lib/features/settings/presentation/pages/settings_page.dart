@@ -29,6 +29,7 @@ import 'package:ai_orchestrator/features/settings/presentation/pages/modules/sys
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/update_settings_page.dart';
 import 'package:ai_orchestrator/app/runtime_bootstrap.dart';
 import 'package:ai_orchestrator/features/settings/presentation/pages/modules/chatgpt_bridge_settings_page.dart';
+import 'package:ai_orchestrator/features/settings/presentation/pages/modules/ai_coder_participant_settings_page.dart';
 import 'package:ai_orchestrator/injection_container.dart' as di;
 
 class SettingsPage extends StatefulWidget {
@@ -261,6 +262,23 @@ class _SettingsPageState extends State<SettingsPage> {
                       context,
                       MaterialPageRoute<void>(
                         builder: (_) => const ChatGptBridgeSettingsPage(),
+                      ),
+                    ),
+                  ),
+                ],
+
+                if (AiCoderParticipantSettingsPage.buildEnabled &&
+                    !kIsWeb &&
+                    defaultTargetPlatform == TargetPlatform.windows) ...[
+                  const SizedBox(height: 12),
+                  _ModuleCard(
+                    icon: Icons.link_outlined,
+                    title: 'AI Coder — partecipante locale (test)',
+                    subtitle: 'Sessione temporanea LOCAL, autorizzata esplicitamente',
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const AiCoderParticipantSettingsPage(),
                       ),
                     ),
                   ),
