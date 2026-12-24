@@ -32,7 +32,9 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
 
   LocalRuntimeProvider({
     bool Function()? developerModeProvider,
-  }) : _developerModeProvider =
+    ResourceMonitor? windowsResources,
+  }) : _windowsResources = windowsResources ?? ResourceMonitor.instance,
+       _developerModeProvider =
             developerModeProvider ?? (() => kDebugMode);
 
   static const String _localProviderTag = 'LOCAL_RUNTIME';
@@ -53,6 +55,7 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
       AndroidFfiRuntimeModelIds.validatedModelIds;
 
   final bool Function() _developerModeProvider;
+  final ResourceMonitor _windowsResources;
 
   bool get _isDeveloperMode => _developerModeProvider();
 
@@ -388,18 +391,26 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
 
         if (Platform.isWindows) {
           final modelBytes = await File(modelPath).length();
-          if (modelBytes > WindowsLargeModelAdmission.protectedFileBytes) {
-            final ram = await ResourceMonitor.instance.sample();
-            if (ram?.windowsSample != true || ram?.critical != false ||
-                ram?.availableBytes == null ||
-                !WindowsLargeModelAdmission.cpuFits(modelBytes, ram!.availableBytes!)) {
-              throw WindowsMemoryPressure();
-            }
-          }
-          memory = WindowsMemoryGuard(ResourceMonitor.instance, abort: () {
+          memory = WindowsMemoryGuard(_windowsResources, abort: () {
             process?.kill();
           });
           await memory.start();
+          // The CLI is always CPU-only. Do not bypass the same admission
+          // when a resident attempt falls back, even for small GGUF files.
+          if (modelBytes > WindowsLargeModelAdmission.protectedFileBytes ||
+              WindowsLlamaRuntime.isModernWindows(Platform.operatingSystemVersion)) {
+            await memory.admitCpuColdLoad(modelBytes);
+          } else {
+            // Preserve legacy compatibility; only known extreme pressure
+            // triggers the emergency stop on older Windows.
+            memory.enableCpuPressure();
+          }
+          if (cancellationToken.isCancelled) {
+            controller.add(InferenceResponse.error('Inference cancelled.',
+                state: InferenceTerminalState.cancelled));
+            await controller.close();
+            return;
+          }
         }
         try {
           process = await startRuntimeProcess(
@@ -576,11 +587,11 @@ class LocalRuntimeProvider implements RuntimeInferenceProvider {
         );
 
         await controller.close();
-      } on WindowsMemoryPressure {
+      } on WindowsMemoryPressure catch (error) {
         clearRuntimeVerification();
         RuntimeEventLog.instance.emit('[WINDOWS_MEMORY_GUARD] stage=cli action=stop');
         if (!controller.isClosed) {
-          controller.add(InferenceResponse.error(WindowsMemoryPressure.message));
+          controller.add(InferenceResponse.error(error.toString()));
           await controller.close();
         }
       } catch (error, stackTrace) {
