@@ -48,6 +48,39 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
   bool _showOriginal = false;
   bool _cloudEdit = false;
   String? _error;
+  (int, int)? _quota;
+  int _quotaRefresh = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshQuota();
+  }
+
+  Future<void> _refreshQuota() async {
+    if (!kIsWeb || widget.makeCloudClient != null) return;
+    final refresh = ++_quotaRefresh;
+    final client = http.Client();
+    try {
+      final response = await client
+          .get(Uri.base.resolve('/api/cantiere/image/studio'))
+          .timeout(const Duration(seconds: 10));
+      if (!mounted || refresh != _quotaRefresh) return;
+      final body = response.statusCode == 200 ? jsonDecode(response.body) : null;
+      final quota = body is Map ? body['quota'] : null;
+      setState(() {
+        _quota = switch (quota) {
+          {'remaining': final int remaining, 'dailyLimit': final int limit}
+              when remaining >= 0 && remaining <= limit => (remaining, limit),
+          _ => null,
+        };
+      });
+    } catch (_) {
+      if (mounted && refresh == _quotaRefresh) setState(() => _quota = null);
+    } finally {
+      client.close();
+    }
+  }
 
   bool get _offersCamera =>
       widget.capturePhoto != null ||
@@ -264,7 +297,10 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
       if (mounted) setState(() => _error = errorMessage);
     } finally {
       client.close();
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        _refreshQuota();
+      }
     }
   }
 
@@ -319,6 +355,8 @@ class _WorkshopWebImagePageState extends State<WorkshopWebImagePage> {
             status: WorkshopWebRibbonStatus.inTrial,
           ),
           const SizedBox(height: 8),
+          if (_quota case (final remaining, final limit))
+            Text('${_tr('Generazioni disponibili')} · $remaining/$limit'),
           if (_offersCamera)
             FilledButton.tonalIcon(
               onPressed: _controlsLocked ? null : () => _pick(camera: true),

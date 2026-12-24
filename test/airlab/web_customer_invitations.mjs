@@ -395,15 +395,21 @@ test('signed selected pilot can only use the dedicated one-reference image route
     t.mock.method(globalThis, 'fetch', auth.fetchImpl);
     const reference = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
     let calls = 0;
+    let failImage = false;
     const env = { AIVEXUS_WEB_ORIGIN: origin, AIVEXUS_WEB_ACCESS_ISSUER: issuer,
       AIVEXUS_WEB_ACCESS_AUDIENCE: audience, AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT: 'owner-subject',
       AIVEXUS_WEB_D1: db, AIVEXUS_WEB_CLIENT_ACCESS_ENABLED: 'true', AIVEXUS_WEB_TESTER_STUDIO_ENABLED: 'true',
       AIVEXUS_WEB_TESTER_ZERO_COST_VERIFIED: 'true', AIVEXUS_WEB_TESTER_IMAGE_DAILY_GLOBAL_CAP: '20',
       AIVEXUS_WEB_IMAGE_FREE_ENABLED: 'true', AIVEXUS_WEB_BUILDER_AI: { run: async model => {
         assert.equal(model, '@cf/black-forest-labs/flux-2-klein-4b');
-        calls++; return { image: reference };
+        calls++;
+        if (failImage) throw new Error('test provider failure');
+        return { image: reference };
       } } };
     const id = crypto.randomUUID();
+    const balance = token => studioImage({ env, request: request({
+      token, path: '/api/cantiere/image/studio', method: 'GET',
+    }) });
     const run = (handler, token, requestId, payload = { prompt: 'Edit', reference }) =>
       handler({ env, request: request({ token, path: '/api/cantiere/image/studio', method: 'POST',
         body: payload, headers: { 'x-aivexus-image-request-id': requestId } }) });
@@ -411,14 +417,23 @@ test('signed selected pilot can only use the dedicated one-reference image route
     assert.equal((await run(studioImage, other, id)).status, 403);
     assert.equal((await run(studioImage, tester, id, { prompt: 'Comic', references: [reference, reference] })).status, 400);
     assert.equal(calls, 0);
+    assert.deepEqual((await parse(await balance(tester))).quota, { remaining: 10, dailyLimit: 10 });
+    assert.equal((await balance(other)).status, 403);
+    const failedId = crypto.randomUUID();
+    failImage = true;
+    assert.equal((await run(studioImage, tester, failedId)).status, 503);
+    assert.deepEqual((await parse(await balance(tester))).quota, { remaining: 10, dailyLimit: 10 });
+    assert.equal((await run(studioImage, tester, failedId)).status, 409);
+    failImage = false;
     assert.equal((await run(studioImage, tester, id)).status, 200);
     assert.equal((await run(studioImage, tester, id)).status, 409);
+    assert.deepEqual((await parse(await balance(tester))).quota, { remaining: 9, dailyLimit: 10 });
     for (let i = 0; i < 9; i++) assert.equal((await run(studioImage, tester, crypto.randomUUID())).status, 200);
     assert.equal((await run(studioImage, tester, crypto.randomUUID())).status, 429);
-    assert.equal(calls, 10);
+    assert.equal(calls, 11);
     // Administrator still uses the existing unmetered path.
     assert.equal((await run(editImage, owner, id)).status, 200);
-    assert.equal(calls, 11);
+    assert.equal(calls, 12);
     await call('pilot_write', owner, { invitationId: first.invitationId, granted: false });
     assert.equal((await run(studioImage, tester, crypto.randomUUID())).status, 403);
     assert.equal(await activeWebCustomerGrant({ db, principal: { subject: 'tester-subject',
