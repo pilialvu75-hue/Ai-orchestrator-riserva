@@ -49,7 +49,74 @@ void main() {
     expect(service.eulaRequired, isTrue);
   }, variant: const TargetPlatformVariant({TargetPlatform.android}));
 
-  testWidgets('Desktop keeps the same intro hold after legal resolution', (
+  testWidgets('Windows continues the intro and opens chat as soon as consent resolves', (
+    tester,
+  ) async {
+    final service = _DeferredEulaService(const LegalState(
+      eulaAccepted: true,
+      eulaVersion: EulaService.currentEulaVersion,
+      acceptedAt: null,
+    ));
+    await tester.pumpWidget(_legalApp(service));
+    final splash = find.byType(SplashScreen);
+    expect(splash, findsOneWidget);
+    expect(tester.widget<SplashScreen>(splash).resumePresentation, isTrue);
+    final fades = tester.widgetList<FadeTransition>(
+      find.descendant(of: splash, matching: find.byType(FadeTransition)),
+    );
+    expect(fades, isNotEmpty);
+    for (final fade in fades) {
+      expect(fade.opacity.value, 1.0);
+    }
+    expect(
+      tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value,
+      closeTo(0.65, 0.0001),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Fixture chat'), findsNothing);
+
+    service.release();
+    await tester.pump();
+    expect(splash, findsNothing);
+    expect(find.text('Fixture chat'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets('Windows first launch blocks, permits review, and saves explicit consent', (
+    tester,
+  ) async {
+    final service = _DeferredEulaService(const LegalState.initial());
+    await tester.pumpWidget(_legalApp(service));
+    expect(find.text('Fixture chat'), findsNothing);
+    service.release();
+    await tester.pump();
+
+    expect(find.byType(EulaPage), findsOneWidget);
+    expect(find.text('Fixture chat'), findsNothing);
+    expect(
+      tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Accept & Continue')).onPressed,
+      isNull,
+    );
+    await tester.tap(find.text('Decline'));
+    await tester.pump();
+    expect(find.byType(LegalBlockedPage), findsOneWidget);
+    expect(find.text('Fixture chat'), findsNothing);
+    expect(service.eulaRequired, isTrue);
+
+    await tester.tap(find.text('Review Agreement'));
+    await tester.pump();
+    expect(find.byType(EulaPage), findsOneWidget);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
+    await tester.tap(find.text('Accept & Continue'));
+    await tester.pump();
+    expect(service.eulaRequired, isFalse);
+    expect(service.savedState.eulaAccepted, isTrue);
+    expect(service.savedState.eulaVersion, EulaService.currentEulaVersion);
+    expect(find.text('Fixture chat'), findsOneWidget);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets('Linux and macOS retain the existing intro hold after legal resolution', (
     tester,
   ) async {
     final service = _DeferredEulaService(const LegalState(
@@ -65,7 +132,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1700));
     expect(find.text('Fixture chat'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
-  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+  }, variant: const TargetPlatformVariant({
+    TargetPlatform.linux,
+    TargetPlatform.macOS,
+  }));
 
   testWidgets('Android removes the startup surface on the first ready frame', (
     tester,
@@ -218,7 +288,13 @@ Widget _legalApp(EulaService service) => MaterialApp(
 
 class _DeferredEulaService extends EulaService {
   _DeferredEulaService(LegalState state)
-      : super(storageService: _FixtureLegalStorage(state));
+      : this._(_FixtureLegalStorage(state));
+
+  _DeferredEulaService._(this._fixture) : super(storageService: _fixture);
+
+  final _FixtureLegalStorage _fixture;
+
+  LegalState get savedState => _fixture.state;
 
   final _gate = Completer<void>();
 
@@ -234,14 +310,14 @@ class _DeferredEulaService extends EulaService {
 class _FixtureLegalStorage implements LegalStorageService {
   _FixtureLegalStorage(this.state);
 
-  final LegalState state;
+  LegalState state;
 
   @override
   LegalState loadState() => state;
 
   @override
   Future<void> saveState(LegalState state) async {
-    throw UnsupportedError('The fixture must not save consent');
+    this.state = state;
   }
 
   @override
