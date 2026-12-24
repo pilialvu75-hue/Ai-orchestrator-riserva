@@ -27,6 +27,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.da
 import 'package:ai_orchestrator/app_factory/workshop/workshop_execution.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_factory.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_persistent_checkpoint_store.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_pending_prompt_draft.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_project_notification_service.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_production_dashboard_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_production_execution_controller.dart';
@@ -58,6 +59,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   bool _openingWorkshop = false;
   WorkshopProductionLifecycleBundle? _workshopBundle;
   WorkshopProductionRecoveryCoordinator? _workshopRecoveryCoordinator;
+  final WorkshopDraftScope _workshopDraftScope = WorkshopDraftScope();
   WorkshopProductionExecutionController? _workshopExecutionController;
   WorkshopChatController? _workshopChatController;
   List<WorkshopModelAssignment>? _workshopAssignments;
@@ -211,6 +213,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _updateManager.state.removeListener(_onUpdateStateChanged);
     unawaited(_disposeWorkshopSession());
+    _workshopDraftScope.dispose();
     super.dispose();
   }
 
@@ -257,6 +260,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         preferences: di.sl<PreferencesService>(),
       ),
       modelAssignmentsProvider: () => workshopAssignments,
+      draftScope: _workshopDraftScope,
     );
 
     try {
@@ -342,6 +346,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             executionController: executionController,
             chatController: chatController,
             recoveryCoordinator: _workshopRecoveryCoordinator,
+            startNewDraftScope: _workshopDraftScope.nextConversation,
             emissionStore: WorkshopAppEmissionStore(di.sl<PreferencesService>()),
           ),
         ),
