@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_generation_metrics.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_gpu_metrics.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -92,6 +93,7 @@ void main() {
     final system = ValueNotifier(
         const SystemIndicatorsSnapshot(runtimeModeName: 'local'));
     final generation = WindowsGenerationMetrics();
+    final gpu = WindowsGpuMetrics(sampler: () async => const []);
 
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
@@ -99,7 +101,7 @@ void main() {
       alignment: Alignment.topLeft,
       child: LiveRuntimeMetricsWidget(
           runtime: runtime, hardware: hardware, system: system,
-          windowsGeneration: generation),
+          windowsGeneration: generation, windowsGpuMetrics: gpu),
     ))));
     expect(find.text('Local Runtime: validation: runtimeUnavailable'), findsOneWidget);
     expect(find.text('Tokens generated: n/d (native)'), findsOneWidget);
@@ -151,6 +153,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
     generation.dispose();
+    gpu.dispose();
     runtime.dispose();
     hardware.dispose();
     system.dispose();
