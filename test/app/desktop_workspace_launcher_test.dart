@@ -38,7 +38,7 @@ class _UpdateStateProbe extends ValueNotifier<UpdateState> {
 class _UpdateManagerProbe implements UpdateManager {
   int starts = 0;
   @override
-  final state = _UpdateStateProbe();
+  final _UpdateStateProbe state = _UpdateStateProbe();
 
   @override
   String get currentVersion => '1.0.0';
@@ -148,6 +148,25 @@ void main() {
     expect(diagnostics.validations, 1);
     await tester.pumpWidget(const SizedBox());
     expect(updates.state.subscriptions, 0);
+  });
+
+  testWidgets('real Image Studio opens only after selection from actual router', (tester) async {
+    await tester.pumpWidget(app(const AppShellRouter()));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageStudioPage, skipOffstage: false), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('launcher-imageStudio')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageStudioPage), findsOneWidget);
+    expect(find.byType(ChatPage, skipOffstage: false), findsNothing);
+    await tester.tap(find.byTooltip('Nuova scheda'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageStudioPage, skipOffstage: false), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tab-1')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageStudioPage), findsOneWidget);
+    expect(updates.starts, 1);
+    expect(updates.state.subscriptions, 1);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('four independent on-demand tabs and one update host', (tester) async {
