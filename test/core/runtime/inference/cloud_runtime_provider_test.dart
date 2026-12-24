@@ -380,6 +380,177 @@ void main() {
       expect(responses.last.errorMessage, contains('rate limit'));
     });
 
+    for (final missingPin in <String?>['removed-provider', '', null]) {
+      test('strict Cloud pin cannot reroute when unavailable: $missingPin', () async {
+        final calls = <String>[];
+        final provider = CloudRuntimeProvider(
+          sendQuery: (providerId, request) async {
+            calls.add(providerId);
+            throw AssertionError('No provider should be called');
+          },
+          supportedProviders: () => const <String>['gemini', 'claude'],
+          isProviderAvailable: (_) => true,
+          providerDisplayName: ([name]) => name ?? 'provider',
+          automaticUseAllowed: (_) => true,
+        );
+        final request = InferenceRequest(
+          sessionId: 'absent-pinned-destination',
+          prompt: 'hello',
+          routeDirective: InferenceRouteDirective.cloudOnly,
+          cloudProviderId: missingPin,
+          allowCloudProviderFailover: false,
+        );
+        expect(provider.canInferFor(request), isFalse);
+        expect(provider.recommendProviderFor(request), isNull);
+        final responses = await provider.streamInference(
+          request: request,
+          cancellationToken: CancellationToken(),
+        ).toList();
+
+        expect(calls, isEmpty);
+        expect(responses, hasLength(1));
+        expect(responses.single.isError, isTrue);
+        expect(responses.single.errorMessage, contains('unavailable or missing'));
+      });
+    }
+
+    test('manual exception applies only to exact pin, not permitted failover', () async {
+      final calls = <String>[];
+      final provider = CloudRuntimeProvider(
+        sendQuery: (providerId, request) async {
+          calls.add(providerId);
+          if (providerId == 'claude') {
+            throw const ServerFailure('429 rate limit');
+          }
+          throw AssertionError('Automatic spending was not authorized');
+        },
+        supportedProviders: () => const <String>['gemini', 'claude'],
+        isProviderAvailable: (_) => true,
+        providerDisplayName: ([name]) => name ?? 'provider',
+        automaticUseAllowed: (_) => false,
+      );
+      const request = InferenceRequest(
+        sessionId: 'manual-only-exemption',
+        prompt: 'hello',
+        routeDirective: InferenceRouteDirective.cloudOnly,
+        cloudProviderId: 'claude',
+        allowCloudProviderFailover: true,
+      );
+      expect(provider.canInferFor(request), isTrue);
+      final responses = await provider.streamInference(
+        request: request,
+        cancellationToken: CancellationToken(),
+      ).toList();
+
+      expect(calls, <String>['claude']);
+      expect(responses.last.isError, isTrue);
+      expect(provider.canInferFor(request), isFalse);
+    });
+
+    test('manual pin stays first; only independently eligible fallback runs', () async {
+      final calls = <String>[];
+      final provider = CloudRuntimeProvider(
+        sendQuery: (providerId, request) async {
+          calls.add(providerId);
+          if (providerId == 'claude') {
+            throw const ServerFailure('429 rate limit');
+          }
+          return AiResponse(
+            text: 'eligible fallback',
+            model: request.modelId ?? 'unknown',
+            tokensUsed: 2,
+            timestamp: DateTime.now().millisecondsSinceEpoch,
+          );
+        },
+        supportedProviders: () => const <String>['gemini', 'openAi', 'claude'],
+        isProviderAvailable: (_) => true,
+        providerDisplayName: ([name]) => name ?? 'provider',
+        preferredProvider: () => 'gemini',
+        automaticUseAllowed: (provider) => provider == 'gemini',
+      );
+      const request = InferenceRequest(
+        sessionId: 'manual-fallback-policy',
+        prompt: 'hello',
+        routeDirective: InferenceRouteDirective.cloudOnly,
+        cloudProviderId: 'claude',
+        allowCloudProviderFailover: true,
+      );
+      final responses = await provider.streamInference(
+        request: request,
+        cancellationToken: CancellationToken(),
+      ).toList();
+
+      expect(calls, <String>['claude', 'gemini']);
+      expect(responses.last.text, 'eligible fallback');
+      expect(responses.last.providerId, 'gemini');
+    });
+
+    test('removed manual pin with failover cannot authorize blocked providers', () async {
+      final calls = <String>[];
+      final provider = CloudRuntimeProvider(
+        sendQuery: (providerId, request) async {
+          calls.add(providerId);
+          throw AssertionError('No provider should be called');
+        },
+        supportedProviders: () => const <String>['gemini', 'claude'],
+        isProviderAvailable: (_) => true,
+        providerDisplayName: ([name]) => name ?? 'provider',
+        automaticUseAllowed: (_) => false,
+      );
+      const request = InferenceRequest(
+        sessionId: 'removed-pin-failover-policy',
+        prompt: 'hello',
+        routeDirective: InferenceRouteDirective.cloudOnly,
+        cloudProviderId: 'removed-provider',
+        allowCloudProviderFailover: true,
+      );
+      expect(provider.canInferFor(request), isFalse);
+      final responses = await provider.streamInference(
+        request: request,
+        cancellationToken: CancellationToken(),
+      ).toList();
+
+      expect(calls, isEmpty);
+      expect(responses.single.errorMessage,
+          CloudRuntimeProvider.automaticPolicyBlockedNotice);
+    });
+
+    test('fallback policy revoked during provider notice prevents dispatch', () async {
+      final calls = <String>[];
+      var allowed = true;
+      final provider = CloudRuntimeProvider(
+        sendQuery: (providerId, request) async {
+          calls.add(providerId);
+          throw AssertionError('Revoked provider must not be called');
+        },
+        supportedProviders: () => const <String>['gemini'],
+        isProviderAvailable: (_) => true,
+        providerDisplayName: ([name]) => name ?? 'provider',
+        automaticUseAllowed: (_) => allowed,
+      );
+      const request = InferenceRequest(
+        sessionId: 'revoked-fallback-policy',
+        prompt: 'hello',
+        routeDirective: InferenceRouteDirective.cloudOnly,
+        cloudProviderId: 'removed-provider',
+        allowCloudProviderFailover: true,
+      );
+      final responses = <InferenceResponse>[];
+      await for (final response in provider.streamInference(
+        request: request,
+        cancellationToken: CancellationToken(),
+      )) {
+        responses.add(response);
+        if (response.runtimeNotice == 'cloud_provider:gemini') {
+          allowed = false;
+        }
+      }
+
+      expect(calls, isEmpty);
+      expect(responses.first.runtimeNotice, 'cloud_provider:gemini');
+      expect(responses.last.isError, isTrue);
+    });
+
     test('Mistral 429 uses structured Retry-After and blocks immediate retry',
         () async {
       var calls = 0;

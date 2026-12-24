@@ -160,23 +160,25 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
   /// Request-specific availability.
   ///
   /// A manually pinned direct-Cloud provider is an explicit user choice and
-  /// therefore bypasses the *automatic* spending gate. Direct Cloud AUTO and
-  /// Hybrid routing remain governed by the task-aware gate. Authentication,
+  /// therefore bypasses the *automatic* spending gate for that exact provider.
+  /// Any permitted fallback remains subject to automatic policy. Direct Cloud
+  /// AUTO and Hybrid routing remain governed by the task-aware gate. Authentication,
   /// quota, rate-limit and health gates always apply.
   bool canInferFor(InferenceRequest request) {
-    final manualCloud = _isManualCloudRequest(request);
+    final manualCloudProvider = _manualCloudProvider(request);
     final signal = _taskSignal(request);
     final order = _providerOrder(
       signal,
       pinnedProvider: request.cloudProviderId,
       allowFailover: request.allowCloudProviderFailover,
-      enforceAutomaticPolicy: !manualCloud,
+      enforceAutomaticPolicy: true,
+      manualCloudProvider: manualCloudProvider,
     );
     return order.any(
       (provider) => _isProviderReady(
         provider,
         task: signal,
-        enforceAutomaticPolicy: !manualCloud,
+        enforceAutomaticPolicy: provider != manualCloudProvider,
       ),
     );
   }
@@ -193,7 +195,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     final order = _providerOrder(
       signal,
       pinnedProvider: request.cloudProviderId,
-      allowFailover: true,
+      allowFailover: request.allowCloudProviderFailover,
       enforceAutomaticPolicy: enforceAutomaticPolicy,
     );
 
@@ -260,20 +262,20 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     final optimized = _optimizeRequest(request);
     final signal = _taskSignal(optimized);
     final directCloud = _isDirectCloudRequest(optimized);
-    final manualCloud = _isManualCloudRequest(optimized);
-    final enforceAutomaticPolicy = !manualCloud;
+    final manualCloudProvider = _manualCloudProvider(optimized);
     final providerOrder = _providerOrder(
       signal,
       pinnedProvider: optimized.cloudProviderId,
       allowFailover: optimized.allowCloudProviderFailover,
-      enforceAutomaticPolicy: enforceAutomaticPolicy,
+      enforceAutomaticPolicy: true,
+      manualCloudProvider: manualCloudProvider,
     );
 
     final hasReadyProvider = providerOrder.any(
       (provider) => _isProviderReady(
         provider,
         task: signal,
-        enforceAutomaticPolicy: enforceAutomaticPolicy,
+        enforceAutomaticPolicy: provider != manualCloudProvider,
       ),
     );
 
@@ -282,7 +284,8 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         providerOrder,
         task: signal,
         directCloud: directCloud,
-        manualCloud: manualCloud,
+        manualCloudProvider: manualCloudProvider,
+        allowFailover: optimized.allowCloudProviderFailover,
       );
       _pendingLocalFallbackNotice = message;
       yield InferenceResponse.error(
@@ -295,7 +298,20 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
 
     final cacheKey = _cacheKey(providerOrder, optimized, signal);
     final cached = consentGated ? null : _responseCache[cacheKey];
-    if (cached != null) {
+    if (cached != null &&
+        providerOrder.contains(cached.providerId) &&
+        (manualCloudProvider == null ||
+            cached.providerId == manualCloudProvider ||
+            !_isProviderReady(
+              manualCloudProvider,
+              task: signal,
+              enforceAutomaticPolicy: false,
+            )) &&
+        _isProviderReady(
+          cached.providerId,
+          task: signal,
+          enforceAutomaticPolicy: cached.providerId != manualCloudProvider,
+        )) {
       yield InferenceResponse.finalChunk(
         text: cached.response.text,
         tokensGenerated: cached.response.tokensUsed,
@@ -313,7 +329,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       if (!_isProviderReady(
         provider,
         task: signal,
-        enforceAutomaticPolicy: enforceAutomaticPolicy,
+        enforceAutomaticPolicy: provider != manualCloudProvider,
       )) {
         continue;
       }
@@ -335,6 +351,25 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
         'cloud_provider:$provider',
         providerId: provider,
       );
+
+      // A stream subscriber can change policy or remove a provider while
+      // consuming the notice. Recheck at the actual dispatch boundary.
+      if (cancellationToken.isCancelled) {
+        yield InferenceResponse.error(
+          'Inference cancelled.',
+          state: InferenceTerminalState.cancelled,
+          providerId: provider,
+        );
+        return;
+      }
+      if (!_supportedProviders().contains(provider) ||
+          !_isProviderReady(
+            provider,
+            task: signal,
+            enforceAutomaticPolicy: provider != manualCloudProvider,
+          )) {
+        continue;
+      }
 
       final stopwatch = Stopwatch()..start();
       var dispatched = false;
@@ -482,7 +517,7 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       (provider) => _isProviderReady(
         provider,
         task: signal,
-        enforceAutomaticPolicy: enforceAutomaticPolicy,
+        enforceAutomaticPolicy: provider != manualCloudProvider,
       ),
     );
 
@@ -592,15 +627,18 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     String? pinnedProvider,
     required bool allowFailover,
     required bool enforceAutomaticPolicy,
+    String? manualCloudProvider,
   }) {
     final available = _supportedProviders().toList(growable: false);
     final normalizedPinned = pinnedProvider?.trim();
 
-    if (normalizedPinned != null &&
-        normalizedPinned.isNotEmpty &&
-        available.contains(normalizedPinned) &&
-        !allowFailover) {
-      return <String>[normalizedPinned];
+    if (!allowFailover) {
+      // An absent or removed destination is never permission to reroute.
+      return normalizedPinned != null &&
+              normalizedPinned.isNotEmpty &&
+              available.contains(normalizedPinned)
+          ? <String>[normalizedPinned]
+          : const <String>[];
     }
 
     final preferred = _preferredProvider();
@@ -666,7 +704,8 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
       if (!_isProviderReady(
         provider,
         task: signal,
-        enforceAutomaticPolicy: enforceAutomaticPolicy,
+        enforceAutomaticPolicy:
+            enforceAutomaticPolicy && provider != manualCloudProvider,
       )) {
         score -= 10000;
       }
@@ -681,6 +720,12 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     }
 
     indexed.sort((a, b) {
+      // Explicitly selected Cloud providers retain first refusal. A fallback
+      // may be attempted only under its own automatic eligibility policy.
+      if (a.providerId != b.providerId) {
+        if (a.providerId == manualCloudProvider) return -1;
+        if (b.providerId == manualCloudProvider) return 1;
+      }
       final score = b.score.compareTo(a.score);
       return score != 0 ? score : a.originalIndex.compareTo(b.originalIndex);
     });
@@ -692,30 +737,34 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
     return request.routeDirective == InferenceRouteDirective.cloudOnly;
   }
 
-  bool _isManualCloudRequest(InferenceRequest request) {
+  String? _manualCloudProvider(InferenceRequest request) {
     final provider = request.cloudProviderId?.trim();
     return _isDirectCloudRequest(request) &&
-        provider != null &&
-        provider.isNotEmpty;
+            provider != null &&
+            provider.isNotEmpty
+        ? provider
+        : null;
   }
 
   String _noReadyProviderMessage(
     List<String> providerOrder, {
     required CloudTaskClass task,
     required bool directCloud,
-    required bool manualCloud,
+    required String? manualCloudProvider,
+    required bool allowFailover,
   }) {
     if (!directCloud) {
       return fullyLocalNotice;
     }
 
-    final candidates = providerOrder.isEmpty
-        ? _supportedProviders().toList(growable: false)
-        : providerOrder;
+    final candidates = providerOrder;
 
     if (candidates.isEmpty) {
-      return 'No Cloud AI provider is configured. '
-          'Configure a provider in Settings > AI mode.';
+      return allowFailover
+          ? 'No Cloud AI provider is configured. '
+              'Configure a provider in Settings > AI mode.'
+          : 'Selected Cloud AI provider is unavailable or missing. '
+              'Choose a provider in Settings > AI mode.';
     }
 
     final configured = candidates.where(_isProviderAvailable).toList();
@@ -730,16 +779,17 @@ class CloudRuntimeProvider implements RuntimeInferenceProvider {
           'Add an API key in Settings > AI mode.';
     }
 
-    if (!manualCloud &&
-        configured.every(
-          (provider) => !_automaticUseAllowedForTask(provider, task),
-        )) {
+    if (configured.every(
+      (provider) => provider != manualCloudProvider &&
+          !_automaticUseAllowedForTask(provider, task),
+    )) {
       return automaticPolicyBlockedNotice;
     }
 
     final now = _now();
     for (final provider in configured) {
       final health = _providerHealth[provider];
+      final manualCloud = provider == manualCloudProvider;
       if (!manualCloud && (health?.authBlockedUntil?.isAfter(now) ?? false)) {
         return '${_providerDisplayName(provider)} authentication failed. '
             'Verify your API key in Settings > AI mode.';

@@ -123,6 +123,19 @@ void main() {
       expect(service.manualCloudProvider, isNull);
     });
 
+    test('removed manual provider remains pinned until explicit AUTO selection',
+        () async {
+      final service = await createService(<String, Object>{
+        'cloud.manual_provider': 'removed-provider',
+      });
+      expect(service.manualCloudProvider, 'removed-provider');
+      expect(service.isCloudProviderAutomatic, isFalse);
+
+      await service.setManualCloudProvider(null);
+      expect(service.manualCloudProvider, isNull);
+      expect(service.isCloudProviderAutomatic, isTrue);
+    });
+
     test('falls back to OpenAI for unsupported providers', () async {
       final service = await createService(
         <String, Object>{AppConstants.prefActiveProvider: 'unsupported'},

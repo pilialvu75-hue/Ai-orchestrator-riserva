@@ -90,7 +90,9 @@ class AiRuntimeSettingsService extends ChangeNotifier {
   String? get manualCloudProvider {
     final stored = _configRepository.getString(_manualCloudProviderKey)?.trim();
     if (stored == null || stored.isEmpty) return null;
-    return supportedProviders.contains(stored) ? stored : null;
+    // Keep an explicit selection even if its provider profile was removed.
+    // The router must fail closed instead of silently turning Manual into AUTO.
+    return stored;
   }
 
   bool get isCloudProviderAutomatic => manualCloudProvider == null;
