@@ -15,6 +15,8 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_inference_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 
+import 'cantiere_expenses_fixture.dart';
+
 /// End-to-end acceptance smoke for the first real Cantiere product.
 ///
 /// The Flutter scaffold is prepared by CI before this program starts. From that
@@ -51,10 +53,10 @@ Future<void> main(List<String> args) async {
     return;
   }
 
-  final flutterExecutable =
-      Platform.environment['CANTIERE_FLUTTER_EXECUTABLE']?.trim();
-  final dartExecutable =
-      Platform.environment['CANTIERE_DART_EXECUTABLE']?.trim();
+  final flutterExecutable = Platform.environment['CANTIERE_FLUTTER_EXECUTABLE']
+      ?.trim();
+  final dartExecutable = Platform.environment['CANTIERE_DART_EXECUTABLE']
+      ?.trim();
 
   if (flutterExecutable == null || flutterExecutable.isEmpty) {
     stderr.writeln('CANTIERE_FLUTTER_EXECUTABLE is required.');
@@ -66,6 +68,16 @@ Future<void> main(List<String> args) async {
     exitCode = 78;
     return;
   }
+
+  final legacyCounter =
+      Platform.environment['CANTIERE_FIRST_APP_FIXTURE'] == 'counter';
+  final expenses = legacyCounter
+      ? null
+      : CantiereExpensesFixture(
+          await File(
+            '${workspace.path}${Platform.pathSeparator}pubspec.yaml',
+          ).readAsString(),
+        );
 
   final executor = WorkshopFactory.createProjectExecutor(
     workspaceRootPath: workspace.path,
@@ -84,16 +96,24 @@ Future<void> main(List<String> args) async {
 
   final gateways = <AppAiRole, WorkshopInferenceGateway>{
     AppAiRole.workshopOrchestrator: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_orchestratorResponse),
+      provider: _ScriptedRuntimeProvider(
+        expenses?.orchestratorResponse ?? _orchestratorResponse,
+      ),
     ),
     AppAiRole.architect: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_architectResponse),
+      provider: _ScriptedRuntimeProvider(
+        expenses?.architectResponse ?? _architectResponse,
+      ),
     ),
     AppAiRole.engineer: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_engineerResponse),
+      provider: _ScriptedRuntimeProvider(
+        expenses?.engineerResponse ?? _engineerResponse,
+      ),
     ),
     AppAiRole.reviewer: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_reviewerResponse),
+      provider: _ScriptedRuntimeProvider(
+        expenses?.reviewerResponse ?? _reviewerResponse,
+      ),
     ),
   };
 
@@ -106,22 +126,30 @@ Future<void> main(List<String> args) async {
   final coordinator = WorkshopProductionTaskCoordinator(bundle: bundle);
 
   try {
-    stdout.writeln('[FIRST_APP] stage=project status=starting');
+    stdout.writeln(
+      '[FIRST_APP] stage=project status=starting '
+      'fixture=${expenses == null ? 'counter' : 'offline-expenses'}',
+    );
     final handle = await coordinator.startAndPrepare(
-      title: 'Contatore Test',
-      instruction:
-          'Crea una semplice app Flutter chiamata Contatore Test con pulsante +, '
-          'pulsante - e pulsante Reset. Deve funzionare su Android.',
+      title: expenses == null
+          ? 'Contatore Test'
+          : CantiereExpensesFixture.title,
+      instruction: expenses == null
+          ? 'Crea una semplice app Flutter chiamata Contatore Test con pulsante +, '
+                'pulsante - e pulsante Reset. Deve funzionare su Android.'
+          : CantiereExpensesFixture.instruction,
       technologies: const <String>['Flutter', 'Dart'],
       deliverables: const <String>['APK Android installabile'],
-      validationCriteria: const <String>[
-        'Il contatore parte da zero.',
-        'Il pulsante + incrementa di uno.',
-        'Il pulsante - decrementa di uno.',
-        'Il pulsante Reset riporta il valore a zero.',
-        'flutter analyze e flutter test terminano senza errori.',
-        'La build produce un APK Android reale.',
-      ],
+      validationCriteria: expenses == null
+          ? const <String>[
+              'Il contatore parte da zero.',
+              'Il pulsante + incrementa di uno.',
+              'Il pulsante - decrementa di uno.',
+              'Il pulsante Reset riporta il valore a zero.',
+              'flutter analyze e flutter test terminano senza errori.',
+              'La build produce un APK Android reale.',
+            ]
+          : CantiereExpensesFixture.criteria,
     );
 
     var currentHandle = handle;
@@ -159,8 +187,7 @@ Future<void> main(List<String> args) async {
         break;
       }
 
-      final nextSession =
-          await bundle.dashboardController.prepareNextTask();
+      final nextSession = await bundle.dashboardController.prepareNextTask();
       if (nextSession == null) {
         throw StateError(
           'Cantiere project is incomplete but no next task is executable.',
@@ -327,8 +354,7 @@ String _engineerResponse(InferenceRequest request) {
     ];
   } else if (taskId.endsWith(':acceptance-verification')) {
     summary = 'Aggiunge la verifica del comportamento.';
-    explanation =
-        'Copre i tre comandi con un widget test deterministico.';
+    explanation = 'Copre i tre comandi con un widget test deterministico.';
     changes = <Map<String, Object?>>[
       <String, Object?>{
         'path': 'test/widget_test.dart',

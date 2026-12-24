@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_build_lab.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_build_environment_failure.dart';
 
 /// Configurazione della Flutter SDK locale.
 ///
@@ -358,6 +359,12 @@ final class WorkshopLocalBuildProvider
       }
 
       if (result.exitCode != 0) {
+        final environmentFailure = result.failureCode != null
+            ? null
+            : classifyLocalBuildEnvironmentFailure(
+                step: step.name,
+                output: '${result.stdout}\n${result.stderr}',
+              );
         return WorkshopBuildResult(
           requestId: request.id,
           target: request.target,
@@ -367,10 +374,12 @@ final class WorkshopLocalBuildProvider
           stdout: stdoutBuffer.toString(),
           stderr: stderrBuffer.toString(),
           exitCode: result.exitCode,
-          message:
+          message: environmentFailure?.message ??
               'Local ${step.name} step failed.',
           errors: <String>[
-            result.failureCode ?? 'local_${step.name}_failed',
+            result.failureCode ??
+                environmentFailure?.code ??
+                'local_${step.name}_failed',
           ],
           formatPassed: formatPassed,
           analysisPassed: analysisPassed,
