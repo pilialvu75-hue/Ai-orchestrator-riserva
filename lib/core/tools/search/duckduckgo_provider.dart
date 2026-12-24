@@ -79,14 +79,28 @@ class DuckDuckGoProvider implements SearchProvider {
       stopwatch.stop();
 
       _debug('[DDG] HTTP ${response.statusCode}');
-      RuntimeEventLog.instance.emit(
-        response.statusCode >= 200 && response.statusCode < 300
-            ? '[WEBSEARCH_HTTP_SUCCESS] status=${response.statusCode} elapsed_ms=${stopwatch.elapsedMilliseconds}'
-            : '[WEBSEARCH_HTTP_FAILURE] status=${response.statusCode} elapsed_ms=${stopwatch.elapsedMilliseconds}',
-      );
       _debug('[DDG] Elapsed ${stopwatch.elapsedMilliseconds} ms');
+      final unavailableReason = switch (response.statusCode) {
+        202 => SearchDiscoveryUnavailableReason.nonterminal,
+        429 => SearchDiscoveryUnavailableReason.rateLimited,
+        403 => SearchDiscoveryUnavailableReason.accessDenied,
+        _ => null,
+      };
+      if (unavailableReason != null) {
+        RuntimeEventLog.instance.emit(
+          '[WEBSEARCH_HTTP_FAILURE] provider=duckduckgo '
+          'status=${response.statusCode} reason=${unavailableReason.code} '
+          'elapsed_ms=${stopwatch.elapsedMilliseconds}',
+        );
+        throw SearchDiscoveryUnavailable(unavailableReason,
+          statusCode: response.statusCode);
+      }
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        RuntimeEventLog.instance.emit(
+          '[WEBSEARCH_HTTP_FAILURE] provider=duckduckgo '
+          'status=${response.statusCode} elapsed_ms=${stopwatch.elapsedMilliseconds}',
+        );
         _debug('[DDG] HTTP ERROR');
         _debug(response.body);
 
@@ -151,6 +165,11 @@ class DuckDuckGoProvider implements SearchProvider {
       final output =
           results.take(clampedLimit).toList(growable: false);
 
+      RuntimeEventLog.instance.emit(
+        '${output.isEmpty ? '[WEBSEARCH_HTTP_EMPTY]' : '[WEBSEARCH_HTTP_SUCCESS]'} '
+        'provider=duckduckgo status=${response.statusCode} '
+        'elapsed_ms=${stopwatch.elapsedMilliseconds} results=${output.length}',
+      );
       _debug('[DDG] Returning ${output.length} results');
       _debug('[DDG] ============================================');
 
