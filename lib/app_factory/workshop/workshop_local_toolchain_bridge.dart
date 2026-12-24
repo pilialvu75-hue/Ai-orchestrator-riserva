@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -211,13 +212,17 @@ final class WorkshopLocalToolchainBridge {
 
       _activeProcess = process;
 
+      // Keep diagnostic head and tail while draining both pipes. Do not join
+      // an arbitrarily large build log before applying its output budget.
+      final stdoutCapture = WorkshopBoundedToolchainCapture(config.maxOutputCharacters);
+      final stderrCapture = WorkshopBoundedToolchainCapture(config.maxOutputCharacters);
       final stdoutFuture = process.stdout
           .transform(utf8.decoder)
-          .join();
+          .forEach(stdoutCapture.add);
 
       final stderrFuture = process.stderr
           .transform(utf8.decoder)
-          .join();
+          .forEach(stderrCapture.add);
 
       final exitCodeFuture = process.exitCode;
 
@@ -236,8 +241,7 @@ final class WorkshopLocalToolchainBridge {
         },
       );
 
-      final stdout = await stdoutFuture;
-      final stderr = await stderrFuture;
+      await Future.wait<void>([stdoutFuture, stderrFuture]);
 
       final finishedAt = DateTime.now().toUtc();
 
@@ -248,14 +252,16 @@ final class WorkshopLocalToolchainBridge {
         executable: specification.executable,
         arguments: specification.arguments,
         exitCode: exitCode,
-        stdout: _limitOutput(stdout),
-        stderr: _limitOutput(stderr),
+        stdout: stdoutCapture.text,
+        stderr: stderrCapture.text,
         duration: finishedAt.difference(startedAt),
         startedAt: startedAt,
         finishedAt: finishedAt,
         cancelled: cancelled,
         metadata: <String, dynamic>{
           'workingDirectory': directory.path,
+          if (stdoutCapture.truncated) 'stdoutTruncated': true,
+          if (stderrCapture.truncated) 'stderrTruncated': true,
           'offline':
               !(allowNetwork ?? config.allowNetwork),
         },
@@ -568,17 +574,82 @@ final class WorkshopLocalToolchainBridge {
 
     return false;
   }
+}
 
-  String _limitOutput(
-    String value,
-  ) {
-    if (value.length <= config.maxOutputCharacters) {
-      return value;
+/// Bounded streaming capture, not a second copy of the full process log.
+/// The bridge already exposes a character budget (Dart UTF-16 code units).
+/// Preserve both ends for compiler setup and final errors, never cut a
+/// surrogate pair, and include the omission marker within that same budget.
+/// Technique inspired by OpenCode v2.6.7 tool-output.ts (MIT); independently
+/// implemented for Dart without its dependencies or file-persistence policy.
+final class WorkshopBoundedToolchainCapture {
+  WorkshopBoundedToolchainCapture(int limit)
+      : _limit = limit < 0 ? 0 : limit;
+
+  final int _limit;
+  final StringBuffer _prefix = StringBuffer();
+  final Queue<String> _suffix = Queue<String>();
+  int _suffixLength = 0;
+  int _total = 0;
+  bool get truncated => _total > _limit;
+  int get retainedCodeUnits => _prefix.length + _suffixLength;
+
+  void add(String chunk) {
+    _total += chunk.length;
+    final remaining = _limit - _prefix.length;
+    if (remaining > 0) {
+      _prefix.write(chunk.length <= remaining
+          ? chunk
+          : chunk.substring(0, remaining));
     }
-
-    return '${value.substring(0, config.maxOutputCharacters)}\n'
-        '[output truncated]';
+    final suffixLimit = (_limit + 1) ~/ 2;
+    if (suffixLimit == 0) return;
+    if (chunk.isEmpty) return;
+    if (chunk.length >= suffixLimit) {
+      _suffix
+        ..clear()
+        ..addLast(chunk.substring(chunk.length - suffixLimit));
+      _suffixLength = suffixLimit;
+      return;
+    }
+    _suffix.addLast(chunk);
+    _suffixLength += chunk.length;
+    while (_suffixLength > suffixLimit) {
+      final first = _suffix.removeFirst();
+      final drop = _suffixLength - suffixLimit;
+      if (first.length <= drop) {
+        _suffixLength -= first.length;
+      } else {
+        _suffix.addFirst(first.substring(drop));
+        _suffixLength -= drop;
+      }
+    }
   }
+
+  String get text {
+    final prefix = _prefix.toString();
+    if (!truncated) return prefix;
+    // The total count has at least as many digits as the omitted count,
+    // leaving a conservative, exact bound even after Unicode adjustments.
+    final markerMaximum = '\n[... $_total output characters omitted ...]\n';
+    final budget = _limit - markerMaximum.length;
+    if (budget <= 0) {
+      const marker = '[output truncated]';
+      return marker.substring(0, _limit < marker.length ? _limit : marker.length);
+    }
+    var end = (budget + 1) ~/ 2;
+    final suffix = _suffix.join();
+    var start = suffix.length - budget ~/ 2;
+    if (end > 0 && _isHighSurrogate(prefix.codeUnitAt(end - 1))) end--;
+    if (start < suffix.length && _isLowSurrogate(suffix.codeUnitAt(start))) start++;
+    final head = prefix.substring(0, end);
+    final tail = suffix.substring(start);
+    final omitted = _total - head.length - tail.length;
+    return '$head\n[... $omitted output characters omitted ...]\n$tail';
+  }
+
+  static bool _isHighSurrogate(int value) => value >= 0xD800 && value <= 0xDBFF;
+  static bool _isLowSurrogate(int value) => value >= 0xDC00 && value <= 0xDFFF;
 }
 
 final class _ToolchainSpecification {
