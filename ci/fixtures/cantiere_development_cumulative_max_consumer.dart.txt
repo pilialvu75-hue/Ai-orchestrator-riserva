@@ -1,0 +1,17 @@
+import 'package:aivexus_cumulative_max/cumulative_max.dart';
+
+/// Independent Cantiere-side consumer of one already published development
+/// Library package. Executed only in a disposable Dart project. This is not
+/// the module's own test, an Android runtime test, or a production approval.
+void main() {
+  final input = <int>[7, -2, 11];
+  final output = cumulativeMaximum(input);
+  if (output.join(',') != '7,7,11') {
+    throw StateError('Unexpected cumulative maximum: $output');
+  }
+  if (input.join(',') != '7,-2,11') {
+    throw StateError('Library module modified the consumer input: $input');
+  }
+  print('[CANTIERE_LIBRARY] consumer=development-cumulative-max '
+      'status=PASS input=$input output=$output');
+}

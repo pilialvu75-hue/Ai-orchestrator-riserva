@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - 'ci/fixtures/cantiere_generated_library_consumer.dart.txt'
+      - 'ci/fixtures/cantiere_development_cumulative_max_consumer.dart.txt'
       - '.github/workflows/cantiere-generated-library-consumer.yml'
   push:
     branches: [main]
     paths:
       - 'ci/fixtures/cantiere_generated_library_consumer.dart.txt'
+      - 'ci/fixtures/cantiere_development_cumulative_max_consumer.dart.txt'
       - '.github/workflows/cantiere-generated-library-consumer.yml'
   workflow_dispatch:
 permissions:
@@ -51,3 +53,79 @@ jobs:
           dart pub get
           dart analyze --fatal-infos
           dart run main.dart
+
+  published-development-cumulative-max:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    # Public synthetic fixture only. No provider, repository write or release.
+    env:
+      PIN: utility.llm_generated.cumulative_max@0.1.0
+      PACKAGE_SHA256: 3ab9518c0039d781a421acac56d829ccf09df65a1ea5c07b29db1ec6eadf912a
+      GH_TOKEN: ''
+      GITHUB_TOKEN: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+      - name: Stage already published development package with the existing Cantiere importer
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="$RUNNER_TEMP/cantiere-cumulative-max"
+          mkdir -p "$project/bin"
+          cat > "$project/pubspec.yaml" <<'EOF'
+          name: cantiere_cumulative_max_consumer
+          publish_to: none
+          environment:
+            sdk: '>=3.3.0 <4.0.0'
+          dependencies:
+            aivexus_cumulative_max:
+              path: aivexus_internal_modules/aivexus_cumulative_max
+          EOF
+          # The importer checks development/experimental index agreement,
+          # canonical envelope digest, per-file tree digest and sandbox policy.
+          python3 tool/cantiere_stage_development_module.py --pin "$PIN" \
+            --project "$project" > "$RUNNER_TEMP/cumulative-stage-receipt.json"
+          # The reviewed digest is an additional immutable pin. Never execute
+          # staged code if the current index changes the package or its scope.
+          python3 - "$RUNNER_TEMP/cumulative-stage-receipt.json" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as file:
+              receipt = json.load(file)
+          assert receipt == {
+              "pin": os.environ["PIN"],
+              "package_sha256": os.environ["PACKAGE_SHA256"],
+              "dependency": {"aivexus_cumulative_max": {
+                  "path": "aivexus_internal_modules/aivexus_cumulative_max"}},
+              "production_approved": False,
+              "android_validated": False,
+          }, "unexpected package or scope; execution forbidden"
+          print(json.dumps(receipt, sort_keys=True))
+          PY
+          cp ci/fixtures/cantiere_development_cumulative_max_consumer.dart.txt "$project/bin/consumer.dart"
+      - name: Run independent generated Dart project using the exact staged Library package
+        working-directory: ${{ runner.temp }}/cantiere-cumulative-max
+        shell: bash
+        run: |
+          set -euo pipefail
+          dart --version
+          dart pub get --offline
+          dart analyze --fatal-infos bin/consumer.dart
+          dart run bin/consumer.dart | tee "$RUNNER_TEMP/cumulative-consumer-output.txt"
+          grep -Fx '[CANTIERE_LIBRARY] consumer=development-cumulative-max status=PASS input=[7, -2, 11] output=[7, 7, 11]' \
+            "$RUNNER_TEMP/cumulative-consumer-output.txt"
+          python3 - <<'PY'
+          import json, os
+          print(json.dumps({
+              "pin": os.environ["PIN"],
+              "package_sha256": os.environ["PACKAGE_SHA256"],
+              "consumer": "independent Cantiere Dart project",
+              "input": [7, -2, 11],
+              "output": [7, 7, 11],
+              "result": "PASS",
+              "github_run_id": os.environ["GITHUB_RUN_ID"],
+              "production_approved": False,
+              "android_runtime_tested": False
+          }, sort_keys=True))
+          PY
