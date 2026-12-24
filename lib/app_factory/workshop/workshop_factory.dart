@@ -316,6 +316,7 @@ final class WorkshopFactory {
         inferenceService ??
             WorkshopInferenceServiceFactory.create(
               modelId: resolvedModelId,
+              role: role,
             );
 
     return WorkshopInferenceProviderAdapter(
