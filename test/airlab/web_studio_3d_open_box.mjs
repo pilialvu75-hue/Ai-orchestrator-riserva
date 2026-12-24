@@ -1,4 +1,4 @@
-import { fitPhotoStl } from '../../web/studio_3d_fdm.mjs';
+import { fitPhotoStl, inspectPhotoStlTopology } from '../../web/studio_3d_fdm.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -951,6 +951,65 @@ test('recognizes a public museum title, rejects ambiguity and avoids treating wi
   assert.throws(() => resolveCatalogTitle([object('84.AB.671'),object('85.AB.672')],title), /Più opere/);
 });
 
+
+// A neutral tetrahedron with outward oriented faces. Omitting its ground
+// face leaves the positive volume integral unchanged, proving the old fit
+// report alone did not establish a closed surface.
+function topologyFixture(faces) {
+  const source = new ArrayBuffer(84 + 50*faces.length), view = new DataView(source);
+  view.setUint32(80, faces.length, true);
+  faces.forEach((face,i) => face.flat().forEach((value,k) => view.setFloat32(96+50*i+4*k,value,true)));
+  return source;
+}
+const tetraA = [0,0,0], tetraB = [1,0,0], tetraC = [0,1,0], tetraD = [0,0,1];
+const tetraFaces = [[tetraA,tetraC,tetraB],[tetraA,tetraB,tetraD],
+  [tetraA,tetraD,tetraC],[tetraB,tetraC,tetraD]];
+
+test('local binary topology: closed oriented tetrahedron, original bytes unchanged', () => {
+  const source = topologyFixture(tetraFaces), before = new Uint8Array(source.slice(0));
+  assert.deepEqual(inspectPhotoStlTopology(source), {
+    triangles:4, openEdges:0, nonManifoldEdges:0, inconsistentEdges:0,
+    degenerateFaces:0, edgeCheckPassed:true,
+  });
+  assert.deepEqual(new Uint8Array(source),before);
+});
+
+test('positive volume is not a closed surface: missing base detected independently', () => {
+  const source = topologyFixture(tetraFaces.slice(1));
+  assert.ok(fitPhotoStl(source,[10,10,10]).volume>0);
+  const report = inspectPhotoStlTopology(source);
+  assert.equal(report.openEdges,3);
+  assert.equal(report.edgeCheckPassed,false);
+});
+
+test('local binary topology detects non-manifold edge, inconsistent winding and degenerate faces', () => {
+  const duplicate = inspectPhotoStlTopology(topologyFixture([...tetraFaces,tetraFaces[0]]));
+  assert.equal(duplicate.nonManifoldEdges,3);
+  assert.equal(duplicate.edgeCheckPassed,false);
+  const reversed = inspectPhotoStlTopology(topologyFixture([
+    [...tetraFaces[0]].reverse(), ...tetraFaces.slice(1),
+  ]));
+  assert.equal(reversed.inconsistentEdges,3);
+  assert.equal(reversed.edgeCheckPassed,false);
+  const degenerate = inspectPhotoStlTopology(topologyFixture([
+    ...tetraFaces, [tetraA,tetraB,[2,0,0]],
+  ]));
+  assert.equal(degenerate.degenerateFaces,1);
+  assert.equal(degenerate.edgeCheckPassed,false);
+});
+
+test('local binary topology rejects malformed size and nonfinite coordinates', () => {
+  const source = topologyFixture(tetraFaces);
+  assert.throws(() => inspectPhotoStlTopology(source.slice(0,-1)), /STL/);
+  assert.throws(() => inspectPhotoStlTopology(new ArrayBuffer(12)), /STL/);
+  assert.throws(() => inspectPhotoStlTopology(topologyFixture([])), /STL/);
+  const excessive = new ArrayBuffer(84);
+  new DataView(excessive).setUint32(80,300001,true);
+  assert.throws(() => inspectPhotoStlTopology(excessive), /STL/);
+  new DataView(source).setFloat32(96,Infinity,true);
+  assert.throws(() => inspectPhotoStlTopology(source), /Vertice/);
+});
+
 test('rejects a soft grey cast shadow, cross-checks the opposite view and preserves the original STL', () => {
   const data = new Uint8ClampedArray(80*100*4);
   for (let y=0;y<100;y++) for (let x=0;x<80;x++) {
@@ -964,6 +1023,7 @@ test('rejects a soft grey cast shadow, cross-checks the opposite view and preser
   const stl = reconstructPhotoVolume({front,side,rounded:true},[40,40,70]);
   const fit = fitPhotoStl(stl,[120,120,50]);
   assert.ok(fit.volume > 0);
+  assert.equal(inspectPhotoStlTopology(stl).edgeCheckPassed,true);
   const based = reconstructPhotoVolume({front,side,rounded:true,plinth:true},[40,40,70]);
   const withBase = fitPhotoStl(based,[120,120,50]);
   assert.ok(withBase.contact > 0);
@@ -1084,6 +1144,10 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
             }
           }
           if (edges.size) throw Error('Open STL surface');
+          const report=root.querySelector('[data-fdm] ul').textContent;
+          if (!report.includes('Controllo dei bordi superato') || !report.includes('0 bordi aperti') ||
+              !report.includes('Spessori minimi, vertici non-manifold e autointersezioni non verificati'))
+            throw Error('Print report missing exact topology and limitations');
           out.textContent='Closed STL ready, no external request';
         }
       }).observe(status,{childList:true});
