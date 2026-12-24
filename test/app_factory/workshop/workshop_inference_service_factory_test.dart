@@ -1,11 +1,18 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:dartz/dartz.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 
+import 'package:ai_orchestrator/app_factory/models/workshop_model_roles.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_provider_adapter.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_service_factory.dart';
+import 'package:ai_orchestrator/core/runtime/inference/assistant_resident_local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/ai/providers/local_ai_repository.dart';
 import 'package:ai_orchestrator/core/error/failures.dart';
@@ -104,6 +111,134 @@ void main() {
 
       expect(localRuntime.calls, 1);
       await sl.reset();
+    });
+
+    test('Windows Workshop role uses the admitted resident, preserves JSON and respects CPU-only', () async {
+      final sl = GetIt.asNewInstance();
+      final temp = await Directory.systemTemp.createTemp('workshop-resident-route-');
+      try {
+        Future<File> fixture(String directory) async {
+          final file = File(p.join(temp.path, directory, 'llama-server.exe'));
+          await file.parent.create();
+          return file.writeAsString('fixture');
+        }
+        final cpu = await fixture('runtime-modern');
+        final cuda = await fixture('runtime-cuda');
+        final model = await File(p.join(temp.path, 'qwen.gguf'))
+            .writeAsBytes(<int>[71, 71, 85, 70]);
+        const modelId = 'qwen2_5_3b_instruct';
+        final cli = _FakeLocalRuntime();
+        final native = _RecordingWorkshopResident();
+        var cpuOnly = false;
+        var probes = 0;
+        var cloudCalls = 0;
+        final shared = AssistantResidentLocalRuntimeProvider(
+          delegate: cli,
+          runtime: native,
+          executable: () => cpu.path,
+          isWindowsHost: () => true,
+          isModernWindowsHost: () => true,
+          windowsCpuOnly: () => cpuOnly,
+          cudaQaEnabled: () => true,
+          gpuDeviceListing: (_) async {
+            probes++;
+            return 'CUDA0: NVIDIA GeForce RTX 4060 (8192 MiB, 7000 MiB free)';
+          },
+        );
+        sl.registerSingleton<LocalAiRepository>(
+          _FakeLocalAiRepository(<AiModel>[_model(id: modelId, path: model.path)]),
+        );
+        sl.registerSingleton<LocalRuntimeProvider>(cli);
+        sl.registerSingleton<AssistantResidentLocalRuntimeProvider>(
+          shared, dispose: (provider) => provider.dispose(),
+        );
+        sl.registerSingleton<CloudRuntimeProvider>(
+          CloudRuntimeProvider(
+            sendQuery: (_, __) async {
+              cloudCalls++;
+              throw StateError('Cloud must not run');
+            },
+            supportedProviders: () => const <String>[],
+            isProviderAvailable: (_) => false,
+            providerDisplayName: ([_]) => '',
+          ),
+        );
+        sl.registerSingleton<RuntimeSessionManager>(RuntimeSessionManager());
+
+        Future<List<InferenceResponse>> runRole(AppAiRole role) {
+          final service = WorkshopInferenceServiceFactory.create(
+            modelId: modelId, role: role, locator: sl,
+          );
+          final adapter = WorkshopInferenceProviderAdapter(
+            inferenceService: service, role: role, modelId: modelId,
+          );
+          return adapter.streamInference(
+            request: const InferenceRequest(
+              sessionId: 'identical-session',
+              prompt: 'Return the fixture JSON exactly.',
+              systemPrompt: 'Workshop-only structured contract.',
+              modelId: 'phi3_5_mini', // Never inherit the Assistant model.
+              modelPath: '/unrelated-assistant-model.gguf',
+              isOffline: true,
+              maxTokens: 64,
+              preserveMaxTokens: true,
+            ),
+            cancellationToken: CancellationToken(),
+          ).toList();
+        }
+
+        final architect = await runRole(AppAiRole.architect);
+        expect(architect.last.isError, isFalse);
+        expect(architect.last.model, modelId);
+        expect(architect.last.text, _RecordingWorkshopResident.fixtureJson);
+        expect(jsonDecode(architect.last.text), isA<Map<String, dynamic>>());
+        expect(p.normalize(native.lastExecutable!), p.normalize(cuda.path));
+        expect(native.lastDevice, 'CUDA0');
+        expect(native.lastModelPath, model.path);
+        expect(native.sessionIds.single, 'workshop-native:architect:identical-session');
+        expect(native.lastPrompt, contains('Workshop-only structured contract.'));
+        expect(probes, 1);
+
+        // A second role, even with the same model and caller session, receives
+        // a distinct native identity, preventing resident slot/cache reuse.
+        final reviewer = await runRole(AppAiRole.reviewer);
+        expect(reviewer.last.isError, isFalse);
+        expect(native.lastDevice, 'CUDA0');
+        expect(native.sessionIds, <String>[
+          'workshop-native:architect:identical-session',
+          'workshop-native:reviewer:identical-session',
+        ]);
+        cpuOnly = true;
+        final cpuReviewer = await runRole(AppAiRole.reviewer);
+        expect(cpuReviewer.last.isError, isFalse);
+        expect(cpuReviewer.last.text, _RecordingWorkshopResident.fixtureJson);
+        expect(native.lastExecutable, cpu.path);
+        expect(native.lastDevice, isNull);
+        expect(native.lastGpuLayers, 0);
+        expect(native.sessionIds, <String>[
+          'workshop-native:architect:identical-session',
+          'workshop-native:reviewer:identical-session',
+          'workshop-native:reviewer:identical-session',
+        ]);
+        expect(probes, 1, reason: 'CPU-only must not probe GPU.');
+
+        // The Assistant's existing native session remains unchanged, even
+        // when it uses exactly the same caller session and physical model.
+        final assistant = await shared.streamInference(
+          request: InferenceRequest(
+            sessionId: 'identical-session', prompt: 'Assistant fixture.',
+            modelId: modelId, modelPath: model.path, maxTokens: 64,
+          ),
+          cancellationToken: CancellationToken(),
+        ).toList();
+        expect(assistant.last.isError, isFalse);
+        expect(native.sessionIds.last, 'identical-session');
+        expect(cli.calls, 0);
+        expect(cloudCalls, 0);
+      } finally {
+        await sl.reset();
+        await temp.delete(recursive: true);
+      }
     });
 
     test('Workshop web stack prefers ranked DuckDuckGo Lite results', () async {
@@ -251,4 +386,43 @@ final class _FakeLocalAiRepository implements LocalAiRepository {
   @override
   Future<Either<Failure, void>> selectModel(String modelId) =>
       throw UnimplementedError();
+}
+
+final class _RecordingWorkshopResident extends ResidentCompletionRuntime {
+  static const fixtureJson = '{"summary":"literal <think> tag","changes":[]}';
+  final sessionIds = <String>[];
+  String? lastExecutable;
+  String? lastDevice;
+  String? lastModelPath;
+  String? lastPrompt;
+  int? lastGpuLayers;
+
+  @override
+  Stream<String> generate({
+    required String executable,
+    required String modelPath,
+    required String sessionId,
+    required String prompt,
+    required int maxTokens,
+    required double temperature,
+    required double topP,
+    required double repeatPenalty,
+    required int threads,
+    int? batchSize,
+    int? ubatchSize,
+    bool flashAttention = false,
+    String? device,
+    int? gpuLayers,
+    required CancellationToken cancellation,
+    void Function(int cached, int evaluated)? onPromptUsage,
+    bool rejectTokenLimit = false,
+  }) async* {
+    sessionIds.add(sessionId);
+    lastExecutable = executable;
+    lastDevice = device;
+    lastModelPath = modelPath;
+    lastPrompt = prompt;
+    lastGpuLayers = gpuLayers;
+    yield fixtureJson;
+  }
 }
