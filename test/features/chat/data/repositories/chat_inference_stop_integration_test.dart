@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:ai_orchestrator/core/orchestrator/execution_engine.dart';
 import 'package:ai_orchestrator/core/orchestrator/intent_analyzer.dart';
@@ -191,6 +192,114 @@ void main() {
     await _turn();
     expect((await _waitLoaded(engine)).messages.last.content, 'Action completed');
     verifyNever(() => runtime.stream(any()));
+    await engine.close();
+  });
+
+  for (final scenario in ['explicit-stop', 'no-stop', 'different-error', 'remote-error']) {
+    test('loopback transport cancellation contract ($scenario)', () async {
+      final store = _Store();
+      final memory = _Memory();
+      final runtime = _Runtime();
+      final executor = _Executor();
+      _stubMemory(memory);
+      final emitError = Completer<void>();
+      final cleanup = Completer<void>();
+      final cleanupEntered = Completer<void>();
+      final socket = SocketException(
+        scenario == 'different-error' ? 'Connection refused' :
+            'Connection attempt cancelled',
+        address: scenario == 'remote-error'
+            ? InternetAddress('192.0.2.1') : InternetAddress.loopbackIPv4,
+        port: 43210,
+      );
+      when(() => runtime.stream(any())).thenAnswer((invocation) async* {
+        final request = invocation.positionalArguments.single as InferenceRequest;
+        final token = request.callerCancellationToken!;
+        void cancelListener() => emitError.complete();
+        token.onCancel(cancelListener);
+        try {
+          await emitError.future;
+          yield* Stream<InferenceResponse>.error(socket);
+          cleanupEntered.complete();
+          await cleanup.future;
+        } finally {
+          token.removeOnCancel(cancelListener);
+        }
+      });
+      final orchestrator = Orchestrator(intentAnalyzer: const IntentAnalyzer(),
+          executor: executor, inferenceService: runtime);
+      final repo = ChatRepositoryImpl(localDataSource: store,
+          conversationMemoryService: memory, orchestrator: orchestrator);
+      final engine = OrchestratorStateEngine(chatRepository: repo);
+      engine.add(const SendMessageEvent(sessionId: 'test', userPrompt: 'Hello'));
+      await _turn();
+      final requestId = (engine.state as ChatSending).requestId!;
+      if (scenario == 'no-stop') {
+        emitError.complete();
+      } else {
+        engine.add(StopChatInferenceEvent(sessionId: 'test', requestId: requestId));
+      }
+      await _turn();
+      if (scenario == 'explicit-stop') {
+        await cleanupEntered.future.timeout(const Duration(seconds: 5));
+        expect(engine.state, isA<ChatSending>());
+        expect((engine.state as ChatSending).runtimeMessage,
+            OrchestratorStateEngine.stopRequestedNotice);
+      }
+      cleanup.complete();
+      final loaded = await _waitLoaded(engine);
+      if (scenario == 'explicit-stop') {
+        expect(loaded.runtimeMessage, OrchestratorStateEngine.responseStoppedNotice);
+      } else {
+        expect(loaded.runtimeMessage, contains(socket.message));
+        expect(loaded.runtimeMessage, isNot(OrchestratorStateEngine.responseStoppedNotice));
+      }
+      expect(store.rows.map((r) => r.role), ['user']);
+      await engine.close();
+    });
+  }
+
+  test('expected synchronous stop transport exception requires typed terminal and cleanup', () async {
+    final store = _Store();
+    final memory = _Memory();
+    final runtime = _Runtime();
+    final executor = _Executor();
+    _stubMemory(memory);
+    final cancelled = Completer<void>();
+    final cleanup = Completer<void>();
+    when(() => runtime.stream(any())).thenAnswer((invocation) async* {
+      final request = invocation.positionalArguments.single as InferenceRequest;
+      final token = request.callerCancellationToken!;
+      void cancelListener() {
+        cancelled.complete();
+        throw SocketException('Connection attempt cancelled',
+            address: InternetAddress.loopbackIPv4, port: 43210);
+      }
+      token.onCancel(cancelListener);
+      try {
+        await cancelled.future;
+        yield InferenceResponse.error('Inference cancelled.',
+            state: InferenceTerminalState.cancelled);
+        await cleanup.future;
+      } finally {
+        token.removeOnCancel(cancelListener);
+      }
+    });
+    final orchestrator = Orchestrator(intentAnalyzer: const IntentAnalyzer(),
+        executor: executor, inferenceService: runtime);
+    final repo = ChatRepositoryImpl(localDataSource: store,
+        conversationMemoryService: memory, orchestrator: orchestrator);
+    final engine = OrchestratorStateEngine(chatRepository: repo);
+    engine.add(const SendMessageEvent(sessionId: 'test', userPrompt: 'Hello'));
+    await _turn();
+    final requestId = (engine.state as ChatSending).requestId!;
+    engine.add(StopChatInferenceEvent(sessionId: 'test', requestId: requestId));
+    await _turn();
+    expect(engine.state, isA<ChatSending>());
+    cleanup.complete();
+    final loaded = await _waitLoaded(engine);
+    expect(loaded.runtimeMessage, OrchestratorStateEngine.responseStoppedNotice);
+    expect(store.rows.map((r) => r.role), ['user']);
     await engine.close();
   });
 
