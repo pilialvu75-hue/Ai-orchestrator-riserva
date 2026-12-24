@@ -1701,3 +1701,13 @@ Riferimenti: sezioni 11, 15, 16, 17 e 18; issue #911, #913, #915. Progetto di si
 - Download solo di artefatto ufficiale compatibile, con canale/versione/provenienza, hash e autenticità verificati; consenso, backup/rollback e OTA che conserva il profilo e i dati utente. Nessun downgrade forzato o bypass protezioni. Windows legacy fuori supporto: non esporre servizi in rete.
 - Collaudo nativo Win7/8.1 (Lenovo Flex 2), risposta reale, avvio/aggiornamento/ripristino; preservare il riferimento CUDA ASUS 505083. Il report 505083 su Win8.1 segnala inferenza assente; causa non diagnosticata.
 - Stato: progettazione futura, non avviare lo sviluppo Light ora; priorità alla nuova beta per ASUS/S24 e qualità delle risposte.
+
+### Roadmap futura — shell a schede ispirata a OpenCode (24/12/2026)
+
+**Stato: differita per esplicita decisione del proprietario. Prima funzionalità e affidabilità, poi interfaccia.** Nessuna nuova UI da implementare o rilasciare finché i cantieri di stabilizzazione delle funzioni esistenti sono prioritari, in particolare ricerca Internet condivisa, qualificazione Nemotron Ultra nell'app, qualità delle risposte, CPU modern, metriche, voce/Live e Cantiere.
+
+- Una sola scheda iniziale leggera tipo «Nuova scheda». Non montare Assistente, Image Studio, Cantiere o Computer Use all'avvio senza richiesta dell'utente.
+- Barra superiore semplice con menu integrati e tasto +; scegliere Assistente, Cantiere, Image Studio, Computer Use o Impostazioni e aprirli in schede indipendenti come in un browser. Le schede occupate conservano il contesto; nuove schede su richiesta, non precaricate.
+- Riutilizzare DesktopAppShell/IndexedStack e navigazione esistenti, preservare cronologia, progetti, chiusura/parking del Cantiere e Aggiorna. Un solo gestore condiviso per aggiornamenti e diagnostica; nessuna duplicazione di prewarm o motori.
+- Computer Use resta soggetto al gate di piattaforma/build e al consenso esistente; aprire la scheda non autorizza controllo o osservazione. Conservare navigazione Android funzionante; valutare adattamento mobile separatamente.
+- Collaudo prima dell'eventuale integrazione: una scheda iniziale senza mount dei moduli, quattro schede indipendenti, mantenimento stato durante il passaggio, RAM e latenza misurate, un solo updater, adattamento a larghezze ridotte, nessuna regressione di accessi o funzioni. Confrontare OpenCode soltanto come riferimento: [sorgente MIT](https://github.com/anomalyco/opencode/blob/v2.6.7/LICENSE), conservare attribuzioni se si riusa codice. Non sostituire i motori di inferenza locali/cloud/hybrid sulla base del solo aspetto grafico.
