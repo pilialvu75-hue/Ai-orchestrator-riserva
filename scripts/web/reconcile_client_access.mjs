@@ -133,9 +133,16 @@ async function readPolicies(fetcher,c) {
   ]);
   checked(owner.id===c.ownerPolicy && owner.decision==='allow' &&
     same(emails(owner.include),[c.ownerEmail]),'owner_rule_not_verified');
-  checked(target.id===c.policy && target.name===c.policyName &&
-    target.decision==='allow' && target.reusable===true &&
-    target.account_id===c.account && target.app_count===1,'wrong_tester_policy');
+  checked(plain(target) && target.id===c.policy,'wrong_tester_policy_id');
+  checked(target.name===c.policyName,'wrong_tester_policy_name');
+  checked(target.decision==='allow','wrong_tester_policy_decision');
+  // Cloudflare documents reusable/account_id/app_count as optional response
+  // metadata on the account-scoped reusable-policy GET. Missing fields are
+  // not authorization: require the independent exact app/policy list above
+  // and mandatory sole-app usage proof below. Contradictory fields fail closed.
+  checked(!Object.hasOwn(target,'reusable') || target.reusable===true,'wrong_tester_policy_reusable');
+  checked(!Object.hasOwn(target,'account_id') || target.account_id===c.account,'wrong_tester_policy_account');
+  checked(!Object.hasOwn(target,'app_count') || target.app_count===1,'wrong_tester_policy_app_count');
   checked(Array.isArray(usage.result?.apps) && usage.result.apps.length===1 &&
     usage.result.apps[0].id===c.app && Array.isArray(usage.result.cross_account) &&
     usage.result.cross_account.length===0 &&
