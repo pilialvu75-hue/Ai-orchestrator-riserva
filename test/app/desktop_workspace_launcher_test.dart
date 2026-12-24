@@ -99,7 +99,6 @@ void main() {
   late _DiagnosticsProbe diagnostics;
 
   setUp(() {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     updates = _UpdateManagerProbe();
     diagnostics = _DiagnosticsProbe();
     di.sl.registerSingleton<UpdateManager>(updates);
@@ -107,7 +106,6 @@ void main() {
   });
 
   tearDown(() async {
-    debugDefaultTargetPlatformOverride = null;
     await di.sl.reset();
     updates.state.dispose();
   });
@@ -148,7 +146,7 @@ void main() {
     expect(diagnostics.validations, 1);
     await tester.pumpWidget(const SizedBox());
     expect(updates.state.subscriptions, 0);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('real Image Studio opens only after selection from actual router', (tester) async {
     await tester.pumpWidget(app(const AppShellRouter()));
@@ -167,7 +165,7 @@ void main() {
     expect(updates.starts, 1);
     expect(updates.state.subscriptions, 1);
     await tester.pumpWidget(const SizedBox());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('four independent on-demand tabs and one update host', (tester) async {
     final built = <DesktopWorkspaceDestination>[];
@@ -225,12 +223,16 @@ void main() {
       const ValueKey('active-computerUse'), skipOffstage: false));
     expect(parkedLab.data, 'active:false');
 
+    expect(updates.state.subscriptions, 1);
     updates.state.value = updates.state.value.copyWith(
       status: UpdateStatus.updateAvailable,
       latestManifest: const UpdateManifest(version: '1.0.1',
         channel: ReleaseChannel.beta, minSupported: '1.0.0',
         apkUrl: '', changelog: 'Test release', critical: false),
     );
+    // The existing update listener offers its dialog on the next frame.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(find.text('Test release'), findsOneWidget);
@@ -240,7 +242,7 @@ void main() {
     expect(updates.starts, 1);
     expect(updates.state.subscriptions, 1);
     expect(diagnostics.validations, 1);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('narrow desktop keeps menu and new tab reachable', (tester) async {
     tester.view.physicalSize = const Size(340, 620);
@@ -266,5 +268,5 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(updates.starts, 1);
     expect(updates.state.subscriptions, 1);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }
