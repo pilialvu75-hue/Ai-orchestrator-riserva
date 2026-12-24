@@ -59,7 +59,10 @@ class RuntimeMetricsWidget extends StatelessWidget {
         : null;
     // Windows validation is refreshed independently of inference. Never use a
     // stale validation snapshot as the status or counters of a real request.
-    final runtimeMessage = request != null ? null : runtimeState.message?.trim();
+    final validationMessage = runtimeState.message?.trim();
+    final runtimeMessage = request != null && validationMessage != null && validationMessage.isNotEmpty
+        ? 'Validation message (snapshot): $validationMessage'
+        : validationMessage;
     final statusColor = request != null
         ? switch (request.phase) {
             'preparing' => const Color(0xFFF9A826),
