@@ -49,6 +49,58 @@ void main() {
     });
   });
 
+  group('WorkshopFinalBuildAttemptGate', () {
+    test('a throwing build runs once until an explicit retry', () async {
+      final gate = WorkshopFinalBuildAttemptGate();
+      const projectId = 'project:failed';
+      var calls = 0;
+      Future<void> throwingBuild() async {
+        calls++;
+        throw StateError('workspace unavailable');
+      }
+      Future<void> autoAdvance() async {
+        if (!gate.canAutoBuild(
+          projectId: projectId,
+          projectReadyForBuild: true,
+          hasBuildResult: false,
+        )) return;
+        try {
+          await throwingBuild();
+        } catch (error) {
+          gate.recordFailure(projectId, error.toString());
+        }
+      }
+      for (var frame = 0; frame < 20; frame++) {
+        await autoAdvance();
+      }
+      expect(calls, 1);
+      expect(gate.failureFor(projectId), contains('workspace unavailable'));
+      gate.clearFailure(projectId); // Explicit retry action.
+      for (var frame = 0; frame < 20; frame++) {
+        await autoAdvance();
+      }
+      expect(calls, 2);
+    });
+
+    test('normal automatic advance and other projects remain eligible', () {
+      final gate = WorkshopFinalBuildAttemptGate();
+      gate.recordFailure('old', 'build threw');
+      bool canAutoBuild(String? projectId, {bool ready = true,
+          bool hasResult = false}) => gate.canAutoBuild(
+        projectId: projectId,
+        projectReadyForBuild: ready,
+        hasBuildResult: hasResult,
+      );
+      expect(canAutoBuild('old'), isFalse);
+      expect(canAutoBuild('new'), isTrue);
+      expect(canAutoBuild('new', ready: false), isFalse);
+      expect(canAutoBuild('new', hasResult: true), isFalse);
+      expect(canAutoBuild(null), isFalse);
+      gate.clearFailure('old');
+      expect(canAutoBuild('old'), isTrue);
+    });
+  });
+
   group('WorkshopFinalBuildRetryPolicy', () {
     test('retries only the final build after a failed artifact attempt', () {
       expect(
