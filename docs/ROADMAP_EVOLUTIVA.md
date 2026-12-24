@@ -185,6 +185,21 @@ corregge in bozza il routing distinto; resta da collaudare la beta fisica.
 Livello medio: [#1543](https://github.com/pilialvu75-hue/Ai-orchestrator-riserva/pull/1543)
 recupera la fixture CI; non costituisce un PASS fisico. S24 rinviato.
 
+**Difetto indipendente di recupero bozze:** due schede desktop recuperano la
+stessa bozza prima della creazione del progetto, perché il recovery usa una
+chiave globale `workshop-production:draft:v1`. Non risolvere semplicemente
+saltando il ripristino: una nuova scheda potrebbe ancora sovrascrivere o
+cancellare la bozza precedente. Prossimo intervento separato: chiave durevole
+per conversazione, recupero esplicito di tutte le bozze (compresa la legacy)
+nel menu esistente, proprietà esclusiva della bozza ripresa, clear limitato
+all'identità confermata e solo dopo salvataggio del progetto. La chiave legacy
+deve restare recuperabile senza migrazione distruttiva. Test deterministici:
+due schede A/B salvano in parallelo, chiudere/applicare A non altera B,
+riavvio recupera entrambe con testo/titolo/workspace corretti; nuovo dialogo
+non eredita titolo o progetto di una bozza modificata. Nessuna modifica di
+routing, consensi, progetti esistenti o permessi. Non ritardare il collaudo
+della stella per una riprogettazione UI.
+
 ## 13. Orizzonte evolutivo generale
 
 AI-Orchestrator-Core resta la base stabile: confini modulari, contratti runtime, persistenza, orchestrazione, plugin/agent contracts e packaging multipiattaforma. MobileIDE e gli strumenti di sviluppo devono crescere sopra questi contratti, non come fork caotici.
