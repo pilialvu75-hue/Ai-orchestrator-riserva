@@ -150,6 +150,56 @@ La macro-fase e completa quando esistono prove che:
 - CI rilevante e verde;
 - questa roadmap rappresenta fedelmente stato e prossimi ring.
 
+### 12.1 Collaudi progressivi obbligatori su hardware reale (24 dicembre 2026)
+
+Il proprietario ha stabilito quattro livelli di difficoltà. Prima si qualifica
+il Cantiere **sull'ASUS come host**, con un artefatto Windows oppure Android
+realmente prodotto dallo stesso Cantiere; solo dopo si ripete sul Samsung S24
+come host. Non passare al livello successivo finché il precedente non ha
+superato il collaudo funzionale. Non introdurre ora una classificazione
+automatica o una nuova UI: questa è una strategia di verifica.
+
+| Livello | Prova e criterio minimo |
+| --- | --- |
+| Facile | Stella al centro, cambia colore ad ogni tocco/click; Cantiere genera, controlla, compila un artefatto, lo avvia e la stella cambia davvero colore. |
+| Media | Registro spese offline: inserimento/modifica/eliminazione, filtri mese e categoria, totale, CSV, riapertura e aggiornamento con dati conservati. |
+| Difficile | Più schermate, dati persistenti, regole di validazione e navigazione coordinate; verificare percorsi positivi e negativi, ripresa e revisione. |
+| Complessa/articolata | Progetto modulare con integrazioni esplicitamente autorizzate, dipendenze verificate, revisione iterativa senza perdita di dati o funzionalità; nessuna integrazione fittizia. |
+
+Per ciascun livello registrare l'host e la versione, modello/ruoli e modo di
+esecuzione, eventuali limiti di RAM/VRAM, generazione, approvazione, apply,
+analisi/test, compilazione, nome/tipo/hash dell'artefatto, avvio/installazione,
+prova funzionale e regressione. Una fixture deterministica CI qualifica la
+pipeline ma non sostituisce un'inferenza reale o il collaudo su dispositivo.
+Nessuna spesa, chiamata IA Cloud o download pesante senza autorizzazione;
+nessun bypass delle protezioni. Windows e Android come target sono distinti
+dall'host che effettua la produzione.
+
+Stato iniziale: **ASUS, livello facile NON SUPERATO**, beta 505836; il prompt
+originale della stella è stato inviato in modalità Local con Qwen2.5 3B già
+disponibile e Solo CPU disattivato. RAM libera 2624 MiB, VRAM libera 7957 MiB.
+Il Cantiere è entrato comunque nella via CPU e il guard ha bloccato l'avvio
+dell'inferenza: nessuna proposta, build o app emessa. La bozza è recuperabile e
+le preferenze originali sono state ripristinate. La [PR #1545](https://github.com/pilialvu75-hue/Ai-orchestrator-riserva/pull/1545)
+corregge in bozza il routing distinto; resta da collaudare la beta fisica.
+Livello medio: [#1543](https://github.com/pilialvu75-hue/Ai-orchestrator-riserva/pull/1543)
+recupera la fixture CI; non costituisce un PASS fisico. S24 rinviato.
+
+**Difetto indipendente di recupero bozze:** due schede desktop recuperano la
+stessa bozza prima della creazione del progetto, perché il recovery usa una
+chiave globale `workshop-production:draft:v1`. Non risolvere semplicemente
+saltando il ripristino: una nuova scheda potrebbe ancora sovrascrivere o
+cancellare la bozza precedente. Prossimo intervento separato: chiave durevole
+per conversazione, recupero esplicito di tutte le bozze (compresa la legacy)
+nel menu esistente, proprietà esclusiva della bozza ripresa, clear limitato
+all'identità confermata e solo dopo salvataggio del progetto. La chiave legacy
+deve restare recuperabile senza migrazione distruttiva. Test deterministici:
+due schede A/B salvano in parallelo, chiudere/applicare A non altera B,
+riavvio recupera entrambe con testo/titolo/workspace corretti; nuovo dialogo
+non eredita titolo o progetto di una bozza modificata. Nessuna modifica di
+routing, consensi, progetti esistenti o permessi. Non ritardare il collaudo
+della stella per una riprogettazione UI.
+
 ## 13. Orizzonte evolutivo generale
 
 AI-Orchestrator-Core resta la base stabile: confini modulari, contratti runtime, persistenza, orchestrazione, plugin/agent contracts e packaging multipiattaforma. MobileIDE e gli strumenti di sviluppo devono crescere sopra questi contratti, non come fork caotici.
