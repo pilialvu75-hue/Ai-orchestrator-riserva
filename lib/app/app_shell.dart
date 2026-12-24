@@ -115,6 +115,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showUpdateDialog(latest);
       });
+      // A background response can arrive while every workspace is idle.
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 
