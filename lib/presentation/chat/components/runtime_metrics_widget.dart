@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_generation_metrics.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_gpu_metrics.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/presentation/chat/controllers/runtime_state_controller.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
@@ -16,6 +17,7 @@ class RuntimeMetricsWidget extends StatelessWidget {
     required this.systemIndicators,
     this.additionalMetrics = const <Widget>[],
     this.windowsGeneration,
+    this.windowsGpuMetrics,
   });
 
   final LocalRuntimeState runtimeState;
@@ -25,6 +27,7 @@ class RuntimeMetricsWidget extends StatelessWidget {
 
   /// Windows native generation telemetry, separate from a validation snapshot.
   final WindowsGenerationMetrics? windowsGeneration;
+  final WindowsGpuMetrics? windowsGpuMetrics;
 
   Color _statusColor() {
     switch (runtimeState.status) {
@@ -187,7 +190,8 @@ class RuntimeMetricsWidget extends StatelessWidget {
               Text('Validation snapshot (not live): ${runtimeState.status.name}',
                   style: const TextStyle(color: Colors.white54, fontSize: 10)),
             ],
-            ResourceMetricsPanel(windowsGeneration: generation),
+            ResourceMetricsPanel(windowsGeneration: generation,
+                windowsGpuMetrics: windowsGpuMetrics),
             if (runtimeMessage != null && runtimeMessage.isNotEmpty) ...[
               const Divider(height: 16, thickness: 0.5),
               Text(
@@ -216,6 +220,7 @@ class LiveRuntimeMetricsWidget extends StatelessWidget {
     required this.hardware,
     required this.system,
     this.windowsGeneration,
+    this.windowsGpuMetrics,
   });
   final ValueListenable<ChatRuntimeSnapshot> runtime;
   final ValueListenable<HardwareSnapshot> hardware;
@@ -223,6 +228,7 @@ class LiveRuntimeMetricsWidget extends StatelessWidget {
 
   /// Optional injection for deterministic widget tests.
   final WindowsGenerationMetrics? windowsGeneration;
+  final WindowsGpuMetrics? windowsGpuMetrics;
 
   @override
   Widget build(BuildContext context) {
@@ -239,6 +245,7 @@ class LiveRuntimeMetricsWidget extends StatelessWidget {
           hardwareSnapshot: hardware.value,
           systemIndicators: system.value,
           windowsGeneration: generation,
+          windowsGpuMetrics: windowsGpuMetrics,
         ),
       );
   }
