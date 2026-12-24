@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {syncInvitations} from '../../scripts/web/reconcile_client_access.mjs';
+import {syncInvitations,safeSyncFailureCode} from '../../scripts/web/reconcile_client_access.mjs';
 
 const id=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const env={
@@ -109,4 +109,13 @@ test('readback mismatch does not claim success or retry the mutation',async()=>{
   const f=fake({badReadback:true});
   await assert.rejects(syncInvitations({env,mode:'apply',fetcher:f.fetcher}),/access_readback_mismatch/);
   assert.equal(f.puts,1);
+});
+
+test('safe error diagnostics report stage and status, never upstream response or arbitrary exception',async()=>{
+  const f=async()=>new Response(JSON.stringify({success:false,errors:[{message:'private-credential-or-address'}]}),{status:403});
+  await assert.rejects(syncInvitations({env,fetcher:f}),error=>{
+    assert.equal(safeSyncFailureCode(error),'cloudflare_http_failed:database_metadata:403');
+    return true;
+  });
+  assert.equal(safeSyncFailureCode(new Error('private-credential-or-address')),'unexpected_failure');
 });
