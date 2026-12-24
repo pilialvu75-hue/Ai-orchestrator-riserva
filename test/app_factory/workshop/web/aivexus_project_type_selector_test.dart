@@ -84,11 +84,13 @@ void main() {
     await openConstructor();
     await select('images');
     expect(find.byType(WorkshopWebImagePage), findsOneWidget);
-    await tester.pageBack();
+    // Flutter's pageBack helper searches for the English tooltip "Back".
+    // Use the actual Material back control in the Italian-localized app.
+    await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     await select('comics');
     expect(find.byType(WorkshopWebComicPage), findsOneWidget);
-    await tester.pageBack();
+    await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
     expect(await storage.loadAll(), isEmpty);
