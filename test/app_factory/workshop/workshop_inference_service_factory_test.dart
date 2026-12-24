@@ -24,6 +24,8 @@ import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.d
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('WorkshopInferenceServiceFactory', () {
     test('resolves the assigned Workshop model without Assistant selection', () async {
       final assistant = _model(
@@ -188,7 +190,8 @@ void main() {
         }
 
         final architect = await runRole(AppAiRole.architect);
-        expect(architect.last.isError, isFalse);
+        expect(architect.last.isError, isFalse,
+            reason: architect.last.errorMessage);
         expect(architect.last.model, modelId);
         expect(architect.last.text, _RecordingWorkshopResident.fixtureJson);
         expect(jsonDecode(architect.last.text), isA<Map<String, dynamic>>());
@@ -202,7 +205,8 @@ void main() {
         // A second role, even with the same model and caller session, receives
         // a distinct native identity, preventing resident slot/cache reuse.
         final reviewer = await runRole(AppAiRole.reviewer);
-        expect(reviewer.last.isError, isFalse);
+        expect(reviewer.last.isError, isFalse,
+            reason: reviewer.last.errorMessage);
         expect(native.lastDevice, 'CUDA0');
         expect(native.sessionIds, <String>[
           'workshop-native:architect:identical-session',
@@ -210,7 +214,8 @@ void main() {
         ]);
         cpuOnly = true;
         final cpuReviewer = await runRole(AppAiRole.reviewer);
-        expect(cpuReviewer.last.isError, isFalse);
+        expect(cpuReviewer.last.isError, isFalse,
+            reason: cpuReviewer.last.errorMessage);
         expect(cpuReviewer.last.text, _RecordingWorkshopResident.fixtureJson);
         expect(native.lastExecutable, cpu.path);
         expect(native.lastDevice, isNull);
@@ -231,7 +236,8 @@ void main() {
           ),
           cancellationToken: CancellationToken(),
         ).toList();
-        expect(assistant.last.isError, isFalse);
+        expect(assistant.last.isError, isFalse,
+            reason: assistant.last.errorMessage);
         expect(native.sessionIds.last, 'identical-session');
         expect(cli.calls, 0);
         expect(cloudCalls, 0);
