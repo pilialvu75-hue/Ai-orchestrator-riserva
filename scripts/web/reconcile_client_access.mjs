@@ -13,7 +13,16 @@ const MUTABLE = ['name','decision','include','exclude','require','session_durati
   'mfa_config','policy_resolution_account_id','purpose_justification_prompt',
   'purpose_justification_required'];
 const METADATA = ['id','account_id','app_count','reusable','created_at','updated_at'];
-const fail = code => { throw new Error(code); };
+class SyncFailure extends Error {}
+const fail = code => { throw new SyncFailure(code); };
+export const safeSyncFailureCode = error => error instanceof SyncFailure &&
+  /^[a-z0-9_:]{1,100}$/.test(error.message) ? error.message : 'unexpected_failure';
+function stageFor(path,method) {
+  if(path.startsWith('/d1/database/')) return path.endsWith('/query')?'invitation_query':'database_metadata';
+  if(path.startsWith('/access/apps/')) return path.includes('/policies?')?'application_policy_list':'application';
+  if(path.includes('/usage?')) return 'policy_usage';
+  return method==='PUT'?'policy_update':'policy_read';
+}
 const checked = (condition, code) => { if (!condition) fail(code); };
 const plain = x => x && typeof x === 'object' && !Array.isArray(x);
 const canonical = x => Array.isArray(x) ? x.map(canonical) : plain(x)
@@ -63,17 +72,18 @@ function config(env) {
 async function request(fetcher, c, path, token, body, method = body === undefined ? 'GET' : 'POST') {
   // Requests can only target the documented account-relative Cloudflare paths.
   let response;
+  const stage=stageFor(path,method);
   try {
     response = await fetcher(API + c.account + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : {body:JSON.stringify(body)}),
     });
-  } catch { fail('cloudflare_transport_failed'); }
-  checked(response.ok, 'cloudflare_http_failed');
+  } catch { fail('cloudflare_transport_failed:'+stage); }
+  checked(response.ok, 'cloudflare_http_failed:'+stage+':'+(Number.isInteger(response.status)&&response.status>=100&&response.status<=599?response.status:0));
   let envelope;
-  try { envelope=await response.json(); } catch { fail('cloudflare_invalid_json'); }
-  checked(envelope?.success === true && envelope.result != null, 'cloudflare_api_failed');
+  try { envelope=await response.json(); } catch { fail('cloudflare_invalid_json:'+stage); }
+  checked(envelope?.success === true && envelope.result != null, 'cloudflare_api_failed:'+stage);
   return envelope;
 }
 async function readInvites(fetcher,c) {
@@ -175,9 +185,10 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   try {
     const receipt=await syncInvitations({mode:process.argv[2]??'audit'});
     console.log(JSON.stringify(receipt)); // counts only, never email or API body.
-  } catch {
-    // All errors, including upstream response text, are deliberately withheld.
-    console.error('Invite synchronization failed; no success or delivery claimed. Inspect configuration and run the read-only audit.');
+  } catch (error) {
+    // Only internally generated codes/stage and HTTP status; never upstream text,
+    // request URL, tokens, identities, error objects or exception stacks.
+    console.error('Invite synchronization failed: '+safeSyncFailureCode(error)+'; no success or delivery claimed.');
     process.exitCode=1;
   }
 }
