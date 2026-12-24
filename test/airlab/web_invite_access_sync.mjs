@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {syncInvitations} from '../../scripts/web/reconcile_client_access.mjs';
+
+const id=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const env={
+  INVITE_SYNC_ACCOUNT_ID:'a'.repeat(32), INVITE_SYNC_DB_ID:id(1),
+  INVITE_SYNC_APP_ID:id(2), INVITE_SYNC_POLICY_ID:id(3),
+  INVITE_SYNC_OWNER_POLICY_ID:id(4), INVITE_SYNC_OWNER_SUBJECT:'fixture-owner',
+  INVITE_SYNC_OWNER_EMAIL:'owner@example.test', INVITE_SYNC_POLICY_NAME:'Private testers',
+  INVITE_SYNC_D1_READ_TOKEN:'fixture-read', INVITE_SYNC_ACCESS_TOKEN:'fixture-access',
+  INVITE_SYNC_ENABLED:'true',
+};
+const rules=xs=>xs.map(email=>({email:{email}}));
+function fake(opts={}){
+  const app={id:id(2),type:'self_hosted',domain:'aivexus.pages.dev',self_hosted_domains:['aivexus.pages.dev']};
+  const owner={id:id(4),decision:'allow',include:rules(['owner@example.test'])};
+  let policy={id:id(3),account_id:env.INVITE_SYNC_ACCOUNT_ID,name:'Private testers',
+    app_count:1,reusable:true,decision:'allow',include:rules(['old@example.test']),
+    require:[],exclude:[],session_duration:'24h',approval_required:false,
+    connection_rules:{rdp:{allowed_clipboard_local_to_remote_formats:[]}},
+    updated_at:'2026-12-24T00:00:00Z',...opts.policy};
+  let rows=opts.rows??[{email:'old@example.test',active:0},{email:'new@example.test',active:1}];
+  let reads=0, policyReads=0, puts=0, bodies=[];
+  function response(result,extra={}){
+    return new Response(JSON.stringify({success:true,result,...extra}),{status:200});
+  }
+  async function fetcher(url,req){
+    assert.ok(url.startsWith('https://api.cloudflare.com/client/v4/accounts/'+env.INVITE_SYNC_ACCOUNT_ID));
+    assert.equal(req.redirect,'error');
+    const path=new URL(url).pathname.split('/accounts/')[1].slice(32);
+    if(path.startsWith('/d1/')){
+      assert.equal(req.headers.Authorization,'Bearer fixture-read');
+      if(req.method==='GET') return response({uuid:id(1),name:opts.dbName??'aivexus-web'});
+      assert.equal(req.method,'POST');
+      const body=JSON.parse(req.body);
+      assert.match(body.sql,/^SELECT recipient_email AS email,/);
+      assert.deepEqual(body.params,['fixture-owner']);
+      reads++;
+      const out=opts.race&&reads>1?[...rows,{email:'later@example.test',active:1}]:rows;
+      return response([{success:true,results:out,meta:{changes:0}}]);
+    }
+    assert.equal(req.headers.Authorization,'Bearer fixture-access');
+    if(path.endsWith('/access/apps/'+id(2))) return response({...app,...opts.app});
+    if(path.endsWith('/access/apps/'+id(2)+'/policies')) return response(
+      opts.extraPolicy?[{id:id(3)},{id:id(4)},{id:id(5)}]:[{id:id(3)},{id:id(4)}],
+      {result_info:{total_count:opts.extraPolicy?3:2}});
+    if(path.endsWith('/access/policies/'+id(4))) return response({...owner,...opts.owner});
+    if(path.endsWith('/access/policies/'+id(3)+'/usage')) return response(
+      {apps:[{id:id(2)}],cross_account:opts.crossAccount?[{account_tag:'x',app_count:1}]:[]},
+      {result_info:{total_count:1}});
+    assert.ok(path.endsWith('/access/policies/'+id(3)));
+    if(req.method==='PUT'){
+      puts++;
+      const body=JSON.parse(req.body); bodies.push(body);
+      if(!opts.badReadback) policy={...policy,...body,updated_at:'2026-12-25T00:00:00Z'};
+      return response(policy);
+    }
+    policyReads++;
+    return response(opts.policyRace&&policyReads===2?{...policy,updated_at:'changed'}:policy);
+  }
+  return {fetcher,get puts(){return puts},get bodies(){return bodies}};
+}
+test('audit calculates pending addition and expired removal without a write',async()=>{
+  const f=fake(); assert.deepEqual(await syncInvitations({env,fetcher:f.fetcher}),
+    {status:'audit',active:1,add:1,remove:1}); assert.equal(f.puts,0);
+});
+test('apply replaces only includes and verifies policy readback',async()=>{
+  const f=fake(); assert.deepEqual(await syncInvitations({env,mode:'apply',fetcher:f.fetcher}),
+    {status:'applied_verified',active:1,add:1,remove:1});
+  assert.equal(f.puts,1); assert.deepEqual(f.bodies[0].include,rules(['new@example.test']));
+  assert.equal(f.bodies[0].session_duration,'24h');
+  assert.deepEqual(f.bodies[0].connection_rules,{rdp:{allowed_clipboard_local_to_remote_formats:[]}});
+});
+test('empty active set uses only the independently verified owner, never Everyone',async()=>{
+  const f=fake({rows:[{email:'old@example.test',active:0}]});
+  await syncInvitations({env,mode:'apply',fetcher:f.fetcher});
+  assert.deepEqual(f.bodies[0].include,rules(['owner@example.test']));
+});
+test('already synchronized does not write',async()=>{
+  const f=fake({rows:[{email:'old@example.test',active:1}]});
+  assert.equal((await syncInvitations({env,mode:'apply',fetcher:f.fetcher})).status,'unchanged');
+  assert.equal(f.puts,0);
+});
+test('disabled apply and missing credentials fail before network',async()=>{
+  const never=()=>{throw new Error('network called')};
+  await assert.rejects(syncInvitations({env:{...env,INVITE_SYNC_ENABLED:'false'},mode:'apply',fetcher:never}),/apply_not_enabled/);
+  await assert.rejects(syncInvitations({env:{},fetcher:never}),/configuration_missing/);
+});
+for(const [name,opts,error] of [
+ ['unknown existing address',{rows:[{email:'new@example.test',active:1}]},/untracked_existing_address/],
+ ['wrong DB',{dbName:'aivexus-web-owner-preview'},/wrong_database/],
+ ['wrong host',{app:{domain:'owner-preview.aivexus.pages.dev'}},/wrong_application/],
+ ['unknown app policy',{extraPolicy:true},/unexpected_application_policies/],
+ ['wildcard selector',{policy:{include:[{everyone:{}}]}},/non_email_selector/],
+ ['owner policy changed',{owner:{include:rules(['different@example.test'])}},/owner_rule_not_verified/],
+ ['shared tester policy',{crossAccount:true},/tester_policy_used_elsewhere/],
+ ['foreign policy',{policy:{id:id(9)}},/wrong_tester_policy/],
+ ['unknown policy setting',{policy:{unrecognized:true}},/unknown_policy_field/],
+ ['bad address',{rows:[{email:'*@example.test',active:1}]},/invalid_email/],
+ ['D1 changed midflight',{race:true},/concurrent_change/],
+ ['policy changed midflight',{policyRace:true},/concurrent_change/],
+]) test(name+' fails closed',async()=>{
+  const f=fake(opts);
+  await assert.rejects(syncInvitations({env,mode:'apply',fetcher:f.fetcher}),error);
+  assert.equal(f.puts,0);
+});
+test('readback mismatch does not claim success or retry the mutation',async()=>{
+  const f=fake({badReadback:true});
+  await assert.rejects(syncInvitations({env,mode:'apply',fetcher:f.fetcher}),/access_readback_mismatch/);
+  assert.equal(f.puts,1);
+});
