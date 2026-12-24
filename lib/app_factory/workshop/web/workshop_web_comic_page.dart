@@ -21,16 +21,18 @@ class ComicCharacter {
 }
 
 class ComicScene {
-  ComicScene(this.scene, this.caption, this.dialogue);
+  ComicScene(this.scene, this.caption, this.dialogue, this.cast);
   final String scene, caption, dialogue;
+  final List<int> cast;
   Uint8List? image;
 }
 
 /// Beta owner-only. Uploaded photos and generated art are session-only
 /// (never placed in localStorage); manual PNG export is available.
 class WorkshopWebComicPage extends StatefulWidget {
-  const WorkshopWebComicPage({super.key, this.client});
+  const WorkshopWebComicPage({super.key, this.client, this.onPng});
   final http.Client? client;
+  final void Function(Uint8List)? onPng;
   @override
   State<WorkshopWebComicPage> createState() => _ComicState();
 }
@@ -66,6 +68,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
   final _scenes = <ComicScene>[];
   ComicInputMode _mode = ComicInputMode.photo;
   String _style = 'chibi';
+  String _storyStyle = 'chibi';
+  String _sceneLocation = '';
   Uint8List? _uploaded;
   bool _busy = false;
   String? _error, _notice;
@@ -204,6 +208,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       }
       if (!mounted) return;
       setState(() {
+        if (_characters.isEmpty) _storyStyle = _style;
         _characters.add(ComicCharacter(name, _mode, _style, result));
         _scenes.clear();
         _uploaded = null;
@@ -224,14 +229,25 @@ class _ComicState extends State<WorkshopWebComicPage> {
       setState(() => _error = 'Scegli i personaggi e indica dove e cosa succede.');
       return;
     }
-    setState(() { _busy = true; _error = null; _notice = null; _scenes.clear(); });
+    final location = _where.text.trim();
+    final language = WorkshopWebLanguageScope.maybeOf(context)?.code ?? 'it';
+    setState(() {
+      _sceneLocation = location;
+      _busy = true;
+      _error = null;
+      _notice = null;
+      _scenes.clear();
+    });
     final client = widget.client ?? http.Client();
     try {
       final request = http.Request('POST', Uri.base.resolve('/api/cantiere/comic/story'))
         ..followRedirects = false
         ..headers['Content-Type'] = 'application/json'
         ..body = jsonEncode({
-          'where': _where.text.trim(),
+          'version': 2,
+          'storyStyle': _storyStyle,
+          'language': language,
+          'where': location,
           'event': _event.text.trim(),
           'panelCount': _panelCount,
           'characters': _characters.map((c) =>
@@ -265,43 +281,79 @@ class _ComicState extends State<WorkshopWebComicPage> {
           '${response.statusCode}). ${reason.isEmpty ? 'Verifica il servizio.' : reason}');
       }
       final json = jsonDecode(response.body);
-      if (json is! Map || json['panels'] is! List ||
+      if (json is! Map || json['version'] != 2 || json['panels'] is! List ||
           (json['panels'] as List).length != _panelCount) {
         throw StateError('Storyboard IA non valido.');
       }
+      final scenes = <ComicScene>[];
       for (final data in json['panels'] as List) {
         if (data is! Map || data['scene'] is! String ||
-          data['caption'] is! String || data['dialogue'] is! String) {
+          data['caption'] is! String || data['dialogue'] is! String ||
+          data['cast'] is! List) {
           throw StateError('Vignetta incompleta.');
         }
-        _scenes.add(ComicScene(data['scene'] as String,
-          data['caption'] as String, data['dialogue'] as String));
+        final ids = data['cast'] as List;
+        if (ids.isEmpty || ids.length > _characters.length ||
+          ids.any((id) => id is! int || id < 1 || id > _characters.length) ||
+          ids.toSet().length != ids.length) {
+          throw StateError('Vignetta incompleta.');
+        }
+        scenes.add(ComicScene(data['scene'] as String,
+          data['caption'] as String, data['dialogue'] as String,
+          ids.cast<int>().map((id) => id - 1).toList(growable: false)));
       }
-      if (mounted) setState(() {});
-      for (var i = 0; i < _scenes.length; i++) {
-        // Image 0 is character 0, image 1 character 1, etc.
-        // FLUX supports four private image references with explicit indices.
-        final cast = [
-          for (var n = 0; n < _characters.length; n++)
-            'image $n: ${_characters[n].name.substring(0, math.min(24, _characters[n].name.length))}',
-        ].join('; ');
-        final prompt = 'Original ${_characters.first.style} comic panel '
-          '${i + 1} of ${_scenes.length}. Scene: '
-          '${_scenes[i].scene.substring(0, math.min(150, _scenes[i].scene.length))}. '
-          'Characters: $cast. Show only the characters needed for this scene. '
-          'Keep their appearances from their reference images. '
-          'No lettering or speech bubbles.';
-        final image = await _editWithReferences(
-          [for (final c in _characters) c.image], prompt);
-        _scenes[i].image = image;
+      if (!mounted) return;
+      setState(() => _scenes.addAll(scenes));
+      for (var i = 0; i < _scenes.length && mounted; i++) {
+        await _drawPanel(i);
         if (mounted) setState(() {});
       }
-      if (mounted) setState(() => _notice = 'Fumetto pronto. Puoi scaricarlo.');
+      if (mounted) setState(() => _notice = 'Controlla i volti e lo stile prima di scaricare.');
     } catch (error) {
       if (mounted) setState(() =>
         _error = error.toString().replaceFirst('Bad state: ', ''));
     } finally {
       if (widget.client == null) client.close();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _prefix(String value, int limit) {
+    final out = StringBuffer();
+    for (final rune in value.runes) {
+      final unit = String.fromCharCode(rune);
+      if (out.length + unit.length > limit) break;
+      out.write(unit);
+    }
+    return out.toString();
+  }
+
+  Future<void> _drawPanel(int index) async {
+    final panel = _scenes[index];
+    final cast = panel.cast.map((i) => _characters[i]).toList(growable: false);
+    final labels = [
+      for (var i = 0; i < cast.length; i++) 'image $i: ${_prefix(cast[i].name, 12)}',
+    ].join('; ');
+    final fixed = 'One drawn comic panel. Art style: ${styleGuides[_storyStyle]}. '
+      'Exactly ${cast.length} characters ($labels). Same faces, hair, age, gender and clothes '
+      'as the reference portraits. No extra people, cameos, text or balloons. '
+      'Leave the lower edge clear for dialogue. ';
+    final setting = 'Setting: ${_prefix(_sceneLocation, 38)}. Action: ';
+    final budget = math.min(140, 500 - fixed.length - setting.length);
+    if (budget <= 0) throw StateError('Descrizione della vignetta troppo lunga.');
+    final action = _prefix(panel.scene, budget);
+    panel.image = await _editWithReferences([for (final c in cast) c.image],
+      '$fixed$setting$action');
+  }
+
+  Future<void> _redrawPanel(int index) async {
+    if (_busy) return;
+    setState(() { _busy = true; _error = null; _notice = null; });
+    try {
+      await _drawPanel(index);
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString().replaceFirst('Bad state: ', ''));
+    } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -320,31 +372,47 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
       canvas.drawColor(const Color(0xFFFFFFFF), BlendMode.src);
+      final columns = _scenes.length > 6 ? 2 : 1;
+      final rows = (_scenes.length + columns - 1) ~/ columns;
       for (var i = 0; i < _scenes.length; i++) {
-        final top = i * 580.0;
+        final left = (i % columns) * 900.0;
+        final top = (i ~/ columns) * 580.0;
         final img = images[i];
-        final box = Rect.fromLTWH(20, top + 16, 860, 430);
-        canvas.drawImageRect(img,
-          Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
-          box, Paint()..filterQuality = FilterQuality.medium);
+        final box = Rect.fromLTWH(left + 20, top + 16, 860, 430);
+        final sourceSize = Size(img.width.toDouble(), img.height.toDouble());
+        final fitted = applyBoxFit(BoxFit.contain, sourceSize, box.size);
+        canvas.drawImageRect(img, Offset.zero & sourceSize,
+          Alignment.center.inscribe(fitted.destination, box),
+          Paint()..filterQuality = FilterQuality.medium);
         canvas.drawRect(box, Paint()..color = const Color(0xFF242424)
           ..strokeWidth = 4..style = PaintingStyle.stroke);
-        final text = (i + 1).toString() + '. ' + _scenes[i].caption +
-          '\n' + _scenes[i].dialogue;
+        _drawBalloon(canvas, box, _scenes[i].dialogue);
+        final text = '${i + 1}. ${_scenes[i].caption}';
         final painter = TextPainter(
           text: TextSpan(text: text, style: const TextStyle(
             color: Color(0xFF242424), fontSize: 24)),
           maxLines: 4, ellipsis: '…', textDirection: TextDirection.ltr,
         )..layout(maxWidth: 845);
-        painter.paint(canvas, Offset(28, top + 458));
+        painter.paint(canvas, Offset(left + 28, top + 458));
         painter.dispose();
       }
-      final png = await recorder.endRecording().toImage(900, _scenes.length * 580);
+      final picture = recorder.endRecording();
+      final ui.Image png;
+      try {
+        png = await picture.toImage(columns * 900, rows * 580);
+      } finally {
+        picture.dispose();
+      }
       try {
         final bytes = await png.toByteData(format: ui.ImageByteFormat.png);
         if (bytes == null) throw StateError('PNG unavailable');
-        downloadWorkshopFile(bytes.buffer.asUint8List(),
-          'aivexus-fumetto.png', 'image/png');
+        final data = bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
+        final handler = widget.onPng;
+        if (handler == null) {
+          downloadWorkshopFile(data, 'aivexus-fumetto.png', 'image/png');
+        } else {
+          handler(data);
+        }
       } finally { png.dispose(); }
     } catch (_) {
       if (mounted) setState(() => _error = 'Esportazione PNG non riuscita.');
@@ -464,6 +532,20 @@ class _ComicState extends State<WorkshopWebComicPage> {
                     border: const OutlineInputBorder(), labelText: _tr('Cosa succede?'),
                     hintText: _tr('Trovano un misterioso pacco…'))),
                 const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('comic_story_style_$_storyStyle'),
+                  initialValue: _storyStyle,
+                  decoration: InputDecoration(labelText: _tr('Stile del fumetto')),
+                  items: styles.entries.map((entry) => DropdownMenuItem(
+                    value: entry.key, child: Text(_tr(entry.value)))).toList(),
+                  onChanged: _busy ? null : (value) {
+                    if (value != null && value != _storyStyle) setState(() {
+                      _storyStyle = value;
+                      _scenes.clear();
+                    });
+                  },
+                ),
+                const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   key: const Key('comic_panel_count'),
                   initialValue: _panelCount,
@@ -471,7 +553,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                     border: const OutlineInputBorder(),
                     labelText: _tr('Numero di vignette'),
                   ),
-                  items: [3, 4, 5, 6].map((n) => DropdownMenuItem(
+                  items: List.generate(10, (i) => i + 3).map((n) => DropdownMenuItem(
                     value: n, child: Text('$n ${_tr('vignette')}'),
                   )).toList(),
                   onChanged: _busy ? null : (value) {
@@ -512,12 +594,26 @@ class _ComicState extends State<WorkshopWebComicPage> {
                       Text('${_tr('Vignetta')} ${i + 1}',
                         style: Theme.of(context).textTheme.titleMedium),
                       if (_scenes[i].image != null)
-                        Image.memory(_scenes[i].image!, height: 240,
-                          fit: BoxFit.contain)
+                        AspectRatio(aspectRatio: 2, child: Stack(fit: StackFit.expand,
+                          children: [
+                            Image.memory(_scenes[i].image!, fit: BoxFit.contain),
+                            if (_scenes[i].dialogue.isNotEmpty)
+                              Semantics(label: _scenes[i].dialogue, child: CustomPaint(
+                                key: ValueKey('comic_balloon_$i'),
+                                painter: _SpeechBalloon(_scenes[i].dialogue),
+                              )),
+                          ],
+                        ))
                       else SizedBox(height: 120,
                         child: Center(child: Text(_tr('Immagine non generata')))),
                       Text(_scenes[i].caption),
-                      Text(_scenes[i].dialogue),
+                      Text(_scenes[i].cast.map((id) => _characters[id].name).join(', ')),
+                      OutlinedButton.icon(
+                        key: ValueKey('comic_redraw_$i'),
+                        onPressed: _busy ? null : () => _redrawPanel(i),
+                        icon: const Icon(Icons.refresh),
+                        label: Text(_tr(_scenes[i].image == null ? 'Disegna vignetta' : 'Ridisegna vignetta')),
+                      ),
                     ],
                   ),
                 )),
@@ -531,4 +627,46 @@ class _ComicState extends State<WorkshopWebComicPage> {
       ]);
     }),
   );
+}
+
+
+class _SpeechBalloon extends CustomPainter {
+  const _SpeechBalloon(this.dialogue);
+  final String dialogue;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 860, size.height / 430);
+    _drawBalloon(canvas, const Rect.fromLTWH(0, 0, 860, 430), dialogue);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_SpeechBalloon oldDelegate) => oldDelegate.dialogue != dialogue;
+}
+
+void _drawBalloon(Canvas canvas, Rect box, String dialogue) {
+  if (dialogue.trim().isEmpty) return;
+  final maxWidth = box.width * .74;
+  final text = TextPainter(
+    text: TextSpan(text: dialogue, style: const TextStyle(
+      fontSize: 33, color: Color(0xFF201C1C))),
+    textDirection: TextDirection.ltr, textAlign: TextAlign.center,
+  )..layout(maxWidth: maxWidth);
+  final center = box.center.dx;
+  final bottom = box.bottom - 16;
+  final top = bottom - text.height - 18;
+  final bounds = Rect.fromCenter(center: Offset(center, (top + bottom) / 2),
+    width: text.width + 34, height: bottom - top);
+  final bubble = RRect.fromRectAndRadius(bounds, const Radius.circular(20));
+  final paint = Paint()..color = const Color(0xFFFFFFFF);
+  canvas.drawRRect(bubble, paint);
+  paint
+    ..color = const Color(0xFF242424)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3;
+  canvas.drawRRect(bubble, paint);
+  text.paint(canvas, Offset(center - text.width / 2, top + 9));
+  text.dispose();
 }
