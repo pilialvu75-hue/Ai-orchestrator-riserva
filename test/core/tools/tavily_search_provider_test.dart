@@ -13,24 +13,10 @@ void main() {
   test('explicit keyless candidate sends one public basic search, not model answer',
       () async {
     var calls = 0;
+    http.Request? captured;
     final client = MockClient((request) async {
       calls++;
-      expect(request.url.toString(), 'https://api.tavily.com/search');
-      expect(request.method, 'POST');
-      expect(request.followRedirects, isFalse);
-      expect(request.headers['x-tavily-access-mode'], 'keyless');
-      expect(request.headers.containsKey('authorization'), isFalse);
-      expect(jsonDecode(request.body), {
-        'query': _question,
-        'search_depth': 'basic',
-        'max_results': 5,
-        'topic': 'general',
-        'auto_parameters': false,
-        'include_answer': false,
-        'include_raw_content': false,
-        'include_images': false,
-        'include_usage': true,
-      });
+      captured = request;
       return http.Response(jsonEncode({
         'answer': 'Invented synthesized answer',
         'results': [
@@ -49,7 +35,28 @@ void main() {
     final tool = WebSearchTool(searchProvider: provider);
     final result = await tool.execute({'query': _question});
     expect(calls, 1);
-    expect(result.success, isTrue);
+    final request = captured!;
+    // WebSearchTool asks the provider for the shared bounded discovery pool
+    // (8) even when it renders only the default five, to preserve its cache
+    // and source-reading behavior. Assert outside MockClient so a fixture
+    // assertion cannot be reported as a transport failure.
+    expect(request.url.toString(), 'https://api.tavily.com/search');
+    expect(request.method, 'POST');
+    expect(request.followRedirects, isFalse);
+    expect(request.headers['x-tavily-access-mode'], 'keyless');
+    expect(request.headers.containsKey('authorization'), isFalse);
+    expect(jsonDecode(request.body), {
+      'query': _question,
+      'search_depth': 'basic',
+      'max_results': searchResultsLimit,
+      'topic': 'general',
+      'auto_parameters': false,
+      'include_answer': false,
+      'include_raw_content': false,
+      'include_images': false,
+      'include_usage': true,
+    });
+    expect(result.success, isTrue, reason: result.error);
     final results = result.metadata['results'] as List;
     expect(results, hasLength(1));
     expect(result.output, contains('Fixture snippet'));
