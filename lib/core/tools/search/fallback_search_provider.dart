@@ -53,6 +53,14 @@ final class FallbackSearchProvider implements SearchProvider {
       RuntimeEventLog.instance.emit(
         '[WEBSEARCH_PROVIDER_FALLBACK] reason=primary_empty',
       );
+    } on SearchDiscoveryUnavailable catch (error) {
+      // A challenge, access refusal or rate-limit must not be retried by
+      // automatically turning to another endpoint of the same provider.
+      // An independently configured provider can be selected explicitly.
+      RuntimeEventLog.instance.emit(
+        '[WEBSEARCH_PROVIDER_FAILURE] reason=${error.reason.code} action=stop',
+      );
+      rethrow;
     } catch (error) {
       primaryError = error;
       RuntimeEventLog.instance.emit(
@@ -72,6 +80,11 @@ final class FallbackSearchProvider implements SearchProvider {
         'results=${fallbackResults.length}',
       );
       return fallbackResults;
+    } on SearchDiscoveryUnavailable catch (error) {
+      RuntimeEventLog.instance.emit(
+        '[WEBSEARCH_PROVIDER_FAILURE] reason=${error.reason.code} action=stop',
+      );
+      rethrow;
     } catch (fallbackError) {
       RuntimeEventLog.instance.emit(
         includeErrorDetailsInDiagnostics

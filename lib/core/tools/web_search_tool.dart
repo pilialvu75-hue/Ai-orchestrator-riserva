@@ -183,6 +183,21 @@ class WebSearchTool implements Tool {
               .toList(growable: false),
         },
       );
+    } on SearchDiscoveryUnavailable catch (error) {
+      RuntimeEventLog.instance.emit(
+        '[WEBSEARCH_EXIT] success=false reason=${error.reason.code} '
+        'status=${error.statusCode}',
+      );
+      return ToolResult(
+        toolId: id,
+        output: '',
+        success: false,
+        error: 'Search provider unavailable; no results retrieved.',
+        metadata: <String, Object?>{
+          'failure_reason': error.reason.code,
+          'status_code': error.statusCode,
+        },
+      );
     } on TimeoutException catch (error) {
       RuntimeEventLog.instance.emit(
         includeErrorDetailsInDiagnostics
