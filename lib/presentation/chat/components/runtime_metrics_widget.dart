@@ -1,4 +1,6 @@
 import 'package:flutter/foundation.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_generation_metrics.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/presentation/chat/controllers/runtime_state_controller.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
 import 'package:ai_orchestrator/presentation/chat/controllers/execution_hardware_controller.dart';
@@ -13,12 +15,16 @@ class RuntimeMetricsWidget extends StatelessWidget {
     required this.hardwareSnapshot,
     required this.systemIndicators,
     this.additionalMetrics = const <Widget>[],
+    this.windowsGeneration,
   });
 
   final LocalRuntimeState runtimeState;
   final HardwareSnapshot hardwareSnapshot;
   final SystemIndicatorsSnapshot systemIndicators;
   final List<Widget> additionalMetrics;
+
+  /// Windows native generation telemetry, separate from a validation snapshot.
+  final WindowsGenerationMetrics? windowsGeneration;
 
   Color _statusColor() {
     switch (runtimeState.status) {
@@ -44,12 +50,45 @@ class RuntimeMetricsWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final runtimeMessage = runtimeState.message?.trim();
-    final statusColor = _statusColor();
+    final generation = windowsGeneration;
+    final request = generation != null && generation.phase != 'idle'
+        ? generation
+        : null;
+    // Windows validation is refreshed independently of inference. Never use a
+    // stale validation snapshot as the status or counters of a real request.
+    final runtimeMessage = request != null ? null : runtimeState.message?.trim();
+    final statusColor = request != null
+        ? switch (request.phase) {
+            'preparing' => const Color(0xFFF9A826),
+            'streaming' || 'completed' => const Color(0xFF4ADE80),
+            _ => const Color(0xFFFF8A80),
+          }
+        : _statusColor();
     final isRuntimeReady =
         runtimeState.status != LocalRuntimeStatus.ffiMissing &&
             runtimeState.status != LocalRuntimeStatus.modelMissing &&
             runtimeState.status != LocalRuntimeStatus.runtimeUnavailable;
+
+    final runtimeLabel = request != null
+        ? switch (request.phase) {
+            'preparing' => 'preparing',
+            'streaming' => 'active',
+            'completed' => 'last inference successful',
+            _ => 'last inference interrupted',
+          }
+        : generation != null
+            ? 'validation: ${runtimeState.status.name}'
+            : (isRuntimeReady ? 'ON' : 'OFF');
+    final statusLabel = request != null
+        ? '${request.phase.toUpperCase()} • ${request.phase == 'preparing' || request.phase == 'streaming' ? 'LOCAL inference' : 'last LOCAL inference'}'
+        : '${runtimeState.status.name.toUpperCase()} • ${systemIndicators.runtimeModeName}';
+    final tokenLabel = generation != null
+        ? 'Tokens generated: ${request?.terminal?.generatedTokens ?? 'n/d'} (native)'
+        : 'Tokens generated: ${runtimeState.tokensGenerated}';
+    final elapsedMs = request?.elapsedMs;
+    final elapsedLabel = generation != null
+        ? 'Elapsed: ${elapsedMs == null ? 'n/d' : '$elapsedMs ms'}'
+        : 'Elapsed: ${runtimeState.elapsed.inSeconds}s';
 
     return Material(
       color: Colors.transparent,
@@ -93,7 +132,7 @@ class RuntimeMetricsWidget extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                '${runtimeState.status.name.toUpperCase()} • ${systemIndicators.runtimeModeName}',
+                statusLabel,
                 style: TextStyle(
                   color: statusColor,
                   fontSize: 10,
@@ -103,20 +142,22 @@ class RuntimeMetricsWidget extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Tokens generated: ${runtimeState.tokensGenerated}',
+              tokenLabel,
               style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
             Text(
-              'Elapsed: ${runtimeState.elapsed.inSeconds}s',
+              elapsedLabel,
               style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
             const Divider(height: 16, thickness: 0.5),
             Text(
-              'Local Runtime: ${isRuntimeReady ? 'ON' : 'OFF'}',
+              'Local Runtime: $runtimeLabel',
               style: TextStyle(
-                color: isRuntimeReady
-                    ? const Color(0xFF4ADE80)
-                    : const Color(0xFFFF8A80),
+                color: generation != null
+                    ? statusColor
+                    : isRuntimeReady
+                        ? const Color(0xFF4ADE80)
+                        : const Color(0xFFFF8A80),
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
               ),
@@ -138,7 +179,15 @@ class RuntimeMetricsWidget extends StatelessWidget {
                 fontSize: 11,
               ),
             ),
-            const ResourceMetricsPanel(),
+            if (request != null) ...[
+              Text('Selected mode: ${systemIndicators.runtimeModeName}',
+                  style: const TextStyle(color: Colors.white54, fontSize: 10)),
+              Text('Route: ${request.route ?? 'n/d'}',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11)),
+              Text('Validation snapshot (not live): ${runtimeState.status.name}',
+                  style: const TextStyle(color: Colors.white54, fontSize: 10)),
+            ],
+            ResourceMetricsPanel(windowsGeneration: generation),
             if (runtimeMessage != null && runtimeMessage.isNotEmpty) ...[
               const Divider(height: 16, thickness: 0.5),
               Text(
@@ -166,18 +215,31 @@ class LiveRuntimeMetricsWidget extends StatelessWidget {
     required this.runtime,
     required this.hardware,
     required this.system,
+    this.windowsGeneration,
   });
   final ValueListenable<ChatRuntimeSnapshot> runtime;
   final ValueListenable<HardwareSnapshot> hardware;
   final ValueListenable<SystemIndicatorsSnapshot> system;
 
+  /// Optional injection for deterministic widget tests.
+  final WindowsGenerationMetrics? windowsGeneration;
+
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: Listenable.merge([runtime, hardware, system]),
+  Widget build(BuildContext context) {
+    final generation = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows
+        ? windowsGeneration ?? WindowsGenerationMetrics.instance
+        : null;
+    return ListenableBuilder(
+        listenable: Listenable.merge([
+          runtime, hardware, system,
+          if (generation != null) ...[generation, ResourceMonitor.instance],
+        ]),
         builder: (context, _) => RuntimeMetricsWidget(
           runtimeState: runtime.value.state,
           hardwareSnapshot: hardware.value,
           systemIndicators: system.value,
+          windowsGeneration: generation,
         ),
       );
+  }
 }
