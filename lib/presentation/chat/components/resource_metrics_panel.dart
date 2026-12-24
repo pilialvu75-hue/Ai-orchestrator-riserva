@@ -6,7 +6,8 @@ import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tr
 import 'package:ai_orchestrator/core/runtime/inference/windows_gpu_metrics.dart';
 
 class ResourceMetricsPanel extends StatefulWidget {
-  const ResourceMetricsPanel({super.key});
+  const ResourceMetricsPanel({super.key, this.windowsGeneration});
+  final WindowsGenerationMetrics? windowsGeneration;
   @override
   State<ResourceMetricsPanel> createState() => _ResourceMetricsPanelState();
 }
@@ -38,12 +39,13 @@ class _ResourceMetricsPanelState extends State<ResourceMetricsPanel> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: Listenable.merge([
-          monitor, WindowsGenerationMetrics.instance, WindowsEngineProcessTracker.instance,
+          monitor, widget.windowsGeneration ?? WindowsGenerationMetrics.instance,
+          WindowsEngineProcessTracker.instance,
           if (_gpuRetained) gpuMonitor,
         ]),
         builder: (context, _) {
           final ram = monitor.latest;
-          final generation = WindowsGenerationMetrics.instance;
+          final generation = widget.windowsGeneration ?? WindowsGenerationMetrics.instance;
           final engine = ram?.belongsTo(WindowsEngineProcessTracker.instance.current) == true ? ram : null;
           final time = ram?.timestamp;
           final sampleTime = time == null
@@ -84,7 +86,7 @@ class _ResourceMetricsPanelState extends State<ResourceMetricsPanel> {
                 Text('Ultima inferenza LOCAL: ${generation.phase}'),
                 Text('Percorso selezionato: ${generation.route ?? 'n/d'}'),
                 Text('Durata: ${generation.elapsedMs ?? 'n/d'} ms'),
-                Text('Primo testo visibile: ${generation.firstTextMs ?? 'n/d'} ms'),
+                Text('Primo testo emesso: ${generation.firstTextMs ?? 'n/d'} ms'),
                 Text('Token nativi: ${generation.terminal?.generatedTokens ?? 'n/d'}'),
                 Text('Token/s nativi: ${generation.terminal?.tokensPerSecond?.toStringAsFixed(2) ?? 'n/d'}'),
                 Text('Decodifica: ${generation.terminal?.decodeMilliseconds?.toStringAsFixed(1) ?? 'n/d'} ms'),
