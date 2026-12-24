@@ -1,0 +1,68 @@
+name: Web Invite Access Sync
+on:
+  pull_request:
+    paths:
+      - 'scripts/web/reconcile_client_access.mjs'
+      - 'test/airlab/web_invite_access_sync.mjs'
+      - '.github/workflows/web-invite-access-sync.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/web/reconcile_client_access.mjs'
+      - 'test/airlab/web_invite_access_sync.mjs'
+      - '.github/workflows/web-invite-access-sync.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Audit (read only) or apply the owner-approved invitation reconciliation'
+        type: choice
+        options: [audit, apply]
+        default: audit
+        required: true
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+jobs:
+  offline:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: node --test test/airlab/web_invite_access_sync.mjs
+  reconcile:
+    # Credentials never run on a PR or fork. The repo variable is OFF by default.
+    if: >-
+      github.repository == 'pilialvu75-hue/Ai-orchestrator-riserva' &&
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'schedule' && vars.AIVEXUS_INVITE_SYNC_ENABLED == 'true') ||
+      (github.event_name == 'workflow_dispatch' && github.actor == 'pilialvu75-hue'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: web-invite-sync-production
+    concurrency:
+      group: aivexus-invite-access-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: node --test test/airlab/web_invite_access_sync.mjs
+      - name: Reconcile only the explicitly bound private tester policy
+        env:
+          INVITE_SYNC_ENABLED: ${{ vars.AIVEXUS_INVITE_SYNC_ENABLED }}
+          INVITE_SYNC_ACCOUNT_ID: ${{ secrets.INVITE_SYNC_ACCOUNT_ID }}
+          INVITE_SYNC_DB_ID: ${{ secrets.INVITE_SYNC_DB_ID }}
+          INVITE_SYNC_APP_ID: ${{ secrets.INVITE_SYNC_APP_ID }}
+          INVITE_SYNC_POLICY_ID: ${{ secrets.INVITE_SYNC_POLICY_ID }}
+          INVITE_SYNC_OWNER_POLICY_ID: ${{ secrets.INVITE_SYNC_OWNER_POLICY_ID }}
+          INVITE_SYNC_OWNER_SUBJECT: ${{ secrets.INVITE_SYNC_OWNER_SUBJECT }}
+          INVITE_SYNC_OWNER_EMAIL: ${{ secrets.INVITE_SYNC_OWNER_EMAIL }}
+          INVITE_SYNC_POLICY_NAME: ${{ secrets.INVITE_SYNC_POLICY_NAME }}
+          INVITE_SYNC_D1_READ_TOKEN: ${{ secrets.INVITE_SYNC_D1_READ_TOKEN }}
+          INVITE_SYNC_ACCESS_TOKEN: ${{ secrets.INVITE_SYNC_ACCESS_TOKEN }}
+          MODE: ${{ github.event_name == 'schedule' && 'apply' || inputs.mode }}
+        run: node scripts/web/reconcile_client_access.mjs "$MODE"
