@@ -79,17 +79,26 @@ void main() {
       );
       expect(chip.selected, isTrue);
       expect(find.byKey(const Key('web_all_project_types')), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'project chooser $id');
     }
 
     await openConstructor();
     await select('images');
     expect(find.byType(WorkshopWebImagePage), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: 'mobile Image Studio');
     // Flutter's pageBack helper searches for the English tooltip "Back".
     // Use the actual Material back control in the Italian-localized app.
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     await select('comics');
     expect(find.byType(WorkshopWebComicPage), findsOneWidget);
+    expect(
+      tester.widget<SegmentedButton<ComicInputMode>>(
+        find.byKey(const Key('comic_character_mode')),
+      ).direction,
+      Axis.vertical,
+    );
+    expect(tester.takeException(), isNull, reason: 'mobile Comic Studio');
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
 
