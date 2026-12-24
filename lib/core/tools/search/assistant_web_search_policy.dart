@@ -16,6 +16,14 @@ abstract final class AssistantWebSearchPolicy {
   static bool isExplicitlyOfflineRequest(String prompt) =>
       _explicitNoWebIntent(prompt.trim().toLowerCase());
 
+  /// A leading explicit request to search, not a mere reference to the Web.
+  static bool isExplicitSearchCommand(String prompt) =>
+      !_explicitNoWebIntent(prompt.trim().toLowerCase()) &&
+      RegExp(
+        r'^(?:cerca(?:mi)?|ricerca|search|look up|cherche|recherche|busca|buscar)\s+(?:su internet|in internet|sul web|online|the web|on the internet|en ligne|sur internet|sur le web|en internet)\b',
+        caseSensitive: false,
+      ).hasMatch(prompt.trim());
+
   static bool shouldSearch(String prompt) {
     final value = prompt.trim().toLowerCase();
     if (value.isEmpty) return false;
@@ -28,7 +36,7 @@ abstract final class AssistantWebSearchPolicy {
     // Anchored forms leave mixed external-verification requests unchanged.
     if (_assignedValueRecall(value)) return false;
 
-    return _explicitWebIntent(value) ||
+    return isExplicitSearchCommand(value) || _explicitWebIntent(value) ||
         requiresFreshEvidence(value) ||
         _shoppingIntent(value) ||
         _evidenceDrivenIntent(value);
@@ -323,6 +331,7 @@ abstract final class AssistantWebSearchPolicy {
 
     const prefixes = <String>[
       'cerca su internet ',
+      'cerca in internet ',
       'cerca sul web ',
       'cerca online ',
       'cercami online ',
@@ -333,6 +342,9 @@ abstract final class AssistantWebSearchPolicy {
       'cercami ',
       'trovami ',
       'search the web for ',
+      'search the web ',
+      'search on the internet for ',
+      'search on the internet ',
       'search online for ',
       'search for ',
       'search ',
@@ -341,11 +353,13 @@ abstract final class AssistantWebSearchPolicy {
       'cherche en ligne ',
       'recherche en ligne ',
       'recherche sur internet ',
+      'recherche en internet ',
       'recherche sur le web ',
       'cherche sur internet ',
       'cherche sur le web ',
       'cherche ',
       'busca online ',
+      'busca en internet ',
       'buscar online ',
       'busca ',
       'buscar ',
@@ -458,6 +472,7 @@ abstract final class AssistantWebSearchPolicy {
       'busca online',
       'buscar online',
       'su internet',
+      'in internet',
       'on the web',
       'sur internet',
       'en internet',

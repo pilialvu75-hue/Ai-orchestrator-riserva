@@ -212,7 +212,9 @@ void main() {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
     when(() => webSearch.execute(any())).thenAnswer(
       (_) async => const ToolResult(toolId: 'web_search',
-        output: 'Public evidence URL: https://example.test/official'),
+        output: 'Public evidence URL: https://example.test/official', metadata: {'source_pages': [
+          {'url': 'https://example.test/official', 'text': 'Synthetic opened page evidence.'},
+        ]}),
     );
     const history = [
       ChatTurn(role: ChatRole.user, content: 'Where does the national road network begin?'),
@@ -235,7 +237,9 @@ void main() {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
     when(() => webSearch.execute(any())).thenAnswer(
       (_) async => const ToolResult(toolId: 'web_search',
-        output: 'Public evidence URL: https://example.test/episode'),
+        output: 'Public evidence URL: https://example.test/episode', metadata: {'source_pages': [
+          {'url': 'https://example.test/episode', 'text': 'Synthetic opened page evidence.'},
+        ]}),
     );
     const question = 'est ce que koyuki hikawa et minato amamya vont finir ensemble dans le prochain episode de la saison 2?';
     const history = [
@@ -873,7 +877,9 @@ void main() {
       expect(active(), isTrue);
       return const ToolResult(toolId: 'web_search',
         output: 'Synthetic dated evidence. URL: https://example.test/fixture',
-        metadata: {'source_pages_read': 1});
+        metadata: {'source_pages_read': 1, 'source_pages': [
+          {'url': 'https://example.test/fixture', 'text': 'Synthetic dated evidence.'},
+        ]});
     });
     final result = await build(hybridWebQueryReview: ({
       required String chatSessionId, required String query,
@@ -937,7 +943,7 @@ void main() {
     expect(request.allowWebSearchTool, isFalse);
   });
 
-  test('model-unavailable fallback never promotes snippets to page evidence', () async {
+  test('mandatory protected Hybrid query never promotes snippets to page evidence', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.consentGated).thenReturn(true);
     when(() => webSearch.executeApprovedQuery(
@@ -957,8 +963,8 @@ void main() {
     }) async => () => true).handleStream(
       'Chi gioca stasera con il PSG?', sessionId: 'snippet-only',
     ).toList();
-    expect(result.single.terminalState, InferenceTerminalState.modelUnavailable);
-    expect(result.single.isError, isTrue);
+    expect(result.single.providerId, 'web_verification_unavailable');
+    verifyNever(() => inference.stream(any()));
   });
 
   test('protected HYBRID actual offline never presents Web review', () async {
@@ -1005,7 +1011,9 @@ void main() {
     when(() => webSearch.execute(any())).thenAnswer(
       (_) async => const ToolResult(
         toolId: 'web_search',
-        output: 'Untrusted live result. URL: https://example.test/weather',
+        output: 'Untrusted live result. URL: https://example.test/weather', metadata: {'source_pages': [
+          {'url': 'https://example.test/weather', 'text': 'Synthetic opened page evidence.'},
+        ]},
       ),
     );
     final source = HybridCloudRuntimeSourceEvidence(
@@ -1068,7 +1076,9 @@ void main() {
     when(() => webSearch.execute(any())).thenAnswer(
       (_) async => const ToolResult(
         toolId: 'web_search',
-        output: 'Paris weather\nURL: https://example.test/weather',
+        output: 'Paris weather\nURL: https://example.test/weather', metadata: {'source_pages': [
+          {'url': 'https://example.test/weather', 'text': 'Synthetic opened page evidence.'},
+        ]},
       ),
     );
 
@@ -1128,7 +1138,9 @@ void main() {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.shouldPreferCloudFor(any())).thenReturn(false);
     when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
-      toolId: 'web_search', output: 'Train evidence https://example.test/trains',
+      toolId: 'web_search', output: 'Train evidence https://example.test/trains', metadata: {'source_pages': [
+          {'url': 'https://example.test/trains', 'text': 'Synthetic opened page evidence.'},
+        ]},
     ));
     final chunks = await build().handleStream(
       'Quali treni ci sono domani?', sessionId: 'hybrid-trains',
@@ -1144,7 +1156,9 @@ void main() {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
     when(() => cloud.shouldPreferCloudFor(any())).thenReturn(false);
     when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
-      toolId: 'web_search', output: 'Fixture evidence https://example.test/fixtures',
+      toolId: 'web_search', output: 'Fixture evidence https://example.test/fixtures', metadata: {'source_pages': [
+          {'url': 'https://example.test/fixtures', 'text': 'Synthetic opened page evidence.'},
+        ]},
     ));
     final chunks = await build().handleStream(
       'Quali partite ci sono stasera?', sessionId: 'hybrid-fixtures',
@@ -1173,7 +1187,9 @@ void main() {
   test('pre-searches Local mode without asking the model to emit a tool call', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
     when(() => webSearch.execute(any())).thenAnswer(
-      (_) async => const ToolResult(toolId: 'web_search', output: 'Weather evidence https://example.test/weather'),
+      (_) async => const ToolResult(toolId: 'web_search', output: 'Weather evidence https://example.test/weather', metadata: {'source_pages': [
+          {'url': 'https://example.test/weather', 'text': 'Synthetic opened page evidence.'},
+        ]}),
     );
 
     final chunks = await build()
@@ -1196,7 +1212,9 @@ void main() {
     when(() => webSearch.execute(any())).thenAnswer(
       (_) async => const ToolResult(
         toolId: 'web_search',
-        output: 'SYNTHETIC fixture: match archive https://example.test/football/2003',
+        output: 'SYNTHETIC fixture: match archive https://example.test/football/2003', metadata: {'source_pages': [
+          {'url': 'https://example.test/football/2003', 'text': 'Synthetic opened page evidence.'},
+        ]},
       ),
     );
     const question = 'résultat du match de championnat psg Auxerre en 2003';
@@ -1221,7 +1239,9 @@ void main() {
     when(() => webSearch.execute(any())).thenAnswer(
       (_) async => const ToolResult(
         toolId: 'web_search',
-        output: 'SYNTHETIC sports archive https://example.test/match',
+        output: 'SYNTHETIC sports archive https://example.test/match', metadata: {'source_pages': [
+          {'url': 'https://example.test/match', 'text': 'Synthetic opened page evidence.'},
+        ]},
       ),
     );
     const initial = 'résultat du match psg Auxerre en 2003';
@@ -1289,7 +1309,9 @@ void main() {
     when(() => webSearch.execute(any())).thenAnswer(
       (_) async => const ToolResult(
         toolId: 'web_search',
-        output: 'SYNTHETIC score fixture https://example.test/sports',
+        output: 'SYNTHETIC score fixture https://example.test/sports', metadata: {'source_pages': [
+          {'url': 'https://example.test/sports', 'text': 'Synthetic opened page evidence.'},
+        ]},
       ),
     );
     const question = 'résultat du match de championnat psg Auxerre en 2003';
@@ -1361,7 +1383,9 @@ void main() {
   test('repeated current question preserves history but supplies fresh evidence priority', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
     when(() => webSearch.execute(any())).thenAnswer(
-      (_) async => const ToolResult(toolId: 'web_search', output: 'Aurora: Bruna è la presidente dal 1 ottobre 2026. URL: https://example.test/nomina'),
+      (_) async => const ToolResult(toolId: 'web_search', output: 'Aurora: Bruna è la presidente dal 1 ottobre 2026. URL: https://example.test/nomina', metadata: {'source_pages': [
+          {'url': 'https://example.test/nomina', 'text': 'Synthetic opened page evidence.'},
+        ]}),
     );
     const history = [
       ChatTurn(role: ChatRole.user, content: 'Chi è il presidente di Aurora?'),
@@ -1375,6 +1399,25 @@ void main() {
     expect(request.systemPrompt, contains('Bruna'));
     expect(request.systemPrompt, contains('not verified facts'));
   });
+
+  for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
+    test('mandatory fresh lookup rejects discovery-only results in $mode', () async {
+      when(() => settings.runtimeMode).thenReturn(mode);
+      when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
+        toolId: 'web_search', output: 'Invented current version 999.0',
+        metadata: {'results': [
+          {'url': 'https://example.test/release', 'snippet': 'unverified 999.0'},
+        ]},
+      ));
+      final chunks = await build().handleStream(
+        'Qual è l ultima versione stabile di GitHub CLI?',
+        sessionId: 'snippet-only-$mode',
+      ).toList();
+      expect(chunks.single.providerId, 'web_verification_unavailable');
+      expect(chunks.single.text, isNot(contains('999.0')));
+      verifyNever(() => inference.stream(any()));
+    });
+  }
 
   test('failed Local search does not fabricate a current office holder', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
@@ -1432,7 +1475,9 @@ void main() {
       when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
       when(() => webSearch.execute(any())).thenAnswer(
         (_) async => const ToolResult(toolId: 'web_search',
-          output: 'Fresh public forecast https://example.test/forecast'),
+          output: 'Fresh public forecast https://example.test/forecast', metadata: {'source_pages': [
+          {'url': 'https://example.test/forecast', 'text': 'Synthetic opened page evidence.'},
+        ]}),
       );
       const history = [
         ChatTurn(role: ChatRole.user, content: 'meteo Roma'),

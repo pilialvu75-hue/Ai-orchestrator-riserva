@@ -296,6 +296,7 @@ abstract final class CloudRoutingBootstrap {
           // Web enrichment remains available; HYBRID Web is handled by the
           // consent-aware AssistantWebAwareOrchestrator instead.
           consentGatedAssistantCloud: false,
+          automaticPublicWeb: () => sl<AiRuntimeSettingsService>().automaticPublicWeb,
           runtimeMode: () => sl<AiRuntimeSettingsService>().runtimeMode,
           webSearchTool: assistantWebSearchTool,
           publicWebReader: publicWebReader,

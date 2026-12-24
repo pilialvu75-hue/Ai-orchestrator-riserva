@@ -4,6 +4,9 @@ import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_source_fallback.dart';
+import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repository.dart';
@@ -26,9 +29,13 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     required AiRuntimeMode Function() runtimeMode,
     this.consentGatedAssistantCloud = false,
     this.publicWebReader,
+    bool Function()? automaticPublicWeb,
   })  : _delegate = delegate,
         _webSearchTool = webSearchTool,
-        _runtimeMode = runtimeMode;
+        _runtimeMode = runtimeMode,
+        _automaticPublicWeb = automaticPublicWeb ?? _denyAutomaticPublicWeb;
+
+  static bool _denyAutomaticPublicWeb() => false;
 
   static const int _maxResults = 5;
 
@@ -42,6 +49,7 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
   }
   final Tool _webSearchTool;
   final AiRuntimeMode Function() _runtimeMode;
+  final bool Function() _automaticPublicWeb;
 
   /// The gated Chat transport cannot authorize a separate Web-search POST.
   /// In opt-in mode do not transmit the original question to an external
@@ -102,6 +110,7 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
           evidence = _mergeSystemPrompt(
             systemPrompt,
             'Public page excerpt from ${page.host} (not a complete site or repository inspection):\n${page.text}',
+            opened: true,
           );
         }
       } catch (_) {
@@ -140,30 +149,56 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
       );
     }
 
-    final query = AssistantWebSearchPolicy.extractQuery(userPrompt);
+    final explicitSearch = AssistantWebSearchPolicy.isExplicitSearchCommand(userPrompt);
+    final query = AssistantPublicQueryPolicy.admit(
+      userPrompt, allowTopicFragment: explicitSearch,
+    );
+    bool active() => !consentGatedAssistantCloud &&
+        _runtimeMode() == AiRuntimeMode.cloud &&
+        (explicitSearch || _automaticPublicWeb());
+    final requiresEvidence = AssistantWebSearchPolicy.requiresFreshEvidence(userPrompt);
+    if (query == null || !active()) {
+      onRuntimeNotice?.call('Public Web search not approved.');
+      return _delegate.sendMessage(
+        sessionId: sessionId,
+        userPrompt: userPrompt,
+        systemPrompt: requiresEvidence
+            ? _unavailableEvidence(systemPrompt)
+            : systemPrompt,
+        attachments: attachments,
+        onPartialResponse: onPartialResponse,
+        onRuntimeNotice: onRuntimeNotice,
+      );
+    }
     RuntimeEventLog.instance.emit(
       '[ASSISTANT_WEB_ENRICH] session=$sessionId mode=cloud action=search '
       'query_chars=${query.length}',
     );
 
-    final requiresEvidence = AssistantWebSearchPolicy.requiresFreshEvidence(userPrompt);
     String? enrichedSystemPrompt;
     try {
-      final result = await _webSearchTool.execute(<String, dynamic>{
-        'query': query,
-        'limit': _maxResults,
-      });
+      final tool = _webSearchTool;
+      final result = tool is WebSearchTool
+          ? await tool.executeApprovedQuery(query: query, isRequestActive: active)
+          : await tool.execute(<String, dynamic>{
+              'query': query, 'limit': _maxResults,
+            });
 
-      if (result.success && result.output.trim().isNotEmpty) {
+      final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
+      if (active() && result.success && result.output.trim().isNotEmpty &&
+          (!requiresEvidence || opened)) {
         enrichedSystemPrompt = _mergeSystemPrompt(
           systemPrompt,
           result.output,
+          opened: opened,
         );
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_WEB_ENRICH] session=$sessionId mode=cloud '
-          'status=success result_chars=${result.output.length}',
+          'status=${opened ? 'sources_opened' : 'discovery_only'} result_chars=${result.output.length}',
         );
-        onRuntimeNotice?.call('Fresh web context retrieved.');
+        onRuntimeNotice?.call(opened
+            ? 'Public source excerpts retrieved; claims require verification.'
+            : 'Search results found; no source page opened.');
       } else {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_WEB_ENRICH] session=$sessionId mode=cloud '
@@ -186,10 +221,7 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     }
 
     if (requiresEvidence && enrichedSystemPrompt == null) {
-      enrichedSystemPrompt = '${systemPrompt ?? ''}\n\n[WEB SEARCH UNAVAILABLE]\n'
-          'The requested public facts require current evidence. '
-          'Do not assert unverified current facts from memory or speculate. '
-          'Explain in the user language that live verification failed.';
+      enrichedSystemPrompt = _unavailableEvidence(systemPrompt);
     }
 
     return _delegate.sendMessage(
@@ -202,19 +234,27 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     );
   }
 
+  static String _unavailableEvidence(String? systemPrompt) =>
+      '${systemPrompt ?? ''}\n\n[WEB SEARCH UNAVAILABLE]\n'
+      'The requested public facts require opened public source evidence. '
+      'Do not assert unverified current facts from memory or speculate. '
+      'Explain in the user language that live verification failed.';
+
   String _mergeSystemPrompt(
     String? baseSystemPrompt,
-    String searchOutput,
-  ) {
+    String searchOutput, {
+    required bool opened,
+  }) {
     final sections = <String>[];
     final base = baseSystemPrompt?.trim();
     if (base != null && base.isNotEmpty) {
       sections.add(base);
     }
 
+    if (!opened) sections.add(AssistantWebSourceFallback.discoveryOnlyInstruction);
     sections.add(
-      'Fresh public web search results are provided below. Use them as primary '
-      'evidence for time-sensitive facts and cite only source URLs actually present in the results. '
+      'Public search results and any opened excerpts are provided below. '
+      'Only opened excerpts are evidence; cite only opened sources for factual claims. '
       'A link or generic search snippet is not proof of a specific claim. '
       'Verify the requested date, time, identity or quantity against the retrieved text; '
       'do not convert an undated mention into a current fact. '
