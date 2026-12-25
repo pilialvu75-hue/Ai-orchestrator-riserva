@@ -454,6 +454,7 @@ Future<void> initDependencies({
   sl.registerLazySingleton<ModelManagementService>(
     () => ModelManagementService(
       localAiRepository: sl<LocalAiRepository>(),
+      voiceModelDownloader: sl<VoiceModelDownloader>(),
     ),
   );
 
