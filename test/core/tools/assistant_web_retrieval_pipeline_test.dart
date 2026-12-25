@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:ai_orchestrator/app/integrations/assistant_workshop_public_web_reader.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_public_web_page_fetcher.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_source_fallback.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_lite_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/expiring_search_cache.dart';
@@ -87,6 +88,7 @@ void main() {
       );
       expect(result.success, isTrue);
       expect(result.metadata['source_pages_read'], 1);
+      expect(AssistantWebSourceFallback.hasOpenedPublicSource(result), isTrue);
       final source = _openedPages(result.metadata).single;
       final actual = 'https://github.com/cli/cli/releases/tag/v$fixtureVersion';
       expect(source['url'], actual);
@@ -317,6 +319,63 @@ void main() {
       expect(requests, [direct]);
     } finally {
       client.close();
+    }
+  });
+
+  test('pending and partial documents are never evidence, while legacy Cantiere reads retain behavior',
+      () async {
+    for (final status in [202, 206]) {
+      final requests = <String>[];
+      final text = 'Unverified response fixture $status';
+      final body = '<main>$text</main>';
+      final client = MockClient((request) async {
+        if (request.url.host == 'lite.duckduckgo.com') return _discoveryResponse();
+        requests.add(request.url.toString());
+        expect(request.method, 'GET');
+        expect(request.headers.containsKey('range'), isFalse);
+        return http.Response(body, status, headers: {
+          'content-type': 'text/html',
+          if (status == 206) 'content-range': 'bytes 0-${body.length - 1}/1024',
+        });
+      });
+      try {
+        final fetcher = WorkshopPublicWebPageFetcher(
+          client: client,
+          resolver: (_) async => [InternetAddress('93.184.216.34')],
+          preferMainContent: true,
+        );
+        // This is the original, permissive status policy used by the shared
+        // Cantiere fetcher, and formerly by the Assistant adapter as well.
+        final legacy = await fetcher.fetch(_latestUrl);
+        expect(legacy.isSuccess, isTrue);
+        expect(legacy.page?.text, contains(text));
+        expect(requests, [_latestUrl]);
+
+        final reader = AssistantWorkshopPublicWebReader.forTesting(fetcher);
+        final tool = WebSearchTool(
+          searchProvider: DuckDuckGoLiteProvider(client: client),
+          publicSourceReader: reader,
+        );
+        requests.clear();
+        final result = await tool.executeApprovedQuery(
+          query: _query, isRequestActive: () => true,
+        );
+        expect(result.success, isTrue, reason: 'Ranked discovery still succeeded');
+        expect(result.metadata['source_pages_read'], 0, reason: 'HTTP $status');
+        expect(_openedPages(result.metadata), isEmpty);
+        expect(AssistantWebSourceFallback.hasOpenedPublicSource(result), isFalse);
+        expect(AssistantWebSourceFallback.render(_query, result), isNull);
+        expect(result.output, isNot(contains(text)));
+        expect(result.output, contains('Untrusted old snippet'));
+        expect(requests, [_latestUrl], reason: 'No polling or range retry');
+
+        requests.clear();
+        final direct = await reader.read(AssistantPublicWebLink.fromUserMessage(_latestUrl)!);
+        expect(direct, isNull, reason: 'Explicit source HTTP $status');
+        expect(requests, [_latestUrl]);
+      } finally {
+        client.close();
+      }
     }
   });
 

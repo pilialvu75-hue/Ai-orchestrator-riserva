@@ -20,3 +20,30 @@ Il caso osservato il 24/12: il proprietario aveva creato un invito valido in D1,
 Fonti API ufficiali: [D1 query](https://developers.cloudflare.com/api/d1/methods/query/), [Access policy update](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/update/), [uso policy](https://developers.cloudflare.com/api/zero-trust/access/policies/usage/methods/get/), [Access applicazione](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/get/).
 
 Test offline `node --test test/airlab/web_invite_access_sync.mjs`: fixture sintetiche, nessun traffico Cloudflare. Non prova disponibilità, compatibilità account o consegna email.
+
+
+## Diagnosi di incompatibilità schema (sola lettura)
+
+Il contratto del [GET della policy riutilizzabile](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/get/)
+e del [PUT corrispondente](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/update/)
+è stato confrontato anche con le interfacce ufficiali
+[`PolicyGetResponse` e `PolicyUpdateParams` dello SDK TypeScript, commit a676afa5](https://github.com/cloudflare/cloudflare-typescript/blob/a676afa514671711518f0d45421f65f9091d26a2/src/resources/zero-trust/access/policies.ts).
+Le chiavi note sono già tutte presenti nelle liste correnti. Nessuna nuova
+chiave è autorizzata a essere omessa dal PUT.
+
+`precedence` è documentato nel diverso
+[GET di una policy associata a un'app](https://developers.cloudflare.com/api/zero-trust/access/applications/policies/methods/get/):
+esprime l'ordine di valutazione nell'app. Non è documentato come metadata
+read-only del GET riutilizzabile account-scoped, perciò **non** è ammesso né
+ignorato come tale. Se un GET riutilizzabile restituisce chiavi fuori schema,
+sia audit sia apply si fermano prima di qualsiasi PUT. Il codice diagnostico
+`unknown_policy_field:app_precedence_0:unclassified_count_1` indica, a titolo
+di esempio sintetico, l'assenza del solo nome noto application-scoped e il
+numero di altre chiavi non classificate. Con `app_precedence_1`, la chiave
+documentata application-scoped è presente, senza riportarne il valore.
+I nomi o valori di chiavi non classificate, identità, policy e body non sono
+mai pubblicati. Il conteggio non prova la natura dei campi sconosciuti.
+Non trattare il risultato come successo, non allentare il filtro e non
+abilitare la sincronizzazione fino a una verifica indipendente ufficiale
+della compatibilità. Nessun traffico Cloudflare nel collaudo di questo
+cambiamento.

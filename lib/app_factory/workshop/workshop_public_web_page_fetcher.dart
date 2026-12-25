@@ -88,6 +88,10 @@ final class WorkshopPublicWebPageFetcher {
   Future<WorkshopWebPageFetchResult> fetch(
     String rawUrl, {
     bool isOffline = false,
+    // Assistant source evidence requires a complete GET representation, not
+    // a pending (202), partial (206), or other non-document success response.
+    // Cantiere retains its original response policy unless explicitly opted in.
+    bool requireCompleteDocumentResponse = false,
     // Optional stricter caller policy, evaluated before DNS or HTTP on every
     // hop. Existing explicit Cantiere reads retain their previous defaults.
     bool Function(Uri destination)? admitDestination,
@@ -236,7 +240,8 @@ final class WorkshopPublicWebPageFetcher {
         continue;
       }
 
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode < 200 || response.statusCode >= 300 ||
+          (requireCompleteDocumentResponse && response.statusCode != 200)) {
         await _cancelResponseBody(response);
         _log(
           'status=http_failure host=${_safeHost(current)} '

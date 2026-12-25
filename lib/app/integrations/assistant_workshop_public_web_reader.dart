@@ -57,6 +57,7 @@ final class AssistantWorkshopPublicWebReader implements AssistantPublicWebReader
     try {
       final response = await fetcher.fetch(
         link.url.toString(),
+        requireCompleteDocumentResponse: true,
         admitDestination: link.isRankedSearchResult ? _admitRankedDestination : null,
         isRequestActive: link.requestActivity,
       );

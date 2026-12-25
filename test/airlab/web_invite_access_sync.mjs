@@ -151,3 +151,55 @@ for(const [field,value,code] of [
   });
   assert.equal(denied.puts,0);
 });
+
+
+test('application-only precedence is diagnosed but not silently admitted as reusable metadata',async()=>{
+  for(const mode of ['audit','apply']){
+    const denied=fake({policy:{precedence:1}});
+    await assert.rejects(syncInvitations({env,mode,fetcher:denied.fetcher}),error=>{
+      assert.equal(safeSyncFailureCode(error),'unknown_policy_field:app_precedence_1:unclassified_count_0');
+      return true;
+    });
+    assert.equal(denied.puts,0);
+  }
+});
+
+test('unclassified policy keys and values are never emitted in diagnostics',async()=>{
+  for(const [policy,expected] of [
+    [{'private_owner@example.test':'fixture-sensitive-value'},
+      'unknown_policy_field:app_precedence_0:unclassified_count_1'],
+    [{precedence:'fixture-sensitive-value','arbitrary_key_credential':'private@example.test',
+      'private\nkey':'unexpected'},
+      'unknown_policy_field:app_precedence_1:unclassified_count_2'],
+  ]){
+    const denied=fake({policy});
+    await assert.rejects(syncInvitations({env,mode:'apply',fetcher:denied.fetcher}),error=>{
+      assert.equal(safeSyncFailureCode(error),expected);
+      assert.equal(error.message,expected);
+      return true;
+    });
+    assert.equal(denied.puts,0);
+  }
+});
+
+test('documented account-policy PUT retains every present mutable setting and omits only documented metadata',async()=>{
+  const existing={
+    name:'Private testers',decision:'allow',include:rules(['old@example.test']),
+    require:rules(['approved@example.test']),exclude:rules(['excluded@example.test']),
+    session_duration:'24h',
+    approval_groups:[{approvals_needed:1,email_addresses:['approver@example.test']}],
+    approval_required:true,
+    connection_rules:{rdp:{allowed_clipboard_local_to_remote_formats:['text'],
+      allowed_clipboard_remote_to_local_formats:[]}},
+    isolation_required:true,
+    mfa_config:{allowed_authenticators:['totp'],mfa_disabled:false,session_duration:'2h'},
+    policy_resolution_account_id:'c'.repeat(32),
+    purpose_justification_prompt:'fixture-only purpose',
+    purpose_justification_required:true,
+  };
+  const f=fake({policy:{...existing,created_at:'2026-12-01T00:00:00Z'}});
+  assert.equal((await syncInvitations({env,mode:'apply',fetcher:f.fetcher})).status,
+    'applied_verified');
+  assert.equal(f.puts,1);
+  assert.deepEqual(f.bodies[0],{...existing,include:rules(['new@example.test'])});
+});
