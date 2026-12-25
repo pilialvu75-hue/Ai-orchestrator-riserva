@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { planComicStory, onRequest } from '../../functions/api/cantiere/comic/story.js';
 
 const input = {
   where: 'In un giardino fantastico',
