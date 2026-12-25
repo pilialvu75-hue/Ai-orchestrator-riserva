@@ -88,6 +88,14 @@ final class WorkshopPublicWebPageFetcher {
   Future<WorkshopWebPageFetchResult> fetch(
     String rawUrl, {
     bool isOffline = false,
+    // Assistant source evidence requires a complete GET representation, not
+    // a pending (202), partial (206), or other non-document success response.
+    // Cantiere retains its original response policy unless explicitly opted in.
+    bool requireCompleteDocumentResponse = false,
+    // Optional stricter caller policy, evaluated before DNS or HTTP on every
+    // hop. Existing explicit Cantiere reads retain their previous defaults.
+    bool Function(Uri destination)? admitDestination,
+    bool Function()? isRequestActive,
   }) async {
     if (isOffline) {
       _log('status=skipped reason=offline');
@@ -112,7 +120,19 @@ final class WorkshopPublicWebPageFetcher {
     for (var redirectCount = 0;
         redirectCount <= maxRedirects;
         redirectCount++) {
+      if (isRequestActive?.call() == false) return _inactiveRequest();
+      if (admitDestination?.call(current) == false) {
+        // Do not log, resolve or request the rejected destination (it may carry
+        // a private query string or other unapproved URL material).
+        _log('status=rejected reason=destination_policy');
+        return const WorkshopWebPageFetchResult(
+          status: WorkshopWebPageFetchStatus.rejectedUrl,
+          reason: 'destination_policy',
+        );
+      }
       final rejection = await _publicUrlRejectionReason(current);
+      // DNS resolution is asynchronous. Consent/mode can change before GET.
+      if (isRequestActive?.call() == false) return _inactiveRequest();
       if (rejection != null) {
         _log(
           'status=rejected reason=$rejection host=${_safeHost(current)} '
@@ -158,6 +178,11 @@ final class WorkshopPublicWebPageFetcher {
           status: WorkshopWebPageFetchStatus.unavailable,
           reason: 'request_failed',
         );
+      }
+
+      if (isRequestActive?.call() == false) {
+        await _cancelResponseBody(response);
+        return _inactiveRequest();
       }
 
       if (_isRedirect(response.statusCode)) {
@@ -215,7 +240,8 @@ final class WorkshopPublicWebPageFetcher {
         continue;
       }
 
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode < 200 || response.statusCode >= 300 ||
+          (requireCompleteDocumentResponse && response.statusCode != 200)) {
         await _cancelResponseBody(response);
         _log(
           'status=http_failure host=${_safeHost(current)} '
@@ -379,6 +405,14 @@ final class WorkshopPublicWebPageFetcher {
     }
 
     return null;
+  }
+
+  static WorkshopWebPageFetchResult _inactiveRequest() {
+    _log('status=unavailable reason=request_inactive');
+    return const WorkshopWebPageFetchResult(
+      status: WorkshopWebPageFetchStatus.unavailable,
+      reason: 'request_inactive',
+    );
   }
 
   static Future<List<InternetAddress>> _defaultResolver(String host) {

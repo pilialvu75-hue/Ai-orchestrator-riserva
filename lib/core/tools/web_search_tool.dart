@@ -262,10 +262,19 @@ class WebSearchTool implements Tool {
       Iterable<AssistantPublicWebLink> links,
     ) async {
       final excerpts = await Future.wait(links.map((link) async {
+        var withinReadBudget = true;
         try {
           if (isRequestActive?.call() == false) return null;
           attempted++;
-          final page = await reader.read(link).timeout(const Duration(seconds: 7));
+          final leasedLink = link.withRequestActivity(() =>
+              withinReadBudget && isRequestActive?.call() != false);
+          final page = await reader.read(leasedLink).timeout(
+            const Duration(seconds: 7),
+            onTimeout: () {
+              withinReadBudget = false;
+              return null;
+            },
+          );
           if (isRequestActive?.call() == false || page == null) return null;
           final text = page.text.trim();
           if (text.isEmpty) return null;
@@ -285,6 +294,8 @@ class WebSearchTool implements Tool {
           };
         } catch (_) {
           return null;
+        } finally {
+          withinReadBudget = false;
         }
       }));
       return excerpts.whereType<Map<String, String>>().toList(growable: false);
