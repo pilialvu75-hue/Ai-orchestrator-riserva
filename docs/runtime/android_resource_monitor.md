@@ -132,3 +132,32 @@ configured KV/compute allocation relative to 4096 / 512 / 128; it does not
 reduce weight size or guarantee prevention of Android low-memory kills.
 Phi retains its existing conservative profile. The existing token budget uses
 the actual native context and trims conversation turns accordingly.
+
+## Aggressive Vulkan memory admission (Android)
+For Vulkan requests with at least 32 GPU layers on devices with at most
+8 GiB total physical RAM (or unknown total RAM), the cold allocation
+must have a measured available-memory sample covering the GGUF weight
+file size plus the OS memory threshold and the existing 512 MiB high
+pressure margin. This is a conservative admission estimate, **not**
+measured resident RAM/VRAM, not an exact allocation formula and not an
+OS guarantee. Unified/shared memory is not additional device memory.
+RSS, native heap and available RAM remain separate measurements.
+
+A fresh sample after model eviction is used. Refusal occurs before the
+native create call; the user can free RAM or choose a lighter model.
+No new CPU fallback, model selection, context or token-budget downgrade.
+The existing CPU fallback policy after an actual native failure is not
+changed by this admission policy. Existing CPU/low-layer and known
+larger-device profiles are unchanged.
+
+For an actually loaded scoped Vulkan session, the same high-pressure
+margin (or unavailable reading) blocks reuse or generation and releases
+the native handle via the existing safe shutdown. During generation the
+resource monitor cancels on this headroom condition before waiting for
+the OS critical threshold; pending shutdown remains tracked. Explicit
+verification and warmup use the same gate. A missing reading is not
+treated as zero nor healthy. The ordinary critical threshold and
+Windows diagnostics are unchanged. Lower memory pressure does not prove
+that a particular model/backend will fit; physical confirmation is still
+needed. The sampling cadence remains 2 seconds and cannot guarantee
+prevention of every LMK.

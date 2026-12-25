@@ -122,7 +122,26 @@ class _AndroidFfiWarmupSubsystem {
       }
     }
 
+    final resources = ResourceMonitor.instance;
+    final protectVulkan = AndroidVulkanMemoryAdmission.applies(resources.latest,
+          requestedGpuLayers: _owner.requestedGpuLayers,
+          backend: bindings.gpuBackendName()) &&
+        bindings.sessionMetrics(warmupSessionId)['gpu_layers'] != 0;
+    AndroidVulkanMemoryRefusal? memoryRefusal;
+    final removeVulkanWatcher = resources.watchVulkanHeadroom(
+      enabled: () => protectVulkan,
+      onRefusal: (refusal) {
+        memoryRefusal ??= refusal;
+        _owner._nativeSessionSubsystem.safeCancel(bindings, warmupSessionId);
+      },
+    );
+    if (protectVulkan) resources.retain();
     try {
+      if (protectVulkan) {
+        final loaded = await resources.sampleAfterPending();
+        final refusal = memoryRefusal ?? AndroidVulkanMemoryAdmission.residentRefusal(loaded);
+        if (refusal != null) throw refusal;
+      }
       _log(
         '[AI_RUNTIME_MONITOR] FORENSIC - File: android_ffi_runtime_provider.dart | Line: 2218 | Function: _runWarmup() | BEFORE warmup startGeneration',
       );
@@ -144,6 +163,8 @@ class _AndroidFfiWarmupSubsystem {
       );
       while (stopwatch.elapsed <
           AndroidFfiRuntimeProvider._verificationFirstTokenTimeout) {
+        final refusal = memoryRefusal;
+        if (refusal != null) throw refusal;
         _log(
           '[AI_RUNTIME_MONITOR] FORENSIC - File: android_ffi_runtime_provider.dart | Line: 2237 | Function: _runWarmup() | BEFORE warmup pollToken loop iteration',
         );
@@ -190,6 +211,11 @@ class _AndroidFfiWarmupSubsystem {
       );
       rethrow;
     } finally {
+      removeVulkanWatcher();
+      if (protectVulkan) {
+        resources.readNative = null;
+        resources.release();
+      }
       freeWarmupPromptPtr();
       calloc.free(tokenBufRaw);
       await _owner._shutdownNativeSessionGracefully(

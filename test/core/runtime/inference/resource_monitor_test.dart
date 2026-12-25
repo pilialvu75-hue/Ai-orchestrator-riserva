@@ -10,6 +10,144 @@ import 'package:flutter/services.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // Rounded synthetic example: aggressive Vulkan on a shared-memory
+  // phone, with a large model and insufficient headroom. No user log data.
+  ResourceSample androidRam(int availableMiB, {int totalMiB = 7168,
+    int thresholdMiB = 400, bool lowMemory = false}) => ResourceSample({
+      'availableBytes': availableMiB << 20,
+      'totalBytes': totalMiB << 20,
+      'thresholdBytes': thresholdMiB << 20,
+      'lowMemory': lowMemory,
+    });
+
+  test('aggressive Vulkan cold admission prevents native allocation without changing geometry', () async {
+    var creates = 0;
+    Future<int> create() async { creates++; return 42; }
+    const model = 2400 << 20;
+    await expectLater(AndroidVulkanMemoryAdmission.admitCold(
+      androidRam(1700), modelBytes: model, requestedGpuLayers: 50,
+      backend: 'VULKAN', create: create,
+    ), throwsA(isA<AndroidVulkanMemoryRefusal>().having((e) => e.reason,
+        'reason', 'cold_headroom')));
+    expect(creates, 0);
+    // Exact boundary = 2400 + 400 + 512 MiB. One MiB below is refused.
+    await expectLater(AndroidVulkanMemoryAdmission.admitCold(
+      androidRam(3311), modelBytes: model, requestedGpuLayers: 50,
+      backend: 'VULKAN', create: create,
+    ), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    expect(creates, 0);
+    expect(await AndroidVulkanMemoryAdmission.admitCold(
+      androidRam(3312), modelBytes: model, requestedGpuLayers: 50,
+      backend: 'VULKAN', create: create), 42);
+    expect(creates, 1);
+    // Small weights can still be admitted on the same device.
+    expect(await AndroidVulkanMemoryAdmission.admitCold(
+      androidRam(1700), modelBytes: 700 << 20, requestedGpuLayers: 50,
+      backend: 'VULKAN', create: create), 42);
+    expect(creates, 2);
+  });
+
+  test('cold admission does not silently reroute or block other runtime profiles', () async {
+    var creates = 0;
+    for (final (reading, layers, backend) in [
+      (androidRam(1700), 0, 'VULKAN'),
+      (androidRam(1700), 31, 'VULKAN'),
+      (androidRam(1700), 50, 'CPU_FALLBACK'),
+      (androidRam(1700, totalMiB: 12288), 50, 'VULKAN'),
+      (null, 0, 'VULKAN'),
+    ]) {
+      expect(await AndroidVulkanMemoryAdmission.admitCold(
+        reading, modelBytes: 2400 << 20, requestedGpuLayers: layers,
+        backend: backend, create: () async { creates++; return layers; }), layers);
+    }
+    expect(creates, 5);
+    for (final sample in [null, ResourceSample({'totalBytes': 7 << 30}),
+      androidRam(1700, thresholdMiB: 0), androidRam(9000)]) {
+      await expectLater(AndroidVulkanMemoryAdmission.admitCold(
+        sample, modelBytes: 2400 << 20, requestedGpuLayers: 50,
+        backend: 'VULKAN', create: () async { creates++; return 0; }),
+        throwsA(isA<AndroidVulkanMemoryRefusal>().having((e) => e.reason,
+            'reason', 'unknown_memory')));
+    }
+    expect(creates, 5);
+  });
+
+  test('resident high pressure releases exact cached session before decode', () async {
+    final cache = <int>{42};
+    var decodes = 0, releases = 0;
+    Future<void> start(ResourceSample? sample) async {
+      await AndroidVulkanMemoryAdmission.ensureResident(sample, release: () async {
+        releases++;
+        cache.remove(42);
+      });
+      decodes++;
+    }
+    final high = androidRam(880);
+    expect(high.critical, isFalse);
+    expect(high.pressured, isTrue);
+    await expectLater(start(high), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    expect((releases, decodes), (1,0));
+    expect(cache, isEmpty);
+    cache.add(42);
+    await start(androidRam(912)); // high boundary itself is healthy
+    expect((releases, decodes), (1,1));
+    expect(cache, {42});
+    await expectLater(start(null), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    expect((releases, decodes), (2,1));
+    expect(cache, isEmpty);
+    // Failed shutdown must propagate, never declare that a handle was released.
+    final failure = StateError('synthetic shutdown failure');
+    await expectLater(AndroidVulkanMemoryAdmission.ensureResident(high,
+        release: () async { throw failure; }), throwsA(same(failure)));
+  });
+
+  test('scoped resident watcher notices high and unknown during actual monitor samples', () async {
+    Map<Object?, Object?>? data = {
+      'availableBytes': 1500 << 20, 'totalBytes': 7168 << 20,
+      'thresholdBytes': 400 << 20,
+    };
+    final monitor = ResourceMonitor(sampler: () async => data, logger: (_) {});
+    addTearDown(monitor.dispose);
+    final reasons = <String>[];
+    var enabled = true;
+    final remove = monitor.watchVulkanHeadroom(
+        enabled: () => enabled, onRefusal: (refusal) => reasons.add(refusal.reason));
+    await monitor.sample();
+    expect(reasons, isEmpty);
+    data = {...data!, 'availableBytes': 880 << 20};
+    expect((await monitor.sample())!.critical, isFalse);
+    expect(reasons, ['resident_headroom']);
+    enabled = false;
+    await monitor.sample();
+    expect(reasons.length, 1);
+    enabled = true;
+    data = null;
+    await monitor.sample();
+    expect(reasons, ['resident_headroom','unknown_memory']);
+    remove();
+    await monitor.sample();
+    expect(reasons.length, 2);
+  });
+
+  test('post-eviction sampling waits for old in-flight sample and takes a fresh one', () async {
+    final first = Completer<Map<Object?, Object?>?>();
+    var calls = 0;
+    final monitor = ResourceMonitor(sampler: () async {
+      calls++;
+      if (calls == 1) return first.future;
+      return {'availableBytes': 3500 << 20, 'totalBytes': 7168 << 20,
+        'thresholdBytes': 400 << 20};
+    }, logger: (_) {});
+    addTearDown(monitor.dispose);
+    final old = monitor.sample();
+    final fresh = monitor.sampleAfterPending();
+    first.complete({'availableBytes': 1600 << 20, 'totalBytes': 7168 << 20,
+      'thresholdBytes': 400 << 20});
+    expect((await old)!.availableBytes, 1600 << 20);
+    expect((await fresh)!.availableBytes, 3500 << 20);
+    expect(calls, 2);
+  });
+
   test('engine readings preserve zero and reject invalid CPU percentages', () {
     final tracker = WindowsEngineProcessTracker();
     addTearDown(tracker.dispose);

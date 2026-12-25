@@ -22,6 +22,15 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
             final resources = ResourceMonitor.instance;
             resources.retain();
             resources.addCriticalListener(cancellationToken.cancel);
+            var protectVulkan = false;
+            AndroidVulkanMemoryRefusal? memoryRefusal;
+            final removeVulkanWatcher = resources.watchVulkanHeadroom(
+              enabled: () => protectVulkan && !cancellationToken.isCancelled,
+              onRefusal: (refusal) {
+                memoryRefusal = refusal;
+                cancellationToken.cancel();
+              },
+            );
             try {
             AndroidFfiRuntimeProvider._log(
               '[AI_RUNTIME_MONITOR] FORENSIC - File: android_ffi_runtime_provider.dart | Line: 1693 | Function: streamVerificationInference() | BEFORE calling _runInVerificationScope()',
@@ -84,7 +93,11 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                       bindings,
                     );
                   }
-                  final sample = await resources.sample();
+                  final backend = bindings.gpuBackendName();
+                  final initialSample = await resources.sample();
+                  final sample = AndroidVulkanMemoryAdmission.applies(initialSample,
+                          requestedGpuLayers: effectiveGpuLayers, backend: backend)
+                      ? await resources.sampleAfterPending() : initialSample;
                   if (sample?.critical == true || cancellationToken.isCancelled) {
                     AndroidFfiRuntimeProvider._log('[RESOURCE_GUARD] action=defer reason=critical_memory');
                     AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
@@ -98,13 +111,30 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                     requestedGpuLayers: effectiveGpuLayers,
                     memoryConstrained: resources.isMemoryConstrained(modelId),
                   );
-                  final verificationSessionId = await createNativeSessionOffUi(
-                    modelPath,
-                    nGpuLayers: effectiveGpuLayers,
-                    nCtx: profile.context,
-                    nBatch: profile.batch,
-                    nMicroBatch: profile.microBatch,
-                  );
+                  final scopedVulkan = AndroidVulkanMemoryAdmission.applies(sample,
+                      requestedGpuLayers: effectiveGpuLayers, backend: backend);
+                  final int verificationSessionId;
+                  try {
+                    verificationSessionId = await AndroidVulkanMemoryAdmission.admitCold(
+                      sample, modelBytes: scopedVulkan ? await File(modelPath).length() : 0,
+                      requestedGpuLayers: effectiveGpuLayers, backend: backend,
+                      create: () => createNativeSessionOffUi(
+                        modelPath,
+                        nGpuLayers: effectiveGpuLayers,
+                        nCtx: profile.context,
+                        nBatch: profile.batch,
+                        nMicroBatch: profile.microBatch,
+                      ),
+                    );
+                  } on AndroidVulkanMemoryRefusal catch (refusal) {
+                    AndroidFfiRuntimeProvider._log(
+                        '[RESOURCE_GUARD] action=defer reason=${refusal.reason}');
+                    AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+                        stage: 'verification_memory_guard', message: refusal.message);
+                    verificationMonitor.update(RuntimeVerificationPhase.failed,
+                        message: refusal.message);
+                    return;
+                  }
                   if (verificationSessionId <= 0) {
                     final err = AndroidFfiRuntimeProvider._safeLastError(bindings, verificationSessionId);
                     AndroidFfiRuntimeProvider._finishWithRuntimeError(
@@ -137,6 +167,19 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                     }
                   }
                   try {
+                    protectVulkan = scopedVulkan &&
+                        bindings.sessionMetrics(verificationSessionId)['gpu_layers'] != 0;
+                    if (protectVulkan) {
+                      final loaded = await resources.sampleAfterPending();
+                      final refusal = AndroidVulkanMemoryAdmission.residentRefusal(loaded);
+                      if (refusal != null) {
+                        AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+                            stage: 'verification_memory_guard', message: refusal.message);
+                        verificationMonitor.update(RuntimeVerificationPhase.failed,
+                            message: refusal.message);
+                        return; // the existing finally releases the exact session
+                      }
+                    }
                     if (cancellationToken.isCancelled) {
                       AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
                           stage: 'verification_cancelled', message: 'Verification cancelled before generation.');
@@ -175,11 +218,12 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                         freeVerificationPromptPtr();
                         _safeCancel(bindings, verificationSessionId);
                         if (!controller.isClosed) {
+                          final refusal = memoryRefusal;
                           AndroidFfiRuntimeProvider._finishWithRuntimeError(
                             controller,
-                            stage: 'verification_cancelled',
-                            message: 'Verification cancelled.',
-                            state: InferenceTerminalState.cancelled,
+                            stage: refusal != null ? 'verification_memory_guard' : 'verification_cancelled',
+                            message: refusal?.message ?? 'Verification cancelled.',
+                            state: refusal == null ? InferenceTerminalState.cancelled : InferenceTerminalState.failed,
                           );
                         }
                         verificationMonitor.update(
@@ -336,6 +380,7 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                       await controller.close();
                     }
                   } finally {
+                    protectVulkan = false;
                     freeVerificationPromptPtr();
                     _discardStructuralTemplateOutput();
                     calloc.free(tokenBufRaw);
@@ -377,6 +422,7 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
             );
             } finally {
               resources.removeCriticalListener(cancellationToken.cancel);
+              removeVulkanWatcher();
               resources.release();
             }
           });

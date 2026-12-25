@@ -173,26 +173,32 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               var slotClaimed = false;
               final resources = ResourceMonitor.instance;
               resources.retain();
-              void handleCriticalMemory() {
+              void handleMemoryPressure(String reason) {
                 if (flowState.memoryCancellationSent || controller.isClosed ||
                     cancellationToken.isCancelled) return;
                 flowState.memoryCancellationSent = true;
+                flowState.memoryCancellationReason = reason;
                 resources.recordModelPressure(
                   request.modelId ?? request.modelPath ?? '',
                 );
                 _updateRuntimeStatus(LocalRuntimeStatus.failed,
                     message: _StreamFlowControlState.memoryPressureMessage);
-                AndroidFfiRuntimeProvider._log('[RESOURCE_GUARD] action=cancel reason=critical_memory');
+                AndroidFfiRuntimeProvider._log('[RESOURCE_GUARD] action=cancel reason=$reason');
                 cancellationToken.cancel();
                 if (!controller.isClosed) {
                   AndroidFfiRuntimeProvider._finishWithRuntimeError(
                     controller,
-                    stage: 'critical_memory',
+                    stage: reason,
                     message: _StreamFlowControlState.memoryPressureMessage,
                   );
                 }
               }
+              void handleCriticalMemory() => handleMemoryPressure('critical_memory');
               resources.addCriticalListener(handleCriticalMemory);
+              final removeVulkanWatcher = resources.watchVulkanHeadroom(
+                enabled: () => flowState.protectVulkanResident,
+                onRefusal: (_) => handleMemoryPressure('vulkan_memory_headroom'),
+              );
               try {
               AndroidFfiRuntimeProvider._log(
                 '[ACTION_BODY_BEGIN] sessionId=${request.sessionId} '
@@ -427,9 +433,10 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               } finally {
                 try {
                   resources.removeCriticalListener(handleCriticalMemory);
+                  removeVulkanWatcher();
                   if (flowState.memoryCancellationSent && _bindings != null) {
                     await _nativeSessionSubsystem.releaseAllNativeSessions(
-                        _bindings!, reason: 'critical_memory');
+                        _bindings!, reason: flowState.memoryCancellationReason);
                     resources.readNative = null;
                     _updateRuntimeStatus(LocalRuntimeStatus.failed,
                         message: _StreamFlowControlState.memoryPressureMessage);

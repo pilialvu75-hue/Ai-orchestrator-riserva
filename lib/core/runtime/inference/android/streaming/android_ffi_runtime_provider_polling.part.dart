@@ -116,7 +116,7 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
           _classifyFirstTokenTermination(
             flowState: flowState,
             attemptState: attemptState,
-            reason: flowState.memoryCancellationSent ? 'critical_memory' : 'poll_cancellation',
+            reason: flowState.memoryCancellationSent ? flowState.memoryCancellationReason : 'poll_cancellation',
             boundary: 'poll_loop',
             cancellation: true,
           );

@@ -55,7 +55,25 @@ class _AndroidFfiNativeSessionSubsystem {
         requestedGpuLayers: _owner.requestedGpuLayers,
         memoryConstrained: resources.isMemoryConstrained(modelId ?? modelPath),
       );
+      final desiredGpuLayers = _owner.requestedGpuLayers;
+      final backend = bindings.gpuBackendName();
+      bool scopedVulkan(ResourceSample? reading) =>
+          AndroidVulkanMemoryAdmission.applies(reading,
+              requestedGpuLayers: desiredGpuLayers, backend: backend);
       var existingSessionId = _owner._nativeSessionsByModel[modelPath];
+      if (existingSessionId != null &&
+          bindings.sessionIsActive(existingSessionId) == 1 &&
+          scopedVulkan(sample) &&
+          bindings.sessionMetrics(existingSessionId)['gpu_layers'] != 0) {
+        final resident = existingSessionId;
+        await AndroidVulkanMemoryAdmission.ensureResident(sample, release: () async {
+          _log('[RESOURCE_GUARD] action=release reason=vulkan_resident_headroom');
+          resources.recordModelPressure(modelId ?? modelPath);
+          resources.readNative = null;
+          await shutdownNativeSessionGracefully(bindings, resident,
+              reason: 'vulkan_resident_headroom', modelPath: modelPath);
+        });
+      }
       if (existingSessionId != null &&
           (sample?.pressured == true ||
               resources.isMemoryConstrained(modelId ?? modelPath)) &&
@@ -143,18 +161,13 @@ class _AndroidFfiNativeSessionSubsystem {
         '[AI_RUNTIME_MONITOR] FORENSIC - File: android_ffi_runtime_provider.dart | Line: 1973 | Function: _ensureNativeSession() | AFTER LRU eviction check',
       );
 
-      _log('[FFI_CREATE_SESSION] entering off-ui createSession path=$modelPath');
-      _log(
-        '[FORENSIC_BEFORE_LLB_CREATE_SESSION] modelId=${modelId ?? 'unknown'} model_path=$modelPath'
-        ' nativeSessionId=0 pointer_hex=0x0 pointer_address=0'
-        ' session_active=0 isolateHash=$isolateHash'
-        ' thread_id=$isolateHash session_cache_size=${_owner._nativeSessionsByModel.length}',
-      );
-      _log(
-        '[NATIVE_SESSION_LOAD_OFF_UI_BEGIN] modelId=${modelId ?? 'unknown'} model_path=$modelPath',
-      );
       resources.readNative = null;
-      final desiredGpuLayers = _owner.requestedGpuLayers;
+      // Eviction may have restored RAM. Do not decide cold admission from
+      // the sample taken before eviction, and do not infer weight usage from RSS.
+      final admissionSample = scopedVulkan(sample)
+          ? await resources.sampleAfterPending() : sample;
+      final modelBytes = scopedVulkan(admissionSample)
+          ? await File(modelPath).length() : 0;
       _log('[RESOURCE_PROFILE] reason=${profile.reason} '
           'n_ctx=${profile.context} n_batch=${profile.batch} n_ubatch=${profile.microBatch}');
       _log('[GPU_INIT] path=$modelPath requested_gpu_layers=$desiredGpuLayers');
@@ -163,12 +176,28 @@ class _AndroidFfiNativeSessionSubsystem {
         'gpu_layers=$desiredGpuLayers n_ctx=${profile.context} '
         'n_batch=${profile.batch}',
       );
-      int created = await createNativeSessionOffUi(
-        modelPath,
-        nGpuLayers: desiredGpuLayers,
-        nCtx: profile.context,
-        nBatch: profile.batch,
-        nMicroBatch: profile.microBatch,
+      int created = await AndroidVulkanMemoryAdmission.admitCold(
+        admissionSample, modelBytes: modelBytes,
+        requestedGpuLayers: desiredGpuLayers, backend: backend,
+        create: () {
+          _log('[FFI_CREATE_SESSION] entering off-ui createSession path=$modelPath');
+          _log(
+            '[FORENSIC_BEFORE_LLB_CREATE_SESSION] modelId=${modelId ?? 'unknown'} model_path=$modelPath'
+            ' nativeSessionId=0 pointer_hex=0x0 pointer_address=0'
+            ' session_active=0 isolateHash=$isolateHash'
+            ' thread_id=$isolateHash session_cache_size=${_owner._nativeSessionsByModel.length}',
+          );
+          _log(
+            '[NATIVE_SESSION_LOAD_OFF_UI_BEGIN] modelId=${modelId ?? 'unknown'} model_path=$modelPath',
+          );
+          return createNativeSessionOffUi(
+            modelPath,
+            nGpuLayers: desiredGpuLayers,
+            nCtx: profile.context,
+            nBatch: profile.batch,
+            nMicroBatch: profile.microBatch,
+          );
+        },
       );
       _log(
         '[NATIVE_SESSION_LOAD_OFF_UI_END] modelId=${modelId ?? 'unknown'} model_path=$modelPath session=$created gpu_layers=$desiredGpuLayers',
@@ -239,7 +268,26 @@ class _AndroidFfiNativeSessionSubsystem {
 
       final monitoredSession = created;
       resources.readNative = () => bindings.sessionMetrics(monitoredSession);
-      await resources.sample();
+      // Track the handle before sampling so cancellation/failed shutdown
+      // cannot lose an allocation. Never deliver a pressured Vulkan session.
+      final protectResident = scopedVulkan(admissionSample) &&
+          bindings.sessionMetrics(created)['gpu_layers'] != 0;
+      if (protectResident) {
+        _owner._nativeSessionId = created;
+        _owner._nativeSessionsByModel[modelPath] = created;
+        markSessionAsMostRecentlyUsed(modelPath);
+      }
+      final postLoad = protectResident
+          ? await resources.sampleAfterPending() : await resources.sample();
+      if (protectResident) {
+        await AndroidVulkanMemoryAdmission.ensureResident(postLoad, release: () async {
+          _log('[RESOURCE_GUARD] action=release reason=vulkan_post_load_headroom');
+          resources.recordModelPressure(modelId ?? modelPath);
+          resources.readNative = null;
+          await shutdownNativeSessionGracefully(bindings, created,
+              reason: 'vulkan_post_load_headroom', modelPath: modelPath);
+        });
+      }
       _owner._nativeSessionId = created;
       _owner._nativeSessionsByModel[modelPath] = created;
       markSessionAsMostRecentlyUsed(modelPath);

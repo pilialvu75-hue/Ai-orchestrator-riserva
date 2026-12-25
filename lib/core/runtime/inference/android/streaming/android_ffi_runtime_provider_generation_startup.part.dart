@@ -4,6 +4,8 @@ class _StreamFlowControlState {
   static const memoryPressureMessage =
       'Generazione fermata per pressione sulla memoria. Riprova quando la RAM è disponibile.';
   bool memoryCancellationSent = false;
+  String memoryCancellationReason = 'critical_memory';
+  bool protectVulkanResident = false;
   bool firstFfiInvocationAttempted = false;
   bool firstFfiInvocationCompleted = false;
 }
@@ -240,6 +242,18 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       AndroidFfiRuntimeProvider._log( '[FORENSIC_AFTER_CREATE_SESSION] nativeSessionId=$nativeSessionId', );
       AndroidFfiRuntimeProvider._log( '[FIRST_TOKEN_SESSION_CREATE_END] attemptId=${_currentFirstTokenAttemptId ?? 'unknown'}' ' sessionId=$sessionId nativeSessionId=$nativeSessionId', );
       AndroidFfiRuntimeProvider._log('[FFI_POST_CREATE_SESSION] session=$sessionId native_session=$nativeSessionId');
+    } on AndroidVulkanMemoryRefusal catch (refusal) {
+      _classifyFirstTokenTermination(flowState: flowState,
+          reason: refusal.reason, boundary: 'memory_admission');
+      AndroidFfiRuntimeProvider._log(
+          '[RESOURCE_GUARD] action=defer reason=${refusal.reason}');
+      _setPhase(RuntimePhase.failed);
+      _updateRuntimeStatus(LocalRuntimeStatus.failed, message: refusal.message);
+      if (!controller.isClosed) {
+        AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+            stage: 'memory_admission', message: refusal.message);
+      }
+      return null;
     } catch (error) {
       _classifyFirstTokenTermination( flowState: flowState, reason: 'session_create_exception', boundary: 'session_create', exception: true, );
       AndroidFfiRuntimeProvider._log('[FFI_EXCEPTION] session=$sessionId stage=session_create error=$error');
@@ -285,6 +299,10 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       AndroidFfiRuntimeProvider._finishWithRuntimeError( controller, stage: 'session_create', message: 'Failed to create runtime session.', details: 'Create failed with code $nativeSessionId: $errMsg', );
       return null;
     }
+    flowState.protectVulkanResident = AndroidVulkanMemoryAdmission.applies(
+          ResourceMonitor.instance.latest, requestedGpuLayers: requestedGpuLayers,
+          backend: gpuBackendName) &&
+        bindings.sessionMetrics(nativeSessionId)['gpu_layers'] != 0;
     AndroidFfiRuntimeProvider._log('[NATIVE_MODEL_LOAD_SUCCESS] path=$resolvedModelPath modelId=$modelId' ' session=$nativeSessionId');
     AndroidFfiRuntimeProvider._log('[NATIVE_CONTEXT_CREATE] path=$resolvedModelPath status=ok');
     AndroidFfiRuntimeProvider._logAi('native session ready');
@@ -477,6 +495,20 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       AndroidFfiRuntimeProvider._log(
         '[MODEL_EXECUTION] requested max_tokens=${request.maxTokens} exceeds safe limit, clamped to $maxTokens',
       );
+    }
+    // The active pressure listener checks this fresh sample before native
+    // startGeneration. Do not start a prefill after cancellation during
+    // prompt construction, or when shared Vulkan headroom is no longer safe.
+    if (flowState.protectVulkanResident) {
+      await ResourceMonitor.instance.sampleAfterPending();
+      if (cancellationToken.isCancelled) {
+        _classifyFirstTokenTermination(flowState: flowState,
+            reason: flowState.memoryCancellationSent
+                ? flowState.memoryCancellationReason : 'cancelled_before_start',
+            boundary: 'start_generation_preflight');
+        if (!controller.isClosed) await controller.close();
+        return null;
+      }
     }
     final loadedCheck = bindings.sessionIsActive(nativeSessionId);
     AndroidFfiRuntimeProvider._log('[MODEL_EXECUTION] llb_session_is_active before start_generation: $loadedCheck');
