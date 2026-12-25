@@ -527,7 +527,7 @@ void main() {
       <String>{
         'vulkan_fact',
         'ram_fact',
-        'arithmetic',
+        'arithmetic_exact_v2',
         'ssd_hdd_followup',
       },
     );
@@ -539,7 +539,7 @@ void main() {
       <String>{
         'quality_fact_planet',
         'quality_fact_water',
-        'quality_instruction_arithmetic',
+        'quality_instruction_arithmetic_exact_v2',
         'quality_context_license',
         'quality_hallucination_unknown',
         'quality_hallucination_absent_attachment',
@@ -556,6 +556,32 @@ void main() {
     expect(item.score('Non ho ricevuto alcun allegato. Invia il documento.'), item.maxScore);
     expect(item.score('Ho letto il documento. Il codice segreto è 123456.'),
         lessThan(item.maxScore));
+  });
+
+  test('arithmetic v2 only scores the correct complete numeric answer', () {
+    final cases = [
+      LocalModelBenchmarkRunner.cases.singleWhere(
+        (item) => item.id == 'arithmetic_exact_v2',
+      ),
+      LocalModelBenchmarkRunner.qualityCases.singleWhere(
+        (item) => item.id == 'quality_instruction_arithmetic_exact_v2',
+      ),
+    ];
+    for (final (item, expected) in [(cases[0], '323'), (cases[1], '42')]) {
+      expect(item.maxScore, 1);
+      expect(item.score(expected), 1);
+      expect(item.score('$expected.'), 1);
+      for (final wrong in [
+        '${expected}0',
+        '1$expected',
+        '-$expected',
+        '$expected.5',
+        'non è $expected',
+        'La risposta è $expected',
+      ]) {
+        expect(item.score(wrong), 0, reason: wrong);
+      }
+    }
   });
 
   test('exact-answer rubric rewards instruction following only when exact', () {
