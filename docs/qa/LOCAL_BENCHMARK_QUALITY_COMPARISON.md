@@ -20,3 +20,10 @@ only exposes validated identifiers and numeric scores.
 
 Inspiration: https://www.promptfoo.dev/docs/configuration/expected-outputs/deterministic/
 (original Python implementation using AIVEXUS's existing diagnostics).
+
+The arithmetic-only case IDs `arithmetic_exact_v2` and
+`quality_instruction_arithmetic_exact_v2` replace the old substring-scored
+cases. Each accepts only the expected complete normalized answer, so a wrong
+number containing the expected digits cannot receive points. Re-run a fresh
+baseline after this change: the comparator rejects legacy case identities as
+incomparable. This corrects the measurement rubric, not model accuracy.
