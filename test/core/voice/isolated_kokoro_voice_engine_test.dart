@@ -1,13 +1,16 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/read_aloud_transport.dart';
+import 'package:ai_orchestrator/core/voice/voice_tts_preference.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   const assets = <String, String>{
     'model': '/test/model.onnx',
     'voices': '/test/voices.bin',
@@ -45,6 +48,96 @@ void main() {
     expect(sink.beginCount, 2);
     expect(sink.pushCount, 1);
     expect(sink.finishCount, 1);
+    await engine.dispose();
+  });
+
+  test('missing Kokoro assets fails Live instead of completing silent output',
+      () async {
+    final sink = _FakeReadAloudSink();
+    var available = false;
+    var generated = 0;
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => available ? assets : null,
+      audioSink: sink,
+      generationRunner: (_) async {
+        generated++;
+        return KokoroTtsGeneratedAudio(
+          samples: Float32List.fromList(<double>[0.2]),
+          sampleRate: 24000,
+        );
+      },
+    );
+    engine.beginLiveSpeechSequence();
+    await expectLater(engine.speak('Risposta senza modello vocale.'),
+        throwsA(isA<StateError>().having((e) => e.message, 'message',
+            contains('Risorse vocali Kokoro'))));
+    expect(generated, 0);
+    expect(sink.pushCount, 0);
+    expect(sink.finishCount, 0);
+    expect(sink.stopCount, 1);
+    await engine.endLiveSpeechSequence(completed: false);
+    available = true;
+    engine.beginLiveSpeechSequence();
+    await engine.speak('Nuovo turno.');
+    await engine.endLiveSpeechSequence(completed: true);
+    expect(generated, 1);
+    expect(sink.pushCount, 1);
+    expect(sink.finishCount, 1);
+    await engine.dispose();
+  });
+
+  test('Android TTS false completion is a visible Live failure, not a fallback',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    SharedPreferences.setMockInitialValues({
+      VoiceTtsPreference.key: TtsBackend.androidSystem.name,
+    });
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var complete = false;
+    var speaks = 0;
+    messenger.setMockMethodCallHandler(VoiceTtsPreference.channel, (call) async {
+      if (call.method == 'speak') {
+        speaks++;
+        return complete;
+      }
+      if (call.method == 'stop') return true;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(VoiceTtsPreference.channel, null);
+      SharedPreferences.setMockInitialValues({});
+      debugDefaultTargetPlatformOverride = null;
+    });
+    final sink = _FakeReadAloudSink();
+    var generated = 0;
+    final engine = IsolatedKokoroVoiceEngine(
+      delegate: _FakeVoiceEngine(),
+      assetsProvider: () async => assets,
+      audioSink: sink,
+      generationRunner: (_) async {
+        generated++;
+        return KokoroTtsGeneratedAudio(
+          samples: Float32List.fromList(<double>[0.2]),
+          sampleRate: 24000,
+        );
+      },
+    );
+    engine.beginLiveSpeechSequence();
+    await expectLater(engine.speak('Risposta non completata.'),
+        throwsA(isA<StateError>().having((e) => e.message, 'message',
+            contains('non ha completato'))));
+    await engine.stopSpeaking();
+    await engine.endLiveSpeechSequence(completed: false);
+    expect(generated, 0);
+    expect(sink.pushCount, 0);
+    expect(await VoiceTtsPreference.read(), TtsBackend.androidSystem);
+    complete = true;
+    engine.beginLiveSpeechSequence();
+    await engine.speak('Nuovo turno.');
+    await engine.endLiveSpeechSequence(completed: true);
+    expect(speaks, 2);
+    expect(generated, 0);
     await engine.dispose();
   });
 
