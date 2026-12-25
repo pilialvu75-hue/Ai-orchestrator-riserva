@@ -1073,7 +1073,11 @@ final class WorkshopProposalImplementationRunner {
     );
     final certifiedLibraryEvidence = preflight?.certifiedLibraryEvidence;
     final context = _boundedJoined(
-      request.context,
+      request.context.where(
+        (entry) => !entry.trim().startsWith(
+          WorkshopPreflightInferencePipeline.approvedProposalContextPrefix,
+        ),
+      ),
       compact ? _retryContextChars : _primaryContextChars,
     );
     final boundedBuildRepair = _isBoundedBuildRepair(request);

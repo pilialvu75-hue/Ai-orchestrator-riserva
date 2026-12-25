@@ -51,16 +51,22 @@ void main() {
         plan,
         projectRequest: projectRequest,
       );
+      final selected = await WorkshopProjectExecutor(gateway: gateway).prepareTask(
+        plan,
+        'task:initial-implementation',
+        projectRequest: projectRequest,
+      );
 
       expect(session, isNotNull);
-      expect(session!.context.request.constraints,
-          contains('Owner project request: Crea una semplice app Contatore Test.'));
-      expect(session.context.request.constraints,
-          contains('WORKSHOP_APPROVED_PROPOSAL: Conserva tutti i requisiti.'));
-      expect(
-        session.context.request.operation,
-        WorkshopOperation.create,
-      );
+      for (final prepared in <WorkspaceSession>[session!, selected]) {
+        expect(prepared.context.request.constraints,
+            contains('Owner project request: Crea una semplice app Contatore Test.'));
+        expect(prepared.context.request.constraints,
+            isNot(contains('WORKSHOP_APPROVED_PROPOSAL: Conserva tutti i requisiti.')));
+        expect(prepared.context.request.context,
+            contains('WORKSHOP_APPROVED_PROPOSAL: Conserva tutti i requisiti.'));
+        expect(prepared.context.request.operation, WorkshopOperation.create);
+      }
     });
 
 
