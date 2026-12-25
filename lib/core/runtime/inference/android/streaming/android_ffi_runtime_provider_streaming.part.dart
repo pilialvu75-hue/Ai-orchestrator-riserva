@@ -194,7 +194,36 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                   );
                 }
               }
-              void handleCriticalMemory() => handleMemoryPressure('critical_memory');
+              void handleCriticalMemory() {
+                // Critical listeners run before ordinary sample listeners.
+                // Preserve the scoped Vulkan failure reason even when Android
+                // reaches critical pressure during loading or prefilling.
+                String? verifiedBackend;
+                if (!flowState.nativeSessionRouteKnown) {
+                  try {
+                    verifiedBackend = _bindings?.gpuBackendName();
+                  } on Object {
+                    // Unknown is not evidence that a backend is active.
+                  }
+                }
+                final scopedVulkan = AndroidVulkanMemoryAdmission.scopedCritical(
+                    resources.latest, requestedGpuLayers: requestedGpuLayers,
+                    verifiedBackend: verifiedBackend,
+                    nativeRouteKnown: flowState.nativeSessionRouteKnown,
+                    scopedResident: flowState.protectVulkanResident);
+                if (scopedVulkan) {
+                  final refusal = AndroidVulkanMemoryAdmission.residentRefusal(resources.latest);
+                  final available = resources.latest?.availableBytes;
+                  final message = !flowState.nativeSessionRouteKnown && verifiedBackend == null
+                      ? ('Memoria insufficiente prima di avviare il modello locale. '
+                          'RAM disponibile: ${available == null ? 'non verificabile' : '${available ~/ 1048576} MiB'}. '
+                          'Libera memoria o scegli un modello più leggero.')
+                      : refusal?.message;
+                  handleMemoryPressure('vulkan_memory_headroom', message: message);
+                } else {
+                  handleMemoryPressure('critical_memory');
+                }
+              }
               resources.addCriticalListener(handleCriticalMemory);
               final removeVulkanWatcher = resources.watchVulkanHeadroom(
                 enabled: () => flowState.protectVulkanResident,
@@ -402,9 +431,12 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               // healthy; otherwise release it before the OS has to kill the
               // process. This does not convert a successful answer into an
               // error and it runs inside the serialized inference boundary.
-              final postGenerationSample = await resources.sample();
+              final postGenerationSample = flowState.protectVulkanResident
+                  ? await resources.sampleAfterPending() : await resources.sample();
               if (!flowState.memoryCancellationSent &&
-                  postGenerationSample?.pressured == true) {
+                  AndroidVulkanMemoryAdmission.releaseAfterGeneration(
+                      postGenerationSample,
+                      scopedResident: flowState.protectVulkanResident)) {
                 resources.recordModelPressure(startup.modelId);
                 AndroidFfiRuntimeProvider._log(
                   '[POST_GENERATION_MEMORY_RELEASE] '
@@ -415,6 +447,7 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                   'threshold_bytes=${postGenerationSample?.thresholdBytes ?? -1} '
                   'pressure=${postGenerationSample?.pressure ?? 'unknown'}',
                 );
+                if (flowState.protectVulkanResident) resources.readNative = null;
                 await _shutdownNativeSessionGracefully(
                   startup.bindings,
                   startup.nativeSessionId,
@@ -436,6 +469,9 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                   resources.removeCriticalListener(handleCriticalMemory);
                   removeVulkanWatcher();
                   if (flowState.memoryCancellationSent && _bindings != null) {
+                    if (flowState.memoryCancellationReason == 'vulkan_memory_headroom') {
+                      resources.readNative = null;
+                    }
                     await _nativeSessionSubsystem.releaseAllNativeSessions(
                         _bindings!, reason: flowState.memoryCancellationReason);
                     resources.readNative = null;

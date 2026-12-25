@@ -15,6 +15,7 @@ class _AndroidFfiNativeSessionSubsystem {
     LlamaBridgeBindings bindings,
     String modelPath, {
     String? modelId,
+    CancellationToken? cancellationToken,
   }) async {
     try {
       final isolateHash = AndroidFfiRuntimeProvider._currentThreadId();
@@ -44,26 +45,14 @@ class _AndroidFfiNativeSessionSubsystem {
       }
       final resources = ResourceMonitor.instance;
       final sample = await resources.sample();
-      if (sample?.critical == true) {
-        _log('[RESOURCE_GUARD] action=defer reason=critical_memory');
-        throw StateError('Memoria insufficiente: attendi prima di avviare il modello locale.');
-      }
-      final profile = ResourceProfile.select(
-        sample,
-        phi: modelId == 'phi3_5_mini' ||
-            modelPath.toLowerCase().contains('phi-3.5'),
-        requestedGpuLayers: _owner.requestedGpuLayers,
-        memoryConstrained: resources.isMemoryConstrained(modelId ?? modelPath),
-      );
       final desiredGpuLayers = _owner.requestedGpuLayers;
       final backend = bindings.gpuBackendName();
       bool scopedVulkan(ResourceSample? reading) =>
           AndroidVulkanMemoryAdmission.applies(reading,
               requestedGpuLayers: desiredGpuLayers, backend: backend);
       var existingSessionId = _owner._nativeSessionsByModel[modelPath];
-      if (existingSessionId != null &&
+      if (scopedVulkan(sample) && existingSessionId != null &&
           bindings.sessionIsActive(existingSessionId) == 1 &&
-          scopedVulkan(sample) &&
           bindings.sessionMetrics(existingSessionId)['gpu_layers'] != 0) {
         final resident = existingSessionId;
         await AndroidVulkanMemoryAdmission.ensureResident(sample, release: () async {
@@ -74,6 +63,24 @@ class _AndroidFfiNativeSessionSubsystem {
               reason: 'vulkan_resident_headroom', modelPath: modelPath);
         });
       }
+      // Scoped critical pressure must also release a cached Vulkan handle
+      // before refusal. The ordinary critical policy remains unchanged.
+      if (sample?.critical == true) {
+        _log('[RESOURCE_GUARD] action=defer reason=critical_memory');
+        if (scopedVulkan(sample)) {
+          throw AndroidVulkanMemoryAdmission.coldRefusal(sample,
+              modelBytes: File(modelPath).lengthSync(),
+              requestedGpuLayers: desiredGpuLayers, backend: backend)!;
+        }
+        throw StateError('Memoria insufficiente: attendi prima di avviare il modello locale.');
+      }
+      final profile = ResourceProfile.select(
+        sample,
+        phi: modelId == 'phi3_5_mini' ||
+            modelPath.toLowerCase().contains('phi-3.5'),
+        requestedGpuLayers: desiredGpuLayers,
+        memoryConstrained: resources.isMemoryConstrained(modelId ?? modelPath),
+      );
       if (existingSessionId != null &&
           (sample?.pressured == true ||
               resources.isMemoryConstrained(modelId ?? modelPath)) &&
@@ -167,7 +174,7 @@ class _AndroidFfiNativeSessionSubsystem {
       final admissionSample = scopedVulkan(sample)
           ? await resources.sampleAfterPending() : sample;
       final modelBytes = scopedVulkan(admissionSample)
-          ? await File(modelPath).length() : 0;
+          ? File(modelPath).lengthSync() : 0;
       _log('[RESOURCE_PROFILE] reason=${profile.reason} '
           'n_ctx=${profile.context} n_batch=${profile.batch} n_ubatch=${profile.microBatch}');
       _log('[GPU_INIT] path=$modelPath requested_gpu_layers=$desiredGpuLayers');
@@ -179,6 +186,7 @@ class _AndroidFfiNativeSessionSubsystem {
       int created = await AndroidVulkanMemoryAdmission.admitCold(
         admissionSample, modelBytes: modelBytes,
         requestedGpuLayers: desiredGpuLayers, backend: backend,
+        isCancelled: () => cancellationToken?.isCancelled == true,
         create: () {
           _log('[FFI_CREATE_SESSION] entering off-ui createSession path=$modelPath');
           _log(
@@ -218,6 +226,9 @@ class _AndroidFfiNativeSessionSubsystem {
           '[FFI_CREATE_SESSION_RETURN] returned_session_id=$created path=$modelPath gpu_layers=$desiredGpuLayers');
 
       if (created <= 0 && desiredGpuLayers > 0) {
+        if (scopedVulkan(admissionSample) && cancellationToken?.isCancelled == true) {
+          throw const AndroidVulkanAdmissionCancelled();
+        }
         _log('[LOCAL_EXECUTION_CONFIG] mode=cpu_baseline gpu_layers=0 '
             'n_ctx=${profile.context} n_batch=${profile.batch}');
         _log(

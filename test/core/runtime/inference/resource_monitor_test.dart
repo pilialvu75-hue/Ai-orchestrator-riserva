@@ -45,6 +45,13 @@ void main() {
       androidRam(1700), modelBytes: 700 << 20, requestedGpuLayers: 50,
       backend: 'VULKAN', create: create), 42);
     expect(creates, 2);
+    // Cancellation after a measured healthy sample, before allocation,
+    // cannot launch the native worker even when memory itself would admit.
+    await expectLater(AndroidVulkanMemoryAdmission.admitCold(
+      androidRam(3500), modelBytes: model, requestedGpuLayers: 50,
+      backend: 'VULKAN', create: create, isCancelled: () => true,
+    ), throwsA(isA<AndroidVulkanAdmissionCancelled>()));
+    expect(creates, 2);
   });
 
   test('cold admission does not silently reroute or block other runtime profiles', () async {
@@ -72,6 +79,25 @@ void main() {
     expect(creates, 5);
   });
 
+  test('critical before backend initialization covers only prospective aggressive low-RAM request', () {
+    final critical = androidRam(300);
+    expect(critical.critical, isTrue);
+    bool scope(ResourceSample? sample, int layers, String? backend,
+        {bool known = false, bool resident = false}) =>
+        AndroidVulkanMemoryAdmission.scopedCritical(sample,
+            requestedGpuLayers: layers, verifiedBackend: backend,
+            nativeRouteKnown: known, scopedResident: resident);
+    expect(scope(critical, 50, null), isTrue);
+    expect(scope(null, 50, null), isTrue);
+    expect(scope(critical, 31, null), isFalse);
+    expect(scope(critical, 50, 'CPU_FALLBACK'), isFalse);
+    expect(scope(androidRam(300, totalMiB: 12288), 50, null), isFalse);
+    expect(scope(critical, 50, 'VULKAN'), isTrue);
+    expect(scope(critical, 50, null, known: true), isFalse,
+        reason: 'Known actual CPU fallback remains on legacy critical handling');
+    expect(scope(critical, 50, null, known: true, resident: true), isTrue);
+  });
+
   test('resident high pressure releases exact cached session before decode', () async {
     final cache = <int>{42};
     var decodes = 0, releases = 0;
@@ -95,10 +121,32 @@ void main() {
     await expectLater(start(null), throwsA(isA<AndroidVulkanMemoryRefusal>()));
     expect((releases, decodes), (2,1));
     expect(cache, isEmpty);
+    cache.add(42);
+    final critical = androidRam(300);
+    expect(critical.critical, isTrue);
+    await expectLater(start(critical), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    expect((releases, decodes), (3,1));
+    expect(cache, isEmpty);
     // Failed shutdown must propagate, never declare that a handle was released.
     final failure = StateError('synthetic shutdown failure');
     await expectLater(AndroidVulkanMemoryAdmission.ensureResident(high,
         release: () async { throw failure; }), throwsA(same(failure)));
+  });
+
+  test('successful scoped response releases resident on unknown or critical reading', () {
+    for (final sample in [null, ResourceSample({'totalBytes': 7 << 30}),
+      androidRam(880), androidRam(300)]) {
+      expect(AndroidVulkanMemoryAdmission.releaseAfterGeneration(sample,
+          scopedResident: true), isTrue);
+    }
+    expect(AndroidVulkanMemoryAdmission.releaseAfterGeneration(androidRam(1000),
+        scopedResident: true), isFalse);
+    // Legacy profiles release only on existing measured pressure, not on
+    // missing telemetry; successful output is independent of this decision.
+    expect(AndroidVulkanMemoryAdmission.releaseAfterGeneration(null,
+        scopedResident: false), isFalse);
+    expect(AndroidVulkanMemoryAdmission.releaseAfterGeneration(androidRam(880),
+        scopedResident: false), isTrue);
   });
 
   test('scoped resident watcher notices high and unknown during actual monitor samples', () async {

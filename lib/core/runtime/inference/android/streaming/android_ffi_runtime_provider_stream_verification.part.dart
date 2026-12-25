@@ -116,8 +116,9 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                   final int verificationSessionId;
                   try {
                     verificationSessionId = await AndroidVulkanMemoryAdmission.admitCold(
-                      sample, modelBytes: scopedVulkan ? await File(modelPath).length() : 0,
+                      sample, modelBytes: scopedVulkan ? File(modelPath).lengthSync() : 0,
                       requestedGpuLayers: effectiveGpuLayers, backend: backend,
+                      isCancelled: () => cancellationToken.isCancelled,
                       create: () => createNativeSessionOffUi(
                         modelPath,
                         nGpuLayers: effectiveGpuLayers,
@@ -126,6 +127,14 @@ extension AndroidFfiRuntimeStreamingVerificationExtension on AndroidFfiRuntimePr
                         nMicroBatch: profile.microBatch,
                       ),
                     );
+                  } on AndroidVulkanAdmissionCancelled {
+                    AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+                        stage: 'verification_cancelled',
+                        message: 'Verification cancelled before Vulkan allocation.',
+                        state: InferenceTerminalState.cancelled);
+                    verificationMonitor.update(RuntimeVerificationPhase.failed,
+                        message: 'Verification cancelled.');
+                    return;
                   } on AndroidVulkanMemoryRefusal catch (refusal) {
                     AndroidFfiRuntimeProvider._log(
                         '[RESOURCE_GUARD] action=defer reason=${refusal.reason}');

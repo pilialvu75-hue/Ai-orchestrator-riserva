@@ -137,21 +137,43 @@ class AndroidVulkanMemoryRefusal implements Exception {
   String toString() => message;
 }
 
+class AndroidVulkanAdmissionCancelled implements Exception {
+  const AndroidVulkanAdmissionCancelled();
+}
+
 class AndroidVulkanMemoryAdmission {
   static const maxDeviceBytes = 8 * 1024 * 1024 * 1024;
   static const headroomBytes = 512 * 1024 * 1024;
   static const aggressiveLayers = 32;
 
-  static bool applies(ResourceSample? sample, {
-    required int requestedGpuLayers, required String backend,
+  static bool prospectiveRequest(ResourceSample? sample, {
+    required int requestedGpuLayers,
   }) {
-    if (backend != 'VULKAN' || requestedGpuLayers < aggressiveLayers) {
-      return false;
-    }
+    if (requestedGpuLayers < aggressiveLayers) return false;
     final total = sample?.totalBytes;
     // Without total RAM we cannot establish that the device is outside
     // this guard. Unknown must not be interpreted as a larger device.
     return total == null || total <= maxDeviceBytes;
+  }
+
+  static bool applies(ResourceSample? sample, {
+    required int requestedGpuLayers, required String backend,
+  }) => backend == 'VULKAN' &&
+      prospectiveRequest(sample, requestedGpuLayers: requestedGpuLayers);
+
+  /// Before backend initialization there is no evidence of an actual
+  /// Vulkan session. Classify only the aggressive request, to stop an
+  /// implicit Cloud fallback on critical pressure before allocation.
+  static bool scopedCritical(ResourceSample? sample, {
+    required int requestedGpuLayers, required String? verifiedBackend,
+    required bool nativeRouteKnown, required bool scopedResident,
+  }) {
+    if (nativeRouteKnown) return scopedResident;
+    if (verifiedBackend == null) {
+      return prospectiveRequest(sample, requestedGpuLayers: requestedGpuLayers);
+    }
+    return applies(sample, requestedGpuLayers: requestedGpuLayers,
+        backend: verifiedBackend);
   }
 
   static bool _validSample(ResourceSample? sample) {
@@ -198,16 +220,29 @@ class AndroidVulkanMemoryAdmission {
           'Memoria insufficiente per continuare Vulkan: '
           '${_mib(reading.availableBytes!)} MiB disponibili, '
           'riserva minima ${_mib(reading.thresholdBytes! + headroomBytes + 1048575)} MiB. '
-          'Rilascio del modello richiesto; libera memoria o scegli un modello più leggero.');
+          'Libera memoria o scegli un modello più leggero.');
     }
     return null;
   }
+
+  /// A completed response stays successful, but an uncertain or pressured
+  /// resident allocation is not retained for a future scoped request.
+  static bool releaseAfterGeneration(ResourceSample? sample, {
+    required bool scopedResident,
+  }) => sample?.pressured == true ||
+      (scopedResident && residentRefusal(sample) != null);
 
   /// The same gate wraps the production allocation call and synthetic tests.
   static Future<T> admitCold<T>(ResourceSample? sample, {
     required int modelBytes, required int requestedGpuLayers,
     required String backend, required Future<T> Function() create,
+    bool Function()? isCancelled,
   }) async {
+    final scoped = applies(sample, requestedGpuLayers: requestedGpuLayers,
+        backend: backend);
+    if (scoped && isCancelled?.call() == true) {
+      throw const AndroidVulkanAdmissionCancelled();
+    }
     final refusal = coldRefusal(sample, modelBytes: modelBytes,
         requestedGpuLayers: requestedGpuLayers, backend: backend);
     if (refusal != null) throw refusal;

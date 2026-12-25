@@ -164,3 +164,11 @@ prevention of every LMK.
 These new local memory-admission/headroom stages explicitly do not authorize
 a Hybrid Cloud fallback or LOCAL AUTO alternative; existing unrelated failure
 routing continues unchanged. Retry only after explicit user action.
+Critical pressure follows the scoped memory-refusal route even when it is
+observed before backend initialization, solely for a prospective aggressive
+request on a low-RAM/unknown-memory device. This does not claim that Vulkan is
+active yet. Once the actual CPU route or larger RAM device is known, the
+existing critical policy remains intact. A canceled scoped request cannot
+launch an allocation after sampling. A completed answer remains successful
+but a scoped resident session is released if its final memory sample is
+unknown or unsafe.

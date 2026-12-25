@@ -7,6 +7,7 @@ class _StreamFlowControlState {
   String memoryCancellationReason = 'critical_memory';
   String memoryCancellationMessage = memoryPressureMessage;
   bool protectVulkanResident = false;
+  bool nativeSessionRouteKnown = false;
   bool firstFfiInvocationAttempted = false;
   bool firstFfiInvocationCompleted = false;
 }
@@ -238,11 +239,21 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
         bindings,
         resolvedModelPath,
         modelId: modelId,
+        cancellationToken: cancellationToken,
       );
       flowState.firstFfiInvocationCompleted = true;
       AndroidFfiRuntimeProvider._log( '[FORENSIC_AFTER_CREATE_SESSION] nativeSessionId=$nativeSessionId', );
       AndroidFfiRuntimeProvider._log( '[FIRST_TOKEN_SESSION_CREATE_END] attemptId=${_currentFirstTokenAttemptId ?? 'unknown'}' ' sessionId=$sessionId nativeSessionId=$nativeSessionId', );
       AndroidFfiRuntimeProvider._log('[FFI_POST_CREATE_SESSION] session=$sessionId native_session=$nativeSessionId');
+    } on AndroidVulkanAdmissionCancelled {
+      _classifyFirstTokenTermination(flowState: flowState,
+          reason: 'cancelled_before_memory_admission', boundary: 'memory_admission');
+      _updateRuntimeStatus(flowState.memoryCancellationSent
+          ? LocalRuntimeStatus.failed : LocalRuntimeStatus.ready,
+          message: flowState.memoryCancellationSent ? flowState.memoryCancellationMessage
+              : 'Richiesta annullata prima della preparazione Vulkan.');
+      if (!controller.isClosed) await controller.close();
+      return null;
     } on AndroidVulkanMemoryRefusal catch (refusal) {
       _classifyFirstTokenTermination(flowState: flowState,
           reason: refusal.reason, boundary: 'memory_admission');
@@ -304,6 +315,7 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
           ResourceMonitor.instance.latest, requestedGpuLayers: requestedGpuLayers,
           backend: gpuBackendName) &&
         bindings.sessionMetrics(nativeSessionId)['gpu_layers'] != 0;
+    flowState.nativeSessionRouteKnown = true;
     AndroidFfiRuntimeProvider._log('[NATIVE_MODEL_LOAD_SUCCESS] path=$resolvedModelPath modelId=$modelId' ' session=$nativeSessionId');
     AndroidFfiRuntimeProvider._log('[NATIVE_CONTEXT_CREATE] path=$resolvedModelPath status=ok');
     AndroidFfiRuntimeProvider._logAi('native session ready');
