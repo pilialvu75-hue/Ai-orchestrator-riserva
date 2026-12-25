@@ -183,6 +183,21 @@ class WebSearchTool implements Tool {
               .toList(growable: false),
         },
       );
+    } on SearchDiscoveryUnavailable catch (error) {
+      RuntimeEventLog.instance.emit(
+        '[WEBSEARCH_EXIT] success=false reason=${error.reason.code} '
+        'status=${error.statusCode}',
+      );
+      return ToolResult(
+        toolId: id,
+        output: '',
+        success: false,
+        error: 'Search provider unavailable; no results retrieved.',
+        metadata: <String, Object?>{
+          'failure_reason': error.reason.code,
+          'status_code': error.statusCode,
+        },
+      );
     } on TimeoutException catch (error) {
       RuntimeEventLog.instance.emit(
         includeErrorDetailsInDiagnostics
@@ -247,22 +262,40 @@ class WebSearchTool implements Tool {
       Iterable<AssistantPublicWebLink> links,
     ) async {
       final excerpts = await Future.wait(links.map((link) async {
+        var withinReadBudget = true;
         try {
           if (isRequestActive?.call() == false) return null;
           attempted++;
-          final page = await reader.read(link).timeout(const Duration(seconds: 7));
+          final leasedLink = link.withRequestActivity(() =>
+              withinReadBudget && isRequestActive?.call() != false);
+          final page = await reader.read(leasedLink).timeout(
+            const Duration(seconds: 7),
+            onTimeout: () {
+              withinReadBudget = false;
+              return null;
+            },
+          );
           if (isRequestActive?.call() == false || page == null) return null;
           final text = page.text.trim();
           if (text.isEmpty) return null;
+          final source = AssistantPublicWebLink.fromSearchResult(
+            (page.sourceUrl ?? link.url).toString(),
+          );
+          // The final destination must still be a shareable ranked-source URL.
+          // Never cite a redirect target carrying query credentials or tokens.
+          if (source == null) return null;
           return <String, String>{
-            'url': link.url.toString(),
-            'host': page.host,
+            'url': source.url.toString(),
+            if (source.url != link.url) 'requested_url': link.url.toString(),
+            'host': source.url.host,
             'text': text.length <= _maxPageChars
                 ? text
                 : '${text.substring(0, _maxPageChars)} [truncated]',
           };
         } catch (_) {
           return null;
+        } finally {
+          withinReadBudget = false;
         }
       }));
       return excerpts.whereType<Map<String, String>>().toList(growable: false);

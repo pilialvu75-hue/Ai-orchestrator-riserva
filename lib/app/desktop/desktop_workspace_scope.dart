@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 class DesktopWorkspaceScope extends InheritedWidget {
   const DesktopWorkspaceScope({
     required this.workspaceId,
+    this.isActive = true,
     required this.openNewCantiereTab,
     required this.renameWorkspace,
     required this.registerBeforeClose,
@@ -15,6 +16,9 @@ class DesktopWorkspaceScope extends InheritedWidget {
   });
 
   final int workspaceId;
+  /// True only for the visible desktop tab; manual control cannot remain active
+  /// in a parked tab.
+  final bool isActive;
   final VoidCallback openNewCantiereTab;
   final ValueChanged<String> renameWorkspace;
   final ValueChanged<Future<void> Function()> registerBeforeClose;
@@ -26,6 +30,7 @@ class DesktopWorkspaceScope extends InheritedWidget {
   @override
   bool updateShouldNotify(DesktopWorkspaceScope oldWidget) {
     return workspaceId != oldWidget.workspaceId ||
+        isActive != oldWidget.isActive ||
         openNewCantiereTab != oldWidget.openNewCantiereTab ||
         renameWorkspace != oldWidget.renameWorkspace ||
         registerBeforeClose != oldWidget.registerBeforeClose;

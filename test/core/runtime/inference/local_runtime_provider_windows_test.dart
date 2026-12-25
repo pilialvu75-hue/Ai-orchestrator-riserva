@@ -6,10 +6,22 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_memory_guard.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _ProcessProvider extends LocalRuntimeProvider {
-  _ProcessProvider(this.script);
+  _ProcessProvider(this.script, {ResourceMonitor? resources})
+      : super(windowsResources: resources ?? _healthyResources());
+
+  static ResourceMonitor _healthyResources() {
+    final monitor = ResourceMonitor(sampler: () async => <Object?, Object?>{
+      'windowsSample': true, 'totalBytes': 16 * 1073741824,
+      'availableBytes': 8 * 1073741824, 'windowsCommitAvailableBytes': 8 * 1073741824,
+    }, logger: (_) {});
+    addTearDown(monitor.dispose);
+    return monitor;
+  }
   final String script;
   late String executable;
   late List<String> arguments;
@@ -56,6 +68,24 @@ void main() {
       ).toList();
       return provider;
     }
+
+    test('CLI cold load cannot bypass CPU memory admission', () async {
+      final script = File('${temporary.path}/must-not-start.ps1');
+      final monitor = ResourceMonitor(sampler: () async => <Object?, Object?>{
+        'windowsSample': true, 'totalBytes': 16 * 1073741824,
+        'availableBytes': 1073741824, 'windowsCommitAvailableBytes': 8 * 1073741824,
+      }, logger: (_) {});
+      addTearDown(monitor.dispose);
+      final provider = _ProcessProvider(script.path, resources: monitor);
+      final responses = await provider.streamInference(
+        request: InferenceRequest(sessionId: 'cpu-budget', prompt: 'OK',
+          modelId: 'phi3_5_mini', modelPath: model.path, maxTokens: 16),
+        cancellationToken: CancellationToken(),
+      ).toList();
+      expect(provider.started.isCompleted, isFalse);
+      expect(responses.last.isError, isTrue);
+      expect(responses.last.errorMessage, WindowsMemoryPressure.cpuAdmissionMessage);
+    });
 
     test('drains final buffered stdout before marking the runtime verified', () async {
       final provider = await run("[Console]::Out.Write('391 [end of text]'); exit 0");

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.dart';
+import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_project_extension.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_browser_audio.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_access_admin_page.dart';
@@ -11,6 +12,9 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_ai_coder_p
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_constructor_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_generator_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_workspace_access.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_tools_page.dart';
@@ -188,6 +192,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   // Open on projects, not the technical diagnostics screen.
   int _selectedIndex = 1;
   int _newProjectRequest = 0;
+  AivexusProjectKind _newProjectKind = AivexusProjectKind.software;
   Timer? _presenceTimer;
 
   @override
@@ -226,6 +231,22 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   void dispose() {
     _presenceTimer?.cancel();
     super.dispose();
+  }
+
+  void _openNewProject(AivexusProjectKind kind) {
+    setState(() {
+      _newProjectKind = kind;
+      _selectedIndex = 1;
+      _newProjectRequest++;
+    });
+  }
+
+  void _openCreativeStudio({required bool comic}) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => comic
+          ? const WorkshopWebComicPage()
+          : const WorkshopWebImagePage(),
+    ));
   }
 
   void _openAiCoder({bool closeDrawer = false}) {
@@ -279,10 +300,16 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 title: Text(widget.language.text('Nuovo progetto')),
                 onTap: () {
                   Navigator.of(context).pop();
-                  setState(() {
-                    _selectedIndex = 1;
-                    _newProjectRequest++;
-                  });
+                  _openNewProject(AivexusProjectKind.software);
+                },
+              ),
+              ListTile(
+                key: const Key('web_drawer_constructor'),
+                leading: const Icon(Icons.construction_outlined),
+                title: Text(widget.language.text('Costruttore')),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  setState(() => _selectedIndex = 2);
                 },
               ),
               const Divider(),
@@ -356,8 +383,12 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
       ),
       appBar: AppBar(
         title: Text('Aivexus Web · ${widget.language.text(
-          _selectedIndex == 1 ? 'I miei progetti' : 'Stato servizi'
-        )}'),
+          switch (_selectedIndex) {
+            1 => 'I miei progetti',
+            2 => 'Costruttore',
+            _ => 'Stato servizi',
+          }
+        )}', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: <Widget>[
           PopupMenuButton<String>(
             key: const Key('web_profile_menu'),
@@ -422,9 +453,17 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                   key: const Key('web_desktop_navigation'),
                   minWidth: 92,
                   labelType: NavigationRailLabelType.all,
-                  selectedIndex: _selectedIndex == 1 ? 0 : 1,
+                  selectedIndex: switch (_selectedIndex) {
+                    1 => 0,
+                    2 => 2,
+                    _ => 1,
+                  },
                   onDestinationSelected: (index) {
-                    setState(() => _selectedIndex = index == 0 ? 1 : 0);
+                    setState(() => _selectedIndex = switch (index) {
+                      0 => 1,
+                      2 => 2,
+                      _ => 0,
+                    });
                   },
                   leading: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -433,10 +472,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                       tooltip: widget.language.text('Nuovo progetto'),
                       icon: const Icon(Icons.add_circle_outline),
                       onPressed: () {
-                        setState(() {
-                          _selectedIndex = 1;
-                          _newProjectRequest++;
-                        });
+                        _openNewProject(AivexusProjectKind.software);
                       },
                     ),
                   ),
@@ -450,6 +486,11 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                       icon: const Icon(Icons.monitor_heart_outlined),
                       selectedIcon: const Icon(Icons.monitor_heart),
                       label: Text(widget.language.text('Stato servizi')),
+                    ),
+                    NavigationRailDestination(
+                      icon: const Icon(Icons.construction_outlined),
+                      selectedIcon: const Icon(Icons.construction),
+                      label: Text(widget.language.text('Costruttore')),
                     ),
                   ],
                 ),
@@ -467,6 +508,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
             controller: widget.chatController,
             storage: widget.projectStorage,
             newProjectRequest: _newProjectRequest,
+            newProjectKind: _newProjectKind,
             onOpenWebStudio: (projectId, brief) => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => WorkshopWebLanguageScope(
@@ -480,6 +522,11 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 ),
               ),
             ),
+          ),
+          WorkshopWebConstructorPage(
+            onNewProject: _openNewProject,
+            onOpenImages: () => _openCreativeStudio(comic: false),
+            onOpenComics: () => _openCreativeStudio(comic: true),
           ),
         ],
                 ),

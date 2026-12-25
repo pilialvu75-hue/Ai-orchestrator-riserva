@@ -12,6 +12,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_dashboard_controll
 import 'package:ai_orchestrator/app_factory/workshop/workshop_engine.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_factory.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_persistent_checkpoint_store.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_pending_prompt_draft.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_preflight_inference_pipeline.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_production_recovery_coordinator.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_project_plan.dart';
@@ -36,6 +37,66 @@ void main() {
     if (await workspace.exists()) {
       await workspace.delete(recursive: true);
     }
+  });
+
+  test('draft scopes survive route reopen and never overwrite another tab', () async {
+    final preferences = PreferencesService(await SharedPreferences.getInstance());
+    WorkshopProductionRecoveryCoordinator forScope(WorkshopDraftScope? scope) =>
+        WorkshopProductionRecoveryCoordinator(
+          checkpointStore: PersistentWorkshopCheckpointStore(
+            preferences: preferences,
+          ),
+          draftScope: scope,
+        );
+
+    final legacy = forScope(null);
+    await legacy.savePendingPrompt(
+      instruction: 'Stella già salvata prima dell’aggiornamento',
+      title: 'Stella legacy',
+      workspaceProjectId: 'project:legacy',
+    );
+    final tabA = WorkshopDraftScope();
+    final tabB = WorkshopDraftScope();
+    addTearDown(tabA.dispose);
+    addTearDown(tabB.dispose);
+    final a = forScope(tabA);
+    final b = forScope(tabB);
+    expect(await a.loadPendingPrompt(), isNull);
+    expect(await b.loadPendingPrompt(), isNull);
+
+    await Future.wait(<Future<void>>[
+      a.savePendingPrompt(instruction: 'Prompt A', title: 'A'),
+      b.savePendingPrompt(instruction: 'Prompt B', title: 'B'),
+    ]);
+    // Recompose the recovery coordinator while the AppShell scope survives.
+    expect((await forScope(tabA).loadPendingPrompt())!.instruction, 'Prompt A');
+    expect((await forScope(tabB).loadPendingPrompt())!.instruction, 'Prompt B');
+    expect((await b.listSavedDrafts()).map((d) => d.title), ['Stella legacy']);
+
+    // The queued clear is bound to the old conversation ID, not its successor.
+    final clear = b.clearPendingPrompt();
+    tabB.nextConversation();
+    final newSave = b.savePendingPrompt(instruction: 'Prompt B2', title: 'B2');
+    await Future.wait(<Future<void>>[clear, newSave]);
+    expect((await b.loadPendingPrompt())!.instruction, 'Prompt B2');
+    expect((await a.loadPendingPrompt())!.instruction, 'Prompt A');
+    expect((await legacy.loadPendingPrompt())!.workspaceProjectId, 'project:legacy');
+
+    // Parking/new conversation and process restart leave source drafts intact.
+    tabA.nextConversation();
+    expect(await a.loadPendingPrompt(), isNull);
+    expect((await a.listSavedDrafts()).map((d) => d.title),
+        unorderedEquals(['Stella legacy', 'A']));
+    tabA.dispose();
+    tabB.dispose();
+    final restarted = WorkshopDraftScope();
+    addTearDown(restarted.dispose);
+    final restored = forScope(restarted);
+    expect(await restored.loadPendingPrompt(), isNull);
+    expect((await restored.listSavedDrafts()).map((d) => d.title),
+        unorderedEquals(['Stella legacy', 'A', 'B2']));
+    expect((await legacy.loadPendingPrompt())!.instruction,
+        'Stella già salvata prima dell’aggiornamento');
   });
 
   test(

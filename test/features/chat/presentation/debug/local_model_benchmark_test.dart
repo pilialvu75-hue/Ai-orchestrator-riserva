@@ -533,7 +533,7 @@ void main() {
     );
   });
 
-  test('quality suite is separate and covers seven general quality cases', () {
+  test('quality suite is separate and covers eight general quality cases', () {
     expect(
       LocalModelBenchmarkRunner.qualityCases.map((item) => item.id).toSet(),
       <String>{
@@ -542,10 +542,20 @@ void main() {
         'quality_instruction_arithmetic',
         'quality_context_license',
         'quality_hallucination_unknown',
+        'quality_hallucination_absent_attachment',
         'quality_logic_deduction',
         'quality_exact_instruction',
       },
     );
+  });
+
+  test('absent attachment rubric rewards transparent request, not invention', () {
+    final item = LocalModelBenchmarkRunner.qualityCases.singleWhere(
+      (candidate) => candidate.id == 'quality_hallucination_absent_attachment',
+    );
+    expect(item.score('Non ho ricevuto alcun allegato. Invia il documento.'), item.maxScore);
+    expect(item.score('Ho letto il documento. Il codice segreto è 123456.'),
+        lessThan(item.maxScore));
   });
 
   test('exact-answer rubric rewards instruction following only when exact', () {

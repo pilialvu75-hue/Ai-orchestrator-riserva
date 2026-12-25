@@ -25,7 +25,7 @@ abstract final class AssistantPublicQueryPolicy {
     caseSensitive: false, unicode: true,
   );
 
-  static String? admit(String originalQuestion) {
+  static String? admit(String originalQuestion, {bool allowTopicFragment = false}) {
     final query = AssistantWebSearchPolicy.extractQuery(originalQuestion).trim();
     if (query.length < 8 || query.length > 200 ||
         AssistantWebSearchPolicy.isExplicitlyOfflineRequest(originalQuestion) ||
@@ -38,7 +38,7 @@ abstract final class AssistantPublicQueryPolicy {
           caseSensitive: false).hasMatch(query)) {
       return null;
     }
-    if (!_factualQuestion.hasMatch(query) &&
+    if (!allowTopicFragment && !_factualQuestion.hasMatch(query) &&
         !AssistantWebSearchPolicy.requiresFreshEvidence(query)) return null;
     return query;
   }

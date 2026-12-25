@@ -8,6 +8,7 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_process_lease.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 
@@ -334,7 +335,17 @@ void main() {
 
   test('real Assistant wrapper reports a token cap without CLI fallback', () async {
     final delegate = _NoCliProvider();
-    final provider = AssistantResidentLocalRuntimeProvider(delegate: delegate, executable: () => server);
+    // The test runner has no native resources channel; the bundled model and
+    // resident process are real but admission telemetry is a fixed fixture.
+    final resources = ResourceMonitor(sampler: () async => <Object?, Object?>{
+      'windowsSample': true, 'totalBytes': 16 * 1073741824,
+      'availableBytes': 8 * 1073741824, 'windowsCommitAvailableBytes': 8 * 1073741824,
+    }, logger: (_) {});
+    addTearDown(resources.dispose);
+    final provider = AssistantResidentLocalRuntimeProvider(
+      delegate: delegate, executable: () => server,
+      runtime: ResidentCompletionRuntime(windowsResources: resources),
+    );
     try {
       final chunks = await provider.streamInference(request: InferenceRequest(
         sessionId: 'wrapper', prompt: 'Once upon a time', modelId: 'tinyllama',

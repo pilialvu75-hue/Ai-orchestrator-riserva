@@ -5,6 +5,25 @@ import 'package:ai_orchestrator/core/tools/tool.dart';
 /// Only page excerpts actually returned by the hardened reader are used.
 /// Search snippets and arbitrary prompt markers are not evidence.
 abstract final class AssistantWebSourceFallback {
+  /// A successful search discovery or a page count alone is not proof
+  /// that the application actually opened a public source.
+  static bool hasOpenedPublicSource(ToolResult result) {
+    final raw = result.metadata['source_pages'];
+    if (!result.success || raw is! List) return false;
+    return raw.any((page) {
+      if (page is! Map) return false;
+      final url = page['url'];
+      final text = page['text'];
+      return url is String && text is String && text.trim().isNotEmpty &&
+          AssistantPublicWebLink.fromSearchResult(url) != null;
+    });
+  }
+
+  static const discoveryOnlyInstruction =
+      'Discovery results only: no public source page was opened. '
+      'Do not claim to have visited a page or verified a factual claim. '
+      'You may provide search leads explicitly labeled as unverified.';
+
   static String? render(String question, ToolResult result) {
     final raw = result.metadata['source_pages'];
     if (!result.success || raw is! List) return null;

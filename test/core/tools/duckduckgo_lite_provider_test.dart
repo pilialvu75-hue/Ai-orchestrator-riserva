@@ -8,6 +8,7 @@ import 'package:ai_orchestrator/core/tools/search/duckduckgo_lite_provider.dart'
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/fallback_search_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
+import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 
 class _FakeClient extends http.BaseClient {
   _FakeClient(this._handler);
@@ -122,7 +123,7 @@ void main() {
       expect(results, isEmpty);
     });
 
-    test('rejects challenge pages so a fallback provider can take over',
+    test('rejects challenge pages without treating them as empty discovery',
         () async {
       final client = _FakeClient(
         (_) async => http.Response(
@@ -135,8 +136,91 @@ void main() {
 
       await expectLater(
         provider.search('flutter'),
-        throwsA(isA<FormatException>()),
+        throwsA(isA<SearchDiscoveryUnavailable>().having(
+          (e) => e.reason, 'reason', SearchDiscoveryUnavailableReason.challenge)),
       );
+    });
+
+    test('HTTP202 challenge or pending receipt stops without DDG fallback', () async {
+      for (final (body, reason) in [
+        ('<form id="challenge-form" action="/anomaly.js">challenge</form>',
+          SearchDiscoveryUnavailableReason.challenge),
+        ('<html><body>Pending response</body></html>',
+          SearchDiscoveryUnavailableReason.nonterminal),
+      ]) {
+        var liteCalls = 0;
+        var fallbackCalls = 0;
+        final primary = DuckDuckGoLiteProvider(client: _FakeClient((_) async {
+          liteCalls++;
+          return http.Response(body, 202);
+        }));
+        final fallback = DuckDuckGoProvider(client: _FakeClient((_) async {
+          fallbackCalls++;
+          throw AssertionError('Do not retry DDG after a challenge or HTTP202');
+        }));
+        final tool = WebSearchTool(
+          searchProvider: FallbackSearchProvider(
+            primary: primary, fallback: fallback,
+            includeErrorDetailsInDiagnostics: false),
+          includeErrorDetailsInDiagnostics: false,
+        );
+        final result = await tool.execute({'query': 'latest GitHub CLI release'});
+        expect(liteCalls, 1);
+        expect(fallbackCalls, 0);
+        expect(result.success, isFalse);
+        expect(result.output, isEmpty);
+        expect(result.metadata['failure_reason'], reason.code);
+        expect(result.metadata['status_code'], 202);
+        expect(result.error, isNot(contains('challenge-form')));
+      }
+    });
+
+    test('ordinary empty Lite plus empty Instant Answer is no_results, not success',
+        () async {
+      var liteCalls = 0;
+      var fallbackCalls = 0;
+      final tool = WebSearchTool(searchProvider: FallbackSearchProvider(
+        primary: DuckDuckGoLiteProvider(client: _FakeClient((_) async {
+          liteCalls++;
+          return http.Response('<html>Ordinary empty results</html>', 200);
+        })),
+        fallback: DuckDuckGoProvider(client: _FakeClient((_) async {
+          fallbackCalls++;
+          return http.Response('{"Heading":"","AbstractText":"","RelatedTopics":[]}', 200);
+        })),
+      ));
+      final result = await tool.execute({'query': 'latest GitHub CLI release'});
+      expect(liteCalls, 1);
+      expect(fallbackCalls, 1);
+      expect(result.success, isFalse);
+      expect(result.output, isEmpty);
+      expect(result.metadata['failure_reason'], 'no_results');
+    });
+
+    test('normal ranked results about CAPTCHAs are not mistaken for challenge', () async {
+      final provider = DuckDuckGoLiteProvider(client: _FakeClient((_) async =>
+        http.Response('<html><body><table>'
+          '<tr><td><a class="result-link" href="https://example.test/a">'
+          'CAPTCHA terminology</a></td></tr>'
+          '<tr><td class="result-snippet">Unusual traffic and anomaly detection</td></tr>'
+          '</table></body></html>', 200)));
+      final results = await provider.search('What is a CAPTCHA?');
+      expect(results.single.url, 'https://example.test/a');
+    });
+
+    test('fallback rate limit surfaces typed failure without another retry', () async {
+      var calls = 0;
+      final tool = WebSearchTool(searchProvider: FallbackSearchProvider(
+        primary: _FakeProvider(),
+        fallback: DuckDuckGoProvider(client: _FakeClient((_) async {
+          calls++;
+          return http.Response('rate limited', 429);
+        })),
+      ));
+      final result = await tool.execute({'query': 'public question'});
+      expect(calls, 1);
+      expect(result.success, isFalse);
+      expect(result.metadata['failure_reason'], 'provider_rate_limit');
     });
 
     test('privacy mode keeps query out of URI and diagnostics', () async {

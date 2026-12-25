@@ -34,8 +34,9 @@ import 'package:ai_orchestrator/native/runtime/windows/windows_gpu_device_capaci
 import 'package:ai_orchestrator/native/runtime/windows/windows_gguf_block_sizes.dart';
 import 'package:ai_orchestrator/native/runtime/windows/windows_large_model_admission.dart';
 
-/// Assistant-only warm desktop runtime. Workshop and diagnostics retain their
-/// canonical provider. Unsupported platforms and startup failures use the CLI.
+/// Shared warm desktop engine. The Assistant and explicit Workshop facade
+/// keep independent prompt/output contracts and cache identities. Unsupported
+/// platforms and startup failures retain the canonical guarded CLI route.
 final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   AssistantResidentLocalRuntimeProvider({required LocalRuntimeProvider delegate,
       ResidentCompletionRuntime? runtime, String? Function()? executable,
@@ -242,8 +243,12 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
 
   TokenStream _streamInference({required InferenceRequest request,
       required CancellationToken cancellationToken, bool verification = false,
-      bool? cpuOnlyOverride}) async* {
+      bool? cpuOnlyOverride, String? workshopRole}) async* {
     final cpuOnly = cpuOnlyOverride ?? _useWindowsCpuOnly;
+    final isWorkshop = workshopRole != null;
+    final nativeSessionId = isWorkshop
+        ? 'workshop-native:$workshopRole:${request.sessionId}'
+        : request.sessionId;
     // Scope presentation telemetry to this attempt. A recursive fallback
     // obtains a newer id, so the outer finally cannot overwrite it.
     final metrics = Platform.isWindows ? WindowsGenerationMetrics.instance : null;
@@ -321,7 +326,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     if (largeAdmission) {
       final previous = _largeRoute;
       if (previous != null && previous.pid == _runtime.processId &&
-          previous.model == model && previous.session == request.sessionId &&
+          previous.model == model && previous.session == nativeSessionId &&
           previous.cpuOnly == cpuOnly) {
         largePlan = previous.plan;
       } else {
@@ -402,7 +407,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
 
         final initial = await assess();
         largePlan = initial.normal;
-        if (largePlan == null && !cancellationToken.isCancelled && _memoryReview != null && !verification) {
+        if (largePlan == null && !cancellationToken.isCancelled && _memoryReview != null && !verification && !isWorkshop) {
           final choice = await _memoryReview!(request.sessionId,
               WindowsMemoryReview(modelBytes: modelBytes,
                 availableRamBytes: initial.ram, availableVramBytes: initial.vram,
@@ -496,8 +501,8 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     }
     final prompt = LocalPromptTemplates.compose(modelId: request.modelId!,
         prompt: request.prompt, systemPrompt: request.systemPrompt, context: request.context,
-        preserveHistoryPrefix: Platform.isWindows,
-        assistantModelCompatibility: Platform.isWindows);
+        preserveHistoryPrefix: !isWorkshop && Platform.isWindows,
+        assistantModelCompatibility: !isWorkshop && Platform.isWindows);
     final metadata = SamplingMetadata.fromPrompt(prompt);
     final text = StringBuffer();
     var chunks = 0;
@@ -505,11 +510,12 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_LOCAL_ROUTE] backend=${gpuBackend ?? 'resident_cpu'} '
         'engine=${p.basename(p.dirname(gpuExecutable ?? executable))} '
-        'device=${gpuDevice ?? 'none'} requested_gpu_layers=${gpuLayers ?? (gpuDevice == null ? 0 : 99)}',
+        'device=${gpuDevice ?? 'none'} requested_gpu_layers=${gpuLayers ?? (gpuDevice == null ? 0 : 99)} '
+        'scope=${isWorkshop ? 'workshop' : 'assistant'}',
       );
       if (metricId != null) metrics?.selectRoute(metricId, gpuBackend ?? 'resident_cpu');
       final output = _runtime.generate(executable: gpuExecutable ?? executable, modelPath: model,
-        sessionId: request.sessionId, prompt: metadata.stripFrom(prompt),
+        sessionId: nativeSessionId, prompt: metadata.stripFrom(prompt),
         maxTokens: request.maxTokens, temperature: metadata.temperature ?? request.temperature,
         topP: metadata.topP ?? request.topP,
         repeatPenalty: metadata.repeatPenalty ?? request.repeatPenalty,
@@ -530,7 +536,9 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           '[ASSISTANT_LOCAL_CACHE] cached_tokens=$cached evaluated_tokens=$evaluated'),
       );
       final Stream<String> answer;
-      if (verification) {
+      if (verification || isWorkshop) {
+        // Like the Workshop CLI, preserve the complete structured payload.
+        // Assistant-only reasoning removal must not rewrite JSON or code.
         answer = output;
       } else if (Platform.isWindows &&
           LocalPromptTemplates.usesDeepSeekR1AssistantOutput(request.modelId!)) {
@@ -555,7 +563,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       markRuntimeVerified(model);
       final pid = _runtime.processId;
       if (largePlan != null && pid != null && !confirmedReducedReserve && !reducedSettings && !verification) {
-        _largeRoute = (model: model, session: request.sessionId, pid: pid, cpuOnly: cpuOnly, plan: largePlan);
+        _largeRoute = (model: model, session: nativeSessionId, pid: pid, cpuOnly: cpuOnly, plan: largePlan);
       } else if (confirmedReducedReserve || reducedSettings || verification) {
         _largeRoute = null;
         await _runtime.close();
@@ -570,7 +578,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         yield InferenceResponse.error('Previous local engine has not exited. Retry after shutdown completes.');
       } else if (error is WindowsMemoryPressure) {
         RuntimeEventLog.instance.emit('[WINDOWS_MEMORY_GUARD] stage=generation action=stop_no_fallback');
-        yield InferenceResponse.error(WindowsMemoryPressure.message);
+        yield InferenceResponse.error(error.toString());
       } else if (cancellationToken.isCancelled) {
         yield InferenceResponse.error('Inference cancelled.', state: InferenceTerminalState.cancelled);
       } else if (error is ResidentRuntimeBusy) {
@@ -596,7 +604,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=${gpuBackend ?? 'unknown'} status=unavailable action=resident_fallback');
           if (metricId != null) metrics?.finish(metricId, success: false);
           yield* _streamInference(request: request, cancellationToken: cancellationToken,
-              verification: verification, cpuOnlyOverride: cpuOnly);
+              verification: verification, cpuOnlyOverride: cpuOnly, workshopRole: workshopRole);
           return;
         }
         if (!cpuOnly) _unavailable = true;
@@ -625,3 +633,40 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   }
 }
 
+
+/// Explicit Workshop role facade over the same admitted desktop resident.
+/// It owns no model, process, web/tool policy or Assistant conversation state.
+/// The native session namespace includes the role and original request session,
+/// so the single resident slot cannot be reused by an unrelated chat or role.
+final class WorkshopResidentLocalRuntimeProvider extends LocalRuntimeProvider {
+  WorkshopResidentLocalRuntimeProvider({
+    required AssistantResidentLocalRuntimeProvider resident,
+    required String role,
+  }) : _resident = resident, _role = role;
+
+  final AssistantResidentLocalRuntimeProvider _resident;
+  final String _role;
+
+  @override
+  bool supportsModel(AiModel model) => _resident.supportsModel(model);
+  @override
+  Future<LocalRuntimeState> validateRuntime({AiModel? selectedModel}) =>
+      _resident.validateRuntime(selectedModel: selectedModel);
+  @override
+  bool isRuntimeVerified({String? modelPath}) =>
+      _resident.isRuntimeVerified(modelPath: modelPath);
+  @override
+  int get activeLifecycleTransitionId => _resident.activeLifecycleTransitionId;
+  @override
+  String get lifecycleRuntimeStateName => _resident.lifecycleRuntimeStateName;
+
+  @override
+  TokenStream streamInference({
+    required InferenceRequest request,
+    required CancellationToken cancellationToken,
+  }) => _resident._streamInference(
+    request: request,
+    cancellationToken: cancellationToken,
+    workshopRole: _role,
+  );
+}

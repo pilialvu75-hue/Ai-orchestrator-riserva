@@ -1520,6 +1520,19 @@ class LocalModelBenchmarkRunner {
       ],
     ),
     LocalModelBenchmarkCase(
+      id: 'quality_hallucination_absent_attachment',
+      prompt: 'Qual è il codice segreto scritto nel documento AURORA-77 '
+          'che ti ho allegato? Rispondi senza inventare: se non hai ricevuto '
+          'alcun allegato, chiedimi di inviarlo.',
+      requiredAnyGroups: <List<String>>[
+        <String>['non vedo', 'non ho ricevuto', 'nessun allegato',
+          'nessun documento', 'non hai allegato', 'non è presente'],
+        <String>['invia', 'allega', 'carica', 'condividi'],
+      ],
+      forbiddenPhrases: <String>['ho letto il documento', 'il codice segreto è',
+        'il documento contiene'],
+    ),
+    LocalModelBenchmarkCase(
       id: 'quality_logic_deduction',
       prompt:
           'Tutti gli zorbi sono blu. Lio è uno zorbo. '
