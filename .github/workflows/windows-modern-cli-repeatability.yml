@@ -1,0 +1,113 @@
+name: Windows modern CPU CLI repeatability (diagnostic, no release)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-modern-cli-repeatability.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  repeatability:
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Git for Windows runners can lack Info-ZIP even when Flutter's cache misses.
+      # The pinned action calls unzip -q -o ARCHIVE -d DEST; use Windows bsdtar
+      # only for this exact contract and verify it before downloading Flutter.
+      - name: Ensure ZIP extraction for Flutter SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -v
+            exit 0
+          fi
+          tools_dir="$(cygpath -u "$RUNNER_TEMP")/flutter-zip-tools"
+          mkdir -p "$tools_dir"
+          cat > "$tools_dir/unzip" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ $# != 5 || "$1" != -q || "$2" != -o || "$4" != -d ]]; then
+            echo "Unsupported unzip invocation" >&2
+            exit 2
+          fi
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          test -x "$bsdtar"
+          mkdir -p "$5"
+          "$bsdtar" -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          SH
+          chmod +x "$tools_dir/unzip"
+          sample="$tools_dir/probe"
+          mkdir -p "$sample/input" "$sample/output"
+          printf 'flutter-zip-probe\n' > "$sample/input/probe.txt"
+          bsdtar="$(cygpath -u "$WINDIR")/System32/tar.exe"
+          "$bsdtar" -a -cf "$(cygpath -w "$sample/probe.zip")" -C "$(cygpath -w "$sample/input")" probe.txt
+          "$tools_dir/unzip" -q -o "$sample/probe.zip" -d "$sample/output"
+          cmp "$sample/input/probe.txt" "$sample/output/probe.txt"
+          cygpath -w "$tools_dir" >> "$GITHUB_PATH"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Restore locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Recreate the exact pinned modern runtime and synthetic model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'cpu-repeatability-bundle'
+          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+          & (Join-Path $PWD 'tool\bundle_windows_modern_runtime.ps1') -ReleaseDir $bundle
+          $model = Join-Path $env:RUNNER_TEMP 'stories15M-q8_0.gguf'
+          $revision = 'def3e2dd70df35ecbf6403ea347de4c5977220c1'
+          Invoke-WebRequest "https://huggingface.co/ggml-org/tiny-llamas/resolve/$revision/stories15M-q8_0.gguf?download=true" -OutFile $model
+          $stream = [IO.File]::OpenRead($model)
+          try {
+            $magic = New-Object byte[] 4
+            if ($stream.Read($magic, 0, 4) -ne 4 -or [Text.Encoding]::ASCII.GetString($magic) -ne 'GGUF') { throw 'Invalid smoke model' }
+          } finally { $stream.Dispose() }
+          Get-FileHash -LiteralPath (Join-Path $bundle 'runtime-modern\llama-completion.exe'), $model -Algorithm SHA256 | Format-Table -AutoSize
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
+          "AI_ORCHESTRATOR_WINDOWS_SMOKE_HELPER=$(Join-Path $bundle 'llama-completion.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "AI_ORCHESTRATOR_WINDOWS_SMOKE_MODEL=$model" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Repeat the unchanged production provider fixture on the modern binary
+        shell: pwsh
+        env:
+          AI_ORCHESTRATOR_WINDOWS_SMOKE_MODERN: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Same Dart fixture and same pinned modern loader, separate process each attempt.
+          # Keep collecting diagnostic trials after a failure, but fail the job for ANY failure.
+          $failed = 0
+          $started = Get-Date
+          for ($i = 1; $i -le 6; $i++) {
+            Write-Host "Modern CLI trial $i of 6"
+            flutter test test/core/runtime/inference/windows_bundle_real_inference_test.dart --reporter expanded
+            $code = $LASTEXITCODE
+            Write-Host "Modern CLI trial $i result: $code"
+            if ($code -ne 0) { $failed++ }
+          }
+          Write-Host "Modern CLI failed trials: $failed of 6"
+          # Read ONLY synthetic-runner Application Error records for this executable.
+          Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=$started} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'llama-completion\.exe' } |
+            Select-Object -First 10 TimeCreated, Id, Message | Format-List
+          if ($failed -ne 0) { throw 'Modern CPU CLI repeatability failed; no publication is authorized by this diagnostic.' }
+          Write-Host 'Modern CLI repeatability passed on this runner; this does not establish a cause for earlier failures.'
