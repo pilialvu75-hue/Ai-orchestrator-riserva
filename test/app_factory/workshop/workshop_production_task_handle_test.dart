@@ -255,12 +255,13 @@ void main() {
     const ownerInstruction =
         'Crea una app Android Stella Colorata QA: sfondo nero, stella gialla che cambia colore al tocco.';
     const taskCriterion = 'Tapping the star changes its color.';
-    const projectCriterion = 'The backdrop stays black.';
+    const projectCriterion = 'After the first tap the star becomes blue.';
     const ownerConstraint = 'Funziona offline senza funzioni aggiuntive.';
     const provenanceMarker = 'ADVISORY_EXTRA_NOT_AUTHORIZED';
     final approvedProposal =
         WorkshopPreflightInferencePipeline.approvedProposalContextEntry(
-      '$provenanceMarker ${'Optional project vision for later consideration. ' * 60}',
+      '$provenanceMarker ${'Optional project vision for later consideration. ' * 60}'
+      ' The selected interaction was blue after the first tap.',
     );
     expect(approvedProposal.length, greaterThan(1800));
     const starSource = '''
