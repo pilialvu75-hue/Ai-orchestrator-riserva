@@ -10,6 +10,25 @@ import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
 
+// The first portrait establishes one aligned canvas for the whole comic.
+Map<String, int> comicCanvasFromPng(Uint8List png) {
+  final bytes = ByteData.sublistView(png);
+  int side(int offset) {
+    final n = bytes.getUint32(offset);
+    if (n < 1 || n > 480) throw StateError('Dimensioni del riferimento non valide.');
+    return math.max(256, ((n + 15) ~/ 16) * 16);
+  }
+  return {'width': side(16), 'height': side(20)};
+}
+
+Map<String, Object> comicImagePayload(
+    List<Uint8List> pngs, String prompt, {Map<String, int>? canvas}) => {
+  'prompt': prompt,
+  if (pngs.length == 1) 'reference': base64Encode(pngs.single)
+  else 'references': pngs.map(base64Encode).toList(),
+  if (canvas != null) 'comicCanvas': canvas,
+};
+
 enum ComicInputMode { photo, description, automatic }
 
 class ComicCharacter {
@@ -21,7 +40,8 @@ class ComicCharacter {
 }
 
 class ComicScene {
-  ComicScene(this.scene, this.caption, this.dialogue);
+  ComicScene(this.scene, this.caption, this.dialogue, this.castIndices);
+  final List<int> castIndices;
   final String scene, caption, dialogue;
   Uint8List? image;
 }
@@ -124,7 +144,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       _editWithReferences([reference], prompt);
 
   Future<Uint8List> _editWithReferences(
-      List<Uint8List> references, String prompt) async {
+      List<Uint8List> references, String prompt, {Map<String, int>? canvas}) async {
     if (references.isEmpty || references.length > 4) {
       throw StateError('Sono supportati da 1 a 4 riferimenti per vignetta.');
     }
@@ -139,9 +159,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
     final request = http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
       ..followRedirects = false
       ..headers['Content-Type'] = 'application/json'
-      ..body = jsonEncode(pngs.length == 1
-        ? {'prompt': prompt, 'reference': base64Encode(pngs.single)}
-        : {'prompt': prompt, 'references': pngs.map(base64Encode).toList()});
+      ..body = jsonEncode(comicImagePayload(pngs, prompt, canvas: canvas));
     final client = widget.client ?? http.Client();
     try {
       final streamed = await client.send(request).timeout(const Duration(seconds: 90));
@@ -159,6 +177,11 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final data = jsonDecode(response.body);
       if (data is! Map || data['image'] is! String) {
         throw StateError('Immagine IA non valida.');
+      }
+      if (canvas != null && (data['comicCanvas'] is! Map ||
+          data['comicCanvas']['width'] != canvas['width'] ||
+          data['comicCanvas']['height'] != canvas['height'])) {
+        throw StateError('Servizio fumetti non aggiornato. Ricarica la pagina e ricrea il fumetto.');
       }
       final image = base64Decode(data['image'] as String);
       ImageStudioEngine.extension(image);
@@ -233,6 +256,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         ..body = jsonEncode({
           'where': _where.text.trim(),
           'event': _event.text.trim(),
+          'version': 2,
           'panelCount': _panelCount,
           'characters': _characters.map((c) =>
             {'name': c.name, 'style': c.style, 'mode': c.mode == ComicInputMode.description
@@ -265,7 +289,10 @@ class _ComicState extends State<WorkshopWebComicPage> {
           '${response.statusCode}). ${reason.isEmpty ? 'Verifica il servizio.' : reason}');
       }
       final json = jsonDecode(response.body);
-      if (json is! Map || json['panels'] is! List ||
+      if (json is! Map || json['version'] != 2) {
+        throw StateError('Storyboard non compatibile. Ricarica la pagina e ricrea il fumetto.');
+      }
+      if (json['panels'] is! List ||
           (json['panels'] as List).length != _panelCount) {
         throw StateError('Storyboard IA non valido.');
       }
@@ -274,25 +301,34 @@ class _ComicState extends State<WorkshopWebComicPage> {
           data['caption'] is! String || data['dialogue'] is! String) {
           throw StateError('Vignetta incompleta.');
         }
+        final indices = data['castIndices'];
+        if (indices is! List || indices.isEmpty ||
+            indices.any((n) => n is! int || n < 0 || n >= _characters.length) ||
+            indices.toSet().length != indices.length) {
+          throw StateError('Cast della vignetta non valido. Ricrea il fumetto.');
+        }
         _scenes.add(ComicScene(data['scene'] as String,
-          data['caption'] as String, data['dialogue'] as String));
+          data['caption'] as String, data['dialogue'] as String,
+          List<int>.unmodifiable(indices.cast<int>())));
       }
+      final firstPortrait = await ImageStudioRaster.apply(
+        _characters.first.image, ImageStudioRasterOperation.resize, maxSide: 480);
+      final canvas = comicCanvasFromPng(firstPortrait);
       if (mounted) setState(() {});
       for (var i = 0; i < _scenes.length; i++) {
-        // Image 0 is character 0, image 1 character 1, etc.
-        // FLUX supports four private image references with explicit indices.
+        final scene = _scenes[i];
+        final visible = scene.castIndices.map((n) => _characters[n]).toList();
         final cast = [
-          for (var n = 0; n < _characters.length; n++)
-            'image $n: ${_characters[n].name.substring(0, math.min(24, _characters[n].name.length))}',
+          for (var n = 0; n < visible.length; n++)
+            'image $n = ${visible[n].name.substring(0, math.min(24, visible[n].name.length))}',
         ].join('; ');
-        final prompt = 'Original ${_characters.first.style} comic panel '
-          '${i + 1} of ${_scenes.length}. Scene: '
-          '${_scenes[i].scene.substring(0, math.min(150, _scenes[i].scene.length))}. '
-          'Characters: $cast. Show only the characters needed for this scene. '
-          'Keep their appearances from their reference images. '
-          'No lettering or speech bubbles.';
+        final rules = 'Comic, ${_characters.first.style}. Cast: $cast. '
+          'Show every listed person, only once, using that reference face and appearance. '
+          'No substitutions, extra people, lettering or speech bubbles. Scene: ';
+        final prompt = rules + scene.scene.substring(
+          0, math.min(500 - rules.length, scene.scene.length));
         final image = await _editWithReferences(
-          [for (final c in _characters) c.image], prompt);
+          [for (final c in visible) c.image], prompt, canvas: canvas);
         _scenes[i].image = image;
         if (mounted) setState(() {});
       }
@@ -476,7 +512,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                     border: const OutlineInputBorder(),
                     labelText: _tr('Numero di vignette'),
                   ),
-                  items: [3, 4, 5, 6].map((n) => DropdownMenuItem(
+                  items: [3, 4, 5, 6, 7, 8].map((n) => DropdownMenuItem(
                     value: n, child: Text('$n ${_tr('vignette')}'),
                   )).toList(),
                   onChanged: _busy ? null : (value) {

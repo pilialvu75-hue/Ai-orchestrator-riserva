@@ -222,3 +222,34 @@ test('3030 is treated as a final rejection, but only known wording confirms a fi
     });
   }
 });
+
+
+test('comic canvas is stable while distinct source bytes and order are preserved', async () => {
+  const a = Buffer.from(reference, 'base64');
+  const b = Buffer.from(reference, 'base64');
+  a.writeUInt32BE(480, 16); a.writeUInt32BE(320, 20);
+  b.writeUInt32BE(320, 16); b.writeUInt32BE(480, 20);
+  const comicCanvas = { width: 480, height: 320 };
+  for (const ordered of [[a,b], [b], [b,a]]) {
+    const response = await editReferenceImage({ run: async (_model, { multipart }) => {
+      const form = await new Response(multipart.body, { headers: {
+        'content-type': multipart.contentType,
+      } }).formData();
+      assert.equal(form.get('width'), '480');
+      assert.equal(form.get('height'), '320');
+      for (let i=0; i<ordered.length; i++) {
+        assert.deepEqual(Buffer.from(await form.get('input_image_'+i).arrayBuffer()), ordered[i]);
+      }
+      assert.equal(form.get('input_image_'+ordered.length), null);
+      return { image: reference };
+    } }, { prompt: 'Synthetic panel', comicCanvas, references: ordered.map(p => p.toString('base64')) });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).comicCanvas, comicCanvas);
+  }
+  for (const opts of [{ comicCanvas: {width: 999, height: 256} }, {comicCanvas}]) {
+    const guarded = await editReferenceImage({ run() { assert.fail('Unexpected inference'); } },
+      {prompt:'Synthetic panel', reference, ...opts},
+      opts.comicCanvas.width === 999 ? {} : {reserve: async () => assert.fail('Unexpected reserve')});
+    assert.equal(guarded.status, 400);
+  }
+});
