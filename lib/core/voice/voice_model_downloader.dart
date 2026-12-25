@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:ai_orchestrator/core/voice/voice_archive_worker.dart';
 import 'package:ai_orchestrator/core/system/background_download.dart';
 import 'package:ai_orchestrator/core/voice/kokoro_assets.dart';
+import 'package:ai_orchestrator/core/voice/stt_asset_inspection.dart';
 
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
@@ -41,18 +42,6 @@ class VoiceModelDownloader with RuntimeEventEmitter {
   // ---------------------------------------------------------------------------
   // Nemotron 3.5 validation
   // ---------------------------------------------------------------------------
-
-  static const int _minSttEncoderBytes =
-      600 * 1024 * 1024;
-
-  static const int _minSttDecoderBytes =
-      10 * 1024 * 1024;
-
-  static const int _minSttJoinerBytes =
-      8 * 1024 * 1024;
-
-  static const int _minSttTokensBytes =
-      64 * 1024;
 
   // ---------------------------------------------------------------------------
   // TTS validation
@@ -113,6 +102,19 @@ class VoiceModelDownloader with RuntimeEventEmitter {
   // Public download pipeline
   // ---------------------------------------------------------------------------
 
+  /// Install STT alone; Settings repair must not download another TTS pack.
+  Future<void>? _sttInstall;
+
+  Future<void> downloadSttModels({required Function(double) onProgress}) {
+    final current = _sttInstall;
+    if (current != null) return current;
+    final operation = _ensureTargetDirectory().then((targetDir) =>
+        _downloadAndExtractSttTar(targetDir: targetDir, onProgress: onProgress))
+        .whenComplete(() { _sttInstall = null; });
+    _sttInstall = operation;
+    return operation;
+  }
+
   Future<void> downloadModels({
     required Function(double) onProgress,
   }) async {
@@ -122,8 +124,7 @@ class VoiceModelDownloader with RuntimeEventEmitter {
     onProgress(0.0);
 
     // STT = first 50% of total operation.
-    await _downloadAndExtractSttTar(
-      targetDir: targetDir,
+    await downloadSttModels(
       onProgress: (value) {
         onProgress(
           (value * 0.5)
@@ -581,40 +582,11 @@ class VoiceModelDownloader with RuntimeEventEmitter {
   Future<bool> _sttAssetsComplete(
     Directory targetDir,
   ) async {
-    final requirements =
-        <String, int>{
-      AppConstants.sttEncoderFile:
-          _minSttEncoderBytes,
-      AppConstants.sttDecoderFile:
-          _minSttDecoderBytes,
-      AppConstants.sttJoinerFile:
-          _minSttJoinerBytes,
-      AppConstants.sttTokensFile:
-          _minSttTokensBytes,
-    };
-
-    for (final entry
-        in requirements.entries) {
-      final file = File(
-        p.join(
-          targetDir.path,
-          entry.key,
-        ),
-      );
-
-      if (!await file.exists()) {
-        return false;
-      }
-
-      final length =
-          await file.length();
-
-      if (length < entry.value) {
-        return false;
-      }
-    }
-
-    return true;
+    final inspection = await SttAssetInspection.inspectFiles({
+      for (final name in sttAssetMinimumBytes.keys)
+        name: File(p.join(targetDir.path, name)),
+    });
+    return inspection.complete;
   }
 
   Future<void> _downloadAndExtractSttTar({
@@ -732,29 +704,15 @@ class VoiceModelDownloader with RuntimeEventEmitter {
         );
       }
 
-      await _requireMinimumSize(
-        encoderSource,
-        _minSttEncoderBytes,
-        'STT Nemotron encoder INT8',
-      );
-
-      await _requireMinimumSize(
-        decoderSource,
-        _minSttDecoderBytes,
-        'STT Nemotron decoder INT8',
-      );
-
-      await _requireMinimumSize(
-        joinerSource,
-        _minSttJoinerBytes,
-        'STT Nemotron joiner INT8',
-      );
-
-      await _requireMinimumSize(
-        tokensSource,
-        _minSttTokensBytes,
-        'STT Nemotron tokens',
-      );
+      final extracted = await SttAssetInspection.inspectFiles({
+        AppConstants.sttEncoderFile: encoderSource,
+        AppConstants.sttDecoderFile: decoderSource,
+        AppConstants.sttJoinerFile: joinerSource,
+        AppConstants.sttTokensFile: tokensSource,
+      });
+      if (!extracted.complete) {
+        throw VoiceAssetException('Archivio Nemotron non valido: ${extracted.details}.');
+      }
 
       await _installAtomically(
         source: encoderSource,
@@ -942,29 +900,6 @@ class VoiceModelDownloader with RuntimeEventEmitter {
     return null;
   }
 
-  Future<void> _requireMinimumSize(
-    File file,
-    int minimumBytes,
-    String description,
-  ) async {
-    if (!await file.exists()) {
-      throw VoiceAssetException(
-        '$description non trovato.',
-      );
-    }
-
-    final length =
-        await file.length();
-
-    if (length < minimumBytes) {
-      throw VoiceAssetException(
-        '$description non valido: '
-        '$length bytes < minimo '
-        '$minimumBytes bytes.',
-      );
-    }
-  }
-
   Future<void> _installAtomically({
     required File source,
     required File destination,
@@ -1068,42 +1003,11 @@ class VoiceModelDownloader with RuntimeEventEmitter {
 
     final missing = <String>[];
 
-    final sttRequirements =
-        <String, int>{
-      AppConstants.sttEncoderFile:
-          _minSttEncoderBytes,
-      AppConstants.sttDecoderFile:
-          _minSttDecoderBytes,
-      AppConstants.sttJoinerFile:
-          _minSttJoinerBytes,
-      AppConstants.sttTokensFile:
-          _minSttTokensBytes,
-    };
-
-    for (final entry
-        in sttRequirements.entries) {
-      final file = File(
-        p.join(
-          targetDir.path,
-          entry.key,
-        ),
-      );
-
-      if (!await file.exists()) {
-        missing.add(entry.key);
-        continue;
-      }
-
-      final length =
-          await file.length();
-
-      if (length < entry.value) {
-        missing.add(
-          '${entry.key}'
-          '(truncated:$length)',
-        );
-      }
-    }
+    final stt = await SttAssetInspection.inspectFiles({
+      for (final name in sttAssetMinimumBytes.keys)
+        name: File(p.join(targetDir.path, name)),
+    });
+    if (!stt.complete) missing.add(stt.details);
 
     if (await KokoroAssets.verifiedPaths() == null) {
       missing.add('Kokoro — pacchetto assente o non integro');
