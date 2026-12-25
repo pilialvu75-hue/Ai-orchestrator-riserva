@@ -5,6 +5,7 @@ class _StreamFlowControlState {
       'Generazione fermata per pressione sulla memoria. Riprova quando la RAM è disponibile.';
   bool memoryCancellationSent = false;
   String memoryCancellationReason = 'critical_memory';
+  String memoryCancellationMessage = memoryPressureMessage;
   bool protectVulkanResident = false;
   bool firstFfiInvocationAttempted = false;
   bool firstFfiInvocationCompleted = false;
@@ -277,7 +278,7 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
         flowState.memoryCancellationSent
             ? LocalRuntimeStatus.failed : LocalRuntimeStatus.ready,
         message: flowState.memoryCancellationSent
-            ? _StreamFlowControlState.memoryPressureMessage
+            ? flowState.memoryCancellationMessage
             : 'Model loaded; request cancelled before generation.',
       );
       if (!controller.isClosed) {

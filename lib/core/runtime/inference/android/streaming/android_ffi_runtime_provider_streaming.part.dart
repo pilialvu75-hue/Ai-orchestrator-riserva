@@ -173,23 +173,24 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               var slotClaimed = false;
               final resources = ResourceMonitor.instance;
               resources.retain();
-              void handleMemoryPressure(String reason) {
+              void handleMemoryPressure(String reason, {String? message}) {
                 if (flowState.memoryCancellationSent || controller.isClosed ||
                     cancellationToken.isCancelled) return;
                 flowState.memoryCancellationSent = true;
                 flowState.memoryCancellationReason = reason;
+                flowState.memoryCancellationMessage = message ?? _StreamFlowControlState.memoryPressureMessage;
                 resources.recordModelPressure(
                   request.modelId ?? request.modelPath ?? '',
                 );
                 _updateRuntimeStatus(LocalRuntimeStatus.failed,
-                    message: _StreamFlowControlState.memoryPressureMessage);
+                    message: flowState.memoryCancellationMessage);
                 AndroidFfiRuntimeProvider._log('[RESOURCE_GUARD] action=cancel reason=$reason');
                 cancellationToken.cancel();
                 if (!controller.isClosed) {
                   AndroidFfiRuntimeProvider._finishWithRuntimeError(
                     controller,
                     stage: reason,
-                    message: _StreamFlowControlState.memoryPressureMessage,
+                    message: flowState.memoryCancellationMessage,
                   );
                 }
               }
@@ -197,7 +198,7 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               resources.addCriticalListener(handleCriticalMemory);
               final removeVulkanWatcher = resources.watchVulkanHeadroom(
                 enabled: () => flowState.protectVulkanResident,
-                onRefusal: (_) => handleMemoryPressure('vulkan_memory_headroom'),
+                onRefusal: (refusal) => handleMemoryPressure('vulkan_memory_headroom', message: refusal.message),
               );
               try {
               AndroidFfiRuntimeProvider._log(
@@ -439,7 +440,7 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                         _bindings!, reason: flowState.memoryCancellationReason);
                     resources.readNative = null;
                     _updateRuntimeStatus(LocalRuntimeStatus.failed,
-                        message: _StreamFlowControlState.memoryPressureMessage);
+                        message: flowState.memoryCancellationMessage);
                   }
                 } finally {
                   // Even a failed native shutdown must not leak the monitor

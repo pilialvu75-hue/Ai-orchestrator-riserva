@@ -1519,6 +1519,35 @@ void main() {
       expect(response.model, 'gpt-4o');
     });
 
+    test('hybrid scoped Vulkan memory refusal preserves local error and never contacts Cloud', () async {
+      for (final stage in ['memory_admission','vulkan_memory_headroom']) {
+        var localCalls = 0, cloudCalls = 0;
+        final service = buildService(
+          mode: AiRuntimeMode.hybrid,
+          selectedModel: validModel,
+          localRuntimeProvider: FakeLocalRuntimeProvider(
+            streamBuilder: (_, __) async* {
+              localCalls++;
+              yield InferenceResponse.error(
+                'AI_RUNTIME_ERROR|stage=$stage|message=Memoria insufficiente.');
+            },
+          ),
+          cloudRuntimeProvider: buildCloudProvider(sendQuery: (_, __) async {
+            cloudCalls++;
+            return AiResponse(text: 'Must not send', model: 'gpt-4o',
+                tokensUsed: 1, timestamp: DateTime.now().millisecondsSinceEpoch);
+          }),
+        );
+        final output = await service.stream(InferenceRequest(
+            sessionId: 'vulkan-headroom-fixture', prompt: 'hello')).toList();
+        expect(localCalls, 1);
+        expect(cloudCalls, 0);
+        expect(output.where((chunk) => chunk.isFinal), hasLength(1));
+        expect(output.last.isError, isTrue);
+        expect(output.last.errorMessage, contains('stage=$stage'));
+      }
+    });
+
     test('hybrid mode does not auto-spend when Cloud policy blocks it',
         () async {
       var cloudCalls = 0;

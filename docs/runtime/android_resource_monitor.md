@@ -161,3 +161,6 @@ Windows diagnostics are unchanged. Lower memory pressure does not prove
 that a particular model/backend will fit; physical confirmation is still
 needed. The sampling cadence remains 2 seconds and cannot guarantee
 prevention of every LMK.
+These new local memory-admission/headroom stages explicitly do not authorize
+a Hybrid Cloud fallback or LOCAL AUTO alternative; existing unrelated failure
+routing continues unchanged. Retry only after explicit user action.

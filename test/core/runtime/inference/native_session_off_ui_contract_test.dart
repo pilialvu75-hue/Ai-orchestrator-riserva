@@ -44,12 +44,20 @@ void main() {
 
       expect(source, contains('Future<int> ensureNativeSession('));
       expect(
-        RegExp(r'await createNativeSessionOffUi\(')
+        RegExp(r'createNativeSessionOffUi\(')
             .allMatches(source)
             .length,
         2,
         reason: 'GPU creation and CPU fallback must both stay off the caller isolate',
       );
+      final admission = source.indexOf('int created = await AndroidVulkanMemoryAdmission.admitCold(');
+      final guardedWorker = source.indexOf('return createNativeSessionOffUi(', admission);
+      final cpuWorker = source.indexOf('created = await createNativeSessionOffUi(', guardedWorker);
+      expect(admission, greaterThanOrEqualTo(0));
+      expect(guardedWorker, greaterThan(admission),
+          reason: 'Cold admission must await the off-UI creation callback.');
+      expect(cpuWorker, greaterThan(guardedWorker));
+      expect(source.substring(admission, guardedWorker), contains('create: () {'));
       expect(
         source,
         isNot(contains('bindings.createSession(modelPath')),
@@ -72,7 +80,11 @@ void main() {
 
       expect(
         source,
-        contains('final verificationSessionId = await createNativeSessionOffUi('),
+        contains('verificationSessionId = await AndroidVulkanMemoryAdmission.admitCold('),
+      );
+      expect(
+        source,
+        contains('create: () => createNativeSessionOffUi('),
       );
       expect(
         source,
@@ -90,14 +102,41 @@ void main() {
       final admission = source.indexOf(
         'await _nativeSessionSubsystem.prepareIsolatedVerification(',
       );
-      final sample = source.indexOf('final sample = await resources.sample();', admission);
-      final guard = source.indexOf('sample?.critical == true || cancellationToken.isCancelled', sample);
-      final create = source.indexOf('final verificationSessionId = await createNativeSessionOffUi(');
+      expect(admission, greaterThanOrEqualTo(0));
+      final sample = source.indexOf('final initialSample = await resources.sample();', admission);
+      expect(sample, greaterThan(admission));
+      final fresh = source.indexOf('await resources.sampleAfterPending()', sample);
+      expect(fresh, greaterThan(sample));
+      final guard = source.indexOf('sample?.critical == true || cancellationToken.isCancelled', fresh);
+      expect(guard, greaterThan(fresh));
+      final create = source.indexOf('verificationSessionId = await AndroidVulkanMemoryAdmission.admitCold(', guard);
       expect(admission, greaterThanOrEqualTo(0));
       expect(sample, greaterThan(admission));
       expect(guard, greaterThan(sample));
       expect(create, greaterThan(guard));
+      final worker = source.indexOf('create: () => createNativeSessionOffUi(', create);
+      expect(worker, greaterThan(create));
+      final postLoad = source.indexOf('final loaded = await resources.sampleAfterPending();', worker);
+      expect(postLoad, greaterThan(worker));
+      final residentGuard = source.indexOf('AndroidVulkanMemoryAdmission.residentRefusal(loaded)', postLoad);
+      expect(residentGuard, greaterThan(postLoad));
+      final start = source.indexOf('final startResult = bindings.startGeneration(', residentGuard);
+      expect(start, greaterThan(residentGuard));
       expect(source, contains('memoryConstrained: resources.isMemoryConstrained(modelId)'));
+    });
+
+    test('cold GPU post-load guard tracks and safely releases before returning handle', () {
+      final source = readSource(sessionSubsystemPath);
+      final admission = source.indexOf('int created = await AndroidVulkanMemoryAdmission.admitCold(');
+      expect(admission, greaterThanOrEqualTo(0));
+      final track = source.indexOf('_owner._nativeSessionsByModel[modelPath] = created;', admission);
+      expect(track, greaterThan(admission));
+      final guard = source.indexOf('await AndroidVulkanMemoryAdmission.ensureResident(postLoad', track);
+      expect(guard, greaterThan(track));
+      final release = source.indexOf('await shutdownNativeSessionGracefully(bindings, created', guard);
+      expect(release, greaterThan(guard));
+      final returned = source.indexOf('return created;', release);
+      expect(returned, greaterThan(release));
     });
 
     test('verification admission retries pending shutdowns before releasing cached sessions', () {

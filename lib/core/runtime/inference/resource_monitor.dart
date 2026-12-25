@@ -196,8 +196,9 @@ class AndroidVulkanMemoryAdmission {
     if (reading.pressured) {
       return AndroidVulkanMemoryRefusal('resident_headroom',
           'Memoria insufficiente per continuare Vulkan: '
-          '${_mib(reading.availableBytes!)} MiB disponibili. '
-          'Il modello viene rilasciato; libera memoria o scegli un modello più leggero.');
+          '${_mib(reading.availableBytes!)} MiB disponibili, '
+          'riserva minima ${_mib(reading.thresholdBytes! + headroomBytes + 1048575)} MiB. '
+          'Rilascio del modello richiesto; libera memoria o scegli un modello più leggero.');
     }
     return null;
   }
