@@ -44,12 +44,20 @@ void main() {
 
       expect(source, contains('Future<int> ensureNativeSession('));
       expect(
-        RegExp(r'await createNativeSessionOffUi\(')
+        RegExp(r'createNativeSessionOffUi\(')
             .allMatches(source)
             .length,
         2,
         reason: 'GPU creation and CPU fallback must both stay off the caller isolate',
       );
+      final admission = source.indexOf('int created = await AndroidVulkanMemoryAdmission.admitCold(');
+      final guardedWorker = source.indexOf('return createNativeSessionOffUi(', admission);
+      final cpuWorker = source.indexOf('created = await createNativeSessionOffUi(', guardedWorker);
+      expect(admission, greaterThanOrEqualTo(0));
+      expect(guardedWorker, greaterThan(admission),
+          reason: 'Cold admission must await the off-UI creation callback.');
+      expect(cpuWorker, greaterThan(guardedWorker));
+      expect(source.substring(admission, guardedWorker), contains('create: () {'));
       expect(
         source,
         isNot(contains('bindings.createSession(modelPath')),
@@ -65,6 +73,13 @@ void main() {
         isNot(contains("stage: 'session_create',\n        timeout:")),
       );
       expect(source, contains('cancelled_after_session_create'));
+      expect(source, contains('cancellationToken: cancellationToken,'));
+      final preStart = source.indexOf('await ResourceMonitor.instance.sampleAfterPending();');
+      expect(preStart, greaterThanOrEqualTo(0));
+      final cancelled = source.indexOf('if (cancellationToken.isCancelled)', preStart);
+      expect(cancelled, greaterThan(preStart));
+      final start = source.indexOf('call: () => bindings.startGeneration(', cancelled);
+      expect(start, greaterThan(cancelled));
     });
 
     test('isolated verification also creates its GGUF session off-UI', () {
@@ -72,7 +87,11 @@ void main() {
 
       expect(
         source,
-        contains('final verificationSessionId = await createNativeSessionOffUi('),
+        contains('verificationSessionId = await AndroidVulkanMemoryAdmission.admitCold('),
+      );
+      expect(
+        source,
+        contains('create: () => createNativeSessionOffUi('),
       );
       expect(
         source,
@@ -90,14 +109,95 @@ void main() {
       final admission = source.indexOf(
         'await _nativeSessionSubsystem.prepareIsolatedVerification(',
       );
-      final sample = source.indexOf('final sample = await resources.sample();', admission);
-      final guard = source.indexOf('sample?.critical == true || cancellationToken.isCancelled', sample);
-      final create = source.indexOf('final verificationSessionId = await createNativeSessionOffUi(');
+      expect(admission, greaterThanOrEqualTo(0));
+      final sample = source.indexOf('final initialSample = await resources.sample();', admission);
+      expect(sample, greaterThan(admission));
+      final fresh = source.indexOf('await resources.sampleAfterPending()', sample);
+      expect(fresh, greaterThan(sample));
+      final guard = source.indexOf('sample?.critical == true || cancellationToken.isCancelled', fresh);
+      expect(guard, greaterThan(fresh));
+      final create = source.indexOf('verificationSessionId = await AndroidVulkanMemoryAdmission.admitCold(', guard);
       expect(admission, greaterThanOrEqualTo(0));
       expect(sample, greaterThan(admission));
       expect(guard, greaterThan(sample));
       expect(create, greaterThan(guard));
+      final worker = source.indexOf('create: () => createNativeSessionOffUi(', create);
+      expect(worker, greaterThan(create));
+      final postLoad = source.indexOf('final loaded = await resources.sampleAfterPending();', worker);
+      expect(postLoad, greaterThan(worker));
+      final residentGuard = source.indexOf('AndroidVulkanMemoryAdmission.residentRefusal(loaded)', postLoad);
+      expect(residentGuard, greaterThan(postLoad));
+      final start = source.indexOf('final startResult = bindings.startGeneration(', residentGuard);
+      expect(start, greaterThan(residentGuard));
       expect(source, contains('memoryConstrained: resources.isMemoryConstrained(modelId)'));
+    });
+
+    test('scoped cached Vulkan critical eviction occurs before legacy critical refusal', () {
+      final source = readSource(sessionSubsystemPath);
+      final cached = source.indexOf('if (scopedVulkan(sample) && existingSessionId != null');
+      expect(cached, greaterThanOrEqualTo(0));
+      final residentGuard = source.indexOf('await AndroidVulkanMemoryAdmission.ensureResident(sample', cached);
+      expect(residentGuard, greaterThan(cached));
+      final release = source.indexOf('await shutdownNativeSessionGracefully(bindings, resident', residentGuard);
+      expect(release, greaterThan(residentGuard));
+      final critical = source.indexOf('if (sample?.critical == true)', release);
+      expect(critical, greaterThan(release));
+      final typed = source.indexOf('throw AndroidVulkanMemoryAdmission.coldRefusal(sample', critical);
+      expect(typed, greaterThan(critical));
+    });
+
+    test('cold GPU post-load guard tracks and safely releases before returning handle', () {
+      final source = readSource(sessionSubsystemPath);
+      final admission = source.indexOf('int created = await AndroidVulkanMemoryAdmission.admitCold(');
+      expect(admission, greaterThanOrEqualTo(0));
+      final track = source.indexOf('_owner._nativeSessionsByModel[modelPath] = created;', admission);
+      expect(track, greaterThan(admission));
+      final guard = source.indexOf('await AndroidVulkanMemoryAdmission.ensureResident(postLoad', track);
+      expect(guard, greaterThan(track));
+      final release = source.indexOf('await shutdownNativeSessionGracefully(bindings, created', guard);
+      expect(release, greaterThan(guard));
+      final returned = source.indexOf('return created;', release);
+      expect(returned, greaterThan(release));
+    });
+
+    test('critical watcher chooses scoped typed refusal even before backend initialization', () {
+      final source = readSource(
+        'lib/core/runtime/inference/android/streaming/'
+        'android_ffi_runtime_provider_streaming.part.dart',
+      );
+      final handler = source.indexOf('void handleCriticalMemory() {');
+      expect(handler, greaterThanOrEqualTo(0));
+      final scope = source.indexOf('AndroidVulkanMemoryAdmission.scopedCritical(', handler);
+      expect(scope, greaterThan(handler));
+      final typed = source.indexOf("handleMemoryPressure('vulkan_memory_headroom'", scope);
+      expect(typed, greaterThan(scope));
+      final legacy = source.indexOf("handleMemoryPressure('critical_memory')", typed);
+      expect(legacy, greaterThan(typed));
+      expect(source.substring(scope, typed), contains('verifiedBackend: verifiedBackend'));
+      expect(source.substring(scope, typed), contains('nativeRouteKnown: flowState.nativeSessionRouteKnown'));
+    });
+
+    test('completed scoped generation releases on unknown resident evidence without new terminal', () {
+      final source = readSource(
+        'lib/core/runtime/inference/android/streaming/'
+        'android_ffi_runtime_provider_streaming.part.dart',
+      );
+      final polling = source.indexOf('await _runTokenPollingLoop(');
+      expect(polling, greaterThanOrEqualTo(0));
+      final sample = source.indexOf('final postGenerationSample = flowState.protectVulkanResident', polling);
+      expect(sample, greaterThan(polling));
+      final guard = source.indexOf('AndroidVulkanMemoryAdmission.releaseAfterGeneration(', sample);
+      expect(guard, greaterThan(sample));
+      final release = source.indexOf('await _shutdownNativeSessionGracefully(', guard);
+      expect(release, greaterThan(guard));
+      final end = source.indexOf('[FFI_FLOW_EXIT]', release);
+      expect(end, greaterThan(release));
+      final cleanup = source.substring(sample, end);
+      expect(cleanup, contains('await resources.sampleAfterPending()'));
+      expect(cleanup, contains('scopedResident: flowState.protectVulkanResident'));
+      expect(cleanup, contains('resources.readNative = null;'));
+      expect(cleanup, isNot(contains('finishWithRuntimeError')));
+      expect(cleanup, isNot(contains('cancellationToken.cancel()')));
     });
 
     test('verification admission retries pending shutdowns before releasing cached sessions', () {

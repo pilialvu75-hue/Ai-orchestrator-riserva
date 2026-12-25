@@ -739,11 +739,13 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
     LlamaBridgeBindings bindings,
     String modelPath, {
     String? modelId,
+    CancellationToken? cancellationToken,
   }) =>
       _nativeSessionSubsystem.ensureNativeSession(
         bindings,
         modelPath,
         modelId: modelId,
+        cancellationToken: cancellationToken,
       );
 
   void _setPhase(RuntimePhase phase) {

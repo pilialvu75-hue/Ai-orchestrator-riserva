@@ -126,6 +126,141 @@ class ResourceSample {
               : 'unknown';
 }
 
+/// Admission for aggressive Vulkan on shared-memory Android devices. The
+/// GGUF file size is a conservative weight-footprint proxy, NOT measured RAM,
+/// VRAM or a guarantee that a session will fit. Leave smaller GPU requests,
+/// CPU and known devices above 8 GiB on their existing policy.
+class AndroidVulkanMemoryRefusal implements Exception {
+  const AndroidVulkanMemoryRefusal(this.reason, this.message);
+  final String reason, message;
+  @override
+  String toString() => message;
+}
+
+class AndroidVulkanAdmissionCancelled implements Exception {
+  const AndroidVulkanAdmissionCancelled();
+}
+
+class AndroidVulkanMemoryAdmission {
+  static const maxDeviceBytes = 8 * 1024 * 1024 * 1024;
+  static const headroomBytes = 512 * 1024 * 1024;
+  static const aggressiveLayers = 32;
+
+  static bool prospectiveRequest(ResourceSample? sample, {
+    required int requestedGpuLayers,
+  }) {
+    if (requestedGpuLayers < aggressiveLayers) return false;
+    final total = sample?.totalBytes;
+    // Without total RAM we cannot establish that the device is outside
+    // this guard. Unknown must not be interpreted as a larger device.
+    return total == null || total <= maxDeviceBytes;
+  }
+
+  static bool applies(ResourceSample? sample, {
+    required int requestedGpuLayers, required String backend,
+  }) => backend == 'VULKAN' &&
+      prospectiveRequest(sample, requestedGpuLayers: requestedGpuLayers);
+
+  /// Before backend initialization there is no evidence of an actual
+  /// Vulkan session. Classify only the aggressive request, to stop an
+  /// implicit Cloud fallback on critical pressure before allocation.
+  static bool scopedCritical(ResourceSample? sample, {
+    required int requestedGpuLayers, required String? verifiedBackend,
+    required bool nativeRouteKnown, required bool scopedResident,
+  }) {
+    if (nativeRouteKnown) return scopedResident;
+    if (verifiedBackend == null) {
+      return prospectiveRequest(sample, requestedGpuLayers: requestedGpuLayers);
+    }
+    return applies(sample, requestedGpuLayers: requestedGpuLayers,
+        backend: verifiedBackend);
+  }
+
+  static bool _validSample(ResourceSample? sample) {
+    final total = sample?.totalBytes;
+    final available = sample?.availableBytes;
+    final threshold = sample?.thresholdBytes;
+    return total != null && total > 0 &&
+        available != null && available <= total &&
+        threshold != null && threshold > 0 && threshold <= total;
+  }
+
+  static AndroidVulkanMemoryRefusal _unknown() =>
+      const AndroidVulkanMemoryRefusal('unknown_memory',
+          'Memoria disponibile non verificabile per Vulkan. '
+          'Riprova o scegli un modello più leggero.');
+  static String _mib(int bytes) => (bytes ~/ 1048576).toString();
+
+  static AndroidVulkanMemoryRefusal? coldRefusal(ResourceSample? sample, {
+    required int modelBytes, required int requestedGpuLayers,
+    required String backend,
+  }) {
+    if (!applies(sample, requestedGpuLayers: requestedGpuLayers, backend: backend)) {
+      return null;
+    }
+    if (!_validSample(sample) || modelBytes <= 0) return _unknown();
+    final reading = sample!;
+    final reserve = reading.thresholdBytes! + headroomBytes;
+    final required = modelBytes + reserve;
+    if (reading.pressured || reading.availableBytes! < required) {
+      return AndroidVulkanMemoryRefusal('cold_headroom',
+          'Memoria insufficiente per avviare Vulkan: '
+          '${_mib(reading.availableBytes!)} MiB disponibili, '
+          'stima prudenziale minima ${_mib(required + 1048575)} MiB. '
+          'Libera memoria o scegli un modello più leggero.');
+    }
+    return null;
+  }
+
+  static AndroidVulkanMemoryRefusal? residentRefusal(ResourceSample? sample) {
+    if (!_validSample(sample)) return _unknown();
+    final reading = sample!;
+    if (reading.pressured) {
+      return AndroidVulkanMemoryRefusal('resident_headroom',
+          'Memoria insufficiente per continuare Vulkan: '
+          '${_mib(reading.availableBytes!)} MiB disponibili, '
+          'riserva minima ${_mib(reading.thresholdBytes! + headroomBytes + 1048575)} MiB. '
+          'Libera memoria o scegli un modello più leggero.');
+    }
+    return null;
+  }
+
+  /// A completed response stays successful, but an uncertain or pressured
+  /// resident allocation is not retained for a future scoped request.
+  static bool releaseAfterGeneration(ResourceSample? sample, {
+    required bool scopedResident,
+  }) => sample?.pressured == true ||
+      (scopedResident && residentRefusal(sample) != null);
+
+  /// The same gate wraps the production allocation call and synthetic tests.
+  static Future<T> admitCold<T>(ResourceSample? sample, {
+    required int modelBytes, required int requestedGpuLayers,
+    required String backend, required Future<T> Function() create,
+    bool Function()? isCancelled,
+  }) async {
+    final scoped = applies(sample, requestedGpuLayers: requestedGpuLayers,
+        backend: backend);
+    if (scoped && isCancelled?.call() == true) {
+      throw const AndroidVulkanAdmissionCancelled();
+    }
+    final refusal = coldRefusal(sample, modelBytes: modelBytes,
+        requestedGpuLayers: requestedGpuLayers, backend: backend);
+    if (refusal != null) throw refusal;
+    return create();
+  }
+
+  /// Release the exact loaded handle before returning any refusal; if
+  /// shutdown fails, preserve that error and never reuse an uncertain handle.
+  static Future<void> ensureResident(ResourceSample? sample, {
+    required Future<void> Function() release,
+  }) async {
+    final refusal = residentRefusal(sample);
+    if (refusal == null) return;
+    await release();
+    throw refusal;
+  }
+}
+
 int minResourceGenerationLimit(int context) => (context ~/ 2).clamp(1, 2048);
 
 class ResourceProfile {
@@ -269,6 +404,29 @@ class ResourceMonitor extends ChangeNotifier {
       : _pending ??= _takeSample().whenComplete(() {
           _pending = null;
         });
+
+  /// Use the same scoped resident decision throughout prefill/streaming.
+  /// The caller owns cancellation and removes the listener in its finally.
+  VoidCallback watchVulkanHeadroom({
+    required bool Function() enabled,
+    required void Function(AndroidVulkanMemoryRefusal) onRefusal,
+  }) {
+    void onSample() {
+      if (!enabled()) return;
+      final refusal = AndroidVulkanMemoryAdmission.residentRefusal(latest);
+      if (refusal != null) onRefusal(refusal);
+    }
+    addListener(onSample);
+    return () => removeListener(onSample);
+  }
+
+  /// Wait for any earlier sample before taking a new observation, e.g.
+  /// after eviction. A timed-out platform request still remains unknown.
+  Future<ResourceSample?> sampleAfterPending() async {
+    final pending = _pending;
+    if (pending != null) await pending;
+    return sample();
+  }
 
   /// Waits for Android memory pressure to become genuinely non-critical.
   ///

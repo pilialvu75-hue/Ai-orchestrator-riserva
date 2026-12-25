@@ -1008,7 +1008,14 @@ class InferenceService {
         );
       }
 
+      if (chunk.isError && _isVulkanMemoryRefusal(chunk.errorMessage)) {
+        // This is an explicit, local safety refusal, not permission to
+        // change backend/model or disclose this request to an alternate Cloud.
+        _log('[RUNTIME_PATH] fallback=blocked reason=vulkan_memory_admission');
+      }
+
       if (chunk.isError &&
+          !_isVulkanMemoryRefusal(chunk.errorMessage) &&
           allowCloudFallback &&
           !emittedLocalToken &&
           _cloudRuntimeProvider.canInfer) {
@@ -1417,7 +1424,10 @@ class InferenceService {
   /// Startup failures only: permission, policy, cancellation and OOM are not
   /// routing signals and never authorize an implicit model switch.
   bool _isRecoverableLocalStartupFailure(InferenceResponse failure) {
-    if (!failure.isError || failure.errorCode != null) return false;
+    if (!failure.isError || failure.errorCode != null ||
+        _isVulkanMemoryRefusal(failure.errorMessage)) {
+      return false;
+    }
     if (failure.terminalState != InferenceTerminalState.failed &&
         failure.terminalState != InferenceTerminalState.modelUnavailable) {
       return false;
@@ -1831,9 +1841,16 @@ class InferenceService {
     }
   }
 
+  bool _isVulkanMemoryRefusal(String? errorMessage) {
+    final normalized = (errorMessage ?? '').toLowerCase();
+    return normalized.startsWith('ai_runtime_error|stage=memory_admission|') ||
+        normalized.startsWith('ai_runtime_error|stage=vulkan_memory_headroom|');
+  }
+
   bool _isRetryableError(
     String? errorMessage,
   ) {
+    if (_isVulkanMemoryRefusal(errorMessage)) return false;
     final normalized =
         (errorMessage ?? '').toLowerCase();
 
