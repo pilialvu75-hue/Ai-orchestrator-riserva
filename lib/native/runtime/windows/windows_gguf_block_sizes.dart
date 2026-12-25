@@ -62,6 +62,8 @@ class WindowsGgufBlockSizes {
       var alignment = 32;
       final blockCounts = <String, int>{};
       final keys = <String>{};
+      int? splitNo, splitCount, splitTensors;
+      var hasSplitMetadata = false;
       for (var i = 0; i < metadata; i++) {
         final key = reader.string();
         if (!keys.add(key)) return reject('duplicate_metadata');
@@ -73,11 +75,30 @@ class WindowsGgufBlockSizes {
         } else if (key.endsWith('.block_count') && type == 4) {
           blockCounts[key] = reader.u32();
         } else if (key.startsWith('split.')) {
-          // Sharded models need an all-shard estimator, not this file alone.
-          return reject('split_model');
+          // llama-gguf-split --merge leaves the canonical first-shard
+          // metadata but sets split.count (UINT16) to zero. A merged model
+          // is eligible only when all three typed values agree with the
+          // single-file header. Unknown, incomplete, or real shard
+          // metadata must never enter the one-file budget estimate.
+          // https://github.com/ggml-org/llama.cpp/blob/master/tools/gguf-split/gguf-split.cpp
+          hasSplitMetadata = true;
+          if (key == 'split.no' && type == 2) {
+            splitNo = reader.u16();
+          } else if (key == 'split.count' && type == 2) {
+            splitCount = reader.u16();
+            if (splitCount > 0) return reject('split_model');
+          } else if (key == 'split.tensors.count' && type == 5) {
+            splitTensors = reader.i32();
+          } else {
+            return reject('split_metadata_invalid');
+          }
         } else {
           reader.skipValue(type);
         }
+      }
+      if (hasSplitMetadata &&
+          (splitNo != 0 || splitCount != 0 || splitTensors != tensors)) {
+        return reject('split_metadata_invalid');
       }
       final count = blockCounts['$architecture.block_count'];
       if (architecture == null || count == null || count < 2 || count > 512 ||
@@ -150,6 +171,18 @@ class _GgufReader {
       throw const FormatException('GGUF header bounds');
     }
     position += count;
+  }
+
+  int u16() {
+    final at = position;
+    skip(2);
+    return data.getUint16(at, Endian.little);
+  }
+
+  int i32() {
+    final at = position;
+    skip(4);
+    return data.getInt32(at, Endian.little);
   }
 
   int u32() {
