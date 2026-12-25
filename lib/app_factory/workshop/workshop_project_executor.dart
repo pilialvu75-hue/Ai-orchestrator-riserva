@@ -135,9 +135,9 @@ final class WorkshopProjectExecutor {
         ).map((entry) => entry.asConstraint),
         if (projectRequest != null)
           'Owner project request: ${projectRequest.instruction}',
-        ...?projectRequest?.context.where(
-          (entry) => entry.startsWith('WORKSHOP_APPROVED_PROPOSAL:'),
-        ),
+        // The approved conversational proposal remains in request.context as
+        // provenance; it is model-authored vision, not a second mandatory task
+        // contract. Keep the owner request and indexed acceptance above exact.
         ...WorkshopConstraints.defaults.map(
           (constraint) => constraint.description,
         ),
@@ -242,9 +242,9 @@ final class WorkshopProjectExecutor {
         ).map((entry) => entry.asConstraint),
         if (projectRequest != null)
           'Owner project request: ${projectRequest.instruction}',
-        ...?projectRequest?.context.where(
-          (entry) => entry.startsWith('WORKSHOP_APPROVED_PROPOSAL:'),
-        ),
+        // The approved conversational proposal remains in request.context as
+        // provenance; it is model-authored vision, not a second mandatory task
+        // contract. Keep the owner request and indexed acceptance above exact.
         ...WorkshopConstraints.defaults.map(
           (constraint) => constraint.description,
         ),
