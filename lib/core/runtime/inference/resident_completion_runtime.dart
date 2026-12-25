@@ -9,6 +9,7 @@ import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_memory_guard.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_large_model_admission.dart';
 
 /// Native terminal statistics. Missing or malformed fields remain unknown.
 class ResidentGenerationMetrics {
@@ -300,7 +301,10 @@ class ResidentCompletionRuntime {
       int? gpuLayers, void Function(_ResidentStartupStage) setStage) async {
     final layers = resolveGpuLayers(device, gpuLayers);
     final identity = '$executable\u0000$model\u0000$session\u0000$batchSize\u0000$ubatchSize\u0000$device\u0000$flashAttention\u0000$layers';
-    if (_process != null && _identity == identity) return;
+    if (_process != null && _identity == identity) {
+      if (device == null && layers == 0) memory?.enableCpuPressure();
+      return;
+    }
     final startupWatch = Stopwatch()..start();
     setStage(_ResidentStartupStage.previousShutdown);
     await close();
@@ -313,6 +317,16 @@ class ResidentCompletionRuntime {
     _client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
     setStage(_ResidentStartupStage.resourceCheck);
     memory?.check();
+    if (memory != null && device == null && layers == 0) {
+      final modelBytes = await File(model).length();
+      if (modelBytes <= WindowsLargeModelAdmission.protectedFileBytes) {
+        await memory.admitCpuColdLoad(modelBytes);
+      } else {
+        // Large models already use the request-scoped CPU/GPU budget and
+        // optional explicitly confirmed reduced reserve in the provider.
+        memory.enableCpuPressure();
+      }
+    }
     if (cancellation.isCancelled) throw StateError('Inference cancelled.');
     setStage(_ResidentStartupStage.executableLaunch);
     final process = await launchResidentProcess(executable, [

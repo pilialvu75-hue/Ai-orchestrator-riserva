@@ -7,6 +7,7 @@ import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/ai/providers/local_ai_repository.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/assistant_resident_local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
@@ -24,6 +25,7 @@ import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 abstract final class WorkshopInferenceServiceFactory {
   static InferenceService create({
     required String modelId,
+    AppAiRole role = AppAiRole.workshopOrchestrator,
     GetIt? locator,
   }) {
     final normalizedModelId = modelId.trim();
@@ -39,6 +41,17 @@ abstract final class WorkshopInferenceServiceFactory {
     final descriptor = WorkshopModelCatalogue.findById(normalizedModelId);
     final isCloudModel = descriptor?.source == AiModelSource.cloud;
 
+    // Only Windows bootstrap registers this admitted shared resident. The
+    // role facade preserves Cantiere's own raw prompt and output contract.
+    // Cloud-bound roles and other platforms keep their historical provider.
+    final localRuntime = !isCloudModel &&
+            sl.isRegistered<AssistantResidentLocalRuntimeProvider>()
+        ? WorkshopResidentLocalRuntimeProvider(
+            resident: sl<AssistantResidentLocalRuntimeProvider>(),
+            role: role.id,
+          )
+        : sl<LocalRuntimeProvider>();
+
     return InferenceService(
       loadSelectedModel: isCloudModel
           ? () async => null
@@ -48,12 +61,12 @@ abstract final class WorkshopInferenceServiceFactory {
               ),
       // Cantiere owns its runtime decision. The Assistant's persisted
       // Local/Cloud/Hybrid preference must never leak into Workshop inference.
-      // Local assignments keep the historical llama.cpp route, while an
+      // Local assignments use only the admitted local llama.cpp route, while an
       // explicitly selected Cloud descriptor switches only that Workshop role
       // to the shared CloudRuntimeProvider.
       loadRuntimeMode: () async =>
           isCloudModel ? AiRuntimeMode.cloud : AiRuntimeMode.local,
-      runtimeProvider: sl<LocalRuntimeProvider>(),
+      runtimeProvider: localRuntime,
       cloudRuntimeProvider: sl<CloudRuntimeProvider>(),
       sessionManager: sl<RuntimeSessionManager>(),
       webSearchTool: _resolveWorkshopWebSearchTool(sl),

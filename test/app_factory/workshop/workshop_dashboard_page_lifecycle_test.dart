@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -6,7 +8,9 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_dashboard_controll
 import 'package:ai_orchestrator/app_factory/workshop/workshop_dashboard_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_engine.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_pending_prompt_draft.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_production_recovery_coordinator.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_contract.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
@@ -16,6 +20,143 @@ import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/features/chat_memory/domain/chat_turn.dart';
 
 void main() {
+  testWidgets('new tab stays blank and a legacy draft is explicitly copied',
+      (tester) async {
+    final store = InMemoryWorkshopCheckpointStore();
+    final legacy = WorkshopProductionRecoveryCoordinator(checkpointStore: store);
+    await legacy.savePendingPrompt(
+      instruction: 'Crea una stella.',
+      title: 'Stella legacy',
+      workspaceProjectId: 'project:legacy',
+    );
+    final scopeA = WorkshopDraftScope();
+    final scopeB = WorkshopDraftScope();
+    addTearDown(scopeA.dispose);
+    addTearDown(scopeB.dispose);
+    final a = WorkshopProductionRecoveryCoordinator(
+      checkpointStore: store,
+      draftScope: scopeA,
+    );
+    final b = WorkshopProductionRecoveryCoordinator(
+      checkpointStore: store,
+      draftScope: scopeB,
+    );
+    await a.savePendingPrompt(instruction: 'Primo tab', title: 'Tab A');
+
+    final providerA = _CapturingProvider();
+    final providerB = _CapturingProvider();
+    final chatA = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: providerA),
+      sessionId: 'draft-tab-a',
+    );
+    final chatB = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: providerB),
+      sessionId: 'draft-tab-b',
+    );
+    addTearDown(chatA.dispose);
+    addTearDown(chatB.dispose);
+
+    Widget page(
+      String key,
+      WorkshopChatController chat,
+      WorkshopProductionRecoveryCoordinator recovery,
+      WorkshopDraftScope scope,
+    ) => MaterialApp(home: WorkshopDashboardPage(
+      key: ValueKey(key),
+      chatController: chat,
+      localOnly: true,
+      loadPendingPrompt: recovery.loadPendingPrompt,
+      loadSavedDrafts: recovery.listSavedDrafts,
+      startNewDraftScope: scope.nextConversation,
+      savePendingDraft: (draft) => recovery.savePendingPrompt(
+        instruction: draft.instruction,
+        title: draft.title,
+        workspaceProjectId: draft.workspaceProjectId,
+      ),
+      clearPendingPrompt: recovery.clearPendingPrompt,
+    ));
+
+    String composer() =>
+        tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+    await tester.pumpWidget(page('A', chatA, a, scopeA));
+    await tester.pumpAndSettle();
+    expect(composer(), 'Primo tab');
+    await tester.pumpWidget(page('B', chatB, b, scopeB));
+    await tester.pumpAndSettle();
+    expect(composer(), isEmpty);
+    expect(providerB.requests, isEmpty);
+
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bozze salvate'));
+    await tester.pumpAndSettle();
+    expect(find.text('Stella legacy'), findsOneWidget);
+    expect(find.text('Tab A'), findsNothing); // Another live tab is private.
+    await tester.tap(find.text('Stella legacy'));
+    await tester.pumpAndSettle();
+    expect(composer(), 'Crea una stella.');
+    expect(providerB.requests, isEmpty);
+    expect(await b.loadPendingPrompt(), isNull);
+
+    // Edited first request cannot inherit the legacy title or modify binding.
+    const edited = 'Crea un registro spese offline.';
+    await tester.enterText(find.byType(TextField), edited);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    final saved = (await b.loadPendingPrompt())!;
+    expect(saved.instruction, edited);
+    expect(saved.title, startsWith('Crea un registro spese'));
+    expect(saved.workspaceProjectId, isNull);
+    expect(providerB.requests.single.prompt, edited);
+    expect(providerB.requests.single.isOffline, isTrue);
+    expect((await a.loadPendingPrompt())!.instruction, 'Primo tab');
+    expect((await legacy.loadPendingPrompt())!.workspaceProjectId, 'project:legacy');
+
+    // Return to the same route/tab: its own text survives, not the other tab.
+    await tester.pumpWidget(page('A', chatA, a, scopeA));
+    await tester.pumpAndSettle();
+    expect(composer(), 'Primo tab');
+    expect(providerA.requests, isEmpty);
+  });
+
+  testWidgets('slow draft read parks old metadata without overwriting typed text',
+      (tester) async {
+    final provider = _CapturingProvider();
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(chat.dispose);
+    final pendingLoad = Completer<WorkshopPendingPromptDraft?>();
+    var parked = 0;
+    WorkshopPendingPromptDraft? saved;
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat,
+      localOnly: true,
+      loadPendingPrompt: () => pendingLoad.future,
+      startNewDraftScope: () { parked++; },
+      savePendingDraft: (draft) async { saved = draft; },
+    )));
+    await tester.pump();
+    const typed = 'Crea un calendario.';
+    await tester.enterText(find.byType(TextField), typed);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    expect(provider.requests, isEmpty);
+    pendingLoad.complete(WorkshopPendingPromptDraft(
+      instruction: 'Vecchio prompt',
+      title: 'Vecchio titolo',
+      workspaceProjectId: 'project:old',
+      updatedAt: DateTime.utc(2026, 12, 24),
+    ));
+    await tester.pumpAndSettle();
+    expect(parked, 1);
+    expect(saved!.instruction, typed);
+    expect(saved!.workspaceProjectId, isNull);
+    expect(saved!.title, isNot('Vecchio titolo'));
+    expect(provider.requests.single.prompt, typed);
+  });
+
   testWidgets('owner modification preserves workspace and sends offline request',
       (tester) async {
     final provider = _CapturingProvider();

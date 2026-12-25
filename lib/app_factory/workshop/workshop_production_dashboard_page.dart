@@ -44,6 +44,7 @@ final class WorkshopProductionDashboardPage extends StatefulWidget {
     required this.executionController,
     required this.chatController,
     this.recoveryCoordinator,
+    this.startNewDraftScope,
     this.emissionStore,
     this.localOnly = false,
     this.openEmittedApp,
@@ -56,6 +57,7 @@ final class WorkshopProductionDashboardPage extends StatefulWidget {
   final WorkshopProductionExecutionController executionController;
   final WorkshopChatController chatController;
   final WorkshopProductionRecoveryCoordinator? recoveryCoordinator;
+  final VoidCallback? startNewDraftScope;
   final WorkshopAppEmissionStore? emissionStore;
   final bool localOnly;
   final WorkshopEmissionAction? openEmittedApp;
@@ -74,6 +76,7 @@ class _WorkshopProductionDashboardPageState
   late final AndroidIntentHandler _androidIntentHandler;
   late final WorkshopAppEmissionController _emissions;
   WorkshopBuildResult? _buildResult;
+  final _finalBuildAttemptGate = WorkshopFinalBuildAttemptGate();
   WorkshopDeviceAcceptanceReceipt? _acceptanceReceipt;
   bool _installAttempted = false;
   bool _installerOpened = false;
@@ -164,7 +167,11 @@ class _WorkshopProductionDashboardPageState
       return;
     }
 
-    if (_projectReadyForBuild && _buildResult == null) {
+    if (_finalBuildAttemptGate.canAutoBuild(
+      projectId: _activePlan?.id,
+      projectReadyForBuild: _projectReadyForBuild,
+      hasBuildResult: _buildResult != null,
+    )) {
       await _buildCompletedProject();
     }
   }
@@ -730,13 +737,17 @@ class _WorkshopProductionDashboardPageState
   Future<void> _retryFinalBuildOnly() async {
     if (!WorkshopFinalBuildRetryPolicy.canRetry(
       projectReadyForBuild: _projectReadyForBuild,
-      hasBuildResult: _buildResult != null,
+      hasBuildResult: _buildResult != null || _hasFinalBuildException,
       hasVerifiedArtifact: _hasVerifiedArtifact,
       isBusy: _mutationBusy,
     )) {
       return;
     }
 
+    final projectId = _activePlan?.id;
+    if (projectId == null) return;
+    // Only the explicit owner action re-arms a failed attempt.
+    _finalBuildAttemptGate.clearFailure(projectId);
     setState(() {
       _buildResult = null;
       _error = null;
@@ -749,7 +760,8 @@ class _WorkshopProductionDashboardPageState
     if (_mutationBusy || !_projectReadyForBuild || _buildResult != null) return;
     final emissionStore = widget.emissionStore;
     final failedPlan = _activePlan;
-    if (failedPlan == null) return;
+    if (failedPlan == null ||
+        _finalBuildAttemptGate.failureFor(failedPlan.id) != null) return;
 
     setState(() {
       _mutationBusy = true;
@@ -774,6 +786,7 @@ class _WorkshopProductionDashboardPageState
       final planner = _repairPreparer.planner;
       final assessment = planner.assess(result);
       if (assessment.isVerifiedSuccess) {
+        _finalBuildAttemptGate.clearFailure(failedPlan.id);
         widget.executionController.clearBuildRepairChain();
         setState(() {
           _buildResult = result;
@@ -857,9 +870,17 @@ class _WorkshopProductionDashboardPageState
       });
     } catch (error) {
       if (mounted) {
-        setState(
-          () => _error = 'Build finale del progetto non riuscita: $error',
-        );
+        final message = 'Build finale del progetto non riuscita: $error';
+        // Unlike a normal failed build result, an exception can leave
+        // lastBuildResult null. Latch it before the finally block schedules
+        // another frame, including an exception while preparing a repair.
+        // Record only the identity captured before the asynchronous build.
+        // Another active project (including a newly prepared repair plan)
+        // has its own lifecycle and must never inherit this exception latch.
+        _finalBuildAttemptGate.recordFailure(failedPlan.id, message);
+        if (_activePlan?.id == failedPlan.id) {
+          setState(() => _error = message);
+        }
       }
     } finally {
       if (mounted) {
@@ -1272,6 +1293,9 @@ class _WorkshopProductionDashboardPageState
         _repairPreparer.planner.assess(result).isVerifiedSuccess;
   }
 
+  bool get _hasFinalBuildException =>
+      _finalBuildAttemptGate.failureFor(_activePlan?.id) != null;
+
   bool get _hasFailedFinalBuild {
     final result = _buildResult;
     return result != null &&
@@ -1310,6 +1334,8 @@ class _WorkshopProductionDashboardPageState
                     workspaceProjectId: draft.workspaceProjectId,
                   ),
             loadPendingPrompt: widget.recoveryCoordinator?.loadPendingPrompt,
+            loadSavedDrafts: widget.recoveryCoordinator?.listSavedDrafts,
+            startNewDraftScope: widget.startNewDraftScope,
             clearPendingPrompt: widget.recoveryCoordinator?.clearPendingPrompt,
             persistCurrentProject: widget.recoveryCoordinator == null
                 ? null
@@ -1342,6 +1368,7 @@ class _WorkshopProductionDashboardPageState
     final lifecycleError = execution.error;
     final shownError =
         _error ??
+        _finalBuildAttemptGate.failureFor(_activePlan?.id) ??
         (lifecycleError == null
             ? null
             : 'Esecuzione non riuscita: $lifecycleError');
@@ -1498,7 +1525,9 @@ class _WorkshopProductionDashboardPageState
                   icon: const Icon(Icons.play_arrow),
                   label: const Text('Esegui task'),
                 )
-              else if (_projectReadyForBuild && _hasFailedFinalBuild)
+              else if (_projectReadyForBuild &&
+                  !_hasVerifiedArtifact &&
+                  (_hasFailedFinalBuild || _hasFinalBuildException))
                 FilledButton.icon(
                   onPressed: _retryFinalBuildOnly,
                   icon: const Icon(Icons.refresh),
@@ -1516,6 +1545,31 @@ class _WorkshopProductionDashboardPageState
       ),
     );
   }
+}
+
+/// Route-local, project-scoped latch for exceptions before a final build
+/// result is available. Normal repair results still use the existing bounded
+/// repair policy. An exception is never another automatic attempt.
+final class WorkshopFinalBuildAttemptGate {
+  final Map<String, String> _failures = <String, String>{};
+
+  String? failureFor(String? projectId) => _failures[projectId];
+
+  void recordFailure(String projectId, String message) {
+    _failures[projectId] = message;
+  }
+
+  void clearFailure(String projectId) => _failures.remove(projectId);
+
+  bool canAutoBuild({
+    required String? projectId,
+    required bool projectReadyForBuild,
+    required bool hasBuildResult,
+  }) =>
+      projectId != null &&
+      projectReadyForBuild &&
+      !hasBuildResult &&
+      failureFor(projectId) == null;
 }
 
 abstract final class WorkshopFinalBuildRetryPolicy {

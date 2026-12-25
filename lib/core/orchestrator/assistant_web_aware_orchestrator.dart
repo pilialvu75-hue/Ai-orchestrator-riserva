@@ -475,7 +475,11 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       return;
     }
     if (!requestActive()) return;
-    if (!result.success || result.output.trim().isEmpty) {
+    final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
+    final mandatoryEvidence = AssistantWebSearchPolicy.requiresFreshEvidence(topic) ||
+        AssistantWebSearchPolicy.isAnswerVerification(input);
+    if (!result.success || result.output.trim().isEmpty ||
+        (mandatoryEvidence && !opened)) {
       yield _webUnavailable(topic, 'web_verification_unavailable');
       return;
     }
@@ -489,7 +493,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       sessionId: sessionId,
       prompt: topic,
       callerCancellationToken: callerCancellationToken,
-      systemPrompt: _mergeSystemPrompt(systemPrompt, result.output),
+      systemPrompt: _mergeSystemPrompt(systemPrompt, result.output, opened: opened),
       context: List<ChatTurn>.unmodifiable(context),
       isOffline: false,
       allowWebSearchTool: false,
@@ -667,37 +671,42 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       'action=search query_chars=${query.length}',
     );
 
+    final mandatoryEvidence = AssistantWebSearchPolicy.requiresFreshEvidence(input) ||
+        AssistantWebSearchPolicy.requiresFreshEvidence(query) ||
+        verificationQuery != null || sportsFollowUpQuery != null;
     try {
       final result = await _webSearchTool.execute(<String, dynamic>{
         'query': query,
         'limit': _maxResults,
       });
 
-      if (!result.success || result.output.trim().isEmpty) {
+      final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
+      if (!result.success || result.output.trim().isEmpty ||
+          (mandatoryEvidence && !opened)) {
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_WEB_ENRICH] session=$sessionId mode=${local ? 'local' : 'hybrid'} '
           'status=unavailable reason=tool_unavailable '
           'action=continue_without_web',
         );
-        return local || AssistantWebSearchPolicy.requiresFreshEvidence(input)
+        return mandatoryEvidence || local
             ? '${systemPrompt ?? ''}\n\n[WEB SEARCH UNAVAILABLE]\nLive verification failed. Do not invent current facts.'
             : systemPrompt;
       }
 
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_WEB_ENRICH] session=$sessionId mode=${local ? 'local' : 'hybrid'} '
-        'status=success result_chars=${result.output.length}',
+        'status=${opened ? 'sources_opened' : 'discovery_only'} result_chars=${result.output.length}',
       );
 
       onRetrieved?.call(result);
-      return _mergeSystemPrompt(systemPrompt, result.output);
+      return _mergeSystemPrompt(systemPrompt, result.output, opened: opened);
     } catch (error) {
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_WEB_ENRICH] session=$sessionId mode=${local ? 'local' : 'hybrid'} '
         'status=failed error_type=${error.runtimeType} '
         'action=continue_without_web',
       );
-      return local || AssistantWebSearchPolicy.requiresFreshEvidence(input)
+      return mandatoryEvidence || local
             ? '${systemPrompt ?? ''}\n\n[WEB SEARCH UNAVAILABLE]\nLive verification failed. Do not invent current facts.'
             : systemPrompt;
     }
@@ -705,18 +714,20 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
 
   String _mergeSystemPrompt(
     String? baseSystemPrompt,
-    String searchOutput,
-  ) {
+    String searchOutput, {
+    required bool opened,
+  }) {
     final sections = <String>[];
     final base = baseSystemPrompt?.trim();
     if (base != null && base.isNotEmpty) {
       sections.add(base);
     }
 
+    if (!opened) sections.add(AssistantWebSourceFallback.discoveryOnlyInstruction);
     sections.add(
-      'Fresh public web search results are provided below. Use them as primary '
-      'evidence for time-sensitive facts. When asked for sources, cite only URLs '
-      'actually present in these results and identify which claim they support. '
+      'Public search results and any opened excerpts are provided below. '
+      'Only opened excerpts are evidence. Cite opened sources for factual claims '
+      'and identify which claim each supports. '
       'A link or a generic search snippet is not proof of a specific claim. '
       'Verify any requested date, time, identity or quantity against the retrieved text; '
       'do not convert an undated mention into a current fact. '

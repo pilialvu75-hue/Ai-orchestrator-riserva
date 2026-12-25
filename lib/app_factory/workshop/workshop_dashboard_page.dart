@@ -70,6 +70,8 @@ class WorkshopDashboardPage extends StatefulWidget {
     Future<void> Function(String instruction, String title)? savePendingPrompt,
     Future<void> Function(WorkshopPendingPromptDraft draft)? savePendingDraft,
     Future<WorkshopPendingPromptDraft?> Function()? loadPendingPrompt,
+    Future<List<WorkshopPendingPromptDraft>> Function()? loadSavedDrafts,
+    VoidCallback? startNewDraftScope,
     Future<void> Function()? clearPendingPrompt,
     Future<void> Function()? persistCurrentProject,
     List<WorkshopModelAssignment>? modelAssignments,
@@ -85,6 +87,8 @@ class WorkshopDashboardPage extends StatefulWidget {
        _savePendingPrompt = savePendingPrompt,
        _savePendingDraft = savePendingDraft,
        _loadPendingPrompt = loadPendingPrompt,
+       _loadSavedDrafts = loadSavedDrafts,
+       _startNewDraftScope = startNewDraftScope,
        _clearPendingPrompt = clearPendingPrompt,
        _persistCurrentProject = persistCurrentProject,
        _providedModelAssignments = modelAssignments;
@@ -98,6 +102,8 @@ class WorkshopDashboardPage extends StatefulWidget {
   _savePendingPrompt;
   final Future<void> Function(WorkshopPendingPromptDraft draft)? _savePendingDraft;
   final Future<WorkshopPendingPromptDraft?> Function()? _loadPendingPrompt;
+  final Future<List<WorkshopPendingPromptDraft>> Function()? _loadSavedDrafts;
+  final VoidCallback? _startNewDraftScope;
   final Future<void> Function()? _clearPendingPrompt;
   final Future<void> Function()? _persistCurrentProject;
 
@@ -140,6 +146,8 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   String? _pendingTitle;
   String? _pendingApprovedProposal;
   String? _pendingWorkspaceProjectId;
+  String? _recoveredDraftInstruction;
+  Future<void>? _initialDraftRecovery;
 
   @override
   void initState() {
@@ -179,7 +187,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _addWelcomeMessage();
-        _restorePendingPromptDraft();
+        _initialDraftRecovery = _restorePendingPromptDraft();
       }
     });
   }
@@ -238,42 +246,38 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     );
   }
 
+  bool get _canRestoreDraft =>
+      mounted &&
+      !widget.productionBusy &&
+      !_chatController.isBusy &&
+      _dashboardController?.state.hasProject != true &&
+      _pendingInstruction == null &&
+      _messageController.text.trim().isEmpty;
+
+  bool get _canChooseSavedDraft =>
+      _canRestoreDraft &&
+      !_chatController.messages.any((turn) => turn.role == ChatRole.user);
+
   Future<void> _restorePendingPromptDraft() async {
     final load = widget._loadPendingPrompt;
-    if (load == null || _dashboardController?.state.hasProject == true) {
-      return;
-    }
+    if (load == null || !mounted || widget.productionBusy ||
+        _dashboardController?.state.hasProject == true) return;
 
     try {
       final draft = await load();
-      if (!mounted ||
-          draft == null ||
-          _dashboardController?.state.hasProject == true) {
-        return;
-      }
-      final instruction = draft.instruction.trim();
-      final title = draft.title.trim();
-      if (instruction.isEmpty || title.isEmpty) {
-        return;
-      }
-
-      setState(() {
-        _pendingConfirmation = false;
-        _pendingInstruction = instruction;
-        _pendingWorkspaceProjectId = draft.workspaceProjectId;
-        _pendingTitle = title;
-        _pendingApprovedProposal = null;
-        if (_messageController.text.trim().isEmpty) {
-          _messageController.text = instruction;
-          _messageController.selection = TextSelection.collapsed(
-            offset: _messageController.text.length,
-          );
+      if (!mounted || draft == null) return;
+      // A late storage response must never replace text the user already typed
+      // or attach an earlier project's title/workspace to it. Park the old
+      // saved draft before a fresh prompt can be saved over it.
+      if (!_canRestoreDraft) {
+        if (_pendingInstruction == null &&
+            _dashboardController?.state.hasProject != true &&
+            _messageController.text.trim().isNotEmpty) {
+          widget._startNewDraftScope?.call();
         }
-      });
-      _chatController.addSystemMessage(
-        'Bozza recuperata dopo l’interruzione. Premi invia per riprovare.',
-        excludeFromContext: true,
-      );
+        return;
+      }
+      _applyRecoveredDraft(draft);
     } catch (error) {
       if (mounted) {
         _showError('Recupero della bozza non riuscito: $error');
@@ -281,7 +285,80 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     }
   }
 
+  void _applyRecoveredDraft(WorkshopPendingPromptDraft draft) {
+    final instruction = draft.instruction.trim();
+    final title = draft.title.trim();
+    if (!_canRestoreDraft || instruction.isEmpty || title.isEmpty) return;
+
+    setState(() {
+      _pendingConfirmation = false;
+      _pendingInstruction = instruction;
+      _pendingWorkspaceProjectId = draft.workspaceProjectId;
+      _pendingTitle = title;
+      _pendingApprovedProposal = null;
+      _recoveredDraftInstruction = instruction;
+      _messageController.text = instruction;
+      _messageController.selection = TextSelection.collapsed(
+        offset: _messageController.text.length,
+      );
+    });
+    _chatController.addSystemMessage(
+      'Bozza recuperata. Controllala e premi invia per riprovare.',
+      excludeFromContext: true,
+    );
+  }
+
+  Future<void> _chooseSavedDraft() async {
+    await _initialDraftRecovery;
+    if (!mounted) return;
+    final load = widget._loadSavedDrafts;
+    if (load == null) return;
+    if (!_canChooseSavedDraft) {
+      _showMessage('Apri una conversazione vuota per recuperare una bozza.');
+      return;
+    }
+    try {
+      final drafts = await load();
+      if (!_canChooseSavedDraft) return;
+      if (drafts.isEmpty) {
+        _showMessage('Nessuna bozza da recuperare.');
+        return;
+      }
+      final selected = await showDialog<WorkshopPendingPromptDraft>(
+        context: context,
+        builder: (dialogContext) => SimpleDialog(
+          title: const Text('Bozze salvate'),
+          children: <Widget>[
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Text('Apri una copia. La bozza originale resta salvata.'),
+            ),
+            for (final draft in drafts)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(dialogContext).pop(draft),
+                child: ListTile(
+                  title: Text(draft.title),
+                  subtitle: Text(
+                    '${draft.updatedAt.toLocal()}'
+                    '${draft.workspaceProjectId == null ? '' : ' · modifica progetto'}',
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+      // Selection is read-only. Only sending the reviewed text saves it under
+      // this conversation's own ID; the original draft is never removed.
+      if (selected == null || !_canChooseSavedDraft) return;
+      _applyRecoveredDraft(selected);
+    } catch (error) {
+      if (mounted) _showError('Recupero delle bozze non riuscito: $error');
+    }
+  }
+
   Future<void> _sendMessage() async {
+    await _initialDraftRecovery;
+    if (!mounted) return;
     final message = _messageController.text.trim();
 
     if (message.isEmpty || _chatController.isBusy) {
@@ -293,6 +370,18 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     }
 
     _pendingConfirmation = false;
+    final recoveredInstruction = _recoveredDraftInstruction;
+    if (recoveredInstruction != null && message != recoveredInstruction) {
+      // An edited recovered first prompt is a fresh request, not authority to
+      // modify the previous project's workspace. Keep its saved source intact.
+      widget._startNewDraftScope?.call();
+      _pendingInstruction = null;
+      _pendingTitle = null;
+      _pendingWorkspaceProjectId = null;
+      _chatController.clearConversation();
+      _addWelcomeMessage();
+    }
+    _recoveredDraftInstruction = null;
     if (!_chatController.messages.any((turn) => turn.role == ChatRole.user)) {
       _pendingInstruction = message;
     }
@@ -422,6 +511,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       _pendingInstruction = null;
       _pendingTitle = null;
       _pendingApprovedProposal = null;
+      _recoveredDraftInstruction = null;
       _pendingWorkspaceProjectId = choice == 'modify'
           ? currentPlan?.effectiveWorkspaceProjectId
           : null;
@@ -509,6 +599,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
         _pendingTitle = null;
         _pendingApprovedProposal = null;
         _pendingWorkspaceProjectId = null;
+        _recoveredDraftInstruction = null;
       });
 
       _showMessage('Produzione approvata e preparazione avviata.');
@@ -575,6 +666,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   }
 
   Future<void> _startNewConversation() async {
+    await _initialDraftRecovery;
     if (!mounted) {
       return;
     }
@@ -640,9 +732,15 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       _pendingTitle = null;
       _pendingApprovedProposal = null;
       _pendingWorkspaceProjectId = null;
+      _recoveredDraftInstruction = null;
     });
 
-    await widget._clearPendingPrompt?.call();
+    final nextDraftScope = widget._startNewDraftScope;
+    if (nextDraftScope != null) {
+      nextDraftScope();
+    } else {
+      await widget._clearPendingPrompt?.call();
+    }
 
     _chatController.clearConversation();
     _addWelcomeMessage();
@@ -807,6 +905,16 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
                   widget._openProjects?.call();
                 },
               ),
+              if (widget._loadSavedDrafts != null)
+                ListTile(
+                  leading: const Icon(Icons.restore_outlined),
+                  title: const Text('Bozze salvate'),
+                  subtitle: const Text('Recupera una copia in una nuova conversazione'),
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    _chooseSavedDraft();
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.psychology_outlined),
                 title: const Text('Modelli AI'),

@@ -24,6 +24,7 @@ final class WorkshopSafeWebPageFetchStack {
     int maxBytes = 256 * 1024,
     int maxTextChars = 24000,
     int maxRedirects = 3,
+    bool preferMainContent = false,
   }) {
     final dnsResolver = WorkshopPinnedDnsResolver(
       lookup: lookup,
@@ -40,6 +41,7 @@ final class WorkshopSafeWebPageFetchStack {
       maxBytes: maxBytes,
       maxTextChars: maxTextChars,
       maxRedirects: maxRedirects,
+      preferMainContent: preferMainContent,
     );
 
     return WorkshopSafeWebPageFetchStack._(

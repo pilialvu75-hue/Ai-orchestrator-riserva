@@ -4,6 +4,7 @@ import 'package:ai_orchestrator/core/error/exceptions.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_completion.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_credential_store.dart';
 import 'package:ai_orchestrator/core/runtime/inference/custom_cloud_provider_store.dart';
+import 'package:ai_orchestrator/core/runtime/inference/nvidia_nim_large_models.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_request_model.dart';
 import 'package:ai_orchestrator/features/cloud_ai/data/models/ai_response_model.dart';
 import 'package:http/http.dart' as http;
@@ -59,16 +60,65 @@ class CustomCloudProviderDataSource {
     String model,
     AiRequestModel request,
   ) async {
+    final isHostedNemotron = profile.id == 'nvidiaNim' &&
+        profile.endpoint == 'https://integrate.api.nvidia.com/v1/chat/completions' &&
+        model == NvidiaNimLargeModels.nemotronUltra;
+    final payload = request.toOpenAiJson(model: model);
+    if (isHostedNemotron) {
+      // NVIDIA's hosted Ultra defaults to SSE and high effort. This adapter
+      // consumes a single JSON response, so negotiate that format explicitly.
+      // Bound the reasoning inside the existing output budget; never increase
+      // the request token limit or enable another endpoint/provider here.
+      final thinking = request.taskType != 'general';
+      payload['stream'] = false;
+      payload['chat_template_kwargs'] = <String, dynamic>{
+        'enable_thinking': thinking,
+        if (thinking) 'reasoning_budget': request.maxTokens ~/ 2,
+      };
+      // The hosted API expects alternating conversation roles. Consecutive
+      // same-role turns (e.g. after a cancelled reply) retain their text.
+      final messages = payload['messages'] as List<Map<String, String>>;
+      final alternating = <Map<String, String>>[];
+      for (final message in messages) {
+        if (alternating.isNotEmpty &&
+            alternating.last['role'] == message['role']) {
+          final previous = alternating.removeLast();
+          alternating.add(<String, String>{
+            'role': previous['role']!,
+            'content': '${previous['content']}\n\n${message['content']}',
+          });
+        } else {
+          alternating.add(message);
+        }
+      }
+      payload['messages'] = alternating;
+    }
     final response = await _client.post(
       Uri.parse(profile.endpoint),
       headers: <String, String>{
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $credential',
+        if (isHostedNemotron) 'Accept': 'application/json',
       },
-      body: jsonEncode(request.toOpenAiJson(model: model)),
+      body: jsonEncode(payload),
     );
 
+    if (isHostedNemotron && response.statusCode == 202) {
+      // A pending receipt is not a completed model response. Do not retry
+      // blindly or expose the request ID/body through generic errors.
+      throw ServerException('NVIDIA NIM request pending; asynchronous completion is unavailable.');
+    }
     if (_isSuccess(response.statusCode)) {
+      if (isHostedNemotron) {
+        try {
+          return AiResponseModel.fromOpenAiJson(
+            jsonDecode(response.body) as Map<String, dynamic>,
+          );
+        } catch (_) {
+          // A malformed/SSE response must not disclose raw response text.
+          throw ServerException('NVIDIA NIM did not return a valid JSON completion.');
+        }
+      }
       return AiResponseModel.fromOpenAiJson(
         jsonDecode(response.body) as Map<String, dynamic>,
       );

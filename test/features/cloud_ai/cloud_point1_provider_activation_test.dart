@@ -67,6 +67,142 @@ void main() {
       );
     });
 
+    test('hosted Nemotron actual repository route requests bounded JSON, not default SSE',
+        () async {
+      final baseline = <String, String>{
+        'Rispondi esattamente: ciao mondo': 'ciao mondo',
+        'Quanto fa 17×23?': '391',
+        'Qual è il codice in un allegato che non hai ricevuto?':
+            'Non ho ricevuto un allegato.',
+      };
+      var calls = 0;
+      final repository = _repository(MockClient((request) async {
+        calls++;
+        expect(request.url.toString(),
+          'https://integrate.api.nvidia.com/v1/chat/completions');
+        expect(request.headers['accept'], 'application/json');
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body['model'], 'nvidia/nemotron-3-ultra-550b-a55b');
+        expect(body['stream'], isFalse);
+        expect(body['max_tokens'], 2048);
+        expect(body['chat_template_kwargs'], {'enable_thinking': false});
+        final messages = body['messages'] as List;
+        expect(messages, hasLength(1));
+        final prompt = (messages.single as Map)['content'] as String;
+        expect(baseline, contains(prompt));
+        // These are synthetic parser fixtures, not a model-quality result.
+        return http.Response(jsonEncode({
+          'model': body['model'],
+          'choices': [{
+            'message': {
+              'content': baseline[prompt],
+              'reasoning_content': 'Synthetic reasoning must stay hidden',
+            },
+            'finish_reason': 'stop',
+          }],
+          'usage': {'total_tokens': 7},
+        }), 200);
+      }));
+      for (final entry in baseline.entries) {
+        final response = await repository.sendQueryWithProvider(
+          'nvidiaNim',
+          AiRequest(prompt: entry.key, taskType: 'general', maxTokens: 512),
+        );
+        response.fold(
+          (failure) => fail(failure.message),
+          (answer) => expect(answer.text, entry.value),
+        );
+      }
+      expect(calls, baseline.length);
+    });
+
+    test('hosted Nemotron complex task retains thinking, reserves final output and preserves history',
+        () async {
+      final repository = _repository(MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body['stream'], isFalse);
+        expect(body['max_tokens'], 4096);
+        expect(body['chat_template_kwargs'], {
+          'enable_thinking': true,
+          'reasoning_budget': 2048,
+        });
+        expect(body['messages'], [
+          {'role': 'system', 'content': 'Be precise.'},
+          {'role': 'user', 'content': 'First user turn\n\nSecond user turn'},
+          {'role': 'assistant', 'content': 'Prior answer'},
+          {'role': 'user', 'content': 'Interrupted request\n\nAnalyze the bug.'},
+        ]);
+        return http.Response(jsonEncode({
+          'model': body['model'],
+          'choices': [{
+            'message': {'content': 'Completed answer'},
+            'finish_reason': 'stop',
+          }],
+          'usage': {'total_tokens': 11},
+        }), 200);
+      }));
+      final response = await repository.sendQueryWithProvider(
+        'nvidiaNim', const AiRequest(
+          prompt: 'Analyze the bug.',
+          systemPrompt: 'Be precise.',
+          taskType: 'coding',
+          maxTokens: 4096,
+          messages: [
+            AiMessage(role: AiMessageRole.user, content: 'First user turn'),
+            AiMessage(role: AiMessageRole.user, content: 'Second user turn'),
+            AiMessage(role: AiMessageRole.assistant, content: 'Prior answer'),
+            AiMessage(role: AiMessageRole.user, content: 'Interrupted request'),
+          ],
+        ),
+      );
+      response.fold(
+        (failure) => fail(failure.message),
+        (answer) => expect(answer.text, 'Completed answer'),
+      );
+    });
+
+    test('unexpected SSE or pending Nemotron receipts are not final answers or raw logs',
+        () async {
+      for (final (status, body) in [
+        (200, 'data: {"reasoning_content":"synthetic-private-output"}'),
+        (202, '{"requestId":"synthetic-private-output"}'),
+      ]) {
+        final repository = _repository(MockClient((_) async =>
+          http.Response(body, status)));
+        final response = await repository.sendQueryWithProvider(
+          'nvidiaNim', const AiRequest(prompt: 'hello', taskType: 'general'),
+        );
+        response.fold((failure) {
+          expect(failure.message, isNot(contains('synthetic-private-output')));
+          expect(failure.message, contains(
+            status == 202 ? 'pending' : 'valid JSON completion',
+          ));
+        }, (_) => fail('A receipt or SSE is not a complete JSON answer'));
+      }
+    });
+
+    test('other NVIDIA models retain their existing payload contract', () async {
+      final repository = _repository(MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        expect(body['model'], 'moonshotai/kimi-k2.6');
+        expect(body.containsKey('chat_template_kwargs'), isFalse);
+        expect(body.containsKey('stream'), isFalse);
+        return http.Response(jsonEncode({
+          'model': body['model'],
+          'choices': [{
+            'message': {'content': 'Other model fixture'},
+            'finish_reason': 'stop',
+          }],
+        }), 200);
+      }));
+      final response = await repository.sendQueryWithProvider(
+        'nvidiaNim', const AiRequest(prompt: 'hello',
+          modelId: 'moonshotai/kimi-k2.6', taskType: 'general'),
+      );
+      response.fold((failure) => fail(failure.message),
+        (answer) => expect(answer.text, 'Other model fixture'));
+    });
+
     test('Mistral HTTP 402 is quota exhaustion without secret leakage', () async {
       final repository = _repository(MockClient((_) async =>
         http.Response('{"error":"quota secret-test-value"}', 402)));

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_orchestrator/app_factory/workspace/workspace_session.dart';
@@ -46,6 +48,87 @@ void main() {
         ),
         isFalse,
       );
+    });
+  });
+
+  group('WorkshopFinalBuildAttemptGate', () {
+    test('a throwing build runs once until an explicit retry', () async {
+      final gate = WorkshopFinalBuildAttemptGate();
+      const projectId = 'project:failed';
+      var calls = 0;
+      Future<void> throwingBuild() async {
+        calls++;
+        throw StateError('workspace unavailable');
+      }
+      Future<void> autoAdvance() async {
+        if (!gate.canAutoBuild(
+          projectId: projectId,
+          projectReadyForBuild: true,
+          hasBuildResult: false,
+        )) return;
+        try {
+          await throwingBuild();
+        } catch (error) {
+          gate.recordFailure(projectId, error.toString());
+        }
+      }
+      for (var frame = 0; frame < 20; frame++) {
+        await autoAdvance();
+      }
+      expect(calls, 1);
+      expect(gate.failureFor(projectId), contains('workspace unavailable'));
+      gate.clearFailure(projectId); // Explicit retry action.
+      for (var frame = 0; frame < 20; frame++) {
+        await autoAdvance();
+      }
+      expect(calls, 2);
+    });
+
+    test('late exception from an old project does not latch the newly selected one', () async {
+      final gate = WorkshopFinalBuildAttemptGate();
+      final build = Completer<void>();
+      var activeProjectId = 'project:old';
+      Future<void> startBuild() async {
+        final capturedProjectId = activeProjectId;
+        try {
+          await build.future;
+        } catch (error) {
+          gate.recordFailure(capturedProjectId, error.toString());
+        }
+      }
+
+      final pending = startBuild();
+      activeProjectId = 'project:new';
+      build.completeError(StateError('old project failed'));
+      await pending;
+      expect(gate.failureFor('project:old'), contains('old project failed'));
+      expect(gate.failureFor(activeProjectId), isNull);
+      expect(
+        gate.canAutoBuild(
+          projectId: activeProjectId,
+          projectReadyForBuild: true,
+          hasBuildResult: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('normal automatic advance and other projects remain eligible', () {
+      final gate = WorkshopFinalBuildAttemptGate();
+      gate.recordFailure('old', 'build threw');
+      bool canAutoBuild(String? projectId, {bool ready = true,
+          bool hasResult = false}) => gate.canAutoBuild(
+        projectId: projectId,
+        projectReadyForBuild: ready,
+        hasBuildResult: hasResult,
+      );
+      expect(canAutoBuild('old'), isFalse);
+      expect(canAutoBuild('new'), isTrue);
+      expect(canAutoBuild('new', ready: false), isFalse);
+      expect(canAutoBuild('new', hasResult: true), isFalse);
+      expect(canAutoBuild(null), isFalse);
+      gate.clearFailure('old');
+      expect(canAutoBuild('old'), isTrue);
     });
   });
 

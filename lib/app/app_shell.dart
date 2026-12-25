@@ -27,6 +27,7 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.da
 import 'package:ai_orchestrator/app_factory/workshop/workshop_execution.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_factory.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_persistent_checkpoint_store.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_pending_prompt_draft.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_project_notification_service.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_production_dashboard_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_production_execution_controller.dart';
@@ -40,9 +41,16 @@ class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
     this.openWorkshopOnStart = false,
-  });
+    this.desktopWindowChild,
+    this.desktopWorkshopTab = false,
+  }) : assert(!desktopWorkshopTab || openWorkshopOnStart),
+       assert(desktopWindowChild == null || !desktopWorkshopTab);
 
   final bool openWorkshopOnStart;
+  /// The single Windows window-level host for all workspace tabs.
+  final Widget? desktopWindowChild;
+  /// An explicitly opened Cantiere tab; the outer host owns updates/diagnostics.
+  final bool desktopWorkshopTab;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -58,6 +66,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   bool _openingWorkshop = false;
   WorkshopProductionLifecycleBundle? _workshopBundle;
   WorkshopProductionRecoveryCoordinator? _workshopRecoveryCoordinator;
+  final WorkshopDraftScope _workshopDraftScope = WorkshopDraftScope();
   WorkshopProductionExecutionController? _workshopExecutionController;
   WorkshopChatController? _workshopChatController;
   List<WorkshopModelAssignment>? _workshopAssignments;
@@ -66,13 +75,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _updateManager = di.sl<UpdateManager>();
-    _runtimeDiagnostics = di.sl<LocalRuntimeDiagnosticsService>();
-    _updateManager.state.addListener(_onUpdateStateChanged);
-    unawaited(_updateManager.startBackgroundChecks(
-      interval: AppConstants.updateCheckInterval,
-    ));
-    unawaited(_runtimeDiagnostics.validateOnStartup());
+    if (!widget.desktopWorkshopTab) {
+      _updateManager = di.sl<UpdateManager>();
+      _runtimeDiagnostics = di.sl<LocalRuntimeDiagnosticsService>();
+      _updateManager.state.addListener(_onUpdateStateChanged);
+      unawaited(_updateManager.startBackgroundChecks(
+        interval: AppConstants.updateCheckInterval,
+      ));
+      unawaited(_runtimeDiagnostics.validateOnStartup());
+    }
     if (widget.openWorkshopOnStart) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -104,6 +115,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showUpdateDialog(latest);
       });
+      // A background response can arrive while every workspace is idle.
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 
@@ -209,8 +222,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _updateManager.state.removeListener(_onUpdateStateChanged);
+    if (!widget.desktopWorkshopTab) {
+      _updateManager.state.removeListener(_onUpdateStateChanged);
+    }
     unawaited(_disposeWorkshopSession());
+    _workshopDraftScope.dispose();
     super.dispose();
   }
 
@@ -257,6 +273,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         preferences: di.sl<PreferencesService>(),
       ),
       modelAssignmentsProvider: () => workshopAssignments,
+      draftScope: _workshopDraftScope,
     );
 
     try {
@@ -342,6 +359,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             executionController: executionController,
             chatController: chatController,
             recoveryCoordinator: _workshopRecoveryCoordinator,
+            startNewDraftScope: _workshopDraftScope.nextConversation,
             emissionStore: WorkshopAppEmissionStore(di.sl<PreferencesService>()),
           ),
         ),
@@ -365,7 +383,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         // state remains visible to the owner.
         await _parkAndDisposeWorkshopSession();
         if (mounted) {
-          DesktopWorkspaceScope.maybeOf(context)?.renameWorkspace('AI Orchestrator');
+          DesktopWorkspaceScope.maybeOf(context)?.renameWorkspace(
+            widget.desktopWorkshopTab ? 'Cantiere' : 'AI Orchestrator',
+          );
         }
       }
     } catch (error) {
@@ -443,6 +463,23 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final desktopWindowChild = widget.desktopWindowChild;
+    if (desktopWindowChild != null) return desktopWindowChild;
+    if (widget.desktopWorkshopTab) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Cantiere')),
+        body: Center(
+          child: OutlinedButton.icon(
+            onPressed: _openingWorkshop ? null : () => _openWorkshop(context),
+            icon: _openingWorkshop
+                ? const SizedBox(width: 18, height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.construction),
+            label: Text(_openingWorkshop ? 'Apertura Cantiere...' : 'Apri Cantiere'),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('AI Orchestrator')),
       body: SafeArea(

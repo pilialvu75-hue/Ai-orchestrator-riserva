@@ -15,6 +15,7 @@ import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_constants.dart';
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_source_fallback.dart';
 import 'package:flutter/foundation.dart';
 
 /// Local-only confirmed-memory context callback. The Orchestrator never
@@ -522,6 +523,7 @@ class Orchestrator {
 
       final hasSearchResults = search.success && search.output.trim().isNotEmpty;
       final searchContext = hasSearchResults ? _buildSearchContext(search.output) : '';
+      final opened = AssistantWebSourceFallback.hasOpenedPublicSource(search);
       _logForensic(
         '[WEBSEARCH_CONTEXT_CREATED] session=$sessionId chars=${searchContext.length} empty=${searchContext.isEmpty}',
       );
@@ -533,6 +535,8 @@ class Orchestrator {
           baseSystemPrompt: systemPrompt,
           searchContext: searchContext,
           hasResults: hasSearchResults,
+          opened: opened,
+          requiresEvidence: AssistantWebSearchPolicy.requiresFreshEvidence(input),
         ),
         context: context,
         isOffline: isOffline,
@@ -564,6 +568,8 @@ class Orchestrator {
     required String? baseSystemPrompt,
     required String searchContext,
     required bool hasResults,
+    required bool opened,
+    required bool requiresEvidence,
   }) {
     final sections = <String>[];
     final base = baseSystemPrompt?.trim();
@@ -577,7 +583,12 @@ class Orchestrator {
         cleanedContext.isNotEmpty &&
         !cleanedContext.toLowerCase().contains('no search results found');
 
+    if (requiresEvidence && !opened) {
+      sections.add('[WEB SEARCH UNAVAILABLE]\nNo public source page was opened. '
+          'Do not invent current facts.');
+    }
     if (isUsableResult) {
+      if (!opened) sections.add(AssistantWebSourceFallback.discoveryOnlyInstruction);
       sections.add(_buildWebSearchSystemPrompt());
       sections.add(searchContext);
       _logForensic(
@@ -590,8 +601,9 @@ class Orchestrator {
 
   String _buildWebSearchSystemPrompt() {
     const prompt = 'You are AI Orchestrator. Answer the user using the web search '
-        'results in the conversation context as primary evidence. Cite the '
-        'most relevant source URLs when possible. If the search results do '
+        'context, treating only excerpts from opened source pages as evidence. '
+        'A search snippet is a lead, not proof: label unverified results. Cite '
+        'the relevant opened source URLs when possible. If the results do '
         'not contain enough evidence, say so explicitly. Previous assistant '
         'replies are history, not verified facts: reassess repeated questions '
         'against fresh sources instead of copying an old answer.';

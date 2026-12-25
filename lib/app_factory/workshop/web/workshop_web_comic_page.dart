@@ -380,6 +380,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 const SizedBox(height: 8),
                 SegmentedButton<ComicInputMode>(
                   key: const Key('comic_character_mode'),
+                  // The three translated labels plus icons do not fit in a
+                  // narrow phone card. Stack the same selection control.
+                  direction: width < 560 ? Axis.vertical : Axis.horizontal,
                   segments: [
                     ButtonSegment(value: ComicInputMode.photo,
                       icon: const Icon(Icons.photo), label: Text(_tr('Da foto'))),
@@ -393,7 +396,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
-                  key: const Key('comic_style_picker'), initialValue: _style,
+                  key: const Key('comic_style_picker'),
+                  isExpanded: true, initialValue: _style,
                   decoration: InputDecoration(labelText: _tr('Stile')),
                   items: styles.entries.map((entry) => DropdownMenuItem(
                     value: entry.key, child: Text(_tr(entry.value)))).toList(),
@@ -466,6 +470,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 const SizedBox(height: 10),
                 DropdownButtonFormField<int>(
                   key: const Key('comic_panel_count'),
+                  isExpanded: true,
                   initialValue: _panelCount,
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),

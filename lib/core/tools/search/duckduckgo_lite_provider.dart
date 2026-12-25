@@ -10,8 +10,8 @@ import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 ///
 /// Unlike the Instant Answer endpoint, Lite exposes ordinary ranked Web links.
 /// Parsing is deliberately small and defensive: if DuckDuckGo changes markup,
-/// returns a challenge, or the request fails, callers can fall back to another
-/// [SearchProvider] without making Internet a hard dependency.
+/// returns a challenge, or the request fails, callers can distinguish explicit
+/// access restrictions from an ordinary empty/failing search.
 final class DuckDuckGoLiteProvider implements SearchProvider {
   DuckDuckGoLiteProvider({
     http.Client? client,
@@ -80,6 +80,28 @@ final class DuckDuckGoLiteProvider implements SearchProvider {
           );
 
       stopwatch.stop();
+      final body = response.body;
+      final results = _parseResults(body, limit: clampedLimit);
+      // A challenge is not a successful empty search. HTTP 202 can be a
+      // challenge or a pending/nonterminal receipt; neither permits parsing
+      // results or retrying the same service.
+      final unavailableReason = _looksBlocked(body, hasResults: results.isNotEmpty)
+          ? SearchDiscoveryUnavailableReason.challenge
+          : switch (response.statusCode) {
+              202 => SearchDiscoveryUnavailableReason.nonterminal,
+              429 => SearchDiscoveryUnavailableReason.rateLimited,
+              403 => SearchDiscoveryUnavailableReason.accessDenied,
+              _ => null,
+            };
+      if (unavailableReason != null) {
+        RuntimeEventLog.instance.emit(
+          '[WEBSEARCH_HTTP_FAILURE] provider=duckduckgo_lite '
+          'status=${response.statusCode} reason=${unavailableReason.code} '
+          'elapsed_ms=${stopwatch.elapsedMilliseconds}',
+        );
+        throw SearchDiscoveryUnavailable(unavailableReason,
+          statusCode: response.statusCode);
+      }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         RuntimeEventLog.instance.emit(
           '[WEBSEARCH_HTTP_FAILURE] provider=duckduckgo_lite '
@@ -92,20 +114,9 @@ final class DuckDuckGoLiteProvider implements SearchProvider {
         );
       }
 
-      final body = response.body;
-      if (_looksBlocked(body)) {
-        RuntimeEventLog.instance.emit(
-          '[WEBSEARCH_HTTP_FAILURE] provider=duckduckgo_lite '
-          'reason=challenge elapsed_ms=${stopwatch.elapsedMilliseconds}',
-        );
-        throw const FormatException(
-          'DuckDuckGo Lite returned a challenge page.',
-        );
-      }
-
-      final results = _parseResults(body, limit: clampedLimit);
       RuntimeEventLog.instance.emit(
-        '[WEBSEARCH_HTTP_SUCCESS] provider=duckduckgo_lite '
+        '${results.isEmpty ? '[WEBSEARCH_HTTP_EMPTY]' : '[WEBSEARCH_HTTP_SUCCESS]'} '
+        'provider=duckduckgo_lite '
         'status=${response.statusCode} '
         'elapsed_ms=${stopwatch.elapsedMilliseconds} '
         'results=${results.length}',
@@ -226,12 +237,23 @@ final class DuckDuckGoLiteProvider implements SearchProvider {
   static bool _isHttp(Uri uri) =>
       uri.scheme.toLowerCase() == 'https' || uri.scheme.toLowerCase() == 'http';
 
-  static bool _looksBlocked(String body) {
+  static bool _looksBlocked(String body, {required bool hasResults}) {
+    // Match actual challenge form/container markup, not normal results that
+    // discuss CAPTCHAs or the word "anomaly". A plain warning without results
+    // is also sufficient evidence to stop; never attempt to solve it.
+    final structural = RegExp(
+      r'''<(?:form|div|input|img)\b[^>]*(?:challenge-form|anomaly-modal|anomaly\.js|captcha)''',
+      caseSensitive: false,
+    ).hasMatch(body);
+    if (structural) return true;
+    if (hasResults) return false;
     final lower = body.toLowerCase();
     return lower.contains('captcha') ||
         lower.contains('unusual traffic') ||
-        lower.contains('anomaly') ||
-        lower.contains('challenge-form');
+        lower.contains('challenge-form') ||
+        lower.contains('anomaly-modal') ||
+        lower.contains('bots use duckduckgo') ||
+        lower.contains('automated traffic');
   }
 
   static String _cleanHtml(String value) {

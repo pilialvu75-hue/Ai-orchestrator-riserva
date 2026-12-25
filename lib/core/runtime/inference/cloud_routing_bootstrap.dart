@@ -120,14 +120,27 @@ abstract final class CloudRoutingBootstrap {
       includeErrorDetailsInDiagnostics: false,
     );
 
-    // Assistant-only runtime decorator. The globally registered Local runtime
-    // remains the canonical FFI/desktop provider used by diagnostics, Workshop
-    // and the rest of the application.
-    final residentAssistantRuntime = AssistantResidentLocalRuntimeProvider(
-      delegate: sl<LocalRuntimeProvider>(),
-      memoryReview: WindowsMemoryReviewGateway.instance.ask,
-      windowsCpuOnly: () => sl<AiRuntimeSettingsService>().windowsAssistantCpuOnly,
-    );
+    // Keep the canonical provider for FFI, diagnostics and guarded legacy
+    // fallback. On Windows only, share one admitted resident engine across
+    // Assistant and the explicit Workshop role facade. Reconfiguration must
+    // not create a second resident process while a Cantiere session exists.
+    final residentAssistantRuntime =
+        sl.isRegistered<AssistantResidentLocalRuntimeProvider>()
+            ? sl<AssistantResidentLocalRuntimeProvider>()
+            : AssistantResidentLocalRuntimeProvider(
+                delegate: sl<LocalRuntimeProvider>(),
+                memoryReview: WindowsMemoryReviewGateway.instance.ask,
+                windowsCpuOnly: () =>
+                    sl<AiRuntimeSettingsService>().windowsAssistantCpuOnly,
+              );
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows &&
+        !sl.isRegistered<AssistantResidentLocalRuntimeProvider>()) {
+      sl.registerSingleton<AssistantResidentLocalRuntimeProvider>(
+        residentAssistantRuntime,
+        dispose: (provider) => provider.dispose(),
+      );
+    }
     final assistantLocalRuntimeProvider =
         AssistantWebContinuationLocalRuntimeProvider(
       delegate: residentAssistantRuntime,
@@ -296,6 +309,7 @@ abstract final class CloudRoutingBootstrap {
           // Web enrichment remains available; HYBRID Web is handled by the
           // consent-aware AssistantWebAwareOrchestrator instead.
           consentGatedAssistantCloud: false,
+          automaticPublicWeb: () => sl<AiRuntimeSettingsService>().automaticPublicWeb,
           runtimeMode: () => sl<AiRuntimeSettingsService>().runtimeMode,
           webSearchTool: assistantWebSearchTool,
           publicWebReader: publicWebReader,

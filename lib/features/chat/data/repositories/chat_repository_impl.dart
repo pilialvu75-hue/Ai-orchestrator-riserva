@@ -611,7 +611,11 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
               final subscription = stream.listen(
                 (chunk) {
                   try {
-                    if (chunk.isFinal) stop.terminalObserved = true;
+                    if (chunk.isFinal) {
+                      stop.terminalObserved = true;
+                      stop.cancelledTerminalObserved =
+                          chunk.terminalState == InferenceTerminalState.cancelled;
+                    }
                     if (stop.requested) {
                       // Never display/persist late tokens or success after
                       // stopping. Keep unexpected runtime failures visible.
@@ -700,6 +704,13 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
                   }
                 },
                 onError: (Object error, StackTrace stackTrace) {
+                  // Closing an in-flight localhost HttpClient connection on
+                  // explicit Stop can surface its cancelled connect future.
+                  // Wait for onDone; this must not unlock an active runtime.
+                  if (stop.isExpectedLoopbackCancellation(error)) {
+                    _log('[CHAT_PIPELINE] action=stop_transport_cancelled');
+                    return;
+                  }
                   _log(
                     '[ASYNC_FATAL] scope=chat_repository.stream_listener session=$sessionId error=$error stack=$stackTrace',
                   );
@@ -709,6 +720,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
                 },
                 onDone: () {
                   stop.terminalObserved = true;
+                  stop.streamDone = true;
                   if (!streamCompleter.isCompleted) {
                     streamCompleter.complete();
                   }
@@ -721,7 +733,9 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
                   streamCompleter.future.then((_) => false),
                   abortSignal.future.then((_) => true),
                 ]);
-                if (stop.cancellationError != null) {
+                if (stop.cancellationError != null &&
+                    !(stop.streamDone && stop.cancelledTerminalObserved &&
+                        stop.isExpectedLoopbackCancellation(stop.cancellationError!))) {
                   Error.throwWithStackTrace(stop.cancellationError!, stop.cancellationStack!);
                 }
                 if (wasAborted || stop.requested) {
@@ -737,7 +751,15 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
                 if (identical(_activeInferenceSubscriptions[sessionId], subscription)) {
                   _activeInferenceSubscriptions.remove(sessionId);
                 }
-                await subscription.cancel();
+                try {
+                  await subscription.cancel();
+                } catch (error) {
+                  // Suppress only the expected loopback transport cancellation
+                  // after natural stream completion. Preserve real cleanup
+                  // failures and any unrelated (including remote) error.
+                  if (!stop.streamDone ||
+                      !stop.isExpectedLoopbackCancellation(error)) rethrow;
+                }
               }
             } finally {
               if (!abortSignal.isCompleted) {
@@ -1054,6 +1076,14 @@ final class _ActiveInferenceStop {
   final token = CancellationToken();
   bool requested = false;
   bool terminalObserved = false;
+  bool cancelledTerminalObserved = false;
+  bool streamDone = false;
+
+  bool isExpectedLoopbackCancellation(Object error) =>
+      requested && token.isCancelled && error is SocketException &&
+      error.message == 'Connection attempt cancelled' &&
+      error.address?.isLoopback == true;
+
   Object? cancellationError;
   StackTrace? cancellationStack;
 }
