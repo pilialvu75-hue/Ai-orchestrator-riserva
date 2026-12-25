@@ -20,7 +20,7 @@ function clean(value, maxLength) {
 }
 
 function safeInput(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.version !== 2) return null;
   const where = clean(raw.where, 180);
   const event = clean(raw.event, 600);
   const panelCount = raw.panelCount ?? 3;
@@ -127,7 +127,7 @@ export async function planComicStory(ai, input) {
   const completion = readCompletion(reply);
   if (completion.error) return json({ error: completion.error }, 502);
   const panels = extractStory(completion.text, valid.panelCount, cast.length);
-  return panels ? json({ version: 1, panels, model: MODEL }) :
+  return panels ? json({ version: 2, panels, model: MODEL }) :
     json({ error: 'comic_story_invalid' }, 502);
 }
 

@@ -10,6 +10,25 @@ import '../../../features/image_studio/image_studio_raster.dart';
 import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
 
+// The first portrait establishes one aligned canvas for the whole comic.
+Map<String, int> comicCanvasFromPng(Uint8List png) {
+  final bytes = ByteData.sublistView(png);
+  int side(int offset) {
+    final n = bytes.getUint32(offset);
+    if (n < 1 || n > 480) throw StateError('Dimensioni del riferimento non valide.');
+    return math.max(256, ((n + 15) ~/ 16) * 16);
+  }
+  return {'width': side(16), 'height': side(20)};
+}
+
+Map<String, Object> comicImagePayload(
+    List<Uint8List> pngs, String prompt, {Map<String, int>? canvas}) => {
+  'prompt': prompt,
+  if (pngs.length == 1) 'reference': base64Encode(pngs.single)
+  else 'references': pngs.map(base64Encode).toList(),
+  if (canvas != null) 'comicCanvas': canvas,
+};
+
 enum ComicInputMode { photo, description, automatic }
 
 class ComicCharacter {
@@ -125,7 +144,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       _editWithReferences([reference], prompt);
 
   Future<Uint8List> _editWithReferences(
-      List<Uint8List> references, String prompt) async {
+      List<Uint8List> references, String prompt, {Map<String, int>? canvas}) async {
     if (references.isEmpty || references.length > 4) {
       throw StateError('Sono supportati da 1 a 4 riferimenti per vignetta.');
     }
@@ -140,9 +159,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
     final request = http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
       ..followRedirects = false
       ..headers['Content-Type'] = 'application/json'
-      ..body = jsonEncode(pngs.length == 1
-        ? {'prompt': prompt, 'reference': base64Encode(pngs.single)}
-        : {'prompt': prompt, 'references': pngs.map(base64Encode).toList()});
+      ..body = jsonEncode(comicImagePayload(pngs, prompt, canvas: canvas));
     final client = widget.client ?? http.Client();
     try {
       final streamed = await client.send(request).timeout(const Duration(seconds: 90));
@@ -160,6 +177,11 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final data = jsonDecode(response.body);
       if (data is! Map || data['image'] is! String) {
         throw StateError('Immagine IA non valida.');
+      }
+      if (canvas != null && (data['comicCanvas'] is! Map ||
+          data['comicCanvas']['width'] != canvas['width'] ||
+          data['comicCanvas']['height'] != canvas['height'])) {
+        throw StateError('Servizio fumetti non aggiornato. Ricarica la pagina e ricrea il fumetto.');
       }
       final image = base64Decode(data['image'] as String);
       ImageStudioEngine.extension(image);
@@ -234,6 +256,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         ..body = jsonEncode({
           'where': _where.text.trim(),
           'event': _event.text.trim(),
+          'version': 2,
           'panelCount': _panelCount,
           'characters': _characters.map((c) =>
             {'name': c.name, 'style': c.style, 'mode': c.mode == ComicInputMode.description
@@ -266,7 +289,10 @@ class _ComicState extends State<WorkshopWebComicPage> {
           '${response.statusCode}). ${reason.isEmpty ? 'Verifica il servizio.' : reason}');
       }
       final json = jsonDecode(response.body);
-      if (json is! Map || json['panels'] is! List ||
+      if (json is! Map || json['version'] != 2) {
+        throw StateError('Storyboard non compatibile. Ricarica la pagina e ricrea il fumetto.');
+      }
+      if (json['panels'] is! List ||
           (json['panels'] as List).length != _panelCount) {
         throw StateError('Storyboard IA non valido.');
       }
@@ -279,12 +305,15 @@ class _ComicState extends State<WorkshopWebComicPage> {
         if (indices is! List || indices.isEmpty ||
             indices.any((n) => n is! int || n < 0 || n >= _characters.length) ||
             indices.toSet().length != indices.length) {
-          throw StateError('Cast della vignetta non valido.');
+          throw StateError('Cast della vignetta non valido. Ricrea il fumetto.');
         }
         _scenes.add(ComicScene(data['scene'] as String,
           data['caption'] as String, data['dialogue'] as String,
           List<int>.unmodifiable(indices.cast<int>())));
       }
+      final firstPortrait = await ImageStudioRaster.apply(
+        _characters.first.image, ImageStudioRasterOperation.resize, maxSide: 480);
+      final canvas = comicCanvasFromPng(firstPortrait);
       if (mounted) setState(() {});
       for (var i = 0; i < _scenes.length; i++) {
         final scene = _scenes[i];
@@ -299,7 +328,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         final prompt = rules + scene.scene.substring(
           0, math.min(500 - rules.length, scene.scene.length));
         final image = await _editWithReferences(
-          [for (final c in visible) c.image], prompt);
+          [for (final c in visible) c.image], prompt, canvas: canvas);
         _scenes[i].image = image;
         if (mounted) setState(() {});
       }

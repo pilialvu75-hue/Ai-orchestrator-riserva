@@ -3,6 +3,7 @@ import test from 'node:test';
 import { planComicStory, onRequest } from '../../functions/api/cantiere/comic/story.js';
 
 const input = {
+  version: 2,
   where: 'In un giardino fantastico',
   event: 'I due amici scoprono una porta segreta.',
   characters: [
@@ -34,6 +35,7 @@ test('comic story uses only the approved Workers AI model with bounded JSON outp
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const body = await response.json();
+  assert.equal(body.version, 2);
   assert.equal(body.panels.length, 3);
   assert.equal(body.panels[1].dialogue, 'Guarda!');
   assert.equal(calls, 1);
@@ -86,6 +88,8 @@ test('empty Gemma answer has a distinct safe diagnostic', async () => {
 test('invalid input, overlong fields and arbitrary styles fail before using AI', async () => {
   const ai = { run: () => assert.fail('Unexpected inference') };
   for (const invalid of [
+    { ...input, version: 1 },
+    { ...input, version: undefined },
     { ...input, characters: [] },
     { ...input, event: 'a'.repeat(601) },
     { ...input, characters: [{ name: 'P', mode: 'automatic', style: 'untrusted' }] },
