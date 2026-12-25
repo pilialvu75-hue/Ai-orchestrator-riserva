@@ -1,0 +1,33 @@
+name: Windows modern native heap crash probe
+
+# Investigation only. Does not publish or substitute for existing runtime QA.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/windows-modern-native-crash-probe.yml'
+      - 'diagnostics/windows-modern-native-crash-probe.ps1'
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-modern-native-crash-probe-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  direct-native:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Controlled native CLI trials (retain every result)
+        shell: pwsh
+        run: |
+          & (Join-Path $PWD 'diagnostics\windows-modern-native-crash-probe.ps1')
