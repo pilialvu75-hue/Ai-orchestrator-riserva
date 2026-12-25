@@ -54,6 +54,17 @@ class CompareLocalBenchmarkQualityTest(unittest.TestCase):
             with self.assertRaises(InvalidBenchmark):
                 compare(read_run(run()), read_run(bad))
 
+    def test_v2_arithmetic_baseline_is_not_compared_with_substring_rubric(self):
+        for old, new in [
+            ("arithmetic", "arithmetic_exact_v2"),
+            ("quality_instruction_arithmetic", "quality_instruction_arithmetic_exact_v2"),
+        ]:
+            legacy = read_run(run(score=1, maximum=1, case=old))
+            strict = read_run(run(score=1, maximum=1, case=new))
+            with self.assertRaises(InvalidBenchmark):
+                compare(legacy, strict)
+            self.assertEqual(compare(strict, strict)["status"], "pass")
+
     def test_rejects_invalid_score_and_missing_case(self):
         for bad in (run(score=3), run()[:1] + run()[2:]):
             with self.assertRaises(InvalidBenchmark):
