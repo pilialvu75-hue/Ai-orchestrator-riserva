@@ -107,8 +107,16 @@ async function readInvites(fetcher,c) {
   return {known:known.sort(),active:active.sort()};
 }
 function policyBody(policy) {
-  checked(plain(policy) && Object.keys(policy).every(k=>MUTABLE.includes(k)||METADATA.includes(k)),
-    'unknown_policy_field');
+  checked(plain(policy),'unknown_policy_field:invalid_shape');
+  const extra=Object.keys(policy).filter(k=>!MUTABLE.includes(k)&&!METADATA.includes(k));
+  if(extra.length){
+    // Diagnostic ONLY: "precedence" is documented on the application-policy
+    // GET (order within an app), not on reusable-account GET/PUT. It is not
+    // an admitted metadata field. All unclassified names/values stay private.
+    const appPrecedence=extra.includes('precedence')?1:0;
+    fail('unknown_policy_field:app_precedence_'+appPrecedence+
+      ':unclassified_count_'+(extra.length-appPrecedence));
+  }
   // Preserve all documented modifiable settings, including MFA, requirements,
   // exclusions, clipboard rules and session duration. Only include can change.
   return Object.fromEntries(MUTABLE.filter(k=>Object.hasOwn(policy,k)).map(k=>[k,policy[k]]));
