@@ -123,7 +123,45 @@ jobs:
           trap 'rm -rf "$ROOT"' EXIT
           ASSET=craft-anything-0.6.1-linux-x86_64.deb
           API=https://api.github.com/repos/storytold/craft-anything/releases/tags/v0.6.1
-          curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' "$API" -o "$ROOT/release.json"
+          # Inspect only the final response's bounded numeric diagnostics.
+          # The raw response headers are temporary, never printed or uploaded.
+          numeric_rate_headers() {
+            awk '
+              /^HTTP\// { limit = remaining = reset = retry = "unavailable"; next }
+              {
+                separator = index($0, ":")
+                if (!separator) next
+                key = tolower(substr($0, 1, separator - 1))
+                value = substr($0, separator + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+                if (value !~ /^[0-9]+$/ || length(value) > 16) next
+                if (key == "x-ratelimit-limit") limit = value
+                if (key == "x-ratelimit-remaining") remaining = value
+                if (key == "x-ratelimit-reset") reset = value
+                if (key == "retry-after") retry = value
+              }
+              END {
+                printf "limit=%s remaining=%s reset=%s retry_after=%s\n",
+                  (limit == "" ? "unavailable" : limit),
+                  (remaining == "" ? "unavailable" : remaining),
+                  (reset == "" ? "unavailable" : reset),
+                  (retry == "" ? "unavailable" : retry)
+              }'
+          }
+          # Synthetic regression: earlier response and arbitrary headers never
+          # propagate into diagnostics for the final response.
+          fixture="$(printf '%s\r\n' 'HTTP/1.1 200 OK' 'X-RateLimit-Remaining: 99' 'X-RateLimit-Limit: 60' '' 'HTTP/2 403' 'X-RateLimit-Remaining: 0' 'X-RateLimit-Reset: 1798160000' 'Retry-After: 30' 'X-Unrelated: synthetic-secret' 'X-RateLimit-Limit: invalid-value' '' | numeric_rate_headers)"
+          [[ "$fixture" == 'limit=unavailable remaining=0 reset=1798160000 retry_after=30' ]]
+          curl_exit=0
+          http_status="$(curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' "$API" -o "$ROOT/release.json" --dump-header "$ROOT/release.headers" --write-out '%{http_code}')" || curl_exit=$?
+          [[ "$http_status" =~ ^[0-9]{3}$ ]] || http_status=unavailable
+          rate_info='limit=unavailable remaining=unavailable reset=unavailable retry_after=unavailable'
+          if [[ -f "$ROOT/release.headers" ]]; then
+            rate_info="$(numeric_rate_headers < "$ROOT/release.headers")" || rate_info='limit=unavailable remaining=unavailable reset=unavailable retry_after=unavailable'
+          fi
+          printf 'CRAFT_RELEASE_METADATA status=%s curl_exit=%s %s\n' "$http_status" "$curl_exit" "$rate_info"
+          rm -f "$ROOT/release.headers"
+          if (( curl_exit != 0 )); then exit "$curl_exit"; fi
           DIGEST="$(jq -er --arg name "$ASSET" '
             select(.tag_name == "v0.6.1" and .draft == false and .prerelease == false)
             | .assets[] | select(.name == $name and (.digest | type == "string"))
