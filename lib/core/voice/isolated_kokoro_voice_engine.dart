@@ -351,6 +351,9 @@ final class IsolatedKokoroVoiceEngine
           if (completed != true && !_disposed &&
               generation == _lifecycleGeneration) {
             logEvent(_tag, '[TTS_FAIL] reason=android_system_not_completed');
+            if (_liveSequenceActive) {
+              throw StateError('La voce Android non ha completato la riproduzione Live.');
+            }
           }
         } on PlatformException catch (error) {
           logEvent(_tag, '[TTS_FAIL] reason=android_system_${error.code}');
@@ -393,6 +396,11 @@ final class IsolatedKokoroVoiceEngine
         _tag,
         '[TTS_BLOCKED] engine unavailable',
       );
+      // Live must not report a silent chunk as successful. The loop's
+      // existing error callback stops the turn and exposes the failure.
+      if (liveChunk) {
+        throw StateError('Risorse vocali Kokoro mancanti o non valide.');
+      }
       return;
     }
 
