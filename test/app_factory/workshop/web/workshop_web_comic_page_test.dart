@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'dart:convert';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +8,23 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('comic payload keeps canvas and exact ordered bytes for subsets', () {
+    Uint8List portrait(int w, int h) {
+      final image = Uint8List(33);
+      ByteData.sublistView(image)..setUint32(16, w)..setUint32(20, h);
+      return image;
+    }
+    final a = portrait(480,320), b = portrait(320,480);
+    final canvas = comicCanvasFromPng(a);
+    expect(canvas, {'width':480, 'height':320});
+    for (final images in [[a,b],[b],[b,a]]) {
+      final payload = comicImagePayload(images, 'Synthetic panel', canvas: canvas);
+      expect(payload['comicCanvas'], canvas);
+      expect(images.length == 1 ? [payload['reference']] : payload['references'],
+        images.map(base64Encode).toList());
+    }
+  });
+
   testWidgets('comic beta starts private, supports photo/from-scratch/automatic without calling AI',
       (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
@@ -37,6 +56,12 @@ void main() {
     await tester.tap(find.text('6 vignette').last);
     await tester.pumpAndSettle();
     expect(find.text('Crea fumetto (6 vignette)'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('comic_panel_count')));
+    await tester.tap(find.byKey(const Key('comic_panel_count')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('8 vignette').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Crea fumetto (8 vignette)'), findsOneWidget);
     expect(find.byKey(const Key('comic_export_png')), findsNothing);
     expect(requests, 0);
     expect(tester.takeException(), isNull);

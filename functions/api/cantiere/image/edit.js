@@ -101,6 +101,14 @@ function providerFailureMetadata(error, upstreamStatus) {
 
 export async function editReferenceImage(ai, input, { reserve, recordFailure, requestId } = {}) {
   const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
+  const comicCanvas = input?.comicCanvas;
+  const validSide = side => Number.isInteger(side) && side >= 256 &&
+    side <= 480 && side % 16 === 0;
+  if (comicCanvas !== undefined &&
+      (reserve || !comicCanvas || !validSide(comicCanvas.width) ||
+       !validSide(comicCanvas.height))) {
+    return json({ error: 'invalid_image_request' }, 400);
+  }
   const references = input?.references === undefined
     ? [input?.reference] : input.references;
   if (!prompt || prompt.length > 500 ||
@@ -133,8 +141,8 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
   const outputSide = side => Math.max(256, Math.ceil(side / 16) * 16);
   const form = new FormData();
   form.set('prompt', prompt);
-  form.set('width', String(outputSide(images[0].width)));
-  form.set('height', String(outputSide(images[0].height)));
+  form.set('width', String(comicCanvas?.width ?? outputSide(images[0].width)));
+  form.set('height', String(comicCanvas?.height ?? outputSide(images[0].height)));
   images.forEach(({ png }, i) => {
     form.set('input_image_' + i,
       new Blob([png], { type: 'image/png' }), 'reference-' + i + '.png');
@@ -189,7 +197,7 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
       image.length > MAX_OUTPUT_BASE64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
     return failed('invalid_image_result', 502);
   }
-  return json({ image, model: MODEL });
+  return json({ image, model: MODEL, ...(comicCanvas ? { comicCanvas } : {}) });
 }
 
 export async function onRequest(context) {
@@ -249,6 +257,7 @@ async function handleImageRequest({ request, env }, studioOnly) {
   try { input = await boundedJson(request); }
   catch { return json({ error: 'invalid_image_request' }, 400); }
   // The pilot is limited to Image Studio's single-reference operation.
-  if (reserve && input?.references !== undefined) return json({ error: 'invalid_image_request' }, 400);
+  if ((studioOnly && input?.comicCanvas !== undefined) ||
+      (reserve && input?.references !== undefined)) return json({ error: 'invalid_image_request' }, 400);
   return editReferenceImage(ai, input, { reserve, recordFailure, requestId });
 }

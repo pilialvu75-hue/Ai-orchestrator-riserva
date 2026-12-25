@@ -114,14 +114,22 @@ void main() {
 
       firstCoordinator.attach(firstController);
 
-      const approvedProposal =
-          'Proposta approvata: app Flutter con contatore, +, - e Reset.';
+      final approvedProposal =
+          'Proposta approvata: app Flutter con contatore, +, - e Reset. '
+          '${'Visione progettuale non vincolante. ' * 70}';
+      final proposalContext =
+          WorkshopPreflightInferencePipeline.approvedProposalContextEntry(
+        approvedProposal,
+      );
+      expect(proposalContext.length, greaterThan(1800));
+      const projectCriterion = 'The Reset button must restore exactly zero.';
 
       firstController.startProduction(
         title: 'Recoverable Cantiere project',
         instruction: 'Create the requested application safely.',
         requirements: const <String>['Keep the existing workspace intact.'],
         technologies: const <String>['Flutter'],
+        validationCriteria: const <String>[projectCriterion],
         workspaceProjectId: 'project:physical-source',
         context: <String>[
           WorkshopPreflightInferencePipeline.approvedProposalContextEntry(
@@ -212,6 +220,18 @@ void main() {
         restoredPlan.effectiveWorkspaceProjectId,
         'project:physical-source',
       );
+
+      final reopenedTask = await secondController.engine.prepareProjectTask(
+        originalRequestId,
+        'task:initial-implementation',
+      );
+      expect(reopenedTask.context.request.context, contains(proposalContext));
+      expect(reopenedTask.context.request.constraints, isNot(contains(proposalContext)));
+      expect(reopenedTask.context.request.constraints,
+          contains('Project acceptance [PROJECT-001]: $projectCriterion'));
+      expect(reopenedTask.context.request.constraints.join(' | ').length,
+          lessThanOrEqualTo(1800));
+      expect(reopenedTask.isApplyApproved, isFalse);
 
       // Recovery deliberately creates a fresh guarded WorkspaceSession. No
       // staged diff or task-level apply approval is fabricated after process

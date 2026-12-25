@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_build_lab.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_build_repair.dart';
@@ -246,6 +248,149 @@ void main() {
       ],
     );
     expect(workspaceGateway.writeCalls, 0);
+  });
+
+  test('long approved star proposal is provenance, not mandatory task text',
+      () async {
+    const ownerInstruction =
+        'Crea una app Android Stella Colorata QA: sfondo nero, stella gialla che cambia colore al tocco.';
+    const taskCriterion = 'Tapping the star changes its color.';
+    const projectCriterion = 'After the first tap the star becomes blue.';
+    const ownerConstraint = 'Funziona offline senza funzioni aggiuntive.';
+    const provenanceMarker = 'ADVISORY_EXTRA_NOT_AUTHORIZED';
+    final approvedProposal =
+        WorkshopPreflightInferencePipeline.approvedProposalContextEntry(
+      '$provenanceMarker ${'Optional project vision for later consideration. ' * 60}'
+      ' The selected interaction was blue after the first tap.',
+    );
+    expect(approvedProposal.length, greaterThan(1800));
+    const starSource = '''
+import 'package:flutter/material.dart';
+void main() => runApp(const MaterialApp(home: StarScreen()));
+class StarScreen extends StatefulWidget {
+  const StarScreen({super.key});
+  @override
+  State<StarScreen> createState() => _StarScreenState();
+}
+class _StarScreenState extends State<StarScreen> {
+  Color starColor = Colors.yellow;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: Colors.black,
+    body: Center(child: GestureDetector(
+      onTap: () => setState(() => starColor =
+          starColor == Colors.yellow ? Colors.blue : Colors.yellow),
+      child: Icon(Icons.star, color: starColor),
+    )),
+  );
+}
+''';
+    final workspace = _RecordingWorkspaceGateway(
+      files: <String, String>{'lib/main.dart': 'void main() {}'},
+    );
+    final executor = WorkshopProjectExecutor(gateway: workspace);
+    final calls = <AppAiRole>[];
+    final engineer = _QueueGateway(
+      role: AppAiRole.engineer,
+      calls: calls,
+      results: [
+        _success(jsonEncode({
+          'explanation': 'Implement the requested star interaction.',
+          'changes': [
+            {
+              'path': 'lib/main.dart',
+              'type': 'modification',
+              'content': starSource,
+            }
+          ],
+          'validationNotes': [],
+          'warnings': [],
+        })),
+      ],
+    );
+    final planningJson = jsonEncode({
+      'phases': [
+        {
+          'id': 'implementation', 'title': 'Implementation',
+          'description': 'Implement the star.', 'dependsOn': [],
+        }
+      ],
+      'tasks': [
+        {
+          'id': 'implement', 'phaseId': 'implementation',
+          'title': 'Stella Colorata QA',
+          'description': 'Implement the star: tap to change color.',
+          'dependsOn': [], 'affectedPaths': ['lib/main.dart'],
+          'validationCriteria': [taskCriterion],
+        }
+      ],
+    });
+    final bundle = WorkshopProductionLifecycleBundleFactory.create(
+      projectExecutor: executor,
+      roleGateways: {
+        AppAiRole.workshopOrchestrator: _QueueGateway(
+          role: AppAiRole.workshopOrchestrator,
+          calls: calls,
+          results: [_success(_orchestratorBriefJson)],
+        ),
+        AppAiRole.architect: _QueueGateway(
+          role: AppAiRole.architect,
+          calls: calls,
+          results: [_success(planningJson), _success('{}')],
+        ),
+        AppAiRole.engineer: engineer,
+        AppAiRole.reviewer: _QueueGateway(
+          role: AppAiRole.reviewer,
+          calls: calls,
+          results: [_success(_approvedReviewJson), _success(_validValidationJson)],
+        ),
+      },
+    );
+    addTearDown(bundle.dashboardController.dispose);
+    final coordinator = WorkshopProductionTaskCoordinator(bundle: bundle);
+    final plan = await bundle.dashboardController.startPlannedProduction(
+      title: 'Stella Colorata QA',
+      instruction: ownerInstruction,
+      constraints: const [ownerConstraint],
+      validationCriteria: const [projectCriterion],
+      context: [approvedProposal],
+      isOffline: true,
+    );
+    expect(plan.tasks, hasLength(1));
+    expect(plan.validationCriteria, contains(projectCriterion));
+    bundle.dashboardController.approveCurrentProject();
+    final session = await bundle.dashboardController.prepareNextTask();
+    expect(session, isNotNull);
+    final request = session!.context.request;
+    expect(request.context, contains(approvedProposal));
+    expect(request.constraints, isNot(contains(approvedProposal)));
+    expect(request.constraints, containsAll([
+      'Owner project request: $ownerInstruction',
+      'Task acceptance [TASK-001]: $taskCriterion',
+      'Project acceptance [PROJECT-001]: $projectCriterion',
+      ownerConstraint,
+      ...WorkshopConstraints.defaults.map((entry) => entry.description),
+    ]));
+    expect(request.constraints.join(' | ').length, lessThanOrEqualTo(1800));
+    final result = await coordinator.runPrepared(
+      handle: coordinator.preparedHandle(),
+      isOffline: true,
+    );
+    expect(result.readyForApproval, isTrue);
+    expect(calls.where((role) => role == AppAiRole.engineer), hasLength(1));
+    final prompt = engineer.lastPrompt!;
+    for (final constraint in request.constraints) {
+      expect(prompt, contains(constraint));
+    }
+    expect(prompt, isNot(contains(provenanceMarker)));
+    expect(prompt, isNot(contains('WORKSHOP_APPROVED_PROPOSAL:')));
+    expect(session.workspace.read('lib/main.dart'), starSource);
+    expect(session.isApplyApproved, isFalse);
+    expect(workspace.files['lib/main.dart'], 'void main() {}');
+    expect(workspace.writeCalls, 0);
+    expect(workspace.commitCalls, 0);
+    expect(workspace.pushCalls, 0);
+    expect(workspace.pullRequestCalls, 0);
   });
 
   test('coordinator recovers the exact task already prepared by dashboard',
