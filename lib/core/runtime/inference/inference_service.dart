@@ -1425,7 +1425,9 @@ class InferenceService {
   /// routing signals and never authorize an implicit model switch.
   bool _isRecoverableLocalStartupFailure(InferenceResponse failure) {
     if (!failure.isError || failure.errorCode != null ||
-        _isVulkanMemoryRefusal(failure.errorMessage)) return false;
+        _isVulkanMemoryRefusal(failure.errorMessage)) {
+      return false;
+    }
     if (failure.terminalState != InferenceTerminalState.failed &&
         failure.terminalState != InferenceTerminalState.modelUnavailable) {
       return false;

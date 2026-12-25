@@ -1538,7 +1538,7 @@ void main() {
                 tokensUsed: 1, timestamp: DateTime.now().millisecondsSinceEpoch);
           }),
         );
-        final output = await service.stream(InferenceRequest(
+        final output = await service.stream(const InferenceRequest(
             sessionId: 'vulkan-headroom-fixture', prompt: 'hello')).toList();
         expect(localCalls, 1);
         expect(cloudCalls, 0);
