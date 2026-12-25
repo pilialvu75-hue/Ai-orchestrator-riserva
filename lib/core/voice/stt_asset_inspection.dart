@@ -28,6 +28,10 @@ class SttAssetInspection {
   final bool publicStorage;
 
   bool get complete => problems.isEmpty;
+  // A partial bundle is not an absent bundle: the Live message must not
+  // suggest a fresh installation when only companion files are missing.
+  bool get allMissing => problems.length == sttAssetMinimumBytes.length &&
+      problems.values.every((problem) => problem == SttAssetProblem.missing);
   bool get anyPresent => bytes.values.any((length) => length > 0);
   String get details => problems.entries.map((entry) {
     final reason = switch (entry.value) {

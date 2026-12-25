@@ -76,6 +76,24 @@ void main() {
     expect(inspection.actualBytes, 657732843);
   });
 
+  test('Live distinguishes absent package from ASUS partial companion loss', () async {
+    final partial = await SttAssetInspection.inspectFiles({
+      AppConstants.sttEncoderFile: _file(AppConstants.sttEncoderFile, 657601403),
+      AppConstants.sttTokensFile: _file(AppConstants.sttTokensFile, 131440),
+    });
+    expect(partial.complete, isFalse);
+    expect(partial.anyPresent, isTrue);
+    expect(partial.allMissing, isFalse);
+    expect(partial.details, contains('decoder.onnx: mancante'));
+    expect(partial.details, contains('joiner.onnx: mancante'));
+    final absent = await SttAssetInspection.inspectFiles({});
+    expect(absent.allMissing, isTrue);
+    final emptyEncoder = await SttAssetInspection.inspectFiles({
+      AppConstants.sttEncoderFile: _file(AppConstants.sttEncoderFile, 0),
+    });
+    expect(emptyEncoder.allMissing, isFalse);
+  });
+
   test('nonempty tiny stale encoder is incomplete', () async {
     files({AppConstants.sttEncoderFile: 7});
     final result = await service.inspect(spec);

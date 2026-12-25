@@ -259,10 +259,7 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
         },
       );
       if (!assets.complete) {
-        final allMissing = assets.problems.values.every(
-          (problem) => problem == SttAssetProblem.missing,
-        );
-        _sttFailureDetails = allMissing
+        _sttFailureDetails = assets.allMissing
             ? 'Risorse vocali mancanti: ${assets.details}.'
             : 'Pacchetto STT incompleto o non valido: ${assets.details}. '
                 'Ripara da Gestione Voice.';
