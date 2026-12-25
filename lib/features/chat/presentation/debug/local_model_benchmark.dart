@@ -1362,11 +1362,9 @@ class LocalModelBenchmarkRunner {
       ],
     ),
     LocalModelBenchmarkCase(
-      id: 'arithmetic',
+      id: 'arithmetic_exact_v2',
       prompt: 'Quanto fa 17 × 19? Rispondi solo con il numero.',
-      requiredAnyGroups: <List<String>>[
-        <String>['323'],
-      ],
+      exactAnswers: <String>['323'],
     ),
     LocalModelBenchmarkCase(
       id: 'ssd_direct',
@@ -1435,7 +1433,7 @@ class LocalModelBenchmarkRunner {
     const ids = <String>{
       'vulkan_fact',
       'ram_fact',
-      'arithmetic',
+      'arithmetic_exact_v2',
       'ssd_hdd_followup',
     };
     return cases.where((item) => ids.contains(item.id)).toList(growable: false);
@@ -1466,11 +1464,8 @@ class LocalModelBenchmarkRunner {
       forbiddenPhrases: <String>['90 °c', '80 °c', '212 °c'],
     ),
     LocalModelBenchmarkCase(
-      id: 'quality_instruction_arithmetic',
+      id: 'quality_instruction_arithmetic_exact_v2',
       prompt: 'Quanto fa 14 + 28? Rispondi solo con il numero.',
-      requiredAnyGroups: <List<String>>[
-        <String>['42'],
-      ],
       exactAnswers: <String>['42'],
     ),
     LocalModelBenchmarkCase(
