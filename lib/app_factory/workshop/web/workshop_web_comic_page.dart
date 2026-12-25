@@ -21,7 +21,8 @@ class ComicCharacter {
 }
 
 class ComicScene {
-  ComicScene(this.scene, this.caption, this.dialogue);
+  ComicScene(this.scene, this.caption, this.dialogue, this.castIndices);
+  final List<int> castIndices;
   final String scene, caption, dialogue;
   Uint8List? image;
 }
@@ -274,25 +275,31 @@ class _ComicState extends State<WorkshopWebComicPage> {
           data['caption'] is! String || data['dialogue'] is! String) {
           throw StateError('Vignetta incompleta.');
         }
+        final indices = data['castIndices'];
+        if (indices is! List || indices.isEmpty ||
+            indices.any((n) => n is! int || n < 0 || n >= _characters.length) ||
+            indices.toSet().length != indices.length) {
+          throw StateError('Cast della vignetta non valido.');
+        }
         _scenes.add(ComicScene(data['scene'] as String,
-          data['caption'] as String, data['dialogue'] as String));
+          data['caption'] as String, data['dialogue'] as String,
+          List<int>.unmodifiable(indices.cast<int>())));
       }
       if (mounted) setState(() {});
       for (var i = 0; i < _scenes.length; i++) {
-        // Image 0 is character 0, image 1 character 1, etc.
-        // FLUX supports four private image references with explicit indices.
+        final scene = _scenes[i];
+        final visible = scene.castIndices.map((n) => _characters[n]).toList();
         final cast = [
-          for (var n = 0; n < _characters.length; n++)
-            'image $n: ${_characters[n].name.substring(0, math.min(24, _characters[n].name.length))}',
+          for (var n = 0; n < visible.length; n++)
+            'image $n = ${visible[n].name.substring(0, math.min(24, visible[n].name.length))}',
         ].join('; ');
-        final prompt = 'Original ${_characters.first.style} comic panel '
-          '${i + 1} of ${_scenes.length}. Scene: '
-          '${_scenes[i].scene.substring(0, math.min(150, _scenes[i].scene.length))}. '
-          'Characters: $cast. Show only the characters needed for this scene. '
-          'Keep their appearances from their reference images. '
-          'No lettering or speech bubbles.';
+        final rules = 'Comic, ${_characters.first.style}. Cast: $cast. '
+          'Show every listed person, only once, using that reference face and appearance. '
+          'No substitutions, extra people, lettering or speech bubbles. Scene: ';
+        final prompt = rules + scene.scene.substring(
+          0, math.min(500 - rules.length, scene.scene.length));
         final image = await _editWithReferences(
-          [for (final c in _characters) c.image], prompt);
+          [for (final c in visible) c.image], prompt);
         _scenes[i].image = image;
         if (mounted) setState(() {});
       }
@@ -476,7 +483,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                     border: const OutlineInputBorder(),
                     labelText: _tr('Numero di vignette'),
                   ),
-                  items: [3, 4, 5, 6].map((n) => DropdownMenuItem(
+                  items: [3, 4, 5, 6, 7, 8].map((n) => DropdownMenuItem(
                     value: n, child: Text('$n ${_tr('vignette')}'),
                   )).toList(),
                   onChanged: _busy ? null : (value) {

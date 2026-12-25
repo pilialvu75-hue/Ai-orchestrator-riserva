@@ -24,7 +24,7 @@ function safeInput(raw) {
   const where = clean(raw.where, 180);
   const event = clean(raw.event, 600);
   const panelCount = raw.panelCount ?? 3;
-  if (!Number.isInteger(panelCount) || panelCount < 3 || panelCount > 6 ||
+  if (!Number.isInteger(panelCount) || panelCount < 3 || panelCount > 8 ||
       !where || !event || !Array.isArray(raw.characters) ||
       raw.characters.length < 1 || raw.characters.length > 4) return null;
   const characters = [];
@@ -38,7 +38,7 @@ function safeInput(raw) {
   return { where, event, characters, panelCount };
 }
 
-function extractStory(raw, expectedCount) {
+function extractStory(raw, expectedCount, castSize) {
   if (typeof raw !== 'string' || raw.length > 18000) return null;
   let cleaned = raw.trim()
     .replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '');
@@ -63,7 +63,12 @@ function extractStory(raw, expectedCount) {
       (typeof rawPanel.dialogue === 'string' && rawPanel.dialogue.length <= 160 ?
         rawPanel.dialogue.trim() : null);
     if (!scene || caption === null || dialogue === null) return null;
-    panels.push({ scene, caption, dialogue });
+    const castIndices = rawPanel.castIndices;
+    if (!Array.isArray(castIndices) || castIndices.length < 1 ||
+        castIndices.length > castSize ||
+        castIndices.some(i => !Number.isInteger(i) || i < 0 || i >= castSize) ||
+        new Set(castIndices).size !== castIndices.length) return null;
+    panels.push({ scene, caption, dialogue, castIndices });
   }
   return panels;
 }
@@ -87,14 +92,15 @@ function readCompletion(result) {
 export async function planComicStory(ai, input) {
   const valid = safeInput(input);
   if (!valid) return json({ error: 'invalid_comic_request' }, 400);
-  const cast = valid.characters.map(c => c.name).join(', ');
+  const cast = valid.characters.map((c, i) => ({ index: i, name: c.name, style: c.style }));
   const system = [
     'Write an original, family-friendly comic with exactly ' + valid.panelCount + ' consecutive panels.',
     'Use ONLY the named cast; keep the same character names and appearances.',
     'Make a complete beginning, middle and ending.',
     'Invent expressive actions, framing and concise Italian speech balloons.',
     'Return ONLY a JSON object with exactly ' + valid.panelCount +
-      ' panels and each panel containing scene, caption and dialogue strings.',
+      ' panels and each panel containing scene, caption and dialogue strings and a castIndices array.',
+    'castIndices must list only the distinct zero-based indices of the actual visible characters in that panel; include at least one. Do not invent indices.',
     'scene is a visual prompt describing environment, character actions and framing.',
     'caption is a brief caption. dialogue can be an empty string.',
     'Do not copy copyrighted existing characters or stories.',
@@ -107,7 +113,6 @@ export async function planComicStory(ai, input) {
         { role: 'user', content: JSON.stringify({
           cast, location: valid.where, event: valid.event,
           panelCount: valid.panelCount,
-          styles: valid.characters.map(c => c.style),
         }) },
       ],
       max_completion_tokens: Math.min(2900, 1000 + valid.panelCount * 300),
@@ -121,7 +126,7 @@ export async function planComicStory(ai, input) {
   }
   const completion = readCompletion(reply);
   if (completion.error) return json({ error: completion.error }, 502);
-  const panels = extractStory(completion.text, valid.panelCount);
+  const panels = extractStory(completion.text, valid.panelCount, cast.length);
   return panels ? json({ version: 1, panels, model: MODEL }) :
     json({ error: 'comic_story_invalid' }, 502);
 }

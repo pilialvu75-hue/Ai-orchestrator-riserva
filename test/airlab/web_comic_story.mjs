@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planComicStory, onRequest } from '../../functions/api/cantiere/comic/story.js';
 
 const input = {
   where: 'In un giardino fantastico',
@@ -23,7 +22,7 @@ test('comic story uses only the approved Workers AI model with bounded JSON outp
     assert.equal(options.response_format.type, 'json_object');
     assert.match(options.messages[1].content, /porta segreta/);
     const panels = Array.from({ length: input.panelCount ?? 3 }, (_, i) => ({
-      scene: 'Vignetta ' + i,
+      scene: 'Vignetta ' + i, castIndices: [0, 1],
       caption: 'Una nuova sorpresa',
       dialogue: i === 1 ? 'Guarda!' : '',
     }));
@@ -40,15 +39,15 @@ test('comic story uses only the approved Workers AI model with bounded JSON outp
 });
 
 
-test('six-panel story can complete with multiple characters and labelled outputs', async () => {
-  const request = { ...input, panelCount: 6 };
+test('eight-panel story can complete with multiple characters and labelled outputs', async () => {
+  const request = { ...input, panelCount: 8 };
   let called = 0;
   const response = await planComicStory({ run: async (_model, params) => {
     called++;
-    assert.match(params.messages[0].content, /exactly 6/);
-    assert.match(params.messages[1].content, /"panelCount":6/);
-    const panels = Array.from({ length: 6 }, (_, index) => ({
-      scene: 'A new scene ' + index,
+    assert.match(params.messages[0].content, /exactly 8/);
+    assert.match(params.messages[1].content, /"panelCount":8/);
+    const panels = Array.from({ length: 8 }, (_, index) => ({
+      scene: 'A new scene ' + index, castIndices: index % 2 ? [1] : [1, 0],
       caption: 'An adventure',
       dialogue: index % 2 ? 'Hello!' : '',
     }));
@@ -57,7 +56,7 @@ test('six-panel story can complete with multiple characters and labelled outputs
     }] };
   } }, request);
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).panels.length, 6);
+  assert.equal((await response.json()).panels.length, 8);
   assert.equal(called, 1);
 });
 
@@ -65,7 +64,7 @@ test('missing optional captions and dialogue are normalized without inventing sc
   const response = await planComicStory({ run: async () => ({
     choices: [{ finish_reason: 'stop',
       message: { content: JSON.stringify({ panels: Array.from({ length: 3 }, () => ({
-        scene: 'Scene in the north',
+        scene: 'Scene in the north', castIndices: [0],
       })) }) },
     }],
   }) }, input);
@@ -90,7 +89,7 @@ test('invalid input, overlong fields and arbitrary styles fail before using AI',
     { ...input, event: 'a'.repeat(601) },
     { ...input, characters: [{ name: 'P', mode: 'automatic', style: 'untrusted' }] },
     { ...input, where: '' },
-    { ...input, panelCount: 7 },
+    { ...input, panelCount: 9 },
     { ...input, panelCount: 2 },
     { ...input, panelCount: '6' },
   ]) {
@@ -121,4 +120,15 @@ test('origin mismatch is rejected before identity verification or inference', as
     }),
   });
   assert.equal(response.status, 403);
+});
+
+test('unknown duplicate or missing cast indices fail closed', async () => {
+  for (const castIndices of [[2], [0,0], [1.5], [], undefined]) {
+    const reply = await planComicStory({ run: async () => ({
+      choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+        panels: Array.from({length:3}, () => ({scene:'Scene',castIndices})),
+      }) } }],
+    }) }, input);
+    assert.equal(reply.status, 502);
+  }
 });
