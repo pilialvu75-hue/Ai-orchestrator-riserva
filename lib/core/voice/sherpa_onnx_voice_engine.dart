@@ -1,4 +1,5 @@
 import 'pcm_validation.dart';
+import 'stt_asset_inspection.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:ai_orchestrator/core/voice/kokoro_assets.dart';
@@ -38,10 +39,8 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
 
   static const int _sampleRate = 16000;
 
-  static const int _minSttEncoderBytes = 600 * 1024 * 1024;
-  static const int _minSttDecoderBytes = 10 * 1024 * 1024;
-  static const int _minSttJoinerBytes = 8 * 1024 * 1024;
-  static const int _minSttTokensBytes = 64 * 1024;
+  String? _sttFailureDetails;
+  bool _sttAssetsPresent = false;
 
   final VoiceModelPaths _modelPaths;
 
@@ -86,25 +85,6 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
   // ---------------------------------------------------------------------------
   // FILE HELPERS
   // ---------------------------------------------------------------------------
-
-  static bool _isReadableAssetFileSync(String path) {
-    try {
-      final file = File(path);
-      return file.existsSync() && file.lengthSync() > 0;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static bool _isValidSttAssetSync(String path, int minimumBytes) {
-    try {
-      final file = File(path);
-      if (!file.existsSync()) return false;
-      return file.lengthSync() >= minimumBytes;
-    } catch (_) {
-      return false;
-    }
-  }
 
   static bool _isReadableDirectorySync(String path) {
     try {
@@ -180,16 +160,6 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
     }
   }
 
-  static String _preferredResolvedPath(RuntimeModelResolution resolution) {
-    if (_isReadableAssetFileSync(resolution.privateFile.path)) {
-      return resolution.privateFile.path;
-    }
-    if (_isReadableAssetFileSync(resolution.publicFile.path)) {
-      return resolution.publicFile.path;
-    }
-    return resolution.file.path;
-  }
-
   // ---------------------------------------------------------------------------
   // STATUS
   // ---------------------------------------------------------------------------
@@ -255,7 +225,9 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
     } on Object catch (error) {
       final message = 'Failed to load Sherpa-ONNX native libraries: $error';
       logEvent(_tag, '[ONNX_BIND_FAIL] $message');
-      _status = VoiceEngineStatus.unsupported(details: message);
+      _status = VoiceEngineStatus.unsupported(
+        details: 'Librerie native Sherpa-ONNX non disponibili.',
+      ).copyWith(supportedPlatform: true);
       return false;
     }
   }
@@ -266,6 +238,8 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
 
   Future<bool> _initializeStt() async {
     if (_disposed) return false;
+    _sttFailureDetails = null;
+    _sttAssetsPresent = false;
 
     // ── FIX: on Object cattura sia Exception che Error nativi ──
     try {
@@ -275,75 +249,29 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
         return false;
       }
 
-      final sttEncoderResolution = await _pathResolver.resolveForRead(
-        fileName: AppConstants.sttEncoderFile,
-        privateAbsolutePathHint: _modelPaths.sttEncoder,
+      final assets = await SttAssetInspection.resolve(
+        _pathResolver,
+        pathHints: {
+          AppConstants.sttEncoderFile: _modelPaths.sttEncoder,
+          AppConstants.sttDecoderFile: _modelPaths.sttDecoder,
+          AppConstants.sttJoinerFile: _modelPaths.sttJoiner,
+          AppConstants.sttTokensFile: _modelPaths.sttTokens,
+        },
       );
-      final sttDecoderResolution = await _pathResolver.resolveForRead(
-        fileName: AppConstants.sttDecoderFile,
-        privateAbsolutePathHint: _modelPaths.sttDecoder,
-      );
-      final sttJoinerResolution = await _pathResolver.resolveForRead(
-        fileName: AppConstants.sttJoinerFile,
-        privateAbsolutePathHint: _modelPaths.sttJoiner,
-      );
-      final sttTokensResolution = await _pathResolver.resolveForRead(
-        fileName: AppConstants.sttTokensFile,
-        privateAbsolutePathHint: _modelPaths.sttTokens,
-      );
-
-      final sttEncoderPath = _modelPaths.sttEncoder ??
-          _preferredResolvedPath(sttEncoderResolution);
-      final sttDecoderPath = _modelPaths.sttDecoder ??
-          _preferredResolvedPath(sttDecoderResolution);
-      final sttJoinerPath = _modelPaths.sttJoiner ??
-          _preferredResolvedPath(sttJoinerResolution);
-      final sttTokensPath = _modelPaths.sttTokens ??
-          _preferredResolvedPath(sttTokensResolution);
-
-      final invalid = <String>[];
-
-      if (!_isValidSttAssetSync(sttEncoderPath, _minSttEncoderBytes)) {
-        invalid.add(
-          '${AppConstants.sttEncoderFile}'
-          '($sttEncoderPath, min=$_minSttEncoderBytes)',
-        );
-      }
-      if (!_isValidSttAssetSync(sttDecoderPath, _minSttDecoderBytes)) {
-        invalid.add(
-          '${AppConstants.sttDecoderFile}'
-          '($sttDecoderPath, min=$_minSttDecoderBytes)',
-        );
-      }
-      if (!_isValidSttAssetSync(sttJoinerPath, _minSttJoinerBytes)) {
-        invalid.add(
-          '${AppConstants.sttJoinerFile}'
-          '($sttJoinerPath, min=$_minSttJoinerBytes)',
-        );
-      }
-      if (!_isValidSttAssetSync(sttTokensPath, _minSttTokensBytes)) {
-        invalid.add(
-          '${AppConstants.sttTokensFile}'
-          '($sttTokensPath, min=$_minSttTokensBytes)',
-        );
-      }
-
-      if (invalid.isNotEmpty) {
-        logEvent(
-          _tag,
-          '[STT_ASSETS_INVALID] ${invalid.join(", ")}',
-        );
+      if (!assets.complete) {
+        _sttFailureDetails = assets.allMissing
+            ? 'Risorse vocali mancanti: ${assets.details}.'
+            : 'Pacchetto STT incompleto o non valido: ${assets.details}. '
+                'Ripara da Gestione Voice.';
+        logEvent(_tag, '[STT_ASSETS_INVALID] ${assets.details}');
         return false;
       }
-
-      logEvent(
-        _tag,
-        '[STT_ASSETS_VALIDATED] '
-        'encoder=${File(sttEncoderPath).lengthSync()} '
-        'decoder=${File(sttDecoderPath).lengthSync()} '
-        'joiner=${File(sttJoinerPath).lengthSync()} '
-        'tokens=${File(sttTokensPath).lengthSync()}',
-      );
+      _sttAssetsPresent = true;
+      final sttEncoderPath = assets.files[AppConstants.sttEncoderFile]!.path;
+      final sttDecoderPath = assets.files[AppConstants.sttDecoderFile]!.path;
+      final sttJoinerPath = assets.files[AppConstants.sttJoinerFile]!.path;
+      final sttTokensPath = assets.files[AppConstants.sttTokensFile]!.path;
+      logEvent(_tag, '[STT_ASSETS_VALIDATED] ${assets.bytes}');
 
       final modelConfig = sherpa_onnx.OnlineModelConfig(
         transducer: sherpa_onnx.OnlineTransducerModelConfig(
@@ -388,6 +316,10 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
       final message = 'STT recognizer init failed: $error';
       logEvent(_tag, '[STT_INIT_FAIL] $message');
       _recognizer = null;
+      _sttFailureDetails = _sttAssetsPresent
+          ? 'File STT presenti, ma inizializzazione del riconoscitore fallita. '
+              'Consulta la diagnostica.'
+          : 'Impossibile verificare il pacchetto STT. Consulta la diagnostica.';
       return false;
     }
   }
@@ -528,9 +460,10 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
         initialized: initOk,
         offlineAsrAvailable: sttReady,
         offlineTtsAvailable: false,
-        isVoiceDownloaded: sttReady,
-        details:
-            initOk ? null : 'Risorse vocali STT non disponibili.',
+        isVoiceDownloaded: _sttAssetsPresent,
+        details: !sttReady
+            ? (_sttFailureDetails ?? 'Riconoscitore STT non disponibile.')
+            : (!micReady ? 'Permesso o sessione microfono non disponibile.' : null),
       );
 
       logEvent(
