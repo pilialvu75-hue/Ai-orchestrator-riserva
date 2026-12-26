@@ -46,6 +46,27 @@ enum LocalModelSelectionMode {
       value == 'automatic' ? automatic : manual;
 }
 
+/// Hardware preference for local Windows Workshop roles only.
+enum WorkshopWindowsBackendPreference {
+  inherit,
+  allowGpu,
+  cpuOnly;
+
+  static WorkshopWindowsBackendPreference fromStoredValue(String? value) {
+    for (final preference in WorkshopWindowsBackendPreference.values) {
+      if (preference.name == value) return preference;
+    }
+    return WorkshopWindowsBackendPreference.inherit;
+  }
+
+  /// null preserves the historical Assistant CPU-only preference.
+  bool? get cpuOnlyOverride => switch (this) {
+    WorkshopWindowsBackendPreference.inherit => null,
+    WorkshopWindowsBackendPreference.allowGpu => false,
+    WorkshopWindowsBackendPreference.cpuOnly => true,
+  };
+}
+
 enum CloudSpendingMode {
   freeOnly,
   prepaidOnly,
@@ -76,6 +97,7 @@ class AiRuntimeSettingsService extends ChangeNotifier {
 
   static List<String> get supportedProviders => CloudProviderCatalog.supportedProviders;
   static const String _windowsAssistantCpuOnlyKey = 'assistant.windows.cpu_only';
+  static const String _workshopWindowsBackendKey = 'workshop.windows.backend.v1';
   static const String _localModelSelectionKey = 'local.model.selection_mode';
   static const String _cloudModelPrefix = 'cloud.provider.model.';
   static const String _cloudAutoParticipationPrefix = 'cloud.provider.auto_enabled.';
@@ -114,6 +136,23 @@ class AiRuntimeSettingsService extends ChangeNotifier {
 
   Future<void> setWindowsAssistantCpuOnly(bool enabled) async {
     await _configRepository.setBool(_windowsAssistantCpuOnlyKey, enabled);
+    notifyListeners();
+  }
+
+  WorkshopWindowsBackendPreference get workshopWindowsBackend {
+    try {
+      return WorkshopWindowsBackendPreference.fromStoredValue(
+        _configRepository.getString(_workshopWindowsBackendKey),
+      );
+    } on Object {
+      // Keep the historical behavior for malformed/legacy preferences.
+      return WorkshopWindowsBackendPreference.inherit;
+    }
+  }
+
+  Future<void> setWorkshopWindowsBackend(
+      WorkshopWindowsBackendPreference preference) async {
+    await _configRepository.setString(_workshopWindowsBackendKey, preference.name);
     notifyListeners();
   }
 

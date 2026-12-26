@@ -45,6 +45,31 @@ void main() {
       expect(service.automaticPublicWeb, isFalse);
     });
 
+    test('Workshop Windows backend is explicit, persistent and independent', () async {
+      final service = await createService({
+        'assistant.windows.cpu_only': true,
+      });
+      expect(service.workshopWindowsBackend, WorkshopWindowsBackendPreference.inherit);
+      expect(service.windowsAssistantCpuOnly, isTrue);
+      await service.setWorkshopWindowsBackend(WorkshopWindowsBackendPreference.allowGpu);
+      final preferences = await SharedPreferences.getInstance();
+      final reopened = AiRuntimeSettingsService(
+        configRepository: ConfigRepository(PreferencesService(preferences)),
+      );
+      expect(reopened.workshopWindowsBackend, WorkshopWindowsBackendPreference.allowGpu);
+      expect(reopened.workshopWindowsBackend.cpuOnlyOverride, isFalse);
+      expect(reopened.windowsAssistantCpuOnly, isTrue);
+      await reopened.setWorkshopWindowsBackend(WorkshopWindowsBackendPreference.cpuOnly);
+      expect(service.workshopWindowsBackend.cpuOnlyOverride, isTrue);
+      await reopened.setWorkshopWindowsBackend(WorkshopWindowsBackendPreference.inherit);
+      expect(service.workshopWindowsBackend.cpuOnlyOverride, isNull);
+      expect(service.windowsAssistantCpuOnly, isTrue);
+      final malformed = await createService({'workshop.windows.backend.v1': 'unexpected'});
+      expect(malformed.workshopWindowsBackend, WorkshopWindowsBackendPreference.inherit);
+      final wrongType = await createService({'workshop.windows.backend.v1': true});
+      expect(wrongType.workshopWindowsBackend, WorkshopWindowsBackendPreference.inherit);
+    });
+
     test('persists runtime mode and provider using normalized values', () async {
       final service = await createService();
 
