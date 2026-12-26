@@ -61,7 +61,10 @@ class AudioStreamPlayer with RuntimeEventEmitter {
   /// It is critical that init(), push(), stat(), resume(), and uninit()
   /// all operate on this same instance because the FFI callback fields
   /// are initialized by AudioStream.init().
-  final AudioStream _audioStream = getAudioStream();
+  AudioStreamPlayer({AudioStream? audioStream})
+      : _audioStream = audioStream ?? getAudioStream();
+
+  final AudioStream _audioStream;
 
   // ---------------------------------------------------------------------------
   // Native lifecycle state
@@ -142,8 +145,9 @@ class AudioStreamPlayer with RuntimeEventEmitter {
   /// the serial Future queue.
   void push(
     Float32List samples,
-    int sampleRate,
-  ) {
+    int sampleRate, {
+    void Function()? onSubmissionFailure,
+  }) {
     final chunkId = ++_chunkSequence;
     final generation = _lifecycleGeneration;
 
@@ -267,6 +271,15 @@ class AudioStreamPlayer with RuntimeEventEmitter {
           'generation=$generation '
           'error=$error',
         );
+        // A stopped generation is cancellation, not a transport failure.
+        // Ordinary read-aloud keeps the same non-throwing queue contract.
+        if (_isGenerationActive(generation)) {
+          try {
+            onSubmissionFailure?.call();
+          } catch (_) {
+            // Observers cannot break the serial native queue.
+          }
+        }
       } finally {
         /*
          * A stop() invalidates the entire old queue and resets _queueDepth
@@ -424,7 +437,8 @@ class AudioStreamPlayer with RuntimeEventEmitter {
         'chunk=$chunkId '
         'error=$error',
       );
-      return;
+      if (!_isGenerationActive(generation)) return;
+      rethrow;
     }
 
     if (!_isGenerationActive(generation)) {
@@ -561,7 +575,9 @@ class AudioStreamPlayer with RuntimeEventEmitter {
           'totalSamples=${samples.length} '
           'generation=$generation',
         );
-        return;
+        if (!_isGenerationActive(generation)) return;
+        // Do not log a full PLAY_DONE for a partially/never submitted chunk.
+        throw StateError('Native PCM submission failed.');
       }
 
       offset = end;

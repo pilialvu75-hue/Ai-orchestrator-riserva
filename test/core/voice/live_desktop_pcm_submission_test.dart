@@ -1,0 +1,272 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mp_audio_stream/mp_audio_stream.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:ai_orchestrator/core/ai/providers/local_ai_repository.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
+import 'package:ai_orchestrator/core/voice/audio_stream_player.dart';
+import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
+import 'package:ai_orchestrator/core/voice/voice_engine.dart';
+import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
+import 'package:ai_orchestrator/core/voice/voice_tts_preference.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    SharedPreferences.setMockInitialValues({
+      VoiceTtsPreference.key: TtsBackend.kokoro.name,
+    });
+  });
+  tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  for (final initFailure in [true, false]) {
+    test('Live native ${initFailure ? 'init' : 'push'} failure is visible; next turn succeeds', () async {
+      final native = _FakeAudioStream()
+        ..initResult = initFailure ? 1 : 0
+        ..pushResult = initFailure ? 0 : -2;
+      final fixture = _Fixture(native);
+      addTearDown(fixture.dispose);
+      await fixture.turn();
+      expect(fixture.errors, [
+        'Riproduzione vocale non riuscita. Il testo della risposta resta nella chat.',
+      ]);
+      expect(fixture.userTexts, ['Domanda.']);
+      expect(fixture.assistantTexts, ['Risposta.']);
+      expect(native.pushes, initFailure ? 0 : 1);
+      expect(fixture.engine.isSpeaking, isFalse);
+      expect(fixture.loop.isSessionActive, isFalse);
+      native.initResult = 0;
+      native.pushResult = 0;
+      fixture.errors.clear();
+      await fixture.turn();
+      expect(fixture.errors, isEmpty);
+      expect(fixture.assistantTexts, ['Risposta.', 'Risposta.']);
+      expect(native.pushes, initFailure ? 1 : 2);
+    });
+  }
+
+  test('partial PCM submission followed by failure is not a successful Live answer', () async {
+    final native = _FakeAudioStream()..queuedPushResults.addAll([0, -2]);
+    // The production player's exact 200ms slice is 4800 samples at 24kHz.
+    // 4801 samples forces one accepted slice followed by one failed slice.
+    final fixture = _Fixture(native, sampleCount: 4801);
+    addTearDown(fixture.dispose);
+    await fixture.turn();
+    expect(native.pushSizes, [4800, 1]);
+    expect(native.successfulPushes, 1);
+    expect(fixture.errors, [
+      'Riproduzione vocale non riuscita. Il testo della risposta resta nella chat.',
+    ]);
+    expect(fixture.assistantTexts, ['Risposta.']);
+    expect(fixture.loop.isSessionActive, isFalse);
+    expect(fixture.engine.isSpeaking, isFalse);
+
+    fixture.errors.clear();
+    await fixture.turn();
+    expect(native.pushSizes, [4800, 1, 4800, 1]);
+    expect(native.successfulPushes, 3);
+    expect(fixture.errors, isEmpty);
+    expect(fixture.assistantTexts, ['Risposta.', 'Risposta.']);
+    expect(fixture.loop.isSessionActive, isFalse);
+    expect(fixture.engine.isSpeaking, isFalse);
+  });
+
+  test('ordinary read-aloud failure does not contaminate the next Live sequence', () async {
+    final native = _FakeAudioStream()..initResult = 1;
+    final fixture = _Fixture(native);
+    addTearDown(fixture.dispose);
+    await fixture.engine.speak('Lettura normale.');
+    // Ordinary read-aloud remains an asynchronous, non-throwing enqueue.
+    final wait = Stopwatch()..start();
+    while (fixture.engine.isSpeaking && wait.elapsed < const Duration(seconds: 2)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(fixture.engine.isSpeaking, isFalse);
+    expect(fixture.engine.liveOutputSubmissionFailed, isFalse);
+    native.initResult = 0;
+    await fixture.turn();
+    expect(fixture.errors, isEmpty);
+    expect(native.pushes, 1);
+  });
+
+  test('Stop invalidates a native backpressure retry without failing the next Live turn', () async {
+    final native = _FakeAudioStream()..pushResult = -1;
+    final fixture = _Fixture(native);
+    addTearDown(fixture.dispose);
+    final firstTurn = fixture.turn();
+    await native.firstPush.future.timeout(const Duration(seconds: 2));
+    await fixture.loop.stopLiveSession();
+    await firstTurn;
+    expect(fixture.errors, isEmpty);
+    expect(fixture.engine.liveOutputSubmissionFailed, isFalse);
+    expect(fixture.loop.isSessionActive, isFalse);
+    expect(fixture.engine.isSpeaking, isFalse);
+    expect(fixture.assistantTexts, ['Risposta.']);
+    final attemptsAfterStop = native.pushes;
+    final successesAfterStop = native.successfulPushes;
+    expect(successesAfterStop, 0);
+    native.pushResult = 0;
+    await fixture.turn();
+    expect(native.pushes, attemptsAfterStop + 1);
+    expect(native.successfulPushes, successesAfterStop + 1);
+    expect(fixture.errors, isEmpty);
+    expect(fixture.assistantTexts, ['Risposta.', 'Risposta.']);
+    expect(fixture.userTexts, ['Domanda.', 'Domanda.']);
+    expect(fixture.loop.isSessionActive, isFalse);
+    expect(fixture.engine.isSpeaking, isFalse);
+    expect(fixture.engine.liveOutputSubmissionFailed, isFalse);
+  });
+}
+
+final class _Fixture {
+  _Fixture(_FakeAudioStream native, {int sampleCount = 2}) {
+    engine = IsolatedKokoroVoiceEngine(
+      delegate: _Recognizer(),
+      assetsProvider: () async => const {
+        'model': '/fixture/model.onnx',
+        'voices': '/fixture/voices.bin',
+        'tokens': '/fixture/tokens.txt',
+        'data': '/fixture/espeak-ng-data',
+      },
+      audioSink: AudioStreamTtsAudioSink(
+        playerFactory: () => AudioStreamPlayer(audioStream: native),
+      ),
+      generationRunner: (_) async => KokoroTtsGeneratedAudio(
+        samples: Float32List(sampleCount)
+          ..[0] = 0.2
+          ..[sampleCount - 1] = -0.2,
+        sampleRate: 24000,
+      ),
+    );
+    loop = VoiceLoopManager(
+      engine: engine,
+      runtimeProvider: _Runtime(),
+      localAiRepository: _Repository(),
+    );
+  }
+  late final IsolatedKokoroVoiceEngine engine;
+  late final VoiceLoopManager loop;
+  final errors = <String>[];
+  final assistantTexts = <String>[];
+  final userTexts = <String>[];
+
+  Future<void> turn() => loop.startLiveSession(
+    modelPath: '/fixture/model.gguf',
+    modelId: 'fixture-local',
+    onError: errors.add,
+    onUserTranscript: (text) async { userTexts.add(text); },
+    onAssistantTranscript: (text) async { assistantTexts.add(text); },
+  );
+  Future<void> dispose() async {
+    await loop.dispose();
+    await engine.dispose();
+  }
+}
+
+final class _Recognizer implements VoiceEngine {
+  bool _listening = false;
+  static const status = VoiceEngineStatus(
+    engineId: sherpaOnnxEngineId,
+    supportedPlatform: true,
+    nativeLibrariesLoaded: true,
+    microphonePermissionGranted: true,
+    audioSessionReady: true,
+    speakerOutputReady: false,
+    initialized: true,
+    offlineAsrAvailable: true,
+    offlineTtsAvailable: false,
+    speechRate: 1.0,
+  );
+  @override
+  bool get isListening => _listening;
+  @override
+  bool get isSpeaking => false;
+  @override
+  Future<VoiceEngineStatus> initialize() async => status;
+  @override
+  Future<VoiceEngineStatus> inspect() async => status;
+  @override
+  Future<void> startListening({
+    required VoiceRecognitionResultCallback onResult,
+    String localeId = 'it-IT',
+  }) async {
+    _listening = true;
+    onResult('Domanda.', true);
+  }
+  @override
+  Future<void> stopListening() async { _listening = false; }
+  @override
+  Future<void> speak(String text) async { throw StateError('Unexpected delegate TTS'); }
+  @override
+  Future<void> stopSpeaking() async {}
+  @override
+  Future<void> dispose() async {}
+}
+
+final class _Runtime implements LocalRuntimeProvider {
+  @override
+  TokenStream streamInference({
+    required InferenceRequest request,
+    required CancellationToken cancellationToken,
+  }) async* {
+    expect(request.isOffline, isTrue);
+    yield InferenceResponse.token(text: 'Risposta.');
+    yield InferenceResponse.finalChunk(text: 'Risposta.', tokensGenerated: 1);
+  }
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _Repository implements LocalAiRepository {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _FakeAudioStream implements AudioStream {
+  int initResult = 0;
+  int pushResult = 0;
+  int pushes = 0;
+  int successfulPushes = 0;
+  final pushSizes = <int>[];
+  final queuedPushResults = <int>[];
+  final firstPush = Completer<void>();
+  @override
+  int init({
+    int bufferMilliSec = 3000,
+    int waitingBufferMilliSec = 100,
+    int channels = 1,
+    int sampleRate = 44100,
+    bool fadeOnExhaust = false,
+  }) => initResult;
+  @override
+  int push(Float32List buf) {
+    pushes++;
+    pushSizes.add(buf.length);
+    if (!firstPush.isCompleted) firstPush.complete();
+    final result = queuedPushResults.isEmpty
+        ? pushResult : queuedPushResults.removeAt(0);
+    if (result == 0) successfulPushes++;
+    return result;
+  }
+  @override
+  void uninit() {}
+  @override
+  void resume() {}
+  @override
+  void resetStat() {}
+  @override
+  AudioStreamStat stat() => AudioStreamStat.empty();
+}
