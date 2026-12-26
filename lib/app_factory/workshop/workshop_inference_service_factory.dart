@@ -49,6 +49,10 @@ abstract final class WorkshopInferenceServiceFactory {
         ? WorkshopResidentLocalRuntimeProvider(
             resident: sl<AssistantResidentLocalRuntimeProvider>(),
             role: role.id,
+            windowsBackendPreference: () =>
+                sl.isRegistered<AiRuntimeSettingsService>()
+                    ? sl<AiRuntimeSettingsService>().workshopWindowsBackend
+                    : WorkshopWindowsBackendPreference.inherit,
           )
         : sl<LocalRuntimeProvider>();
 
