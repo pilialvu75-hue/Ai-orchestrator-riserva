@@ -11,3 +11,9 @@ abstract interface class LiveSpeechSequenceEngine {
   /// discard the partial audio timeline and never reopen the microphone.
   Future<void> endLiveSpeechSequence({required bool completed});
 }
+
+/// Optional report for asynchronous desktop PCM submission failures.
+/// A quiet logical queue is not proof that native playback accepted audio.
+abstract interface class LiveSpeechOutputFailureSource {
+  bool get liveOutputSubmissionFailed;
+}
