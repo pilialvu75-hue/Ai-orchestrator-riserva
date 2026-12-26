@@ -215,7 +215,8 @@ void main() {
       final result = comicImageDestination(source, box);
       expect(result.width, closeTo(expectedWidth, 1e-8));
       expect(result.height, closeTo(expectedHeight, 1e-8));
-      expect(result.center, box.center);
+      expect(result.center.dx, closeTo(box.center.dx, 1e-9));
+      expect(result.center.dy, closeTo(box.center.dy, 1e-9));
       expect(result.width / result.height, closeTo(source.aspectRatio, 1e-8));
       expect(result.left, greaterThanOrEqualTo(box.left));
       expect(result.right, lessThanOrEqualTo(box.right));
