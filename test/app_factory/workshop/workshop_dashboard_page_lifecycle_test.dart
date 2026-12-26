@@ -153,6 +153,45 @@ void main() {
     expect(cleared, 0);
   });
 
+  testWidgets('deferred draft save never clears or replaces newer typed text',
+      (tester) async {
+    for (final newerText in ['Nuova bozza ancora da inviare.', '']) {
+      final provider = _DeferredReplyProvider();
+      final chat = WorkshopChatController(
+        inferenceGateway: WorkshopInferenceGateway(provider: provider),
+      );
+      addTearDown(chat.dispose);
+      final saveGate = Completer<void>();
+      final saved = <WorkshopPendingPromptDraft>[];
+      await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+        key: ValueKey(newerText), chatController: chat, localOnly: true,
+        savePendingDraft: (draft) async {
+          saved.add(draft);
+          await saveGate.future;
+        },
+      )));
+      await tester.pumpAndSettle();
+      const original = 'Prima richiesta da collaudare.';
+      await tester.enterText(find.byType(TextField), original);
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pump();
+      expect(saved.single.instruction, original);
+      expect(provider.requests, isEmpty);
+      await tester.enterText(find.byType(TextField), newerText);
+      saveGate.complete();
+      await tester.pump();
+      expect(provider.requests.single.prompt, original);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          newerText);
+      provider.reply.complete(InferenceResponse.error('Memoria insufficiente.'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          newerText);
+      expect(provider.requests, hasLength(1));
+      expect(saved, hasLength(1));
+    }
+  });
+
   testWidgets('late admission refusal never restores an old conversation',
       (tester) async {
     final provider = _DeferredReplyProvider();

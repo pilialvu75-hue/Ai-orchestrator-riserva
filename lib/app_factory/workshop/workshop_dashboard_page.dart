@@ -150,10 +150,20 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   Future<void>? _initialDraftRecovery;
   // A late refusal cannot put a previous conversation's text into a new one.
   int _submissionEpoch = 0;
+  int _composerTextRevision = 0;
+  String _observedComposerText = '';
+
+  void _onComposerTextChanged() {
+    final text = _messageController.text;
+    if (text == _observedComposerText) return;
+    _observedComposerText = text;
+    _composerTextRevision++;
+  }
 
   @override
   void initState() {
     super.initState();
+    _messageController.addListener(_onComposerTextChanged);
 
     _emissionController =
         widget._emissionController ?? WorkshopAppEmissionController();
@@ -200,6 +210,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
 
     _dashboardController?.removeListener(_onDashboardChanged);
 
+    _messageController.removeListener(_onComposerTextChanged);
     _messageController.dispose();
     _scrollController.dispose();
 
@@ -361,7 +372,10 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   Future<void> _sendMessage() async {
     await _initialDraftRecovery;
     if (!mounted) return;
-    final message = _messageController.text.trim();
+    final originalText = _messageController.text;
+    final message = originalText.trim();
+    final composerRevisionAtSubmit = _composerTextRevision;
+    final startingSubmissionEpoch = _submissionEpoch;
 
     if (message.isEmpty || _chatController.isBusy) {
       return;
@@ -370,6 +384,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     if (!await _prepareForNewRequest()) {
       return;
     }
+    if (!mounted || startingSubmissionEpoch != _submissionEpoch) return;
 
     _pendingConfirmation = false;
     final recoveredInstruction = _recoveredDraftInstruction;
@@ -424,7 +439,12 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     }
 
     if (!mounted || submissionEpoch != _submissionEpoch) return;
-    _messageController.clear();
+    // The composer remains editable while preparation/persistence is
+    // pending. Send the reviewed input once, but never clear newer text.
+    final clearedBySubmission = _composerTextRevision == composerRevisionAtSubmit &&
+        _messageController.text == originalText;
+    if (clearedBySubmission) _messageController.clear();
+    final composerRevisionAfterClear = _composerTextRevision;
 
     final result = await _chatController.send(message, isOffline: widget.localOnly);
 
@@ -437,7 +457,9 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       // draft is already saved above, but also leave the exact submitted
       // prompt visible for a deliberate retry. Never overwrite new typing or
       // restore an earlier project's/conversation's request.
-      if (_messageController.text.isEmpty &&
+      if (clearedBySubmission &&
+          _composerTextRevision == composerRevisionAfterClear &&
+          _messageController.text.isEmpty &&
           _pendingInstruction == submittedInstruction &&
           _pendingTitle == submittedTitle &&
           _pendingWorkspaceProjectId == submittedWorkspace &&
