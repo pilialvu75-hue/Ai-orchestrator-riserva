@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/app_factory/workshop/workshop_create_path_evidence.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_source_prompt_policy.dart';
 import 'package:ai_orchestrator/app_factory/workspace/workspace_diff.dart';
 import 'package:ai_orchestrator/app_factory/workspace/workspace_session.dart';
@@ -415,13 +416,25 @@ final class WorkshopTaskInferencePipeline {
           proposalPaths: currentProposal.affectedPaths,
         );
         onStage?.call(WorkshopStage.implementation);
+        final reviewFeedback = _reviewFeedback(review, session.context.request);
+        final namedMultiFileScope =
+            WorkshopCreatePathEvidence.hasNamedMultiFileScope(
+          session.context.request,
+          feedback: reviewFeedback,
+        );
+        // Specialist advice is read-only guidance. In a named multi-file
+        // CREATE, it must not consume the bounded Engineer feedback before
+        // the actual path-specific rejected-gate findings are presented.
+        final revisionFeedback = specialistFeedback.isEmpty
+            ? reviewFeedback
+            : namedMultiFileScope
+                ? '$reviewFeedback $specialistFeedback'
+                : '$specialistFeedback $reviewFeedback';
         currentProposal = await _runRevision(
           session: session,
           preflight: preflight,
           resumeContext: resumeContext,
-          feedback: specialistFeedback.isEmpty
-              ? _reviewFeedback(review)
-              : '$specialistFeedback ${_reviewFeedback(review)}',
+          feedback: revisionFeedback,
           attempt: repairAttempts,
           isOffline: isOffline,
           cancellationToken: cancellationToken,
@@ -472,7 +485,7 @@ final class WorkshopTaskInferencePipeline {
         session: session,
         preflight: preflight,
         resumeContext: resumeContext,
-        feedback: _validationFeedback(validation),
+        feedback: _validationFeedback(validation, session.context.request),
         attempt: repairAttempts,
         isOffline: isOffline,
         cancellationToken: cancellationToken,
@@ -640,7 +653,8 @@ final class WorkshopTaskInferencePipeline {
       );
       return runOnce(
         <String>[
-          _emptyCreateRecoveryFeedback(session.context.request),
+          _emptyCreateRecoveryFeedback(session.context.request,
+              feedback: feedback),
           feedback,
         ].join(' '),
       );
@@ -661,7 +675,21 @@ final class WorkshopTaskInferencePipeline {
                     '"lib/main.dart".');
   }
 
-  static String _emptyCreateRecoveryFeedback(WorkshopRequest request) {
+  static String _emptyCreateRecoveryFeedback(
+    WorkshopRequest request, {
+    String feedback = '',
+  }) {
+    if (WorkshopCreatePathEvidence.hasNamedMultiFileScope(
+      request,
+      feedback: feedback,
+    )) {
+      // Leave space for the actual rejected-gate feedback in the compact
+      // Engineer prompt. The former one-file preference consumed its budget
+      // and contradicted multi-file requirements.
+      return 'Engineer already failed CREATE materialization. Materialize all '
+          'explicitly required files, including the authorized entry point '
+          'when absent; do not omit required supporting files.';
+    }
     final targets = request.targetFiles;
     final preferredTarget = targets.contains('lib/main.dart')
         ? 'lib/main.dart'
@@ -691,22 +719,59 @@ final class WorkshopTaskInferencePipeline {
     );
   }
 
-  static String _reviewFeedback(WorkshopReviewVerdict verdict) {
-    return <String>[
+  static String _reviewFeedback(
+    WorkshopReviewVerdict verdict,
+    WorkshopRequest request,
+  ) {
+    return _prioritizeCreateGatePaths(
+      request,
       'Reviewer rejected the previous staged proposal.',
-      verdict.summary,
-      ...verdict.findings.map((finding) => 'Finding: $finding'),
-      ...verdict.warnings.map((warning) => 'Warning: $warning'),
-    ].join(' ');
+      <String>[
+        verdict.summary,
+        ...verdict.findings.map((finding) => 'Finding: $finding'),
+        ...verdict.warnings.map((warning) => 'Warning: $warning'),
+      ],
+    );
   }
 
-  static String _validationFeedback(WorkshopValidationVerdict verdict) {
-    return <String>[
+  static String _validationFeedback(
+    WorkshopValidationVerdict verdict,
+    WorkshopRequest request,
+  ) {
+    return _prioritizeCreateGatePaths(
+      request,
       'Validation rejected the previous staged proposal.',
-      verdict.summary,
-      ...verdict.checks.map((check) => 'Check: $check'),
-      ...verdict.warnings.map((warning) => 'Warning: $warning'),
-    ].join(' ');
+      <String>[
+        verdict.summary,
+        ...verdict.checks.map((check) => 'Check: $check'),
+        ...verdict.warnings.map((warning) => 'Warning: $warning'),
+      ],
+    );
+  }
+
+  static String _prioritizeCreateGatePaths(
+    WorkshopRequest request,
+    String header,
+    List<String> details,
+  ) {
+    // Preserve original non-CREATE and optional-allowlist behavior. For a
+    // named multi-file CREATE, a concrete path finding must not disappear
+    // behind lengthy general prose when the compact Engineer prompt is built.
+    if (!WorkshopCreatePathEvidence.hasNamedMultiFileScope(
+      request, feedback: details.join(' '),
+    )) {
+      return <String>[header, ...details].join(' ');
+    }
+    final referenced = <String>[];
+    final other = <String>[];
+    for (final detail in details) {
+      final destination =
+          WorkshopCreatePathEvidence.referencedPaths(request, detail).isEmpty
+              ? other
+              : referenced;
+      destination.add(detail);
+    }
+    return <String>[header, ...referenced, ...other].join(' ');
   }
 
   static void _emitGateRepair({
