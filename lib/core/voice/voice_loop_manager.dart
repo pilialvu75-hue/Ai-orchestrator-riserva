@@ -32,9 +32,11 @@ class VoiceLoopManager with RuntimeEventEmitter {
     required VoiceEngine engine,
     required LocalRuntimeProvider runtimeProvider,
     required LocalAiRepository localAiRepository,
+    Duration sttTimeout = const Duration(seconds: 30),
   })  : _engine = engine,
         _runtimeProvider = runtimeProvider,
-        _localAiRepository = localAiRepository;
+        _localAiRepository = localAiRepository,
+        _sttTimeout = sttTimeout;
 
   static const String _tag = 'VOICE_LOOP';
 
@@ -46,8 +48,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
       'con frasi brevi e naturali. Non cambiare lingua a meno che '
       "l'utente non lo chieda esplicitamente. Non ripetere la risposta.";
 
-  static const Duration _sttTimeout =
-      Duration(seconds: 30);
+  final Duration _sttTimeout;
 
   final VoiceEngine _engine;
   final LocalRuntimeProvider _runtimeProvider;
@@ -379,147 +380,122 @@ class VoiceLoopManager with RuntimeEventEmitter {
       }
     }
 
-    final sttCompleter =
-        Completer<String>();
-    token.onCancel(() {
-      if (!sttCompleter.isCompleted) sttCompleter.complete('');
-    });
+    final sttCompleter = Completer<String>();
+    var acceptingResults = true;
+    var sawPartial = false;
+    String? inputError;
+    Timer? listeningMonitor;
 
-    void completeStt(
-      String text,
-    ) {
-      if (sttCompleter.isCompleted) {
-        return;
-      }
-
-      final normalized =
-          text.trim();
-
-      if (normalized.isEmpty) {
-        return;
-      }
-
-      sttCompleter.complete(
-        normalized,
-      );
+    void completeInput(String text) {
+      if (!sttCompleter.isCompleted) sttCompleter.complete(text);
     }
 
+    void cancelInput() => completeInput('');
+    token.onCancel(cancelInput);
+
+    void failInput(String message, String event) {
+      if (sttCompleter.isCompleted ||
+          _disposed || token.isCancelled || _stopRequested) {
+        return;
+      }
+      inputError = message;
+      logEvent(_tag, event);
+      completeInput('');
+    }
+
+    void checkListening() {
+      if (!_engine.isListening) {
+        failInput(
+          'Microfono o riconoscimento vocale interrotto. Riprova.',
+          '[STT_NOT_LISTENING]',
+        );
+      }
+    }
+
+    String spokenText = '';
     try {
       notifyPhase(LiveVoicePhase.listening);
       logEvent(
         _tag,
-        '[STT_START] '
-        'locale='
-        '${AppConstants.sttDefaultLocaleId}',
+        '[STT_START] locale=${AppConstants.sttDefaultLocaleId}',
       );
-
-      await _engine.startListening(
-        localeId:
-            AppConstants.sttDefaultLocaleId,
-        onResult: (
-          text,
-          isFinal,
-        ) {
-          if (_disposed ||
-              token.isCancelled ||
-              _stopRequested) {
-            return;
-          }
-
-          final normalized =
-              text.trim();
-
-          if (normalized.isEmpty) {
-            return;
-          }
-
-          logEvent(
-            _tag,
-            '[STT_RESULT] '
-            'final=$isFinal '
-            'chars=${normalized.length}',
-          );
-
-          onSubtitle?.call(
-            normalized,
-            isFinal,
-          );
-
-          if (isFinal) {
-            completeStt(
-              normalized,
+      try {
+        await _engine.startListening(
+          localeId: AppConstants.sttDefaultLocaleId,
+          onResult: (text, isFinal) {
+            if (!acceptingResults || sttCompleter.isCompleted ||
+                _disposed || token.isCancelled || _stopRequested) {
+              return;
+            }
+            final normalized = text.trim();
+            if (normalized.isEmpty) return;
+            logEvent(
+              _tag,
+              '[STT_RESULT] final=$isFinal chars=${normalized.length}',
             );
+            if (!isFinal) sawPartial = true;
+            onSubtitle?.call(normalized, isFinal);
+            if (isFinal) completeInput(normalized);
+          },
+        );
+      } catch (error) {
+        if (!_disposed && !token.isCancelled && !_stopRequested) {
+          inputError = 'Voice input failed: $error';
+          logEvent(_tag, '[STT_START_ERROR]');
+          completeInput('');
+        }
+      }
+
+      // Some engines report stream failure/completion only by switching
+      // isListening to false. Watch that existing state while awaiting a
+      // final result; never promote a partial transcript into a user turn.
+      checkListening();
+      if (!sttCompleter.isCompleted) {
+        listeningMonitor = Timer.periodic(
+          const Duration(milliseconds: 100),
+          (_) => checkListening(),
+        );
+      }
+      spokenText = await sttCompleter.future.timeout(
+        _sttTimeout,
+        onTimeout: () {
+          // A healthy microphone may simply hear no speech. Preserve the
+          // overlay's normal explicit next-turn gate in that case; only a
+          // partial phrase without a final result is a recognition failure.
+          checkListening();
+          if (!sttCompleter.isCompleted &&
+              !_disposed && !token.isCancelled && !_stopRequested) {
+            if (sawPartial) {
+              failInput(
+                'Frase non completata entro il tempo previsto. Riprova.',
+                '[STT_TIMEOUT_PARTIAL]',
+              );
+            } else {
+              logEvent(_tag, '[STT_TIMEOUT_SILENCE]');
+              completeInput('');
+            }
           }
+          return '';
         },
       );
-      if (!_engine.isListening && !token.isCancelled && !_stopRequested) {
-        const message = 'Microfono o riconoscimento vocale non disponibile.';
-        logEvent(_tag, '[STT_NOT_LISTENING]');
-        onError?.call(message);
-        return;
-      }
-    } catch (error) {
-      if (!token.isCancelled &&
-          !_stopRequested) {
-        final message =
-            'Voice input failed: $error';
-
-        logEvent(
-          _tag,
-          '[STT_START_ERROR] $message',
-        );
-
-        onError?.call(message);
-      }
-
-      return;
-    }
-
-    String spokenText;
-
-    try {
-      spokenText =
-          await sttCompleter.future
-              .timeout(
-        _sttTimeout,
-        onTimeout: () => '',
-      );
-    } catch (error) {
-      if (!token.isCancelled &&
-          !_stopRequested) {
-        final message =
-            'Voice input timeout: $error';
-
-        logEvent(
-          _tag,
-          '[STT_WAIT_ERROR] $message',
-        );
-
-        onError?.call(message);
-      }
-
-      return;
     } finally {
+      acceptingResults = false;
+      listeningMonitor?.cancel();
+      token.removeOnCancel(cancelInput);
       try {
         await _engine.stopListening();
       } catch (_) {}
     }
 
-    if (_disposed ||
-        token.isCancelled ||
-        _stopRequested) {
+    if (_disposed || token.isCancelled || _stopRequested) return;
+    if (inputError != null) {
+      onError?.call(inputError!);
       return;
     }
 
-    spokenText =
-        spokenText.trim();
-
+    spokenText = spokenText.trim();
     if (spokenText.isEmpty) {
-      logEvent(
-        _tag,
-        '[STT_EMPTY]',
-      );
-
+      logEvent(_tag, '[STT_EMPTY]');
       return;
     }
 
