@@ -148,6 +148,8 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   String? _pendingWorkspaceProjectId;
   String? _recoveredDraftInstruction;
   Future<void>? _initialDraftRecovery;
+  // A late refusal cannot put a previous conversation's text into a new one.
+  int _submissionEpoch = 0;
 
   @override
   void initState() {
@@ -389,6 +391,11 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     _pendingTitle ??= _deriveProjectTitle(_pendingInstruction);
     _pendingApprovedProposal = null;
 
+    final submissionEpoch = ++_submissionEpoch;
+    final submittedInstruction = _pendingInstruction;
+    final submittedTitle = _pendingTitle;
+    final submittedWorkspace = _pendingWorkspaceProjectId;
+    final submittedProject = _dashboardController?.state.requestId;
     final savePendingPrompt = widget._savePendingPrompt;
     final savePendingDraft = widget._savePendingDraft;
     if (savePendingPrompt != null || savePendingDraft != null) {
@@ -416,15 +423,30 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       }
     }
 
+    if (!mounted || submissionEpoch != _submissionEpoch) return;
     _messageController.clear();
 
     final result = await _chatController.send(message, isOffline: widget.localOnly);
 
-    if (!mounted) {
+    if (!mounted || submissionEpoch != _submissionEpoch) {
       return;
     }
 
     if (result == null) {
+      // The chat controller removes the unaccepted user turn. The persisted
+      // draft is already saved above, but also leave the exact submitted
+      // prompt visible for a deliberate retry. Never overwrite new typing or
+      // restore an earlier project's/conversation's request.
+      if (_messageController.text.isEmpty &&
+          _pendingInstruction == submittedInstruction &&
+          _pendingTitle == submittedTitle &&
+          _pendingWorkspaceProjectId == submittedWorkspace &&
+          _dashboardController?.state.requestId == submittedProject) {
+        _messageController.value = TextEditingValue(
+          text: message,
+          selection: TextSelection.collapsed(offset: message.length),
+        );
+      }
       return;
     }
 
@@ -727,6 +749,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     }
 
     setState(() {
+      _submissionEpoch++;
       _pendingConfirmation = false;
       _pendingInstruction = null;
       _pendingTitle = null;
