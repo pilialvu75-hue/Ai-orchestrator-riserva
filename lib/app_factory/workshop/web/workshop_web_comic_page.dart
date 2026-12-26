@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
+import 'comic_image_metadata.dart';
 import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
 
@@ -28,6 +29,73 @@ Map<String, Object> comicImagePayload(
   else 'references': pngs.map(base64Encode).toList(),
   if (canvas != null) 'comicCanvas': canvas,
 };
+
+/// A canvas echo confirms protocol compatibility, not the pixels returned.
+Future<Uint8List> decodeComicPanelResponse(
+    Map<dynamic, dynamic> data, Map<String, int> canvas) async {
+  final returned = data['comicCanvas'];
+  if (returned is! Map || returned['width'] != canvas['width'] ||
+      returned['height'] != canvas['height']) {
+    throw StateError('Servizio fumetti non aggiornato. Ricarica la pagina e ricrea il fumetto.');
+  }
+  final width = canvas['width'], height = canvas['height'];
+  bool validSide(int? side) =>
+      side != null && side >= 256 && side <= 480 && side % 16 == 0;
+  if (!validSide(width) || !validSide(height)) {
+    throw StateError('Dimensioni della vignetta non valide. Ricrea il fumetto.');
+  }
+  final encoded = data['image'];
+  if (encoded is! String || encoded.isEmpty || encoded.length > 4000000) {
+    throw StateError('Immagine IA non valida.');
+  }
+  late final Uint8List image;
+  late final (int, int) intrinsic;
+  try {
+    image = base64Decode(encoded);
+    intrinsic = comicIntrinsicSize(image);
+  } catch (_) {
+    throw StateError('Immagine IA non valida.');
+  }
+  // Reject large or different intrinsic dimensions before native/Web decoding.
+  if (intrinsic != (width, height)) {
+    throw StateError('Dimensioni della vignetta non valide. Ricrea il fumetto.');
+  }
+  ui.Codec? codec;
+  ui.Image? decoded;
+  var matches = false;
+  try {
+    // Decode the actual frame using the same codec as preview/export (also Web).
+    codec = await ui.instantiateImageCodec(image);
+    if (codec.frameCount != 1) {
+      throw const FormatException('Expected a single comic panel');
+    }
+    decoded = (await codec.getNextFrame()).image;
+    matches = decoded.width == canvas['width'] &&
+        decoded.height == canvas['height'];
+  } catch (_) {
+    throw StateError('Immagine IA non valida.');
+  } finally {
+    decoded?.dispose();
+    codec?.dispose();
+  }
+  if (!matches) {
+    throw StateError('Dimensioni della vignetta non valide. Ricrea il fumetto.');
+  }
+  return image;
+}
+
+/// Keep the full panel, centered in its existing export cell, without distortion.
+Rect comicImageDestination(Size source, Rect box) =>
+    Alignment.center.inscribe(
+      applyBoxFit(BoxFit.contain, source, box.size).destination, box);
+
+/// Draw the entire validated image into the export cell using its true aspect.
+void drawComicPanelImage(Canvas canvas, ui.Image image, Rect box) {
+  final sourceSize = Size(image.width.toDouble(), image.height.toDouble());
+  canvas.drawImageRect(image, Offset.zero & sourceSize,
+    comicImageDestination(sourceSize, box),
+    Paint()..filterQuality = FilterQuality.medium);
+}
 
 enum ComicInputMode { photo, description, automatic }
 
@@ -178,10 +246,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
       if (data is! Map || data['image'] is! String) {
         throw StateError('Immagine IA non valida.');
       }
-      if (canvas != null && (data['comicCanvas'] is! Map ||
-          data['comicCanvas']['width'] != canvas['width'] ||
-          data['comicCanvas']['height'] != canvas['height'])) {
-        throw StateError('Servizio fumetti non aggiornato. Ricarica la pagina e ricrea il fumetto.');
+      if (canvas != null) {
+        return await decodeComicPanelResponse(data, canvas);
       }
       final image = base64Decode(data['image'] as String);
       ImageStudioEngine.extension(image);
@@ -360,9 +426,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         final top = i * 580.0;
         final img = images[i];
         final box = Rect.fromLTWH(20, top + 16, 860, 430);
-        canvas.drawImageRect(img,
-          Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
-          box, Paint()..filterQuality = FilterQuality.medium);
+        drawComicPanelImage(canvas, img, box);
         canvas.drawRect(box, Paint()..color = const Color(0xFF242424)
           ..strokeWidth = 4..style = PaintingStyle.stroke);
         final text = (i + 1).toString() + '. ' + _scenes[i].caption +
@@ -375,13 +439,18 @@ class _ComicState extends State<WorkshopWebComicPage> {
         painter.paint(canvas, Offset(28, top + 458));
         painter.dispose();
       }
-      final png = await recorder.endRecording().toImage(900, _scenes.length * 580);
+      final picture = recorder.endRecording();
+      ui.Image? png;
       try {
+        png = await picture.toImage(900, _scenes.length * 580);
         final bytes = await png.toByteData(format: ui.ImageByteFormat.png);
         if (bytes == null) throw StateError('PNG unavailable');
         downloadWorkshopFile(bytes.buffer.asUint8List(),
           'aivexus-fumetto.png', 'image/png');
-      } finally { png.dispose(); }
+      } finally {
+        png?.dispose();
+        picture.dispose();
+      }
     } catch (_) {
       if (mounted) setState(() => _error = 'Esportazione PNG non riuscita.');
     } finally {
