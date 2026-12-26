@@ -77,8 +77,11 @@ typedef KokoroAssetsProvider = Future<Map<String, String>?> Function();
 /// after every explicit stop so a later TTS request starts from a fresh native
 /// lifecycle instead of inheriting a permanently stopped player.
 final class AudioStreamTtsAudioSink implements TtsAudioSink {
-  AudioStreamTtsAudioSink() : _player = AudioStreamPlayer();
+  AudioStreamTtsAudioSink({AudioStreamPlayer Function()? playerFactory})
+      : _playerFactory = playerFactory ?? AudioStreamPlayer.new,
+        _player = (playerFactory ?? AudioStreamPlayer.new)();
 
+  final AudioStreamPlayer Function() _playerFactory;
   AudioStreamPlayer _player;
   bool _disposed = false;
 
@@ -91,6 +94,13 @@ final class AudioStreamTtsAudioSink implements TtsAudioSink {
     _player.push(samples, sampleRate);
   }
 
+  void pushForLive(Float32List samples, int sampleRate,
+      void Function() onSubmissionFailure) {
+    if (_disposed) return;
+    _player.push(samples, sampleRate,
+        onSubmissionFailure: onSubmissionFailure);
+  }
+
   @override
   void stop() {
     if (_disposed) return;
@@ -98,7 +108,7 @@ final class AudioStreamTtsAudioSink implements TtsAudioSink {
     final previous = _player;
     previous.stop();
     previous.dispose();
-    _player = AudioStreamPlayer();
+    _player = _playerFactory();
   }
 
   @override
@@ -123,7 +133,8 @@ final class AudioStreamTtsAudioSink implements TtsAudioSink {
 /// options and the generated Float32 PCM are transferred.
 final class IsolatedKokoroVoiceEngine
     with RuntimeEventEmitter
-    implements VoiceEngine, ReadAloudVoiceEngine, ReadAloudResumeTarget, VoiceRecognitionMemoryReclaimer, LiveSpeechSequenceEngine {
+    implements VoiceEngine, ReadAloudVoiceEngine, ReadAloudResumeTarget, VoiceRecognitionMemoryReclaimer, LiveSpeechSequenceEngine,
+        LiveSpeechOutputFailureSource {
   IsolatedKokoroVoiceEngine({
     required VoiceEngine delegate,
     String Function()? languageCode,
@@ -158,6 +169,12 @@ final class IsolatedKokoroVoiceEngine
   int _queuedRequestSequence = 0;
   bool _liveSequenceActive = false;
   bool _liveTimelinePrepared = false;
+  int _liveSpeechSequenceId = 0;
+  bool _liveOutputSubmissionFailed = false;
+
+  @override
+  bool get liveOutputSubmissionFailed => _liveOutputSubmissionFailed;
+
   bool _androidSpeaking = false;
   bool _usingSystemTts = false;
 
@@ -168,6 +185,8 @@ final class IsolatedKokoroVoiceEngine
     }
     _liveSequenceActive = true;
     _liveTimelinePrepared = false;
+    _liveSpeechSequenceId++;
+    _liveOutputSubmissionFailed = false;
     logEvent(_tag, '[LIVE_PCM_SEQUENCE_BEGIN]');
   }
 
@@ -501,7 +520,22 @@ final class IsolatedKokoroVoiceEngine
         'sampleRate=${audio.sampleRate}',
       );
 
-      _audioSink.push(audio.samples, audio.sampleRate);
+      final sink = _audioSink;
+      if (_liveSequenceActive && sink is AudioStreamTtsAudioSink) {
+        final sequence = _liveSpeechSequenceId;
+        sink.pushForLive(audio.samples, audio.sampleRate, () {
+          // The manager closes the synthesis sequence BEFORE waiting for the
+          // native queue. A late submission failure still belongs to that
+          // answer, never to a later sequence or cancelled generation.
+          if (!_disposed && generation == _lifecycleGeneration &&
+              sequence == _liveSpeechSequenceId) {
+            _liveOutputSubmissionFailed = true;
+            logEvent(_tag, '[LIVE_PCM_SUBMISSION_FAILED]');
+          }
+        });
+      } else {
+        sink.push(audio.samples, audio.sampleRate);
+      }
     } on Object {
       logEvent(
         _tag,
@@ -532,6 +566,7 @@ final class IsolatedKokoroVoiceEngine
     _lifecycleGeneration++;
     _liveSequenceActive = false;
     _liveTimelinePrepared = false;
+    _liveOutputSubmissionFailed = false;
     if (_usingSystemTts && !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
       try {

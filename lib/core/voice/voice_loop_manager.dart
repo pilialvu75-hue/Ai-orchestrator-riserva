@@ -750,7 +750,22 @@ class VoiceLoopManager with RuntimeEventEmitter {
         },
         isCancelled: () => _disposed || token.isCancelled || _stopRequested,
       );
-      if (!drained && !_disposed && !token.isCancelled && !_stopRequested) {
+      final output = _engine;
+      if (!_disposed && !token.isCancelled && !_stopRequested &&
+          output is LiveSpeechOutputFailureSource &&
+          (output as LiveSpeechOutputFailureSource).liveOutputSubmissionFailed) {
+        // Native enqueue can fail after speak() returns. Never interpret
+        // that queue becoming quiet as a successfully played answer.
+        logEvent(_tag, '[LIVE_OUTPUT_SUBMISSION_FAILED]');
+        try {
+          await _engine.stopSpeaking();
+        } catch (_) {
+          logEvent(_tag, '[LIVE_PCM_SEQUENCE_STOP_WARN]');
+        }
+        if (!_disposed && !token.isCancelled && !_stopRequested) {
+          onError?.call('Riproduzione vocale non riuscita. Il testo della risposta resta nella chat.');
+        }
+      } else if (!drained && !_disposed && !token.isCancelled && !_stopRequested) {
         logEvent(_tag, '[LIVE_OUTPUT_DRAIN_TIMEOUT]');
         onError?.call('Riproduzione vocale ancora attiva. Riascolto sospeso per evitare eco.');
       } else if (drained) {
