@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:get_it/get_it.dart';
+
+import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 
 import 'package:ai_orchestrator/app_factory/models/workshop_model_assignments.dart';
 import 'package:ai_orchestrator/app_factory/models/workshop_model_roles.dart';
@@ -38,6 +41,12 @@ class _WorkshopModelSelectionPageState
 
   final Map<String, bool> _availability =
       <String, bool>{};
+
+  AiRuntimeSettingsService? get _runtimeSettings =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows &&
+              GetIt.instance.isRegistered<AiRuntimeSettingsService>()
+          ? GetIt.instance<AiRuntimeSettingsService>()
+          : null;
 
   bool _loading = true;
   bool _saving = false;
@@ -207,6 +216,27 @@ class _WorkshopModelSelectionPageState
     }
   }
 
+  Future<void> _setWindowsBackend(
+      WorkshopWindowsBackendPreference preference) async {
+    final settings = _runtimeSettings;
+    if (settings == null || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await settings.setWorkshopWindowsBackend(preference);
+      if (!mounted) return;
+      setState(() => _saving = false);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = 'Impossibile salvare la modalità hardware del Cantiere.';
+      });
+    }
+  }
+
   Future<void> _resetToDefaults() async {
     setState(() {
       _saving = true;
@@ -266,6 +296,7 @@ class _WorkshopModelSelectionPageState
   Widget build(
     BuildContext context,
   ) {
+    final runtimeSettings = _runtimeSettings;
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -315,6 +346,11 @@ class _WorkshopModelSelectionPageState
                 ),
                 children: [
                   const _IntroCard(),
+                  if (runtimeSettings != null)
+                    WorkshopWindowsBackendCard(
+                      value: runtimeSettings.workshopWindowsBackend,
+                      onChanged: _saving ? null : _setWindowsBackend,
+                    ),
                   const SizedBox(
                     height: 16,
                   ),
@@ -386,6 +422,65 @@ class _WorkshopModelSelectionPageState
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// Explicit, Cantiere-only hardware choice. Inherit preserves existing users'
+/// CPU-only behavior; choosing GPU never changes model, Cloud mode or reserves.
+class WorkshopWindowsBackendCard extends StatelessWidget {
+  const WorkshopWindowsBackendCard({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final WorkshopWindowsBackendPreference value;
+  final ValueChanged<WorkshopWindowsBackendPreference>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = switch (Localizations.localeOf(context).languageCode) {
+      'fr' => ('Matériel local du Cantiere', 'Hériter de l’Assistant',
+        'Autoriser le GPU local', 'CPU uniquement',
+        'Ce choix concerne uniquement le Cantiere. Le GPU reste soumis aux contrôles de mémoire. Aucun modèle ou service Cloud ne change.'),
+      'es' => ('Hardware local del Cantiere', 'Heredar del Asistente',
+        'Permitir GPU local', 'Solo CPU',
+        'Esta opción solo afecta al Cantiere. La GPU sigue sujeta a controles de memoria. No cambia modelos ni servicios Cloud.'),
+      'en' => ('Workshop local hardware', 'Inherit Assistant',
+        'Allow local GPU', 'CPU only',
+        'This affects only Workshop. GPU use remains subject to memory checks. No model or Cloud service changes.'),
+      _ => ('Hardware locale del Cantiere', 'Eredita dall’Assistente',
+        'Consenti GPU locale', 'Solo CPU',
+        'Vale solo per il Cantiere. La GPU resta soggetta ai controlli RAM/VRAM. Nessun modello o servizio Cloud viene cambiato.'),
+    };
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(labels.$1, style: const TextStyle(fontWeight: FontWeight.w700)),
+            DropdownButton<WorkshopWindowsBackendPreference>(
+              key: const Key('workshop-windows-backend'),
+              isExpanded: true,
+              value: value,
+              items: [
+                DropdownMenuItem(value: WorkshopWindowsBackendPreference.inherit,
+                    child: Text(labels.$2)),
+                DropdownMenuItem(value: WorkshopWindowsBackendPreference.allowGpu,
+                    child: Text(labels.$3)),
+                DropdownMenuItem(value: WorkshopWindowsBackendPreference.cpuOnly,
+                    child: Text(labels.$4)),
+              ],
+              onChanged: onChanged == null ? null : (next) {
+                if (next != null && next != value) onChanged!(next);
+              },
+            ),
+            Text(labels.$5),
+          ],
+        ),
+      ),
     );
   }
 }

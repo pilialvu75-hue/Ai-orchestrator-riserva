@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
+import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/completion_output.dart';
 import 'package:ai_orchestrator/core/runtime/inference/assistant_reasoning_output.dart';
@@ -84,7 +85,8 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   final _gpuDevices = WindowsGpuProbeCache();
   final _cudaDevices = WindowsGpuProbeCache();
   Future<void>? _preparation;
-  ({String model, String session, int pid, bool cpuOnly, WindowsLargeModelAdmission plan})? _largeRoute;
+  ({String model, String session, int pid, bool cpuOnly, bool explicitWorkshopGpu,
+      WindowsLargeModelAdmission plan})? _largeRoute;
 
   /// Prepare only the measured Windows GPU route while the app opens.
   /// This does not verify inference or populate the conversation cache.
@@ -243,9 +245,24 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
 
   TokenStream _streamInference({required InferenceRequest request,
       required CancellationToken cancellationToken, bool verification = false,
-      bool? cpuOnlyOverride, String? workshopRole}) async* {
-    final cpuOnly = cpuOnlyOverride ?? _useWindowsCpuOnly;
+      bool? cpuOnlyOverride, String? workshopRole,
+      WorkshopWindowsBackendPreference workshopWindowsBackend =
+          WorkshopWindowsBackendPreference.inherit}) async* {
     final isWorkshop = workshopRole != null;
+    final workshopWindows = isWorkshop && _isWindowsHost() && _isModernWindowsHost();
+    final explicitWorkshopGpu = workshopWindows &&
+        workshopWindowsBackend == WorkshopWindowsBackendPreference.allowGpu;
+    // Keep the historical shared preference unless a Workshop-only choice
+    // was explicitly made. Neither path changes the Assistant preference.
+    final cpuOnly = cpuOnlyOverride ??
+        (workshopWindows ? workshopWindowsBackend.cpuOnlyOverride : null) ??
+        _useWindowsCpuOnly;
+    if (workshopWindows) {
+      RuntimeEventLog.instance.emit(
+        '[WINDOWS_BACKEND_POLICY] scope=workshop requested=${workshopWindowsBackend.name} '
+        'cpu_only=$cpuOnly',
+      );
+    }
     final nativeSessionId = isWorkshop
         ? 'workshop-native:$workshopRole:${request.sessionId}'
         : request.sessionId;
@@ -323,11 +340,13 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     WindowsLargeModelAdmission? largePlan;
     var confirmedReducedReserve = false;
     var reducedSettings = false;
+    bool? explicitWorkshopCommitAvailable;
     if (largeAdmission) {
       final previous = _largeRoute;
       if (previous != null && previous.pid == _runtime.processId &&
           previous.model == model && previous.session == nativeSessionId &&
-          previous.cpuOnly == cpuOnly) {
+          previous.cpuOnly == cpuOnly &&
+          previous.explicitWorkshopGpu == explicitWorkshopGpu) {
         largePlan = previous.plan;
       } else {
         _largeRoute = null;
@@ -351,7 +370,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           'blocks=${measuredBlocks?.length ?? -1} '
           'block_bytes=${measuredBlocks?.fold<int>(0, (a, b) => a + b) ?? -1}');
         Future<({WindowsLargeModelAdmission? normal, WindowsLargeModelAdmission? relaxed,
-            int? ram, int? vram})> assess() async {
+            int? ram, int? vram, int? commit})> assess() async {
           WindowsLargeModelAdmission? normal;
           WindowsLargeModelAdmission? relaxed;
           int? availableVram;
@@ -378,7 +397,15 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           // Evaluate all candidates against the same final RAM reading.
           final ram = await _runtime.windowsResources!.sample();
           final availableRam = ram?.windowsSample == true ? ram?.availableBytes : null;
-          if (!cancellationToken.isCancelled && ram?.critical == false && availableRam != null) {
+          // An explicit Workshop GPU permission is not permission to load
+          // a large model with unknown/exhausted Windows commit headroom.
+          // Inherited/legacy behavior and small models remain unchanged.
+          final commit = ram?.windowsSample == true ? ram?.windowsCommitAvailableBytes : null;
+          final commitKnown = !explicitWorkshopGpu || (commit != null && commit > 0);
+          final gpuEvidenceKnown = !explicitWorkshopGpu ||
+              (availableVram != null && measuredBlocks != null);
+          if (!cancellationToken.isCancelled && ram?.critical == false &&
+              availableRam != null && commitKnown && gpuEvidenceKnown) {
             for (final entry in readings.entries) {
               normal ??= WindowsLargeModelAdmission.gpu(
                 backend: entry.key, devices: entry.value, modelBytes: modelBytes,
@@ -399,13 +426,16 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           RuntimeEventLog.instance.emit(
             '[WINDOWS_MODEL_BUDGET] model_bytes=$modelBytes '
             'ram_bytes=${availableRam ?? -1} vram_bytes=${availableVram ?? -1} '
+            'commit_bytes=${commit ?? -1} cpu_only=$cpuOnly '
             'ram_critical=${ram?.critical} layout_verified=${measuredBlocks != null} '
             'normal_backend=${normal?.backend ?? 'none'} normal_layers=${normal?.layers ?? -1} '
             'reduced_backend=${relaxed?.backend ?? 'none'} reduced_layers=${relaxed?.layers ?? -1}');
-          return (normal: normal, relaxed: relaxed, ram: availableRam, vram: availableVram);
+          return (normal: normal, relaxed: relaxed, ram: availableRam,
+              vram: availableVram, commit: commit);
         }
 
         final initial = await assess();
+        explicitWorkshopCommitAvailable = initial.commit != null && initial.commit! > 0;
         largePlan = initial.normal;
         if (largePlan == null && !cancellationToken.isCancelled && _memoryReview != null && !verification && !isWorkshop) {
           final choice = await _memoryReview!(request.sessionId,
@@ -443,9 +473,22 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       }
       final plan = largePlan;
       if (plan == null) {
-        RuntimeEventLog.instance.emit('[WINDOWS_MODEL_ADMISSION] result=warning reason=insufficient_or_unknown_memory action=defer_load');
-        const warning = 'Avviso: RAM/VRAM disponibile insufficiente o non verificabile. '
-            'Il modello resta selezionato. Libera memoria e riprova.';
+        final reason = workshopWindows && cpuOnly
+            ? 'workshop_cpu_only_insufficient_or_unknown_ram'
+            : explicitWorkshopGpu && explicitWorkshopCommitAvailable != true
+                ? 'workshop_commit_unknown_or_exhausted'
+                : 'insufficient_or_unknown_memory';
+        RuntimeEventLog.instance.emit(
+            '[WINDOWS_MODEL_ADMISSION] result=warning reason=$reason action=defer_load');
+        final warning = workshopWindows && cpuOnly
+            ? 'Avviso: Cantiere in modalità Solo CPU; RAM insufficiente o non verificabile. '
+                'Il modello resta selezionato. Libera RAM, scegli un modello più leggero '
+                'o consenti esplicitamente la GPU locale nei Modelli AI del Cantiere.'
+            : explicitWorkshopGpu && explicitWorkshopCommitAvailable != true
+                ? 'Avviso: memoria virtuale Windows (commit) esaurita o non verificabile. '
+                    'Il modello resta selezionato. Libera memoria e riprova.'
+                : 'Avviso: RAM/VRAM disponibile insufficiente o non verificabile. '
+                    'Il modello resta selezionato. Libera memoria e riprova.';
         // A temporary resource warning is not an incompatible model or a
         // request to switch automatically to another model/backend.
         yield InferenceResponse.notice(warning);
@@ -563,7 +606,8 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       markRuntimeVerified(model);
       final pid = _runtime.processId;
       if (largePlan != null && pid != null && !confirmedReducedReserve && !reducedSettings && !verification) {
-        _largeRoute = (model: model, session: nativeSessionId, pid: pid, cpuOnly: cpuOnly, plan: largePlan);
+        _largeRoute = (model: model, session: nativeSessionId, pid: pid,
+            cpuOnly: cpuOnly, explicitWorkshopGpu: explicitWorkshopGpu, plan: largePlan);
       } else if (confirmedReducedReserve || reducedSettings || verification) {
         _largeRoute = null;
         await _runtime.close();
@@ -604,7 +648,8 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=${gpuBackend ?? 'unknown'} status=unavailable action=resident_fallback');
           if (metricId != null) metrics?.finish(metricId, success: false);
           yield* _streamInference(request: request, cancellationToken: cancellationToken,
-              verification: verification, cpuOnlyOverride: cpuOnly, workshopRole: workshopRole);
+              verification: verification, cpuOnlyOverride: cpuOnly, workshopRole: workshopRole,
+              workshopWindowsBackend: workshopWindowsBackend);
           return;
         }
         if (!cpuOnly) _unavailable = true;
@@ -642,10 +687,13 @@ final class WorkshopResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   WorkshopResidentLocalRuntimeProvider({
     required AssistantResidentLocalRuntimeProvider resident,
     required String role,
-  }) : _resident = resident, _role = role;
+    WorkshopWindowsBackendPreference Function()? windowsBackendPreference,
+  }) : _resident = resident, _role = role,
+       _windowsBackendPreference = windowsBackendPreference;
 
   final AssistantResidentLocalRuntimeProvider _resident;
   final String _role;
+  final WorkshopWindowsBackendPreference Function()? _windowsBackendPreference;
 
   @override
   bool supportsModel(AiModel model) => _resident.supportsModel(model);
@@ -668,5 +716,7 @@ final class WorkshopResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     request: request,
     cancellationToken: cancellationToken,
     workshopRole: _role,
+    workshopWindowsBackend: _windowsBackendPreference?.call() ??
+        WorkshopWindowsBackendPreference.inherit,
   );
 }

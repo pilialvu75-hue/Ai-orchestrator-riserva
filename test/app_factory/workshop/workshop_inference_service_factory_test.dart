@@ -7,6 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ai_orchestrator/core/config/storage/config_repository.dart';
+import 'package:ai_orchestrator/core/config/storage/preferences_service.dart';
+import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 
 import 'package:ai_orchestrator/app_factory/models/workshop_model_roles.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_provider_adapter.dart';
@@ -256,12 +260,14 @@ void main() {
       final temp = await Directory.systemTemp.createTemp('workshop-merged-model-route-');
       var availableRam = 2867658752; // The measured ASUS failure.
       var sampleAvailable = true;
+      int? availableCommit = 8 * 1024 * 1024 * 1024;
+      var gpuListingAvailable = true;
       final resources = ResourceMonitor(sampler: () async => sampleAvailable
           ? <Object?, Object?>{
               'windowsSample': true,
               'availableBytes': availableRam,
               'totalBytes': 16 * 1024 * 1024 * 1024,
-              'windowsCommitAvailableBytes': 8 * 1024 * 1024 * 1024,
+              'windowsCommitAvailableBytes': availableCommit,
             }
           : null);
       try {
@@ -290,7 +296,9 @@ void main() {
           cudaQaEnabled: () => true,
           gpuDeviceListing: (_) async {
             probes++;
-            return 'CUDA0: NVIDIA GeForce RTX 4060 (8187 MiB, 7099 MiB free)';
+            return gpuListingAvailable
+                ? 'CUDA0: NVIDIA GeForce RTX 4060 (8187 MiB, 7099 MiB free)'
+                : null;
           },
           memoryReview: (_, __, ___) async =>
               throw StateError('Workshop must not lower the reserve implicitly'),
@@ -359,6 +367,56 @@ void main() {
         final probesBeforeCpu = probes;
         expect((await runRole('cpu-only')).last.isError, isTrue);
         expect(probes, probesBeforeCpu);
+        expect(RuntimeEventLog.instance.entries.lastWhere(
+          (entry) => entry.tag == 'WINDOWS_MODEL_ADMISSION',
+        ).message, contains('workshop_cpu_only_insufficient_or_unknown_ram'));
+
+        // Explicit Cantiere-only choice bypasses the inherited CPU preference,
+        // not the measured layout, VRAM, RAM, or commit admission.
+        SharedPreferences.setMockInitialValues({'assistant.windows.cpu_only': true});
+        final settings = AiRuntimeSettingsService(
+          configRepository: ConfigRepository(PreferencesService(
+            await SharedPreferences.getInstance(),
+          )),
+        );
+        sl.registerSingleton<AiRuntimeSettingsService>(settings,
+            dispose: (service) => service.dispose());
+        await settings.setWorkshopWindowsBackend(WorkshopWindowsBackendPreference.allowGpu);
+        final allowed = await runRole('explicit-gpu');
+        expect(allowed.last.isError, isFalse, reason: allowed.last.errorMessage);
+        expect(native.lastDevice, 'CUDA0');
+        expect(native.lastGpuLayers, 29);
+        expect(settings.windowsAssistantCpuOnly, isTrue);
+        expect(cpuOnly, isTrue);
+        expect(RuntimeEventLog.instance.entries.lastWhere(
+          (entry) => entry.tag == 'WINDOWS_BACKEND_POLICY',
+        ).message, contains('requested=allowGpu cpu_only=false'));
+
+        availableCommit = null;
+        expect((await runRole('unknown-commit')).last.isError, isTrue);
+        expect(RuntimeEventLog.instance.entries.lastWhere(
+          (entry) => entry.tag == 'WINDOWS_MODEL_ADMISSION',
+        ).message, contains('workshop_commit_unknown_or_exhausted'));
+        availableCommit = 0;
+        expect((await runRole('zero-commit')).last.isError, isTrue);
+        availableCommit = 8 * 1024 * 1024 * 1024;
+        gpuListingAvailable = false;
+        final previousRam = availableRam;
+        availableRam = 9 * 1024 * 1024 * 1024; // CPU would otherwise fit.
+        expect((await runRole('unknown-vram')).last.isError, isTrue);
+        availableRam = previousRam;
+        gpuListingAvailable = true;
+
+        // Explicit CPU and restored inheritance never probe GPU while the
+        // Assistant switch is still on.
+        await settings.setWorkshopWindowsBackend(WorkshopWindowsBackendPreference.cpuOnly);
+        final beforeExplicitCpu = probes;
+        expect((await runRole('explicit-cpu')).last.isError, isTrue);
+        expect(probes, beforeExplicitCpu);
+        await settings.setWorkshopWindowsBackend(WorkshopWindowsBackendPreference.inherit);
+        expect((await runRole('restored-inherit')).last.isError, isTrue);
+        expect(probes, beforeExplicitCpu);
+        expect(settings.windowsAssistantCpuOnly, isTrue);
         cpuOnly = false;
 
         sampleAvailable = false;
@@ -372,7 +430,10 @@ void main() {
         expect(RuntimeEventLog.instance.entries.lastWhere(
           (entry) => entry.tag == 'WINDOWS_MODEL_LAYOUT',
         ).message, contains('reason=split_model layout_verified=false'));
-        expect(native.sessionIds, ['workshop-native:architect:adequate']);
+        expect(native.sessionIds, [
+          'workshop-native:architect:adequate',
+          'workshop-native:architect:explicit-gpu',
+        ]);
         expect(cli.calls, 0);
         expect(cloudCalls, 0);
       } finally {
