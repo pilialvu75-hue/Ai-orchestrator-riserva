@@ -10,7 +10,8 @@ abstract final class WorkshopCreatePathEvidence {
       if (path.isEmpty) continue;
       // Do not match main.dart.bak or a different path with the same suffix.
       final pattern = RegExp(
-        r'(^|[^A-Za-z0-9_./-])' + RegExp.escape(path) + r'($|[^A-Za-z0-9_./-]|\.(?=$|\s))',
+        r'(^|[^A-Za-z0-9_./\\-])' + RegExp.escape(path) +
+            r'($|[^A-Za-z0-9_./\\-]|\.(?=$|\s))',
       );
       if (pattern.hasMatch(text)) result.add(path);
     }

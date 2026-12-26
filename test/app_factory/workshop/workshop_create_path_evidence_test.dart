@@ -33,6 +33,7 @@ void main() {
 
   test('retains exact allowed paths, not similar or outside paths', () {
     const feedback = 'Rejected lib/main.dart.bak and other/lib/main.dart; '
+        r'other\lib/main.dart and lib/main.dart\suffix; '
         'missing `lib/screens/home_screen.dart` and '
         '`lib/widgets/star_widget.dart`; lib/unauthorized.dart.';
     expect(

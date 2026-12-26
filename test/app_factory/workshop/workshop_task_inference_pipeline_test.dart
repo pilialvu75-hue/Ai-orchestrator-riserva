@@ -641,6 +641,100 @@ void main() {
       expect(gateway.deleteCalls, 0);
     });
 
+
+    test('long specialist guidance cannot eclipse named CREATE gate findings',
+        () async {
+      final order = <AppAiRole>[];
+      final engineer = _QueueGateway(
+        role: AppAiRole.engineer,
+        callOrder: order,
+        results: <WorkshopInferenceResult>[
+          _success(
+            '{"explanation":"Entry point only","changes":[{"path":"lib/main.dart",'
+            '"type":"addition","content":"void main() {}"}]}',
+          ),
+          _success(
+            '{"explanation":"Complete required files","changes":['
+            '{"path":"lib/main.dart","type":"addition","content":"void main() {}"},'
+            '{"path":"lib/screens/home_screen.dart","type":"addition",'
+            '"content":"const home = true;"},'
+            '{"path":"lib/widgets/star_widget.dart","type":"addition",'
+            '"content":"const star = true;"}]}',
+          ),
+        ],
+      );
+      final reviewer = _QueueGateway(
+        role: AppAiRole.reviewer,
+        callOrder: order,
+        results: <WorkshopInferenceResult>[
+          _success(
+            '{"approved":false,"summary":"Need all required files",'
+            '"findings":["HANDOFF:ARCHITECT","Missing lib/screens/home_screen.dart '
+            'and lib/widgets/star_widget.dart"],"warnings":[]}',
+          ),
+          _success(_approvedReviewJson),
+          _success(_validValidationJson),
+        ],
+      );
+      final gateways = _gateways(
+        engineer: engineer,
+        reviewer: reviewer,
+        callOrder: order,
+      );
+      gateways[AppAiRole.architect] = _QueueGateway(
+        role: AppAiRole.architect,
+        callOrder: order,
+        results: <WorkshopInferenceResult>[
+          _success(List<String>.filled(100, 'specialist advice').join(' ')),
+        ],
+      );
+      final gateway =
+          _RecordingWorkspaceGateway(files: <String, String>{});
+      final session = WorkspaceSession(
+        request: const WorkshopRequest(
+          id: 'pipeline-create-three-paths-handoff',
+          title: 'Star test',
+          instruction: 'Create lib/main.dart, lib/screens/home_screen.dart '
+              'and lib/widgets/star_widget.dart for the requested app.',
+          operation: WorkshopOperation.create,
+          targetFiles: <String>[
+            'lib/main.dart',
+            'lib/screens/home_screen.dart',
+            'lib/widgets/star_widget.dart',
+          ],
+        ),
+        gateway: gateway,
+      );
+      await session.initialize();
+      final result = await WorkshopTaskInferencePipeline(
+        inference: _stageInference(gateways),
+      ).run(session: session);
+
+      expect(result.readyForApproval, isTrue);
+      expect(engineer.calls, 2);
+      final prompt = engineer.prompts.last;
+      expect(prompt, contains('Missing lib/screens/home_screen.dart and '
+          'lib/widgets/star_widget.dart'));
+      expect(prompt, contains('"gateReferencedPaths":['
+          '"lib/screens/home_screen.dart","lib/widgets/star_widget.dart"]'));
+      expect(prompt, contains('Specialist architect guidance'));
+      expect(
+        prompt.indexOf('Missing lib/screens/home_screen.dart'),
+        lessThan(prompt.indexOf('Specialist architect guidance')),
+      );
+      expect(order, <AppAiRole>[
+        AppAiRole.engineer,
+        AppAiRole.reviewer,
+        AppAiRole.architect,
+        AppAiRole.engineer,
+        AppAiRole.reviewer,
+        AppAiRole.reviewer,
+      ]);
+      expect(session.status, WorkspaceSessionStatus.validation);
+      expect(session.isApplyApproved, isFalse);
+      expect(gateway.writeCalls, 0);
+    });
+
     test('third Reviewer rejection remains authoritative and blocked',
         () async {
       final callOrder = <AppAiRole>[];

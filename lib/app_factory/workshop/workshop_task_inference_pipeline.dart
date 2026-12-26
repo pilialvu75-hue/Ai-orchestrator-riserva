@@ -416,13 +416,25 @@ final class WorkshopTaskInferencePipeline {
           proposalPaths: currentProposal.affectedPaths,
         );
         onStage?.call(WorkshopStage.implementation);
+        final reviewFeedback = _reviewFeedback(review, session.context.request);
+        final namedMultiFileScope =
+            WorkshopCreatePathEvidence.hasNamedMultiFileScope(
+          session.context.request,
+          feedback: reviewFeedback,
+        );
+        // Specialist advice is read-only guidance. In a named multi-file
+        // CREATE, it must not consume the bounded Engineer feedback before
+        // the actual path-specific rejected-gate findings are presented.
+        final revisionFeedback = specialistFeedback.isEmpty
+            ? reviewFeedback
+            : namedMultiFileScope
+                ? '$reviewFeedback $specialistFeedback'
+                : '$specialistFeedback $reviewFeedback';
         currentProposal = await _runRevision(
           session: session,
           preflight: preflight,
           resumeContext: resumeContext,
-          feedback: specialistFeedback.isEmpty
-              ? _reviewFeedback(review, session.context.request)
-              : '$specialistFeedback ${_reviewFeedback(review, session.context.request)}',
+          feedback: revisionFeedback,
           attempt: repairAttempts,
           isOffline: isOffline,
           cancellationToken: cancellationToken,
