@@ -262,6 +262,7 @@ void main() {
       var sampleAvailable = true;
       int? availableCommit = 8 * 1024 * 1024 * 1024;
       var gpuListingAvailable = true;
+      var executableAvailable = true;
       final resources = ResourceMonitor(sampler: () async => sampleAvailable
           ? <Object?, Object?>{
               'windowsSample': true,
@@ -289,7 +290,7 @@ void main() {
         final shared = AssistantResidentLocalRuntimeProvider(
           delegate: cli,
           runtime: native,
-          executable: () => cpu.path,
+          executable: () => executableAvailable ? cpu.path : null,
           isWindowsHost: () => true,
           isModernWindowsHost: () => true,
           windowsCpuOnly: () => cpuOnly,
@@ -382,6 +383,7 @@ void main() {
         sl.registerSingleton<AiRuntimeSettingsService>(settings,
             dispose: (service) => service.dispose());
         await settings.setWorkshopWindowsBackend(WorkshopWindowsBackendPreference.allowGpu);
+        native.fixturePid = 42; // A prior same-session resident observation.
         final allowed = await runRole('explicit-gpu');
         expect(allowed.last.isError, isFalse, reason: allowed.last.errorMessage);
         expect(native.lastDevice, 'CUDA0');
@@ -392,7 +394,52 @@ void main() {
           (entry) => entry.tag == 'WINDOWS_BACKEND_POLICY',
         ).message, contains('requested=allowGpu cpu_only=false'));
 
+        // A missing/sticky-unavailable resident must not delegate this
+        // protected request to an unbudgeted CLI path.
+        executableAvailable = false;
+        final unavailable = await runRole('missing-resident');
+        expect(unavailable.last.isError, isTrue);
+        expect(RuntimeEventLog.instance.entries.lastWhere(
+          (entry) => entry.tag == 'WINDOWS_MODEL_ADMISSION',
+        ).message, contains('workshop_resident_or_resources_unavailable'));
+        expect(cli.calls, 0);
+        executableAvailable = true;
+
+        // Missing resource service must not select the small-model route.
+        final noResources = _RecordingWorkshopResident();
+        final noResourcesProvider = AssistantResidentLocalRuntimeProvider(
+          delegate: cli, runtime: noResources,
+          executable: () => cpu.path,
+          isWindowsHost: () => true, isModernWindowsHost: () => true,
+          windowsCpuOnly: () => true,
+          cudaQaEnabled: () => true,
+        );
+        try {
+          final noResourcesRole = WorkshopResidentLocalRuntimeProvider(
+            resident: noResourcesProvider, role: 'architect',
+            windowsBackendPreference: () => WorkshopWindowsBackendPreference.allowGpu,
+          );
+          final blocked = await noResourcesRole.streamInference(
+            request: InferenceRequest(
+              sessionId: 'missing-resources', prompt: 'Synthetic QA',
+              modelId: modelId, modelPath: model.path, maxTokens: 64,
+              isOffline: true,
+            ),
+            cancellationToken: CancellationToken(),
+          ).toList();
+          expect(blocked.last.isError, isTrue);
+          expect(noResources.sessionIds, isEmpty);
+          expect(cli.calls, 0);
+        } finally {
+          await noResourcesProvider.dispose();
+        }
+
+        // Even a same logical session and matching observed PID cannot reuse
+        // a plan if startup later becomes cold. Re-admit explicit requests.
         availableCommit = null;
+        final generationCount = native.sessionIds.length;
+        expect((await runRole('explicit-gpu')).last.isError, isTrue);
+        expect(native.sessionIds.length, generationCount);
         expect((await runRole('unknown-commit')).last.isError, isTrue);
         expect(RuntimeEventLog.instance.entries.lastWhere(
           (entry) => entry.tag == 'WINDOWS_MODEL_ADMISSION',
@@ -652,6 +699,10 @@ final class _RecordingWorkshopResident extends ResidentCompletionRuntime {
   String? lastModelPath;
   String? lastPrompt;
   int? lastGpuLayers;
+  int? fixturePid;
+
+  @override
+  int? get processId => fixturePid;
 
   @override
   Stream<String> generate({

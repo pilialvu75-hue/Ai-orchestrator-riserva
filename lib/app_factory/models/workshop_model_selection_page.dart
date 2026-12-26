@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get_it/get_it.dart';
 
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_llama_runtime.dart';
 
 import 'package:ai_orchestrator/app_factory/models/workshop_model_assignments.dart';
 import 'package:ai_orchestrator/app_factory/models/workshop_model_roles.dart';
@@ -43,7 +46,8 @@ class _WorkshopModelSelectionPageState
       <String, bool>{};
 
   AiRuntimeSettingsService? get _runtimeSettings =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows &&
+      !kIsWeb && Platform.isWindows &&
+              WindowsLlamaRuntime.isModernWindows(Platform.operatingSystemVersion) &&
               GetIt.instance.isRegistered<AiRuntimeSettingsService>()
           ? GetIt.instance<AiRuntimeSettingsService>()
           : null;

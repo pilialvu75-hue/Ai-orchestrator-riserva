@@ -278,6 +278,32 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     // Use the ordinary resident CUDA/Vulkan/CPU route also for Qwen 2.5 3B.
     // Existing guarded CLI recovery remains available on actual failures.
     final executable = cpuOnly ? _cpuExecutable() : (_unavailable ? null : _executable());
+    var explicitWorkshopLarge = false;
+    if (explicitWorkshopGpu) {
+      // Classify before the legacy CLI handoff. Missing model metadata or
+      // runtime resources cannot silently turn a protected request into an
+      // unbudgeted CPU/99-layer launch.
+      final path = request.modelPath;
+      try {
+        if (path == null) throw StateError('Missing model path');
+        explicitWorkshopLarge =
+            await File(path).length() > WindowsLargeModelAdmission.protectedFileBytes;
+      } on Object {
+        RuntimeEventLog.instance.emit(
+            '[WINDOWS_MODEL_ADMISSION] result=warning reason=workshop_model_size_unknown action=defer_load');
+        yield InferenceResponse.error('Dimensione del modello del Cantiere non verificabile. Il modello resta selezionato.');
+        return;
+      }
+      if (explicitWorkshopLarge &&
+          (executable == null || _runtime.windowsResources == null)) {
+        RuntimeEventLog.instance.emit(
+            '[WINDOWS_MODEL_ADMISSION] result=warning reason=workshop_resident_or_resources_unavailable action=defer_load');
+        yield InferenceResponse.error(
+            'Runtime o misure di memoria del Cantiere non disponibili. '
+            'Il modello resta selezionato; nessun avvio alternativo.');
+        return;
+      }
+    }
     if (executable == null) {
       if (metricId != null) metrics?.selectRoute(metricId, 'process_cli');
       RuntimeEventLog.instance.emit(
@@ -334,16 +360,30 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     String? gpuDevice;
     String? gpuBackend;
     int? gpuLayers;
+    final measuredFileBytes = await file.length();
+    if (explicitWorkshopGpu &&
+        measuredFileBytes > WindowsLargeModelAdmission.protectedFileBytes &&
+        _runtime.windowsResources == null) {
+      RuntimeEventLog.instance.emit(
+          '[WINDOWS_MODEL_ADMISSION] result=warning reason=workshop_resident_or_resources_unavailable action=defer_load');
+      yield InferenceResponse.error(
+          'Misure di memoria del Cantiere non disponibili. Il modello resta selezionato.');
+      return;
+    }
     final largeAdmission = _isWindowsHost() && _isModernWindowsHost() &&
         _runtime.windowsResources != null &&
-        await file.length() > WindowsLargeModelAdmission.protectedFileBytes;
+        measuredFileBytes > WindowsLargeModelAdmission.protectedFileBytes;
     WindowsLargeModelAdmission? largePlan;
     var confirmedReducedReserve = false;
     var reducedSettings = false;
     bool? explicitWorkshopCommitAvailable;
     if (largeAdmission) {
       final previous = _largeRoute;
-      if (previous != null && previous.pid == _runtime.processId &&
+      // A same-PID observation is not an atomic guarantee that the server
+      // survives until generate() reaches its actual startup boundary.
+      // Explicit Workshop GPU protected requests always re-admit cold.
+      if (!explicitWorkshopGpu && previous != null &&
+          previous.pid == _runtime.processId &&
           previous.model == model && previous.session == nativeSessionId &&
           previous.cpuOnly == cpuOnly &&
           previous.explicitWorkshopGpu == explicitWorkshopGpu) {
@@ -395,7 +435,9 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
             }
           }
           // Evaluate all candidates against the same final RAM reading.
-          final ram = await _runtime.windowsResources!.sample();
+          final ram = explicitWorkshopGpu
+              ? await _runtime.windowsResources!.sampleAfterPending()
+              : await _runtime.windowsResources!.sample();
           final availableRam = ram?.windowsSample == true ? ram?.availableBytes : null;
           // An explicit Workshop GPU permission is not permission to load
           // a large model with unknown/exhausted Windows commit headroom.
@@ -605,7 +647,8 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       if (text.toString().trim().isEmpty) throw StateError('No generated text.');
       markRuntimeVerified(model);
       final pid = _runtime.processId;
-      if (largePlan != null && pid != null && !confirmedReducedReserve && !reducedSettings && !verification) {
+      if (largePlan != null && pid != null && !explicitWorkshopGpu &&
+          !confirmedReducedReserve && !reducedSettings && !verification) {
         _largeRoute = (model: model, session: nativeSessionId, pid: pid,
             cpuOnly: cpuOnly, explicitWorkshopGpu: explicitWorkshopGpu, plan: largePlan);
       } else if (confirmedReducedReserve || reducedSettings || verification) {
