@@ -32,6 +32,80 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test('final result delivered before stream closes is accepted', () async {
+    final fixture = _Fixture(_FakeAudioStream());
+    fixture.recognizer.closeAfterFinal = true;
+    addTearDown(fixture.dispose);
+    await fixture.turn();
+    expect(fixture.errors, isEmpty);
+    expect(fixture.userTexts, ['Domanda.']);
+    expect(fixture.recognizer.stopCalls, 1);
+  });
+
+  test('microphone startup failure always stops the input', () async {
+    final fixture = _Fixture(_FakeAudioStream());
+    fixture.recognizer.failStart = true;
+    addTearDown(fixture.dispose);
+    await fixture.turn();
+    expect(fixture.errors, hasLength(1));
+    expect(fixture.userTexts, isEmpty);
+    expect(fixture.recognizer.stopCalls, 1);
+  });
+
+  test('stream end with partial text reports failure and next turn works', () async {
+    final fixture = _Fixture(_FakeAudioStream());
+    fixture.recognizer.emitPartial = true;
+    addTearDown(fixture.dispose);
+    final first = fixture.turn();
+    await fixture.recognizer.inputStarted.future;
+    // Allow startListening to return and the waiting monitor to arm.
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final staleResult = fixture.recognizer.lastResult!;
+    fixture.recognizer.endInput();
+    await first.timeout(const Duration(seconds: 2));
+    expect(fixture.errors, [
+      'Microfono o riconoscimento vocale interrotto. Riprova.',
+    ]);
+    expect(fixture.userTexts, isEmpty);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(fixture.recognizer.stopCalls, 1);
+    staleResult('Risultato tardivo', true);
+    expect(fixture.userTexts, isEmpty);
+    fixture.errors.clear();
+    fixture.recognizer.emitPartial = false;
+    await fixture.turn();
+    expect(fixture.errors, isEmpty);
+    expect(fixture.userTexts, ['Domanda.']);
+  });
+
+  test('recognition timeout is visible without inventing a transcript', () async {
+    final fixture = _Fixture(_FakeAudioStream(),
+      sttTimeout: const Duration(milliseconds: 150));
+    fixture.recognizer.emitPartial = true;
+    addTearDown(fixture.dispose);
+    await fixture.turn().timeout(const Duration(seconds: 2));
+    expect(fixture.errors, [
+      'Nessuna frase riconosciuta entro il tempo previsto. Riprova.',
+    ]);
+    expect(fixture.userTexts, isEmpty);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(fixture.recognizer.stopCalls, 1);
+  });
+
+  test('Stop while awaiting recognition stays quiet', () async {
+    final fixture = _Fixture(_FakeAudioStream());
+    fixture.recognizer.emitPartial = true;
+    addTearDown(fixture.dispose);
+    final first = fixture.turn();
+    await fixture.recognizer.inputStarted.future;
+    await fixture.loop.stopLiveSession();
+    await first.timeout(const Duration(seconds: 2));
+    expect(fixture.errors, isEmpty);
+    expect(fixture.userTexts, isEmpty);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(fixture.loop.isSessionActive, isFalse);
+  });
+
   for (final initFailure in [true, false]) {
     test('Live native ${initFailure ? 'init' : 'push'} failure is visible; next turn succeeds', () async {
       final native = _FakeAudioStream()
@@ -132,9 +206,10 @@ void main() {
 }
 
 final class _Fixture {
-  _Fixture(_FakeAudioStream native, {int sampleCount = 2}) {
+  _Fixture(_FakeAudioStream native, {int sampleCount = 2,
+      Duration sttTimeout = const Duration(seconds: 30)}) {
     engine = IsolatedKokoroVoiceEngine(
-      delegate: _Recognizer(),
+      delegate: recognizer,
       assetsProvider: () async => const {
         'model': '/fixture/model.onnx',
         'voices': '/fixture/voices.bin',
@@ -155,8 +230,10 @@ final class _Fixture {
       engine: engine,
       runtimeProvider: _Runtime(),
       localAiRepository: _Repository(),
+      sttTimeout: sttTimeout,
     );
   }
+  final recognizer = _Recognizer();
   late final IsolatedKokoroVoiceEngine engine;
   late final VoiceLoopManager loop;
   final errors = <String>[];
@@ -178,6 +255,13 @@ final class _Fixture {
 
 final class _Recognizer implements VoiceEngine {
   bool _listening = false;
+  bool closeAfterFinal = false;
+  bool failStart = false;
+  int stopCalls = 0;
+  bool emitPartial = false;
+  final inputStarted = Completer<void>();
+  VoiceRecognitionResultCallback? lastResult;
+  void endInput() { _listening = false; }
   static const status = VoiceEngineStatus(
     engineId: sherpaOnnxEngineId,
     supportedPlatform: true,
@@ -204,10 +288,15 @@ final class _Recognizer implements VoiceEngine {
     String localeId = 'it-IT',
   }) async {
     _listening = true;
+    lastResult = onResult;
+    if (failStart) throw StateError('fixture input failed');
+    if (!inputStarted.isCompleted) inputStarted.complete();
+    if (emitPartial) { onResult('Parziale', false); return; }
     onResult('Domanda.', true);
+    if (closeAfterFinal) _listening = false;
   }
   @override
-  Future<void> stopListening() async { _listening = false; }
+  Future<void> stopListening() async { stopCalls++; _listening = false; }
   @override
   Future<void> speak(String text) async { throw StateError('Unexpected delegate TTS'); }
   @override
