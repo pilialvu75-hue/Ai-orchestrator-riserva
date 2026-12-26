@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/app_factory/workshop/workshop_create_path_evidence.dart';
 import 'dart:convert';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_source_prompt_policy.dart';
 
@@ -1101,10 +1102,33 @@ final class WorkshopProposalImplementationRunner {
         'split the task before model inference.',
       );
     }
+    final rawFeedback = revisionFeedback ?? '';
+    final namedMultiFileScope =
+        WorkshopCreatePathEvidence.hasNamedMultiFileScope(
+      request,
+      feedback: rawFeedback,
+    );
+    final gateReferencedPaths = namedMultiFileScope
+        ? WorkshopCreatePathEvidence.compactGatePaths(request, rawFeedback)
+        : const <String>[];
     final feedback = _boundedText(
-      revisionFeedback ?? '',
+      rawFeedback,
       compact ? _retryRevisionFeedbackChars : _primaryRevisionFeedbackChars,
     );
+    final createSourceShape = namedMultiFileScope
+        ? 'For an explicitly multi-file CREATE, materialize every file the '
+            'task or gate actually requires, without collapsing required '
+            'supporting files into the entry point. targetFiles remains an '
+            'allowlist, not a requirement to change all optional paths. '
+            'gateReferencedPaths names exact paths mentioned by the gate; '
+            'follow the actual task and feedback for what each file needs.'
+        : compact
+            ? 'For a UI-only CREATE, prefer a complete self-contained Flutter '
+                'lib/main.dart when it is within targetFiles and no other '
+                'file is explicitly required.'
+            : 'For UI-only CREATE tasks, prefer one complete lib/main.dart '
+                'when that path is authorized and no other file is explicitly '
+                'required.';
     final workspaceSelection = _selectWorkspaceFiles(
       snapshot: snapshot,
       targetFiles: request.targetFiles,
@@ -1138,6 +1162,8 @@ final class WorkshopProposalImplementationRunner {
             if (resumeContext != null)
               'resume': _compactResumeMetadata(resumeContext),
             if (feedback.isNotEmpty) 'gateFeedback': feedback,
+            if (gateReferencedPaths.isNotEmpty)
+              'gateReferencedPaths': gateReferencedPaths,
             if (replaceableTargets.isNotEmpty)
               'replaceableTargets': replaceableTargets,
             'workspaceFiles': workspaceFiles,
@@ -1162,6 +1188,8 @@ final class WorkshopProposalImplementationRunner {
               'certifiedLibraryEvidence': certifiedLibraryEvidence.toJson(),
             if (resumeContext != null) 'resume': resumeContext.toMetadata(),
             if (feedback.isNotEmpty) 'gateFeedback': feedback,
+            if (gateReferencedPaths.isNotEmpty)
+              'gateReferencedPaths': gateReferencedPaths,
             if (replaceableTargets.isNotEmpty)
               'replaceableTargets': replaceableTargets,
             'workspaceManifest': manifest.take(28).toList(),
@@ -1200,10 +1228,10 @@ A Flutter app targeting Android uses Dart widgets for UI/touch (e.g.
 GestureDetector + setState). Never import Kotlin/Java classes into Dart.
 Native Kotlin/XML requires a real declared platform-channel integration.
 Opaque black in Flutter is 0xFF000000, not 0xFF0000.
-For a UI-only CREATE, prefer a complete self-contained Flutter lib/main.dart
-when it is within targetFiles: provide main() + runApp(), define every custom
-widget or import only files that actually exist in the workspace or allowed
-changes. Container.color expects a Color (e.g. Colors.black), not a bare int.
+$createSourceShape
+When implementing the Flutter entry point, provide main() + runApp(), define
+every custom widget or import only files that actually exist in the workspace
+or allowed changes. Container.color expects a Color (e.g. Colors.black), not a bare int.
 Import dart:math when using Random; do not emit literal backslash-n escapes
 outside strings. No unresolved native XML classes or platform-view references.
 Prefer SDK-only Flutter/Dart. Any undeclared third-party import requires its
@@ -1268,9 +1296,10 @@ JSON string with line breaks, double quotes and backslashes escaped according to
 JSON. Flutter Android UI belongs in Dart. Implement taps with Flutter widgets and
 state updates, not unimplemented Kotlin/XML classes. Never import JVM class
 names directly into Dart. Opaque black uses 0xFF000000 / Colors.black.
-For UI-only CREATE tasks, prefer one complete lib/main.dart when that path is
-authorized. Include main() + runApp(), and define every referenced custom Dart
-widget in the changed files or import only existing/authorized source files.
+$createSourceShape
+When implementing the Flutter entry point, include main() + runApp(), and define
+every referenced custom Dart widget in the changed files or import only
+existing/authorized source files.
 Container.color requires a Color, not a bare int (e.g. Colors.black or
 const Color(0xFF000000)). Random requires import 'dart:math'. Avoid literal
 backslash-n tokens outside source strings and unresolved native XML classes.
@@ -1560,8 +1589,10 @@ requested. Do not review, approve or apply.
       '"explanation" and a non-empty "changes" array. At least one proposed '
       'change must alter the current workspace content; rewriting identical '
       'content is invalid. '
-      'Produce the smallest complete compilable change, preferably one concise '
-      'file when possible. Never import Android/JVM classes directly into '
+      'Produce the smallest complete compilable change that satisfies all '
+      'explicit task and gate requirements. One concise file is appropriate '
+      'only if no explicitly required files are omitted. Never import '
+      'Android/JVM classes directly into '
       'Dart; keep Flutter UI and touch behavior in Dart widgets. '
       'The compact input targetFiles are a hard allowlist: '
       'never invent a path outside them. If the rejected proposal used an '

@@ -539,6 +539,9 @@ void main() {
       expect(result.review.approved, isTrue);
       expect(result.validation?.valid, isTrue);
       expect(engineer.calls, 4);
+      expect(engineer.prompts.first, contains('prefer one complete lib/main.dart'));
+      expect(engineer.prompts.first, isNot(contains('explicitly multi-file CREATE')));
+      expect(engineer.prompts.last, isNot(contains('"gateReferencedPaths"')));
       expect(
         engineer.prompts.last,
         contains('Engineer already failed CREATE materialization'),
@@ -550,6 +553,92 @@ void main() {
       );
       expect(realGateway.writeCalls, 0);
       expect(realGateway.deleteCalls, 0);
+    });
+
+
+    test('multi-file CREATE recovery preserves exact rejected-gate paths',
+        () async {
+      final order = <AppAiRole>[];
+      const first =
+          '{"explanation":"Entry point only","changes":[{"path":"lib/main.dart",'
+          '"type":"addition","content":"void main() {}"}]}';
+      const empty = '{"explanation":"No files","changes":[]}';
+      const all =
+          '{"explanation":"Complete required files","changes":['
+          '{"path":"lib/main.dart","type":"addition","content":"void main() {}"},'
+          '{"path":"lib/screens/home_screen.dart","type":"addition",'
+          '"content":"const home = true;"},'
+          '{"path":"lib/widgets/star_widget.dart","type":"addition",'
+          '"content":"const star = true;"}]}';
+      final engineer = _QueueGateway(
+        role: AppAiRole.engineer,
+        callOrder: order,
+        results: <WorkshopInferenceResult>[
+          _success(first),
+          _success(empty),
+          _success(empty),
+          _success(all),
+        ],
+      );
+      final longFinding =
+          List<String>.filled(90, 'verbose reviewer finding').join(' ');
+      final reviewer = _QueueGateway(
+        role: AppAiRole.reviewer,
+        callOrder: order,
+        results: <WorkshopInferenceResult>[
+          _success(
+            '{"approved":false,"summary":"Implementation incomplete",'
+            '"findings":["$longFinding",'
+            '"Missing lib/screens/home_screen.dart and lib/widgets/star_widget.dart"],'
+            '"warnings":[]}',
+          ),
+          _success(_approvedReviewJson),
+          _success(_validValidationJson),
+        ],
+      );
+      final gateway =
+          _RecordingWorkspaceGateway(files: <String, String>{});
+      final session = WorkspaceSession(
+        request: const WorkshopRequest(
+          id: 'pipeline-create-three-paths',
+          title: 'Star test',
+          instruction: 'Create lib/main.dart, lib/screens/home_screen.dart '
+              'and lib/widgets/star_widget.dart for the requested app.',
+          operation: WorkshopOperation.create,
+          targetFiles: <String>[
+            'lib/main.dart',
+            'lib/screens/home_screen.dart',
+            'lib/widgets/star_widget.dart',
+          ],
+        ),
+        gateway: gateway,
+      );
+      await session.initialize();
+      final result = await WorkshopTaskInferencePipeline(
+        inference: _stageInference(
+          _gateways(engineer: engineer, reviewer: reviewer, callOrder: order),
+        ),
+      ).run(session: session);
+
+      expect(result.readyForApproval, isTrue);
+      expect(engineer.calls, 4);
+      expect(engineer.prompts.first, contains('explicitly multi-file CREATE'));
+      for (final prompt in engineer.prompts.skip(1)) {
+        expect(prompt, contains('"gateReferencedPaths":['
+            '"lib/screens/home_screen.dart","lib/widgets/star_widget.dart"]'));
+        expect(prompt, contains('Missing lib/screens/home_screen.dart and '
+            'lib/widgets/star_widget.dart'));
+        expect(prompt, isNot(contains('prefer a complete self-contained')));
+      }
+      expect(engineer.prompts.last, contains('Engineer already failed CREATE materialization'));
+      expect(engineer.prompts.last, contains('Implementation incomplete'));
+      expect(engineer.prompts.last, contains('do not omit required supporting files'));
+      expect(session.workspace.read('lib/screens/home_screen.dart'), 'const home = true;');
+      expect(session.workspace.read('lib/widgets/star_widget.dart'), 'const star = true;');
+      expect(session.status, WorkspaceSessionStatus.validation);
+      expect(session.isApplyApproved, isFalse);
+      expect(gateway.writeCalls, 0);
+      expect(gateway.deleteCalls, 0);
     });
 
     test('third Reviewer rejection remains authoritative and blocked',
