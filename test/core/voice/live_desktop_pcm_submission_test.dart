@@ -16,6 +16,8 @@ import 'package:ai_orchestrator/core/voice/audio_stream_player.dart';
 import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
+import 'package:ai_orchestrator/core/voice/live_next_turn_gate.dart';
+import 'package:ai_orchestrator/core/voice/live_voice_phase.dart';
 import 'package:ai_orchestrator/core/voice/voice_tts_preference.dart';
 
 void main() {
@@ -78,6 +80,34 @@ void main() {
     expect(fixture.userTexts, ['Domanda.']);
   });
 
+  test('silent timeout preserves explicit next-turn UX', () async {
+    final fixture = _Fixture(_FakeAudioStream(),
+      sttTimeout: const Duration(milliseconds: 150));
+    fixture.recognizer.emitSilence = true;
+    final gate = LiveNextTurnGate();
+    addTearDown(fixture.dispose);
+    addTearDown(gate.close);
+    await fixture.turn().timeout(const Duration(seconds: 2));
+    // Overlay terminates its loop on any onError. A normal quiet turn
+    // must return without one and expose idle for the existing gate.
+    expect(fixture.errors, isEmpty);
+    expect(fixture.loop.phase, LiveVoicePhase.idle);
+    expect(fixture.loop.isSessionActive, isFalse);
+    expect(fixture.userTexts, isEmpty);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(fixture.recognizer.stopCalls, 1);
+    fixture.recognizer.emitSilence = false;
+    final next = gate.waitForUser().then((_) => fixture.turn());
+    await Future<void>.delayed(Duration.zero);
+    expect(fixture.recognizer.stopCalls, 1);
+    expect(gate.isWaiting, isTrue);
+    expect(gate.requestNextTurn(), isTrue);
+    await next.timeout(const Duration(seconds: 3));
+    expect(fixture.errors, isEmpty);
+    expect(fixture.userTexts, ['Domanda.']);
+    expect(fixture.assistantTexts, ['Risposta.']);
+  });
+
   test('recognition timeout is visible without inventing a transcript', () async {
     final fixture = _Fixture(_FakeAudioStream(),
       sttTimeout: const Duration(milliseconds: 150));
@@ -85,7 +115,7 @@ void main() {
     addTearDown(fixture.dispose);
     await fixture.turn().timeout(const Duration(seconds: 2));
     expect(fixture.errors, [
-      'Nessuna frase riconosciuta entro il tempo previsto. Riprova.',
+      'Frase non completata entro il tempo previsto. Riprova.',
     ]);
     expect(fixture.userTexts, isEmpty);
     expect(fixture.assistantTexts, isEmpty);
@@ -259,6 +289,7 @@ final class _Recognizer implements VoiceEngine {
   bool failStart = false;
   int stopCalls = 0;
   bool emitPartial = false;
+  bool emitSilence = false;
   final inputStarted = Completer<void>();
   VoiceRecognitionResultCallback? lastResult;
   void endInput() { _listening = false; }
@@ -291,6 +322,7 @@ final class _Recognizer implements VoiceEngine {
     lastResult = onResult;
     if (failStart) throw StateError('fixture input failed');
     if (!inputStarted.isCompleted) inputStarted.complete();
+    if (emitSilence) return;
     if (emitPartial) { onResult('Parziale', false); return; }
     onResult('Domanda.', true);
     if (closeAfterFinal) _listening = false;

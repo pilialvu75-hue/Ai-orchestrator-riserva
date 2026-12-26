@@ -382,6 +382,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
     final sttCompleter = Completer<String>();
     var acceptingResults = true;
+    var sawPartial = false;
     String? inputError;
     Timer? listeningMonitor;
 
@@ -432,6 +433,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
               _tag,
               '[STT_RESULT] final=$isFinal chars=${normalized.length}',
             );
+            if (!isFinal) sawPartial = true;
             onSubtitle?.call(normalized, isFinal);
             if (isFinal) completeInput(normalized);
           },
@@ -457,10 +459,22 @@ class VoiceLoopManager with RuntimeEventEmitter {
       spokenText = await sttCompleter.future.timeout(
         _sttTimeout,
         onTimeout: () {
-          failInput(
-            'Nessuna frase riconosciuta entro il tempo previsto. Riprova.',
-            '[STT_TIMEOUT]',
-          );
+          // A healthy microphone may simply hear no speech. Preserve the
+          // overlay's normal explicit next-turn gate in that case; only a
+          // partial phrase without a final result is a recognition failure.
+          checkListening();
+          if (!sttCompleter.isCompleted &&
+              !_disposed && !token.isCancelled && !_stopRequested) {
+            if (sawPartial) {
+              failInput(
+                'Frase non completata entro il tempo previsto. Riprova.',
+                '[STT_TIMEOUT_PARTIAL]',
+              );
+            } else {
+              logEvent(_tag, '[STT_TIMEOUT_SILENCE]');
+              completeInput('');
+            }
+          }
           return '';
         },
       );
