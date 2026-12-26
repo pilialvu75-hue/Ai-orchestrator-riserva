@@ -273,9 +273,9 @@ export function catalogViews(pages, accession) {
 }
 
 // Local files never leave the browser. Named views take precedence over capture order.
-export function classifyPhotoSet(files) {
+export function classifyPhotoSet(files, previous = {}) {
   if (files.length > 5) throw new RangeError('Seleziona al massimo cinque viste della stessa posa.');
-  const result = {}, unnamed = [];
+  const result = {...previous}, unnamed = [];
   const labels = {
     back: /^(back|rear|retro|dietro|posteriore|dos)$/,
     left: /^(sinistra|sinistro|left|gauche)$/,
@@ -296,6 +296,7 @@ export function classifyPhotoSet(files) {
     if (result[key] || (key === 'side' && result.left)) continue;
     result[key] = unnamed.shift();
   }
+  if (Object.keys(result).length > 5) throw new RangeError('Seleziona al massimo cinque viste della stessa posa.');
   if (unnamed.length) throw new RangeError('Specifica le angolazioni nei nomi dei file.');
   return result;
 }
@@ -757,6 +758,9 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   const message = automatic.querySelector('output');
   const titleField = automatic.querySelector('[data-museum-title]');
   const batch = automatic.querySelector('[data-batch]');
+  const additions = automatic.querySelector('[data-add-views]');
+  const count = automatic.querySelector('[data-view-count]');
+  let localViews = {};
   const fields = [automatic.querySelector('[data-width]'),automatic.querySelector('[data-depth]'),heightField];
   const rotation = automatic.querySelector('[data-rotation]');
   const relief = automatic.querySelector('[data-relief]');
@@ -785,7 +789,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (run.disabled) rerun = true;
   },{signal});
   for (const field of fields) field.addEventListener('change', () => {
-    if (batch.files.length || automatic.querySelector('[data-front]').files.length ||
+    if (Object.keys(localViews).length || automatic.querySelector('[data-front]').files.length ||
         automatic.querySelector('[data-side]').files.length) autoRun();
     else {
       invalidate();
@@ -806,7 +810,32 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (run.disabled) rerun = true;
     message.textContent = t('Dati pubblici modificati. Ripeti l’analisi.');
   },{signal});
-  for (const field of automatic.querySelectorAll('input[type=file],input[type=checkbox]')) {
+  const showCount = () => {
+    count.textContent = t('Foto locali selezionate: ') + Object.keys(localViews).length;
+  };
+  automatic.querySelector('[data-clear-views]').addEventListener('click', () => {
+    for (const field of automatic.querySelectorAll('input[type=file]')) field.value = '';
+    localViews = {};
+    invalidate();
+    showCount();
+    message.textContent = t('Foto locali rimosse.');
+  }, {signal});
+  for (const field of [batch, additions]) {
+    field.addEventListener('change', () => {
+      if (!field.files.length) return;
+      try {
+        localViews = classifyPhotoSet([...field.files], field === batch ? {} : localViews);
+        showCount();
+        autoRun();
+      } catch (error) {
+        invalidate();
+        message.textContent = t(error.message);
+      } finally {
+        field.value = '';
+      }
+    }, {signal});
+  }
+  for (const field of automatic.querySelectorAll('input[data-front],input[data-side],input[type=checkbox]')) {
     field.addEventListener('change',autoRun,{signal});
   }
   run.addEventListener('click', () => void prepare(true), {signal});
@@ -834,7 +863,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       return response;
     };
     try {
-      const files = classifyPhotoSet([...batch.files]);
+      const files = {...localViews};
       for (const axis of ['front','side']) {
         const file = automatic.querySelector('[data-' + axis + ']').files[0];
         if (file) files[axis] = file;

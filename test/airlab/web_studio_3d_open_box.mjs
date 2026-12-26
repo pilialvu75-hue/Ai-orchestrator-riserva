@@ -941,6 +941,15 @@ test('uses catalog data only for matching inventory numbers and isolates uneven 
   assert.deepEqual(readStudioStl(stl,true).bounds,[[0,24],[0,24],[0,54]]);
 });
 
+test('adding a missing side preserves the first upload and refuses conflicting labels', () => {
+  const front = {name:'roma-front.jpg'}, right = {name:'roma-right_side.jpg'};
+  const first = classifyPhotoSet([front]);
+  assert.deepEqual(classifyPhotoSet([right], first), {front, right});
+  assert.deepEqual(classifyPhotoSet([{name:'IMG_02.jpg'}], first), {front, side:{name:'IMG_02.jpg'}});
+  assert.throws(() => classifyPhotoSet([front], first), /stessa vista/);
+  assert.deepEqual(first, {front});
+});
+
 test('recognizes a public museum title, rejects ambiguity and avoids treating width as height', () => {
   const title = museumTitle('Riproduci la statuetta da fotografia del Getty Museum, Roma o Virtus, altezza originale 331 mm.');
   assert.equal(title, 'Roma or Virtus');
@@ -1114,9 +1123,10 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
       }
       function select(count) {
         const selection = new DataTransfer();
-        files.slice(0,count).forEach(file => selection.items.add(file));
-        pick.files=selection.files;
-        pick.dispatchEvent(new Event('change'));
+        selection.items.add(files[count-1]);
+        const field = count===1 ? pick : root.querySelector('[data-add-views]');
+        field.files=selection.files;
+        field.dispatchEvent(new Event('change'));
       }
       const status = root.querySelector('[data-auto-status]');
       new MutationObserver(async ()=>{
