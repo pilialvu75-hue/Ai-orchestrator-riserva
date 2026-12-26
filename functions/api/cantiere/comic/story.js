@@ -92,7 +92,9 @@ function readCompletion(result) {
 export async function planComicStory(ai, input) {
   const valid = safeInput(input);
   if (!valid) return json({ error: 'invalid_comic_request' }, 400);
-  const cast = valid.characters.map((c, i) => ({ index: i, name: c.name, style: c.style }));
+  const cast = valid.characters.map((c, i) => ({
+    index: i, label: 'C' + (i + 1), name: c.name, style: c.style,
+  }));
   const system = [
     'Write an original, family-friendly comic with exactly ' + valid.panelCount + ' consecutive panels.',
     'Use ONLY the named cast; keep the same character names and appearances.',
@@ -101,7 +103,7 @@ export async function planComicStory(ai, input) {
     'Return ONLY a JSON object with exactly ' + valid.panelCount +
       ' panels and each panel containing scene, caption and dialogue strings and a castIndices array.',
     'castIndices must list only the distinct zero-based indices of the actual visible characters in that panel; include at least one. Do not invent indices.',
-    'scene is a visual prompt describing environment, character actions and framing.',
+    'scene is a visual prompt describing environment, character actions and framing. Refer to people by their distinct C labels from cast, not name alone; names can be identical. Keep normal names in captions and dialogue.',
     'caption is a brief caption. dialogue can be an empty string.',
     'Do not copy copyrighted existing characters or stories.',
   ].join(' ');
