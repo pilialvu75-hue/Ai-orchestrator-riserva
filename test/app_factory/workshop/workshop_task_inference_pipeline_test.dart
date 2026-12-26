@@ -593,7 +593,10 @@ void main() {
             '"warnings":[]}',
           ),
           _success(_approvedReviewJson),
+          _success(_approvedReviewJson), // Second review batch.
           _success(_validValidationJson),
+          _success(_validValidationJson), // Second validation batch.
+          _success(_validValidationJson), // Cross-file holistic check.
         ],
       );
       final gateway =
@@ -621,6 +624,7 @@ void main() {
       ).run(session: session);
 
       expect(result.readyForApproval, isTrue);
+      expect(reviewer.calls, 6); // Rejected batch, two review, three validation.
       expect(engineer.calls, 4);
       expect(engineer.prompts.first, contains('explicitly multi-file CREATE'));
       for (final prompt in engineer.prompts.skip(1)) {
@@ -673,7 +677,10 @@ void main() {
             'and lib/widgets/star_widget.dart"],"warnings":[]}',
           ),
           _success(_approvedReviewJson),
+          _success(_approvedReviewJson), // Second review batch.
           _success(_validValidationJson),
+          _success(_validValidationJson), // Second validation batch.
+          _success(_validValidationJson), // Cross-file holistic check.
         ],
       );
       final gateways = _gateways(
@@ -711,6 +718,7 @@ void main() {
       ).run(session: session);
 
       expect(result.readyForApproval, isTrue);
+      expect(reviewer.calls, 6); // Rejected batch, two review, three validation.
       expect(engineer.calls, 2);
       final prompt = engineer.prompts.last;
       expect(prompt, contains('Missing lib/screens/home_screen.dart and '
@@ -727,6 +735,9 @@ void main() {
         AppAiRole.reviewer,
         AppAiRole.architect,
         AppAiRole.engineer,
+        AppAiRole.reviewer,
+        AppAiRole.reviewer,
+        AppAiRole.reviewer,
         AppAiRole.reviewer,
         AppAiRole.reviewer,
       ]);

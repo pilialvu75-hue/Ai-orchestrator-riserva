@@ -1123,12 +1123,10 @@ final class WorkshopProposalImplementationRunner {
             'gateReferencedPaths names exact paths mentioned by the gate; '
             'follow the actual task and feedback for what each file needs.'
         : compact
-            ? 'For a UI-only CREATE, prefer a complete self-contained Flutter '
-                'lib/main.dart when it is within targetFiles and no other '
-                'file is explicitly required.'
+            ? 'For UI-only CREATE, prefer a complete self-contained '
+                'lib/main.dart when allowed and no other file is required.'
             : 'For UI-only CREATE tasks, prefer one complete lib/main.dart '
-                'when that path is authorized and no other file is explicitly '
-                'required.';
+                'when authorized and no other file is required.';
     final workspaceSelection = _selectWorkspaceFiles(
       snapshot: snapshot,
       targetFiles: request.targetFiles,
@@ -1229,9 +1227,9 @@ GestureDetector + setState). Never import Kotlin/Java classes into Dart.
 Native Kotlin/XML requires a real declared platform-channel integration.
 Opaque black in Flutter is 0xFF000000, not 0xFF0000.
 $createSourceShape
-When implementing the Flutter entry point, provide main() + runApp(), define
-every custom widget or import only files that actually exist in the workspace
-or allowed changes. Container.color expects a Color (e.g. Colors.black), not a bare int.
+Entry point: provide main() + runApp(); define custom widgets or import only
+existing/authorized changed files. Container.color expects a Color (e.g.
+Colors.black), not a bare int.
 Import dart:math when using Random; do not emit literal backslash-n escapes
 outside strings. No unresolved native XML classes or platform-view references.
 Prefer SDK-only Flutter/Dart. Any undeclared third-party import requires its
@@ -1297,9 +1295,8 @@ JSON. Flutter Android UI belongs in Dart. Implement taps with Flutter widgets an
 state updates, not unimplemented Kotlin/XML classes. Never import JVM class
 names directly into Dart. Opaque black uses 0xFF000000 / Colors.black.
 $createSourceShape
-When implementing the Flutter entry point, include main() + runApp(), and define
-every referenced custom Dart widget in the changed files or import only
-existing/authorized source files.
+Entry point: include main() + runApp(); define every referenced Dart widget
+in changed files or import only existing/authorized source files.
 Container.color requires a Color, not a bare int (e.g. Colors.black or
 const Color(0xFF000000)). Random requires import 'dart:math'. Avoid literal
 backslash-n tokens outside source strings and unresolved native XML classes.
