@@ -4,6 +4,12 @@ import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
 const french = Object.freeze({
+  "Aggiungi viste mancanti": "Ajouter les vues manquantes",
+  "Azzera foto locali": "Effacer les photos locales",
+  "Foto locali selezionate: ": "Photos locales sélectionnées : ",
+  "Foto locali rimosse.": "Photos locales supprimées.",
+  "La stessa foto non può rappresentare due viste.": "Une même photo ne peut pas représenter deux vues.",
+
   "Modello originale: ": "Modèle original : ",
   "Copia con base (prima della scala): ": "Copie avec socle (avant redimensionnement) : ",
   "Volume non affidabile: il controllo dei bordi o delle facce ha rilevato problemi.": "Volume non fiable : le contrôle des arêtes ou des faces a détecté des problèmes.",
@@ -233,6 +239,9 @@ class AivexusStlPreview extends HTMLElement {
           <details data-auto-photo>
             <summary>Ricostruzione automatica da foto o catalogo</summary>
             <label>Foto personali · selezione multipla <input data-batch multiple type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label>Aggiungi viste mancanti <input data-add-views multiple type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <button type="button" data-clear-views>Azzera foto locali</button>
+            <span data-view-count aria-live="polite"></span>
             <p>Ordine delle foto senza nome: fronte, lato, retro, destra, alto. Puoi indicare la vista nei nomi dei file. Prima analizzo le foto, poi aggiungi almeno una misura reale e conferma la generazione.</p>
             <label><input data-relief type="checkbox"> Rilievo leggero dai contrasti della foto · stima influenzata dalle ombre</label>
             <label><input data-rotation type="checkbox"> Oggetto di rivoluzione · stima piena da una sola vista frontale</label>
