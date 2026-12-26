@@ -269,7 +269,11 @@ void main() {
       expect(provider.requests, hasLength(1));
       provider.reply.complete(response);
       await tester.pumpAndSettle();
-      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      final composer = find.byWidgetPredicate((widget) =>
+          widget is TextField &&
+          widget.decoration?.hintText == 'Scrivi al Cantiere...');
+      expect(composer, findsOneWidget);
+      expect(tester.widget<TextField>(composer).controller!.text,
           cancelled ? prompt : '');
       expect(provider.requests, hasLength(1));
       expect(find.text('Sì, procedi'), cancelled ? findsNothing : findsOneWidget);
