@@ -303,6 +303,8 @@ void main() {
     for (final indices in [[2, 0, 1], [1], [0, 2]]) {
       final input = comicPanelInput(characters, indices, 'C1 meets C3.');
       expect(input.prompt.length, lessThanOrEqualTo(500));
+      expect(input.prompt, contains('IDs not visible.'));
+      expect(input.prompt, contains('No substitutions, extra people, lettering or speech bubbles.'));
       for (var slot = 0; slot < indices.length; slot++) {
         final index = indices[slot];
         expect(input.prompt, contains(

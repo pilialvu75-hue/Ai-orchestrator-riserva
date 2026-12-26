@@ -124,11 +124,11 @@ class ComicCharacter {
   String rulesFor({required bool withNames}) =>
       'Comic, ${characters.first.style}. '
       '${withNames ? 'Cast' : 'Cast IDs (names omitted)'}: ${bindings(withNames: withNames)}. '
-      'Show each listed C label once; match its reference face and appearance. '
+      'Draw each C character once; match reference face and appearance. IDs not visible. '
       'No substitutions, extra people, lettering or speech bubbles. Scene: ';
   var rules = rulesFor(withNames: true);
   // Prefer the full scene to repeating names when the 500-character
-  // budget is tight. The storyboard already refers to the same C labels.
+  // budget is tight. The storyboard is instructed to refer to the same C labels.
   // Never shorten a name into a collision or drop a cast member.
   final labelledScene = castIndices.every((i) =>
       RegExp('\\bC${i + 1}\\b').hasMatch(scene));
