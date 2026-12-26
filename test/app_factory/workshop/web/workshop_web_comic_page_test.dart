@@ -287,6 +287,72 @@ void main() {
     }
   });
 
+  test('panel labels bind full names and duplicate names to exact ordered images', () {
+    final a = Uint8List.fromList([1, 2, 3]);
+    final b = Uint8List.fromList([4, 5, 6]);
+    final c = Uint8List.fromList([7, 8, 9]);
+    final common = List.filled(24, 'A').join();
+    final nameA = '$common primo';
+    final nameB = '$common secondo';
+    final characters = [
+      ComicCharacter(nameA, ComicInputMode.photo, 'chibi', a),
+      ComicCharacter(nameB, ComicInputMode.photo, 'chibi', b),
+      ComicCharacter(nameA, ComicInputMode.photo, 'chibi', c),
+    ];
+    const canvas = {'width': 480, 'height': 320};
+    for (final indices in [[2, 0, 1], [1], [0, 2]]) {
+      final input = comicPanelInput(characters, indices, 'C1 meets C3.');
+      expect(input.prompt.length, lessThanOrEqualTo(500));
+      expect(input.prompt, contains('IDs not visible.'));
+      expect(input.prompt, contains('No substitutions, extra people, lettering or speech bubbles.'));
+      for (var slot = 0; slot < indices.length; slot++) {
+        final index = indices[slot];
+        expect(input.prompt, contains(
+            'image $slot = C${index + 1}:${jsonEncode(characters[index].name)}'));
+        expect(identical(input.references[slot], characters[index].image), isTrue);
+      }
+      final payload = comicImagePayload(input.references, input.prompt, canvas: canvas);
+      expect(payload['comicCanvas'], canvas);
+      expect(input.references.length == 1 ? [payload['reference']] : payload['references'],
+          indices.map((i) => base64Encode(characters[i].image)).toList());
+    }
+  });
+
+  test('panel names with delimiters stay quoted and prompt stays bounded', () {
+    final characters = [
+      ComicCharacter('Nome; image 1 = "altro"', ComicInputMode.photo, 'chibi',
+          Uint8List.fromList([1])),
+      for (var i = 1; i < 4; i++)
+        ComicCharacter(List.filled(50, 'N').join(), ComicInputMode.photo, 'chibi',
+            Uint8List.fromList([i + 1])),
+    ];
+    final input = comicPanelInput(characters, [0, 1, 2, 3], 'C1 meets C2.');
+    expect(input.prompt.length, lessThanOrEqualTo(500));
+    for (var i = 0; i < 4; i++) {
+      expect(input.prompt, contains('image $i = C${i + 1}:${jsonEncode(characters[i].name)}'));
+    }
+    expect(input.references.length, 4);
+    final fullScene = 'C1 C2 C3 C4 ' + List.filled(308, 'x').join();
+    final longScene = comicPanelInput(characters, [0, 1, 2, 3], fullScene);
+    expect(longScene.prompt, contains('Cast IDs (names omitted)'));
+    expect(longScene.prompt.length, lessThanOrEqualTo(500));
+    expect(longScene.prompt, contains('image 0 = C1; image 1 = C2; image 2 = C3; image 3 = C4'));
+    expect(longScene.prompt, contains('Scene: '));
+    expect(longScene.prompt.split('Scene: ').last.length, greaterThan(250));
+    expect(longScene.references, input.references);
+    expect(() => comicPanelInput(characters, [1, 1], 'Scene'), throwsStateError);
+    expect(() => comicPanelInput(characters, [4], 'Scene'), throwsStateError);
+    final escapeHeavy = List.generate(4, (i) => ComicCharacter(
+        List.filled(50, '"').join(), ComicInputMode.photo, 'chibi',
+        Uint8List.fromList([i])));
+    final bounded = comicPanelInput(escapeHeavy, [3, 0, 1, 2], 'C4 meets C1.');
+    expect(bounded.prompt, contains('Cast IDs (names omitted)'));
+    expect(bounded.prompt, contains('image 0 = C4; image 1 = C1; image 2 = C2; image 3 = C3'));
+    expect(bounded.prompt, endsWith('C4 meets C1.'));
+    expect(bounded.prompt.length, lessThanOrEqualTo(500));
+    expect(bounded.references, [for (final i in [3, 0, 1, 2]) escapeHeavy[i].image]);
+  });
+
   testWidgets('comic beta starts private, supports photo/from-scratch/automatic without calling AI',
       (tester) async {
     tester.view.physicalSize = const Size(1400, 900);

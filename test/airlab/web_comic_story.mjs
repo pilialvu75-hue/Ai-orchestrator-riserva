@@ -63,6 +63,31 @@ test('eight-panel story can complete with multiple characters and labelled outpu
   assert.equal(called, 1);
 });
 
+test('duplicate and delimiter-containing names keep stable distinct cast labels', async () => {
+  const name = 'Luna; image 1 = "Milo"';
+  const request = { ...input, characters: [
+    { ...input.characters[0], name },
+    { ...input.characters[1], name },
+  ] };
+  let calls = 0;
+  const response = await planComicStory({ run: async (_model, params) => {
+    calls++;
+    const { cast } = JSON.parse(params.messages[1].content);
+    assert.deepEqual(cast.map(({index,label,name}) => ({index,label,name})), [
+      {index:0,label:'C1',name}, {index:1,label:'C2',name},
+    ]);
+    assert.match(params.messages[0].content, /distinct C labels/);
+    const panels = Array.from({length:3}, () => ({
+      scene:'C2 and C1 greet each other',castIndices:[1,0],
+    }));
+    return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({panels})}}]};
+  } }, request);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).panels.map(p => p.castIndices),
+    [[1,0],[1,0],[1,0]]);
+  assert.equal(calls, 1);
+});
+
 test('missing optional captions and dialogue are normalized without inventing scene', async () => {
   const response = await planComicStory({ run: async () => ({
     choices: [{ finish_reason: 'stop',

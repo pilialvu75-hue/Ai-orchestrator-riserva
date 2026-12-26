@@ -107,6 +107,42 @@ class ComicCharacter {
   final Uint8List image;
 }
 
+/// Keep the stable story cast label and the local multipart image slot distinct.
+/// Names are quoted data, never shortened into ambiguous shared prefixes.
+({String prompt, List<Uint8List> references}) comicPanelInput(
+    List<ComicCharacter> characters, List<int> castIndices, String scene) {
+  if (castIndices.isEmpty || castIndices.length > 4 ||
+      castIndices.toSet().length != castIndices.length ||
+      castIndices.any((i) => i < 0 || i >= characters.length)) {
+    throw StateError('Cast della vignetta non valido. Ricrea il fumetto.');
+  }
+  String bindings({required bool withNames}) => [
+    for (var slot = 0; slot < castIndices.length; slot++)
+      'image $slot = C${castIndices[slot] + 1}'
+          '${withNames ? ':${jsonEncode(characters[castIndices[slot]].name)}' : ''}',
+  ].join('; ');
+  String rulesFor({required bool withNames}) =>
+      'Comic, ${characters.first.style}. '
+      '${withNames ? 'Cast' : 'Cast IDs (names omitted)'}: ${bindings(withNames: withNames)}. '
+      'Draw each C character once; match reference face and appearance. IDs not visible. '
+      'No substitutions, extra people, lettering or speech bubbles. Scene: ';
+  var rules = rulesFor(withNames: true);
+  // Prefer the full scene to repeating names when the 500-character
+  // budget is tight. The storyboard is instructed to refer to the same C labels.
+  // Never shorten a name into a collision or drop a cast member.
+  final labelledScene = castIndices.every((i) =>
+      RegExp('\\bC${i + 1}\\b').hasMatch(scene));
+  if (rules.length >= 500 ||
+      (labelledScene && rules.length + scene.length > 500)) {
+    rules = rulesFor(withNames: false);
+  }
+  final remaining = 500 - rules.length;
+  return (
+    prompt: rules + scene.substring(0, math.min(remaining, scene.length)),
+    references: [for (final i in castIndices) characters[i].image],
+  );
+}
+
 class ComicScene {
   ComicScene(this.scene, this.caption, this.dialogue, this.castIndices);
   final List<int> castIndices;
@@ -383,18 +419,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
       if (mounted) setState(() {});
       for (var i = 0; i < _scenes.length; i++) {
         final scene = _scenes[i];
-        final visible = scene.castIndices.map((n) => _characters[n]).toList();
-        final cast = [
-          for (var n = 0; n < visible.length; n++)
-            'image $n = ${visible[n].name.substring(0, math.min(24, visible[n].name.length))}',
-        ].join('; ');
-        final rules = 'Comic, ${_characters.first.style}. Cast: $cast. '
-          'Show every listed person, only once, using that reference face and appearance. '
-          'No substitutions, extra people, lettering or speech bubbles. Scene: ';
-        final prompt = rules + scene.scene.substring(
-          0, math.min(500 - rules.length, scene.scene.length));
+        final input = comicPanelInput(_characters, scene.castIndices, scene.scene);
         final image = await _editWithReferences(
-          [for (final c in visible) c.image], prompt, canvas: canvas);
+          input.references, input.prompt, canvas: canvas);
         _scenes[i].image = image;
         if (mounted) setState(() {});
       }
