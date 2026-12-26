@@ -19,10 +19,12 @@ abstract final class AssistantWebSearchPolicy {
   /// A leading explicit request to search, not a mere reference to the Web.
   static bool isExplicitSearchCommand(String prompt) =>
       !_explicitNoWebIntent(prompt.trim().toLowerCase()) &&
-      RegExp(
-        r'^(?:cerca(?:mi)?|ricerca|search|look up|cherche|recherche|busca|buscar)\s+(?:su internet|in internet|sul web|online|the web|on the internet|en ligne|sur internet|sur le web|en internet)\b',
-        caseSensitive: false,
-      ).hasMatch(prompt.trim());
+      _explicitSearchPrefix.hasMatch(prompt.trim());
+
+  static final _explicitSearchPrefix = RegExp(
+    r'^(?:cerca(?:mi)?|ricerca|search|look up|cherche|recherche|busca|buscar)\s+(?:su internet|in internet|sul web|online|the web|on the internet|en ligne|sur internet|sur le web|en internet)\b',
+    caseSensitive: false,
+  );
 
   static bool shouldSearch(String prompt) {
     final value = prompt.trim().toLowerCase();
@@ -329,6 +331,34 @@ abstract final class AssistantWebSearchPolicy {
     var query = prompt.trim();
     if (query.isEmpty) return query;
 
+    // Use the same command boundary as isExplicitSearchCommand. The complete
+    // modifier must be stripped before the generic verb, preserving case
+    // and the original topic. Admission and consent still operate separately.
+    final explicit = _explicitSearchPrefix.firstMatch(query);
+    if (explicit != null &&
+        RegExp(r'^[A-Za-z ]+$').hasMatch(explicit.group(0)!)) {
+      // The intent regex accepts diverse whitespace; extraction must not
+      // erase a delimiter that the existing public-query admission rejects.
+      final topic = _asciiSeparatedTopic(query.substring(explicit.end));
+      if (topic != null) {
+        final command = explicit.group(0)!.toLowerCase();
+        if ((command.startsWith('search') || command.startsWith('look up')) &&
+            topic.toLowerCase().startsWith('for ')) {
+          return _asciiSeparatedTopic(topic.substring(3)) ?? topic;
+        }
+        return topic;
+      }
+    }
+
+    return extractLegacyQuery(query);
+  }
+
+  /// Original extraction retained for conservative public admission and the
+  /// protected Hybrid reviewed query: do not expand either permission.
+  static String extractLegacyQuery(String prompt) {
+    final query = prompt.trim();
+    if (query.isEmpty) return query;
+
     const prefixes = <String>[
       'cerca su internet ',
       'cerca in internet ',
@@ -374,6 +404,15 @@ abstract final class AssistantWebSearchPolicy {
     }
 
     return query;
+  }
+
+  static String? _asciiSeparatedTopic(String suffix) {
+    final topic = suffix.trimLeft();
+    if (topic.isEmpty) return null;
+    final separator = suffix.substring(0, suffix.length - topic.length);
+    return separator.isNotEmpty && separator.codeUnits.every((unit) => unit == 0x20)
+        ? topic
+        : null;
   }
 
   static bool _explicitNoWebIntent(String value) {
