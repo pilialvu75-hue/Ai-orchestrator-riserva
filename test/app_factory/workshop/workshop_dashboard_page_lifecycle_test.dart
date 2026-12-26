@@ -120,6 +120,166 @@ void main() {
     expect(providerA.requests, isEmpty);
   });
 
+  testWidgets('failed admission restores submitted prompt without automatic retry',
+      (tester) async {
+    final provider = _DeferredReplyProvider();
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(chat.dispose);
+    final drafts = <WorkshopPendingPromptDraft>[];
+    var cleared = 0;
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat, localOnly: true,
+      savePendingDraft: (draft) async { drafts.add(draft); },
+      clearPendingPrompt: () async { cleared++; },
+    )));
+    await tester.pumpAndSettle();
+    const prompt = 'Crea una stella offline.';
+    await tester.enterText(find.byType(TextField), prompt);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    expect(provider.requests, hasLength(1));
+    expect(drafts.single.instruction, prompt);
+    provider.reply.complete(InferenceResponse.error(
+      'Avviso: RAM/VRAM disponibile insufficiente o non verificabile.',
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, prompt);
+    expect(chat.messages.where((turn) => turn.role == ChatRole.user), isEmpty);
+    expect(find.text('Sì, procedi'), findsNothing);
+    expect(provider.requests, hasLength(1));
+    expect(drafts, hasLength(1));
+    expect(cleared, 0);
+  });
+
+  testWidgets('deferred draft save never clears or replaces newer typed text',
+      (tester) async {
+    for (final newerText in ['Nuova bozza ancora da inviare.', '']) {
+      final provider = _DeferredReplyProvider();
+      final chat = WorkshopChatController(
+        inferenceGateway: WorkshopInferenceGateway(provider: provider),
+      );
+      addTearDown(chat.dispose);
+      final saveGate = Completer<void>();
+      final saved = <WorkshopPendingPromptDraft>[];
+      await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+        key: ValueKey(newerText), chatController: chat, localOnly: true,
+        savePendingDraft: (draft) async {
+          saved.add(draft);
+          await saveGate.future;
+        },
+      )));
+      await tester.pumpAndSettle();
+      const original = 'Prima richiesta da collaudare.';
+      await tester.enterText(find.byType(TextField), original);
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pump();
+      expect(saved.single.instruction, original);
+      expect(provider.requests, isEmpty);
+      await tester.enterText(find.byType(TextField), newerText);
+      saveGate.complete();
+      await tester.pump();
+      expect(provider.requests.single.prompt, original);
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          newerText);
+      provider.reply.complete(InferenceResponse.error('Memoria insufficiente.'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          newerText);
+      expect(provider.requests, hasLength(1));
+      expect(saved, hasLength(1));
+    }
+  });
+
+  testWidgets('late admission refusal never restores an old conversation',
+      (tester) async {
+    final provider = _DeferredReplyProvider();
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(chat.dispose);
+    var newScopes = 0;
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat, localOnly: true,
+      startNewDraftScope: () { newScopes++; },
+      savePendingDraft: (_) async {},
+    )));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Vecchia richiesta offline.');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    expect(provider.requests, hasLength(1));
+    await tester.tap(find.byTooltip('Nuova conversazione'));
+    await tester.pump();
+    expect(newScopes, 1);
+    provider.reply.complete(InferenceResponse.error('Memoria insufficiente.'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+    expect(provider.requests, hasLength(1));
+  });
+
+  testWidgets('late refusal does not overwrite a newer composer value',
+      (tester) async {
+    final provider = _DeferredReplyProvider();
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    addTearDown(chat.dispose);
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat, localOnly: true,
+    )));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Prima richiesta.');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    expect(provider.requests, hasLength(1));
+    // Simulates a composer update by another UI callback while the old
+    // request is completing, without sending the new text.
+    tester.widget<TextField>(find.byType(TextField)).controller!.text =
+        'Testo piu recente.';
+    provider.reply.complete(InferenceResponse.error('Memoria insufficiente.'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Testo piu recente.');
+    expect(provider.requests, hasLength(1));
+  });
+
+  testWidgets('same-conversation cancellation preserves prompt but success clears it',
+      (tester) async {
+    for (final (cancelled, response) in [
+      (true, InferenceResponse.error('Inference cancelled.',
+          state: InferenceTerminalState.cancelled)),
+      (false, InferenceResponse.finalChunk(
+          text: 'PROPOSAL: Stella offline.', tokensGenerated: 4, model: 'fixture')),
+    ]) {
+      final provider = _DeferredReplyProvider();
+      final chat = WorkshopChatController(
+        inferenceGateway: WorkshopInferenceGateway(provider: provider),
+      );
+      addTearDown(chat.dispose);
+      await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+        key: ValueKey(cancelled), chatController: chat, localOnly: true,
+      )));
+      await tester.pumpAndSettle();
+      const prompt = 'Stella di collaudo.';
+      await tester.enterText(find.byType(TextField), prompt);
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pump();
+      expect(provider.requests, hasLength(1));
+      provider.reply.complete(response);
+      await tester.pumpAndSettle();
+      final composer = find.byWidgetPredicate((widget) =>
+          widget is TextField &&
+          widget.decoration?.hintText == 'Scrivi al Cantiere...');
+      expect(composer, findsOneWidget);
+      expect(tester.widget<TextField>(composer).controller!.text,
+          cancelled ? prompt : '');
+      expect(provider.requests, hasLength(1));
+      expect(find.text('Sì, procedi'), cancelled ? findsNothing : findsOneWidget);
+    }
+  });
+
   testWidgets('slow draft read parks old metadata without overwriting typed text',
       (tester) async {
     final provider = _CapturingProvider();
@@ -571,6 +731,20 @@ void main() {
       isTrue,
     );
   });
+}
+
+final class _DeferredReplyProvider implements RuntimeInferenceProvider {
+  final requests = <InferenceRequest>[];
+  final reply = Completer<InferenceResponse>();
+
+  @override
+  TokenStream streamInference({
+    required InferenceRequest request,
+    required CancellationToken cancellationToken,
+  }) async* {
+    requests.add(request);
+    yield await reply.future;
+  }
 }
 
 final class _SequenceProvider implements RuntimeInferenceProvider {
