@@ -1,11 +1,10 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'stella_visual_gate.dart';
 
 /// Executable negative fixtures derived from the +3184 emitted black-star app.
 /// They are deliberately invalid: the real SDK tools must reject them.
@@ -104,16 +103,17 @@ class HomeScreen extends StatelessWidget {
         ),
       ));
       await tester.pumpAndSettle();
-      final first = await _captureVisual(tester, boundaryKey);
+      final first = await captureStellaVisual(tester, boundaryKey);
       final colors = <Color>[first.centerColor];
       for (var tap = 0; tap < 4; tap++) {
         await tester.tapAt(const Offset(160, 240));
         await tester.pumpAndSettle();
-        colors.add((await _captureVisual(tester, boundaryKey)).centerColor);
+        colors.add((await captureStellaVisual(tester, boundaryKey)).centerColor);
       }
       final matchesSequence = colors.asMap().entries.every(
         (entry) => entry.value.toARGB32() == expected[entry.key].toARGB32(),
       );
+      expect(first.blackCorners, isTrue);
       expect(first.fivePointSilhouette, !broken);
       expect(first.approximateWidthRatio, broken ? closeTo(0.3125, 0.02)
           : closeTo(0.6, 0.045));
@@ -257,74 +257,3 @@ class _FivePointControlPainter extends CustomPainter {
       oldDelegate.color != color;
 }
 
-Future<_RenderedVisual> _captureVisual(
-    WidgetTester tester, GlobalKey boundaryKey) async {
-  final visual = await tester.runAsync(() async {
-    final boundary = boundaryKey.currentContext!.findRenderObject()!
-        as RenderRepaintBoundary;
-    final image = await boundary.toImage(pixelRatio: 1.0);
-    try {
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      return _RenderedVisual(image.width, image.height, bytes!);
-    } finally {
-      image.dispose();
-    }
-  });
-  return visual!;
-}
-
-class _RenderedVisual {
-  const _RenderedVisual(this.width, this.height, this.bytes);
-  final int width;
-  final int height;
-  final ByteData bytes;
-
-  Color get centerColor => _colorAt(width ~/ 2, height ~/ 2);
-
-  Color _colorAt(int x, int y) {
-    if (x < 0 || y < 0 || x >= width || y >= height) return Colors.black;
-    final offset = (y * width + x) * 4;
-    return Color.fromARGB(bytes.getUint8(offset + 3), bytes.getUint8(offset),
-        bytes.getUint8(offset + 1), bytes.getUint8(offset + 2));
-  }
-
-  bool _foreground(int x, int y) =>
-      (_colorAt(x, y).toARGB32() & 0x00ffffff) != 0;
-
-  double get approximateWidthRatio {
-    var minX = width;
-    var maxX = -1;
-    for (var y = 0; y < height; y++) {
-      for (var x = 0; x < width; x++) {
-        if (_foreground(x, y)) {
-          minX = math.min(minX, x);
-          maxX = math.max(maxX, x);
-        }
-      }
-    }
-    return maxX < minX ? 0 : (maxX - minX + 1) / width;
-  }
-
-  bool get fivePointSilhouette {
-    // Observe five separated peaks and five valleys at one radial sample.
-    // Rotation is not fixed, but a filled circle cannot pass this pattern.
-    final r = approximateWidthRatio * width * 0.4;
-    if (r <= 0) return false;
-    bool inside(double angle) => _foreground(
-        (width / 2 + r * math.cos(angle)).round(),
-        (height / 2 + r * math.sin(angle)).round());
-    for (var rotation = 0; rotation < 72; rotation++) {
-      final start = rotation * math.pi / 180;
-      var matches = true;
-      for (var index = 0; index < 5; index++) {
-        final peak = start + index * 2 * math.pi / 5;
-        if (!inside(peak) || inside(peak + math.pi / 5)) {
-          matches = false;
-          break;
-        }
-      }
-      if (matches) return true;
-    }
-    return false;
-  }
-}

@@ -34,11 +34,12 @@ import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 /// provider quota or network. Real-model device validation remains a separate
 /// acceptance gate.
 Future<void> main(List<String> args) async {
-  final prepareOnly = args.length == 2 && args[1] == '--prepare-only';
+  final stella = args.length == 2 && args[1] == '--prepare-stella';
+  final prepareOnly = stella || (args.length == 2 && args[1] == '--prepare-only');
   if (args.isEmpty || args.length > 2 || (args.length == 2 && !prepareOnly)) {
     stderr.writeln(
       'Usage: dart run tool/cantiere_first_app_smoke.dart '
-      '<workspace-path> [--prepare-only]',
+      '<workspace-path> [--prepare-only|--prepare-stella]',
     );
     exitCode = 64;
     return;
@@ -84,16 +85,24 @@ Future<void> main(List<String> args) async {
 
   final gateways = <AppAiRole, WorkshopInferenceGateway>{
     AppAiRole.workshopOrchestrator: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_orchestratorResponse),
+      provider: _ScriptedRuntimeProvider(
+        (request) => _orchestratorResponse(request, stella: stella),
+      ),
     ),
     AppAiRole.architect: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_architectResponse),
+      provider: _ScriptedRuntimeProvider(
+        (request) => _architectResponse(request, stella: stella),
+      ),
     ),
     AppAiRole.engineer: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_engineerResponse),
+      provider: _ScriptedRuntimeProvider(
+        (request) => _engineerResponse(request, stella: stella),
+      ),
     ),
     AppAiRole.reviewer: WorkshopInferenceGateway(
-      provider: _ScriptedRuntimeProvider(_reviewerResponse),
+      provider: _ScriptedRuntimeProvider(
+        (request) => _reviewerResponse(request, stella: stella),
+      ),
     ),
   };
 
@@ -108,20 +117,32 @@ Future<void> main(List<String> args) async {
   try {
     stdout.writeln('[FIRST_APP] stage=project status=starting');
     final handle = await coordinator.startAndPrepare(
-      title: 'Contatore Test',
-      instruction:
-          'Crea una semplice app Flutter chiamata Contatore Test con pulsante +, '
-          'pulsante - e pulsante Reset. Deve funzionare su Android.',
+      title: stella ? 'Stella Colorata QA' : 'Contatore Test',
+      instruction: stella
+          ? 'Crea una semplice app Flutter Stella Colorata QA per Android: '
+              'sfondo nero, stella a cinque punte centrata larga circa il 60% '
+              'dello schermo, inizialmente rossa. Ogni tocco sulla stella '
+              'cambia colore in sequenza verde, blu, giallo, rosso. '
+              'Nessun account, rete o dipendenza esterna.'
+          : 'Crea una semplice app Flutter chiamata Contatore Test con pulsante +, '
+              'pulsante - e pulsante Reset. Deve funzionare su Android.',
       technologies: const <String>['Flutter', 'Dart'],
       deliverables: const <String>['APK Android installabile'],
-      validationCriteria: const <String>[
-        'Il contatore parte da zero.',
-        'Il pulsante + incrementa di uno.',
-        'Il pulsante - decrementa di uno.',
-        'Il pulsante Reset riporta il valore a zero.',
-        'flutter analyze e flutter test terminano senza errori.',
-        'La build produce un APK Android reale.',
-      ],
+      validationCriteria: stella
+          ? const <String>[
+              'Sfondo nero e stella centrale a cinque punte, circa 60% della larghezza.',
+              'Colore iniziale rosso; quattro tocchi danno verde, blu, giallo, rosso.',
+              'Nessuna rete, account o dipendenza esterna.',
+              'flutter analyze e flutter test terminano senza errori.',
+            ]
+          : const <String>[
+              'Il contatore parte da zero.',
+              'Il pulsante + incrementa di uno.',
+              'Il pulsante - decrementa di uno.',
+              'Il pulsante Reset riporta il valore a zero.',
+              'flutter analyze e flutter test terminano senza errori.',
+              'La build produce un APK Android reale.',
+            ],
     );
 
     var currentHandle = handle;
@@ -259,19 +280,23 @@ final class _ScriptedRuntimeProvider extends RuntimeInferenceProvider {
   }
 }
 
-String _orchestratorResponse(InferenceRequest request) =>
-    'Richiesta fattibile con lo scaffold Flutter esistente. '
-    'Non servono dipendenze esterne. Verificare incremento, decremento, reset, '
-    'analyzer, widget test e produzione APK Android.';
+String _orchestratorResponse(InferenceRequest request, {required bool stella}) =>
+    stella
+        ? 'Richiesta fattibile con lo scaffold Flutter esistente. '
+            'Verificare stella centrale a cinque punte, sfondo nero, sequenza '
+            'dei colori al tocco, analyzer e widget test. Nessuna dipendenza.'
+        : 'Richiesta fattibile con lo scaffold Flutter esistente. '
+            'Non servono dipendenze esterne. Verificare incremento, decremento, reset, '
+            'analyzer, widget test e produzione APK Android.';
 
-String _architectResponse(InferenceRequest request) {
+String _architectResponse(InferenceRequest request, {required bool stella}) {
   if (request.sessionId.contains(':project-plan')) {
     return jsonEncode(<String, Object?>{
       'phases': <Object?>[
         <String, Object?>{
           'id': 'implementation',
           'title': 'Implementazione',
-          'description': 'Implementa e verifica il contatore Flutter.',
+          'description': stella ? 'Implementa e verifica la stella Flutter.' : 'Implementa e verifica il contatore Flutter.',
           'dependsOn': <String>[],
         },
       ],
@@ -280,11 +305,11 @@ String _architectResponse(InferenceRequest request) {
           'id': 'initial-implementation',
           'phaseId': 'implementation',
           'title': 'Funzionalità principale',
-          'description': 'Implementa incremento, decremento e reset.',
+          'description': stella ? 'Implementa la stella e la sequenza dei colori al tocco.' : 'Implementa incremento, decremento e reset.',
           'dependsOn': <String>[],
           'affectedPaths': <String>['lib/main.dart'],
           'validationCriteria': <String>[
-            'Il contatore parte da zero e i tre comandi funzionano.',
+            stella ? 'Stella a cinque punte al 60%, sfondo nero e sequenza rosso, verde, blu, giallo, rosso.' : 'Il contatore parte da zero e i tre comandi funzionano.',
           ],
         },
         <String, Object?>{
@@ -295,45 +320,50 @@ String _architectResponse(InferenceRequest request) {
           'dependsOn': <String>['initial-implementation'],
           'affectedPaths': <String>['test/widget_test.dart'],
           'validationCriteria': <String>[
-            'Il widget test copre incremento, decremento e reset.',
+            stella ? 'Il widget test verifica che la stella sia interattiva.' : 'Il widget test copre incremento, decremento e reset.',
           ],
         },
       ],
     });
   }
 
+  if (stella) {
+    return 'Mantieni lo scaffold Flutter. Crea la stella in lib/main.dart '
+        'con CustomPainter, sfondo nero e stato locale; aggiorna '
+        'test/widget_test.dart. Nessuna dipendenza.';
+  }
   return 'Mantieni lo scaffold Android generato da Flutter. Sostituisci '
       'lib/main.dart con una UI Material minimale a stato locale e aggiorna '
       'test/widget_test.dart con un test dei tre comandi. Non aggiungere '
       'dipendenze.';
 }
 
-String _engineerResponse(InferenceRequest request) {
+String _engineerResponse(InferenceRequest request, {required bool stella}) {
   final taskId = request.sessionId;
   late final String summary;
   late final String explanation;
   late final List<Map<String, Object?>> changes;
 
   if (taskId.endsWith(':initial-implementation')) {
-    summary = 'Implementa il comportamento del contatore.';
+    summary = stella ? 'Implementa il comportamento della stella.' : 'Implementa il comportamento del contatore.';
     explanation =
         'Aggiunge il comportamento richiesto direttamente sullo scaffold Flutter esistente.';
     changes = <Map<String, Object?>>[
       <String, Object?>{
         'path': 'lib/main.dart',
         'type': 'modification',
-        'content': _counterMainDart,
+        'content': stella ? _stellaMainDart : _counterMainDart,
       },
     ];
   } else if (taskId.endsWith(':acceptance-verification')) {
     summary = 'Aggiunge la verifica del comportamento.';
     explanation =
-        'Copre i tre comandi con un widget test deterministico.';
+        stella ? 'Verifica il tocco con un widget test deterministico.' : 'Copre i tre comandi con un widget test deterministico.';
     changes = <Map<String, Object?>>[
       <String, Object?>{
         'path': 'test/widget_test.dart',
         'type': 'modification',
-        'content': _counterWidgetTest,
+        'content': stella ? _stellaWidgetTest : _counterWidgetTest,
       },
     ];
   } else {
@@ -352,14 +382,19 @@ String _engineerResponse(InferenceRequest request) {
   });
 }
 
-String _reviewerResponse(InferenceRequest request) {
+String _reviewerResponse(InferenceRequest request, {required bool stella}) {
   if (request.sessionId.contains(':validation:')) {
     return jsonEncode(<String, Object?>{
       'valid': true,
       'summary': 'Modifiche coerenti e pronte per il gate di apply.',
       'checks': <String>[
-        'Stato contatore iniziale a zero.',
-        'Azioni incremento, decremento e reset presenti.',
+        if (stella) ...<String>[
+          'Stella inizialmente rossa, cinque punte e sfondo nero.',
+          'Sequenza dei colori al tocco presente.',
+        ] else ...<String>[
+          'Stato contatore iniziale a zero.',
+          'Azioni incremento, decremento e reset presenti.',
+        ],
         'Widget test presente.',
       ],
       'warnings': const <String>[],
@@ -486,6 +521,105 @@ void main() {
     await tester.tap(find.byKey(const Key('reset-button')));
     await tester.pump();
     expect(find.text('0'), findsOneWidget);
+  });
+}
+''';
+
+const String _stellaMainDart = r'''
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+void main() {
+  runApp(const StellaApp());
+}
+
+class StellaApp extends StatelessWidget {
+  const StellaApp({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      const MaterialApp(debugShowCheckedModeBanner: false, home: StellaPage());
+}
+
+class StellaPage extends StatefulWidget {
+  const StellaPage({super.key});
+
+  @override
+  State<StellaPage> createState() => _StellaPageState();
+}
+
+class _StellaPageState extends State<StellaPage> {
+  static const _colors = <Color>[
+    Colors.red,
+    Colors.green,
+    Colors.blue,
+    Colors.yellow,
+  ];
+  var _index = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final side = MediaQuery.sizeOf(context).width * 0.6;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Center(
+        child: GestureDetector(
+          key: const Key('stella-touch'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _index = (_index + 1) % _colors.length),
+          child: CustomPaint(
+            size: Size.square(side),
+            painter: _StellaPainter(_colors[_index]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StellaPainter extends CustomPainter {
+  const _StellaPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = size.shortestSide / 2;
+    final center = Offset(size.width / 2, size.height / 2);
+    final path = Path();
+    for (var index = 0; index < 10; index++) {
+      final angle = -math.pi / 2 + index * math.pi / 5;
+      final r = index.isEven ? radius : radius * 0.45;
+      final point = center + Offset(r * math.cos(angle), r * math.sin(angle));
+      if (index == 0) {
+        path.moveTo(point.dx, point.dy);
+      } else {
+        path.lineTo(point.dx, point.dy);
+      }
+    }
+    canvas.drawPath(path..close(), Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_StellaPainter oldDelegate) => oldDelegate.color != color;
+}
+''';
+
+// This is the scripted Engineer's own smoke; the independent pixel harness
+// is copied by CI after guarded apply, never emitted as part of this proposal.
+const String _stellaWidgetTest = r'''
+import 'package:cantiere_first_app/main.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets('stella accepts a touch', (tester) async {
+    await tester.pumpWidget(const StellaApp());
+    final touch = find.byKey(const Key('stella-touch'));
+    expect(touch, findsOneWidget);
+    await tester.tap(touch);
+    await tester.pump();
+    expect(touch, findsOneWidget);
   });
 }
 ''';
