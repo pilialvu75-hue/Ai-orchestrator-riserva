@@ -1,4 +1,5 @@
 import 'package:ai_orchestrator/presentation/chat/controllers/runtime_notice_presenter.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -165,6 +166,88 @@ void main() {
     expect(find.text('New question'), findsOneWidget);
     await tester.pump(const Duration(seconds: 4));
     expect(notice, findsNothing);
+  });
+
+  testWidgets('Android cold Vulkan refusal remains actionable on 360dp chat',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const composer = Key('composer');
+    const notice = Key('inline-runtime-notice');
+    const details = ValueKey('android-cold-vulkan-details');
+    const refusal = 'Memoria insufficiente per avviare Vulkan: '
+        '1414 MiB disponibili, stima prudenziale minima 3284 MiB. '
+        'Libera memoria o scegli un modello più leggero.';
+    String? message = refusal;
+    late StateSetter refresh;
+    var settingsOpens = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: StatefulBuilder(builder: (context, setState) {
+        refresh = setState;
+        return Scaffold(
+          body: Column(children: [
+            InlineRuntimeNotice(
+              message: message,
+              settingsLabel: 'Impostazioni',
+              onSettings: () => settingsOpens++,
+            ),
+            const Expanded(child: SizedBox.expand()),
+          ]),
+          bottomNavigationBar: const TextField(key: composer),
+        );
+      }),
+    ));
+    final composerPosition = tester.getRect(find.byKey(composer));
+    await tester.pump(const Duration(seconds: 7));
+    expect(find.byKey(notice), findsOneWidget);
+    expect(find.byKey(details), findsOneWidget);
+    expect(tester.getRect(find.byKey(composer)), composerPosition);
+    await tester.enterText(find.byKey(composer), 'Nuova domanda');
+    expect(find.text('Nuova domanda'), findsOneWidget);
+    await tester.tap(find.byKey(details));
+    await tester.pumpAndSettle();
+    expect(find.text('Memoria del modello locale'), findsOneWidget);
+    expect(tester.widget<SelectableText>(find.byType(SelectableText)).data, refusal);
+    expect(settingsOpens, 0);
+    await tester.tap(find.text('Chiudi'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(notice), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.settings));
+    await tester.pump();
+    expect(settingsOpens, 1);
+    expect(find.byKey(notice), findsNothing);
+    refresh(() {});
+    await tester.pump();
+    expect(find.byKey(notice), findsNothing);
+    refresh(() => message = null);
+    await tester.pump();
+    refresh(() => message = refusal);
+    await tester.pump();
+    expect(find.byKey(details), findsOneWidget);
+    refresh(() => message = 'Errore ordinario');
+    await tester.pump();
+    expect(find.byKey(details), findsNothing);
+    await tester.pump(const Duration(seconds: 7));
+    expect(find.byKey(notice), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('same cold Vulkan text on Windows keeps ordinary notice lifetime',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(body: InlineRuntimeNotice(
+        message: 'Memoria insufficiente per avviare Vulkan: test',
+      )),
+    ));
+    expect(find.byKey(const ValueKey('android-cold-vulkan-details')), findsNothing);
+    await tester.pump(const Duration(seconds: 7));
+    expect(find.byKey(const Key('inline-runtime-notice')), findsNothing);
   });
 
   testWidgets('inline runtime error never covers desktop composer and expires',

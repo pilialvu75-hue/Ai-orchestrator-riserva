@@ -70,10 +70,16 @@ class RuntimeMetricsWidget extends StatelessWidget {
             _ => const Color(0xFFFF8A80),
           }
         : _statusColor();
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isAndroidValidation = isAndroid &&
+        runtimeState.status == LocalRuntimeStatus.ready;
+    final isAndroidFailure = isAndroid &&
+        runtimeState.status == LocalRuntimeStatus.failed;
     final isRuntimeReady =
         runtimeState.status != LocalRuntimeStatus.ffiMissing &&
             runtimeState.status != LocalRuntimeStatus.modelMissing &&
-            runtimeState.status != LocalRuntimeStatus.runtimeUnavailable;
+            runtimeState.status != LocalRuntimeStatus.runtimeUnavailable &&
+            !isAndroidFailure;
 
     final runtimeLabel = request != null
         ? switch (request.phase) {
@@ -84,10 +90,14 @@ class RuntimeMetricsWidget extends StatelessWidget {
           }
         : generation != null
             ? 'validation: ${runtimeState.status.name}'
-            : (isRuntimeReady ? 'ON' : 'OFF');
+            : isAndroidValidation
+                ? 'modello verificato; RAM controllata alla richiesta'
+                : isAndroidFailure
+                    ? 'errore; richiesta non completata'
+                    : (isRuntimeReady ? 'ON' : 'OFF');
     final statusLabel = request != null
         ? '${request.phase.toUpperCase()} • ${request.phase == 'preparing' || request.phase == 'streaming' ? 'LOCAL inference' : 'last LOCAL inference'}'
-        : '${runtimeState.status.name.toUpperCase()} • ${systemIndicators.runtimeModeName}';
+        : '${isAndroidValidation ? 'MODELLO VERIFICATO' : runtimeState.status.name.toUpperCase()} • ${systemIndicators.runtimeModeName}';
     final tokenLabel = generation != null
         ? 'Tokens generated: ${request?.terminal?.generatedTokens ?? 'n/d'} (native)'
         : 'Tokens generated: ${runtimeState.tokensGenerated}';
@@ -140,7 +150,7 @@ class RuntimeMetricsWidget extends StatelessWidget {
               child: Text(
                 statusLabel,
                 style: TextStyle(
-                  color: statusColor,
+                  color: isAndroidValidation ? const Color(0xFFF9A826) : statusColor,
                   fontSize: 10,
                   fontWeight: FontWeight.w600,
                 ),
@@ -159,8 +169,8 @@ class RuntimeMetricsWidget extends StatelessWidget {
             Text(
               'Local Runtime: $runtimeLabel',
               style: TextStyle(
-                color: generation != null
-                    ? statusColor
+                color: generation != null || isAndroidValidation || isAndroidFailure
+                    ? (isAndroidValidation ? const Color(0xFFF9A826) : statusColor)
                     : isRuntimeReady
                         ? const Color(0xFF4ADE80)
                         : const Color(0xFFFF8A80),
