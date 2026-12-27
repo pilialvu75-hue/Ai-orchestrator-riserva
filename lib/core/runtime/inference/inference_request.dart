@@ -1,6 +1,7 @@
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
+import 'package:ai_orchestrator/core/runtime/inference/live_resident_session_scope.dart';
 
 /// Optional caller directive for the runtime boundary.
 ///
@@ -24,6 +25,7 @@ class InferenceRequest {
 
   const InferenceRequest({
     required this.sessionId,
+    this.liveResidentSessionKey,
     required this.prompt,
     this.systemPrompt,
     this.context = const [],
@@ -53,6 +55,9 @@ class InferenceRequest {
   });
 
   final String sessionId;
+  /// Optional in-process key solely for the Windows resident Live engine.
+  /// Never serialize this into cloud requests or change ordinary session IDs.
+  final LiveResidentSessionKey? liveResidentSessionKey;
   final String prompt;
   final String? systemPrompt;
   final List<ChatTurn> context;
@@ -240,6 +245,19 @@ class InferenceRequest {
   }) {
     return InferenceRequest(
       sessionId: sessionId ?? this.sessionId,
+      // Identity is local-only, stays bound to its original request scope,
+      // and cannot survive revocation or a model/routing identity change.
+      liveResidentSessionKey:
+          (sessionId == null || sessionId == this.sessionId) &&
+                  (modelId == null || modelId == this.modelId) &&
+                  !discardModelPath &&
+                  (modelPath == null || modelPath == this.modelPath) &&
+                  (isOffline ?? this.isOffline) &&
+                  (isOffline == null || isOffline == this.isOffline) &&
+                  (routeDirective ?? this.routeDirective) != InferenceRouteDirective.cloudOnly &&
+                  (routeDirective == null || routeDirective == this.routeDirective) &&
+                  liveResidentSessionKey?.isValidFor(this.modelId, this.modelPath) == true
+              ? liveResidentSessionKey : null,
       prompt: prompt ?? this.prompt,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       context: List.unmodifiable(context ?? this.context),

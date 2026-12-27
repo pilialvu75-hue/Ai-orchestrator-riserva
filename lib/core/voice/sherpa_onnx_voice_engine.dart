@@ -7,6 +7,7 @@ import 'package:ai_orchestrator/core/voice/kokoro_assets.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:record/record.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
@@ -26,14 +27,132 @@ RecordConfig liveAsrRecordConfig({required bool isAndroid}) => RecordConfig(
   noiseSuppress: isAndroid,
 );
 
+/// Separate construction-time profile for a controlled Windows endpoint trial.
+/// The shipped/manual path stays standard. Changing a live singleton profile
+/// would require a separately qualified recognizer ownership transition.
+enum AsrEndpointProfile { standard, windowsRapidTrial }
+
+/// Narrow preference-store contract used by production and deterministic
+/// fixtures. SharedPreferences may optimistically mutate its memory cache.
+class AsrEndpointPreferenceStore {
+  const AsrEndpointPreferenceStore({
+    required this.getString, required this.setString, required this.reload,
+  });
+
+  factory AsrEndpointPreferenceStore.fromPreferences(SharedPreferences preferences) =>
+      AsrEndpointPreferenceStore(
+        getString: preferences.getString,
+        setString: preferences.setString,
+        reload: preferences.reload,
+      );
+
+  final String? Function(String key) getString;
+  final Future<bool> Function(String key, String value) setString;
+  final Future<void> Function() reload;
+}
+
+/// A failed write never asserts that the attempted cached value was saved.
+/// A null profile means the authoritative preference could not be reloaded.
+typedef AsrEndpointSaveResult = ({bool saved, AsrEndpointProfile? profile});
+
+/// Startup-only preference for the single shared recognizer. Settings may
+/// save a choice, but must never rebuild or mutate an active recognizer.
+class AsrEndpointPreference {
+  static const key = 'voice_asr_endpoint_profile_v1';
+
+  // One preference key and one app isolate: order authoritative reads and
+  // writes across separate Settings widgets/adapters, even if a save's
+  // original widget was disposed before the platform write finished.
+  static Future<void> _tail = Future<void>.value();
+
+  static Future<T> _ordered<T>(Future<T> Function() action) {
+    final result = _tail.then<T>((_) => action());
+    // An individual operation still reports its own error. Do not poison
+    // the queue or prevent a later Settings reopening from reconciling.
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
+  static AsrEndpointProfile read(
+    AsrEndpointPreferenceStore store, {required bool isWindows}
+  ) {
+    if (!isWindows) return AsrEndpointProfile.standard;
+    try {
+      return store.getString(key) == AsrEndpointProfile.windowsRapidTrial.name
+          ? AsrEndpointProfile.windowsRapidTrial : AsrEndpointProfile.standard;
+    } on Object {
+      return AsrEndpointProfile.standard;
+    }
+  }
+
+  /// Settings must not display an optimistic cache value after a failed save.
+  /// Reload on each opening, including after a prior reload failure.
+  static Future<AsrEndpointProfile?> reload(
+    AsrEndpointPreferenceStore store, {required bool isWindows}
+  ) async {
+    if (!isWindows) return AsrEndpointProfile.standard;
+    return _ordered<AsrEndpointProfile?>(() => _reloadNow(store));
+  }
+
+  // This method is deliberately unqueued. A failed save already owns
+  // the queue and must reconcile before another read/write can begin.
+  static Future<AsrEndpointProfile?> _reloadNow(AsrEndpointPreferenceStore store) async {
+    try {
+      await store.reload();
+      return read(store, isWindows: true);
+    } on Object {
+      return null;
+    }
+  }
+
+  static Future<AsrEndpointSaveResult> save(
+    AsrEndpointPreferenceStore store, AsrEndpointProfile profile, {required bool isWindows}
+  ) async {
+    if (!isWindows) throw UnsupportedError('Profilo sperimentale disponibile solo su Windows.');
+    return _ordered<AsrEndpointSaveResult>(() async {
+      try {
+        if (await store.setString(key, profile.name)) {
+          return (saved: true, profile: profile);
+        }
+      } on Object {
+        // The backend can fail after modifying the cache. Reconcile below.
+      }
+      return (saved: false, profile: await _reloadNow(store));
+    });
+  }
+}
+
+/// Build the actual native recognizer configuration. A quick endpoint still
+/// requires recognizer.isEndpoint(); never treat a partial result as final.
+/// This is not AEC, VAD speaker attribution, automatic reopen or barge-in.
+sherpa_onnx.OnlineRecognizerConfig liveAsrRecognizerConfig({
+  required sherpa_onnx.OnlineModelConfig model,
+  required bool isWindows,
+  AsrEndpointProfile profile = AsrEndpointProfile.standard,
+}) {
+  final rapid = isWindows && profile == AsrEndpointProfile.windowsRapidTrial;
+  return sherpa_onnx.OnlineRecognizerConfig(
+    model: model,
+    enableEndpoint: true,
+    rule1MinTrailingSilence: AppConstants.sttRule1MinTrailingSilence,
+    // Trial: shorten only the trailing-silence rule that follows speech.
+    // Preserve the no-speech and maximum-utterance rules.
+    rule2MinTrailingSilence: rapid ? 0.8 : AppConstants.sttRule2MinTrailingSilence,
+    rule3MinUtteranceLength: AppConstants.sttRule3MinUtteranceLength,
+  );
+}
+
 class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, VoiceRecognitionMemoryReclaimer {
   SherpaOnnxVoiceEngine({
     VoiceModelPaths? modelPaths,
     String Function()? languageCode,
-  }) : _modelPaths = modelPaths ?? const VoiceModelPaths(),
+    AsrEndpointProfile endpointProfile = AsrEndpointProfile.standard,
+  }) : _endpointProfile = endpointProfile,
+       _modelPaths = modelPaths ?? const VoiceModelPaths(),
        _languageCode = languageCode ?? (() => 'it');
 
   final String Function() _languageCode;
+  final AsrEndpointProfile _endpointProfile;
 
   static const String _tag = 'VOICE_ENGINE';
 
@@ -286,12 +405,16 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
         modelType: AppConstants.sttModelType,
       );
 
-      final recognizerConfig = sherpa_onnx.OnlineRecognizerConfig(
+      final recognizerConfig = liveAsrRecognizerConfig(
         model: modelConfig,
-        enableEndpoint: true,
-        rule1MinTrailingSilence: AppConstants.sttRule1MinTrailingSilence,
-        rule2MinTrailingSilence: AppConstants.sttRule2MinTrailingSilence,
-        rule3MinUtteranceLength: AppConstants.sttRule3MinUtteranceLength,
+        isWindows: Platform.isWindows,
+        profile: _endpointProfile,
+      );
+      logEvent(
+        _tag,
+        '[STT_ENDPOINT_PROFILE] '
+        'rapid_windows_trial=${Platform.isWindows && _endpointProfile == AsrEndpointProfile.windowsRapidTrial} '
+        'rule2_s=${recognizerConfig.rule2MinTrailingSilence}',
       );
 
       logEvent(

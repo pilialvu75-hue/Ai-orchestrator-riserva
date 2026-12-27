@@ -53,6 +53,54 @@ class _StartupFixture extends ResidentCompletionRuntime {
   }
 }
 
+/// Closed local fixture: the real resident entry owns a neutral sleeping
+/// child and talks only to our synthetic authenticated loopback response.
+/// This exercises the same-identity branch without a model/device download.
+class _WarmCpuFixture extends ResidentCompletionRuntime {
+  _WarmCpuFixture({required super.windowsResources});
+  HttpServer? server;
+  int launched = 0;
+  int completions = 0;
+
+  @override
+  Future<Process> launchResidentProcess(String executable,
+      List<String> arguments) async {
+    launched++;
+    final port = int.parse(arguments[arguments.indexOf('--port') + 1]);
+    final key = arguments[arguments.indexOf('--api-key') + 1];
+    final local = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    server = local;
+    local.listen((request) async {
+      if (request.headers.value(HttpHeaders.authorizationHeader) != 'Bearer $key') {
+        request.response.statusCode = HttpStatus.forbidden;
+      } else if (request.uri.path == '/health' && request.method == 'GET') {
+        request.response.write('OK');
+      } else if (request.uri.path == '/completion' && request.method == 'POST') {
+        await request.drain<void>();
+        completions++;
+        request.response.headers.contentType = ContentType('text', 'event-stream');
+        request.response.write('data: {"content":"OK","stop":true,"stop_type":"eos"}\n\n');
+      } else {
+        request.response.statusCode = HttpStatus.notFound;
+      }
+      await request.response.close();
+    });
+    try {
+      return await (Platform.isWindows
+          ? Process.start('powershell.exe', ['-NoProfile', '-NonInteractive',
+              '-Command', 'Start-Sleep -Seconds 30'])
+          : Process.start('/bin/sh', ['-c', 'exec sleep 30']));
+    } catch (_) {
+      await local.close(force: true);
+      rethrow;
+    }
+  }
+
+  Future<void> closeFixture() async {
+    try { await close(); } finally { await server?.close(force: true); }
+  }
+}
+
 class _RecordingFallback extends LocalRuntimeProvider {
   int calls = 0;
 
@@ -90,8 +138,10 @@ class _CompletedRuntime extends ResidentCompletionRuntime {
     String? device, int? gpuLayers, required CancellationToken cancellation,
     void Function(int cached, int evaluated)? onPromptUsage,
     bool rejectTokenLimit = false,
+    bool requireFreshCpuAdmission = false,
   }) async* {
     expect(rejectTokenLimit, isTrue);
+    expect(requireFreshCpuAdmission, isFalse);
     yield 'OK';
   }
 }
@@ -109,6 +159,67 @@ void main() {
   final model = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_MODEL'];
   final server = helper == null ? null : p.join(p.dirname(helper), 'runtime-modern', 'llama-server.exe');
   final skip = !Platform.isWindows || server == null || model == null || !File(server).existsSync();
+
+  for (final scenario in ['valid', 'missingCommit', 'tinyCommit', 'invalidPhysical']) {
+    test('same-key strict Live CPU warm admission: $scenario', () async {
+      const gib = 1024 * 1024 * 1024;
+      final dir = await Directory.systemTemp.createTemp('live-warm-cpu-');
+      final model = await File(p.join(dir.path, 'fixture.gguf'))
+          .writeAsBytes([71, 71, 85, 70]);
+      final cpu = File(p.join(dir.path, 'runtime-modern', 'llama-server.exe'));
+      await cpu.parent.create();
+      await cpu.writeAsString('fixture');
+      var data = <Object?, Object?>{'windowsSample': true,
+        'totalBytes': 16 * gib, 'availableBytes': 8 * gib,
+        'windowsCommitAvailableBytes': 8 * gib};
+      final monitor = ResourceMonitor(sampler: () async => data, logger: (_) {});
+      final runtime = _WarmCpuFixture(windowsResources: monitor);
+      final cli = _RecordingFallback();
+      final provider = AssistantResidentLocalRuntimeProvider(
+        delegate: cli, runtime: runtime, executable: () => cpu.path,
+        isWindowsHost: () => true, isModernWindowsHost: () => true,
+        windowsCpuOnly: () => true,
+      );
+      final request = InferenceRequest(sessionId: 'same-live-fixture',
+        prompt: 'fixture', modelId: 'qwen2_5_3b_instruct',
+        modelPath: model.path, maxTokens: 2, isOffline: true);
+      Future<List<InferenceResponse>> turn() => provider.streamWindowsLiveInference(
+        request: request, cancellationToken: CancellationToken()).toList();
+      try {
+        expect((await turn()).last.terminalState, InferenceTerminalState.success);
+        final pid = runtime.processId;
+        expect(pid, isNotNull);
+        expect(runtime.launched, 1);
+        expect(runtime.completions, 1);
+        data = switch (scenario) {
+          'valid' => {...data, 'availableBytes': 2 * gib,
+            'windowsCommitAvailableBytes': 2 * gib},
+          'missingCommit' => <Object?, Object?>{'windowsSample': true,
+            'totalBytes': 16 * gib, 'availableBytes': 8 * gib},
+          'tinyCommit' => {...data, 'windowsCommitAvailableBytes': 1},
+          _ => {...data, 'availableBytes': 18 * gib},
+        };
+        final second = await turn();
+        expect(runtime.launched, 1, reason: 'warm refusal must not relaunch');
+        expect(cli.calls, 0, reason: 'no fallback on guard');
+        if (scenario == 'valid') {
+          expect(second.last.terminalState, InferenceTerminalState.success);
+          expect(runtime.processId, pid, reason: 'same owned warm child');
+          expect(runtime.completions, 2);
+        } else {
+          expect(second.last.isError, isTrue);
+          expect(second.last.errorMessage, contains('CPU Modern'));
+          expect(runtime.completions, 1, reason: 'refuse before /completion');
+          expect(runtime.processId, isNull);
+        }
+      } finally {
+        await provider.dispose();
+        await runtime.closeFixture();
+        monitor.dispose();
+        await dir.delete(recursive: true);
+      }
+    });
+  }
 
   for (final scenario in ['preflight', 'loopback', 'launch', 'health_exit', 'health_timeout']) {
     test('resident startup failure stage is bounded and private: $scenario',
