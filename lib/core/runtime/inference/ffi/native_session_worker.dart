@@ -20,6 +20,7 @@ import 'package:ffi/ffi.dart';
 Future<int> createNativeSessionOffUi(
   String modelPath, {
   required int nGpuLayers,
+  bool requireVulkan = false,
   int nCtx = LlamaNativeDefaults.nCtx,
   int? nThreads,
   int nBatch = 512,
@@ -31,7 +32,7 @@ Future<int> createNativeSessionOffUi(
     final library = DynamicLibrary.open(libraryPath);
     final create = library
         .lookupFunction<LlbCreateSessionExNative, LlbCreateSessionExDart>(
-          'llb_create_session_ex',
+          requireVulkan ? 'llb_create_session_ex_vulkan_required' : 'llb_create_session_ex',
         );
     final pathPtr = modelPath.toNativeUtf8(allocator: calloc);
     try {

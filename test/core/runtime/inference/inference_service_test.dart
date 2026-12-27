@@ -24,6 +24,7 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 
@@ -92,6 +93,59 @@ void main() {
     );
   }
 
+
+  test('explicit Android Vulkan experiment uses one exact local request, no retry or web/cloud tools', () async {
+    final priorPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      var cloudCalls = 0;
+      final fake = _ExperimentAndroidProvider();
+      final manager = RuntimeSessionManager();
+      var mode = AiRuntimeMode.local;
+      var selection = LocalModelSelectionMode.manual;
+      final service = InferenceService(
+        loadSelectedModel: () async => validModel,
+        loadRuntimeMode: () async => mode,
+        loadLocalModelSelectionMode: () async => selection,
+        runtimeProvider: fake, sessionManager: manager,
+        cloudRuntimeProvider: buildCloudProvider(sendQuery: (_, __) async {
+          cloudCalls++;
+          throw StateError('Cloud must not run');
+        }),
+      );
+      Future<List<InferenceResponse>> trial({String? id, CancellationToken? token}) =>
+          service.androidVulkanExperiment(sessionId: 'owner-synthetic-experiment',
+            modelId: id ?? validModel.effectiveRuntimeModelId,
+            modelPath: validModel.localPath!, prompt: 'A short question',
+            callerToken: token ?? CancellationToken()).toList();
+      final response = await trial();
+      expect(response.single.isError, isTrue);
+      expect(fake.calls, 1);
+      expect(fake.seen!.prompt, 'A short question');
+      expect(fake.seen!.modelId, validModel.effectiveRuntimeModelId);
+      expect(fake.seen!.modelPath, validModel.localPath);
+      expect(fake.seen!.allowWebSearchTool, isFalse);
+      expect(fake.seen!.allowCloudProviderFailover, isFalse);
+      expect(fake.seen!.routeDirective, InferenceRouteDirective.localOnly);
+      expect(fake.permit!.matches('owner-synthetic-experiment',
+          validModel.effectiveRuntimeModelId, validModel.localPath), isTrue);
+      expect(manager.activeSession, isNull);
+      await trial(id: 'different-model');
+      mode = AiRuntimeMode.hybrid;
+      await trial();
+      mode = AiRuntimeMode.local;
+      selection = LocalModelSelectionMode.automatic;
+      await trial();
+      selection = LocalModelSelectionMode.manual;
+      final cancelled = CancellationToken()..cancel();
+      await trial(token: cancelled);
+      expect(fake.calls, 1);
+      expect(cloudCalls, 0);
+      expect(manager.activeSession, isNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = priorPlatform;
+    }
+  });
 
   test('HYBRID recovers provider network failure using ready LOCAL model',
       () async {
@@ -1960,6 +2014,22 @@ class _FinalThenNaturalCloseProvider extends FakeLocalRuntimeProvider {
     };
 
     return controller.stream;
+  }
+}
+
+class _ExperimentAndroidProvider extends AndroidFfiRuntimeProvider {
+  int calls = 0;
+  InferenceRequest? seen;
+  AndroidVulkanExperimentPermit? permit;
+  @override
+  bool supportsModel(AiModel model) => true;
+  @override
+  TokenStream streamInference({required InferenceRequest request,
+    required CancellationToken cancellationToken}) async* {
+    calls++;
+    seen = request;
+    permit = AndroidVulkanExperimentPermit.forToken(cancellationToken);
+    yield InferenceResponse.error('Synthetic native startup refusal');
   }
 }
 
