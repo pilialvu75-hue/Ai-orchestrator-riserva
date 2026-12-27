@@ -108,11 +108,13 @@ class InlineRuntimeNotice extends StatefulWidget {
     required this.message,
     this.settingsLabel,
     this.onSettings,
+    this.onVulkanExperiment,
   });
 
   final String? message;
   final String? settingsLabel;
   final VoidCallback? onSettings;
+  final VoidCallback? onVulkanExperiment;
 
   @override
   State<InlineRuntimeNotice> createState() => _InlineRuntimeNoticeState();
@@ -197,6 +199,15 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
                       child: SelectableText(refusal),
                     ),
                     actions: [
+                      if (widget.onVulkanExperiment != null)
+                        TextButton(
+                          key: const ValueKey('android-vulkan-experiment-open'),
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            widget.onVulkanExperiment?.call();
+                          },
+                          child: const Text('Prova una volta'),
+                        ),
                       TextButton(
                         onPressed: () => Navigator.of(context).pop(),
                         child: const Text('Chiudi'),

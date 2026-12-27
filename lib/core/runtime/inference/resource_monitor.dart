@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_generation_metrics.dart';
 
@@ -32,6 +33,9 @@ class ResourceSample {
         deviceName = _text(data['deviceName']),
         sdkInt = _number(data['sdkInt']),
         primaryAbi = _text(data['primaryAbi']),
+        androidPressureEvidenceKnown = data['lowMemory'] is bool &&
+            data['trimLevel'] is int &&
+            const <int>{0, 5, 10, 15, 20, 40, 60, 80}.contains(data['trimLevel']),
         lowMemory = data['lowMemory'] == true,
         trimLevel = _number(data['trimLevel']) ?? 0;
 
@@ -70,6 +74,7 @@ class ResourceSample {
       batteryTemperatureDeciC,
       sdkInt;
   final String? deviceManufacturer, deviceModel, deviceName, primaryAbi;
+  final bool androidPressureEvidenceKnown;
   final bool lowMemory;
   final int trimLevel;
 
@@ -139,6 +144,34 @@ class AndroidVulkanMemoryRefusal implements Exception {
 
 class AndroidVulkanAdmissionCancelled implements Exception {
   const AndroidVulkanAdmissionCancelled();
+}
+
+/// Exact-token, in-process one-time consent. Never persisted or serialized.
+class AndroidVulkanExperimentPermit {
+  AndroidVulkanExperimentPermit({required this.sessionId, required this.modelId,
+      required this.modelPath, required this.issuedAt});
+  final String sessionId, modelId, modelPath;
+  final DateTime issuedAt;
+  bool _claimed = false;
+  int? nativeSessionId;
+  static final _permits = Expando<AndroidVulkanExperimentPermit>();
+  static AndroidVulkanExperimentPermit? forToken(CancellationToken? token) =>
+      token == null ? null : _permits[token];
+  static void bind(CancellationToken token, AndroidVulkanExperimentPermit permit) {
+    if (_permits[token] != null) {
+      throw StateError('Vulkan experiment already bound.');
+    }
+    _permits[token] = permit;
+  }
+  bool matches(String session, String? model, String? path) =>
+      session == sessionId && model == modelId && path == modelPath;
+  bool claim(DateTime now, {required String? model, required String path}) {
+    if (_claimed) return false;
+    _claimed = true;
+    final age = now.difference(issuedAt);
+    return !age.isNegative && age <= const Duration(seconds: 30) &&
+        model == modelId && path == modelPath;
+  }
 }
 
 class AndroidVulkanMemoryAdmission {
@@ -225,6 +258,25 @@ class AndroidVulkanMemoryAdmission {
     return null;
   }
 
+  /// Stronger temporary policy for the owner-requested experiment only.
+  /// UI_HIDDEN (20) is a lifecycle signal, not proof of RAM pressure, but a
+  /// background experiment cannot establish foreground normal operation.
+  /// BACKGROUND/MODERATE/COMPLETE (40/60/80) are background trim signals.
+  /// Only an explicit zero and current, complete normal reading qualify.
+  static AndroidVulkanMemoryRefusal? experimentResidentRefusal(ResourceSample? sample) {
+    if (sample == null || !_validSample(sample) || sample.windowsSample ||
+        !sample.androidPressureEvidenceKnown) return _unknown();
+    final age = DateTime.now().difference(sample.timestamp);
+    if (age.isNegative || age > const Duration(seconds: 3)) return _unknown();
+    final ordinary = residentRefusal(sample);
+    if (ordinary != null) return ordinary;
+    if (sample.trimLevel != 0) {
+      return const AndroidVulkanMemoryRefusal('experiment_trim',
+          'Esperimento Vulkan sospeso: segnale di memoria o app in background.');
+    }
+    return null;
+  }
+
   /// A completed response stays successful, but an uncertain or pressured
   /// resident allocation is not retained for a future scoped request.
   static bool releaseAfterGeneration(ResourceSample? sample, {
@@ -237,6 +289,9 @@ class AndroidVulkanMemoryAdmission {
     required int modelBytes, required int requestedGpuLayers,
     required String backend, required Future<T> Function() create,
     bool Function()? isCancelled,
+    AndroidVulkanExperimentPermit? experiment,
+    String? modelId,
+    String? modelPath,
   }) async {
     final scoped = applies(sample, requestedGpuLayers: requestedGpuLayers,
         backend: backend);
@@ -245,6 +300,20 @@ class AndroidVulkanMemoryAdmission {
     }
     final refusal = coldRefusal(sample, modelBytes: modelBytes,
         requestedGpuLayers: requestedGpuLayers, backend: backend);
+    if (experiment != null) {
+      final now = DateTime.now();
+      final authorized = experiment.claim(now,
+          model: modelId, path: modelPath ?? '');
+      if (!authorized || !scoped || modelBytes <= 0 || isCancelled?.call() == true) {
+        throw const AndroidVulkanMemoryRefusal('experiment_refused',
+            'Esperimento Vulkan non autorizzato o non disponibile.');
+      }
+      final currentRefusal = experimentResidentRefusal(sample);
+      if (currentRefusal != null) throw currentRefusal;
+      // Only the file-size proxy is optional; the OS reserve stays mandatory.
+      if (refusal != null && refusal.reason != 'cold_headroom') throw refusal;
+      return create();
+    }
     if (refusal != null) throw refusal;
     return create();
   }
@@ -253,8 +322,9 @@ class AndroidVulkanMemoryAdmission {
   /// shutdown fails, preserve that error and never reuse an uncertain handle.
   static Future<void> ensureResident(ResourceSample? sample, {
     required Future<void> Function() release,
+    bool experiment = false,
   }) async {
-    final refusal = residentRefusal(sample);
+    final refusal = experiment ? experimentResidentRefusal(sample) : residentRefusal(sample);
     if (refusal == null) return;
     await release();
     throw refusal;
@@ -410,10 +480,13 @@ class ResourceMonitor extends ChangeNotifier {
   VoidCallback watchVulkanHeadroom({
     required bool Function() enabled,
     required void Function(AndroidVulkanMemoryRefusal) onRefusal,
+    bool experiment = false,
   }) {
     void onSample() {
       if (!enabled()) return;
-      final refusal = AndroidVulkanMemoryAdmission.residentRefusal(latest);
+      final refusal = experiment
+          ? AndroidVulkanMemoryAdmission.experimentResidentRefusal(latest)
+          : AndroidVulkanMemoryAdmission.residentRefusal(latest);
       if (refusal != null) onRefusal(refusal);
     }
     addListener(onSample);

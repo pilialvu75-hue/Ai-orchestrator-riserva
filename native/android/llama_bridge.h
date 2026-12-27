@@ -23,6 +23,10 @@ int64_t llb_create_session(
 // Extended ABI keeps the original entrypoint available for older callers.
 int64_t llb_create_session_ex(const char* model_path, int32_t n_ctx,
     int32_t n_threads, int32_t n_gpu_layers, int32_t n_batch, int32_t n_ubatch);
+
+// Explicit single-attempt Vulkan route; never selected by ordinary callers.
+int64_t llb_create_session_ex_vulkan_required(const char* model_path, int32_t n_ctx,
+    int32_t n_threads, int32_t n_gpu_layers, int32_t n_batch, int32_t n_ubatch);
 // 0=context, 1=batch, 2=microbatch, 3=observed offloaded layers,
 // 4=successful decode calls (CPU or GPU), 5=reused prompt/KV tokens,
 // 6=prefilled prompt tokens, 7=last successful prompt-prefill milliseconds.

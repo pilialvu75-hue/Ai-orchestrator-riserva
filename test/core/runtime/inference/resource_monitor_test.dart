@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:ai_orchestrator/core/runtime/inference/android/native_generation_budget.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,7 @@ void main() {
       'totalBytes': totalMiB << 20,
       'thresholdBytes': thresholdMiB << 20,
       'lowMemory': lowMemory,
+      'trimLevel': 0,
     });
 
   test('aggressive Vulkan cold admission prevents native allocation without changing geometry', () async {
@@ -52,6 +54,112 @@ void main() {
       backend: 'VULKAN', create: create, isCancelled: () => true,
     ), throwsA(isA<AndroidVulkanAdmissionCancelled>()));
     expect(creates, 2);
+  });
+
+  test('explicit experiment permits only one healthy fresh cold estimate attempt', () async {
+    const model = 2400 << 20;
+    var creates = 0;
+    AndroidVulkanExperimentPermit permit({DateTime? issued}) =>
+        AndroidVulkanExperimentPermit(sessionId: 'owner-experiment', modelId: 'model',
+            modelPath: '/file.gguf', issuedAt: issued ?? DateTime.now());
+    final accepted = permit();
+    final token = CancellationToken();
+    AndroidVulkanExperimentPermit.bind(token, accepted);
+    expect(AndroidVulkanExperimentPermit.forToken(token), same(accepted));
+    expect(AndroidVulkanExperimentPermit.forToken(CancellationToken()), isNull);
+    expect(accepted.matches('owner-experiment', 'model', '/file.gguf'), isTrue);
+    expect(accepted.matches('different', 'model', '/file.gguf'), isFalse);
+    Future<int> attempt(ResourceSample? sample, AndroidVulkanExperimentPermit permission,
+        {String backend = 'VULKAN', int layers = 50, String path = '/file.gguf',
+          bool cancelled = false}) =>
+        AndroidVulkanMemoryAdmission.admitCold(sample, modelBytes: model,
+            requestedGpuLayers: layers, backend: backend, experiment: permission,
+            modelId: 'model', modelPath: path, isCancelled: () => cancelled,
+            create: () async { creates++; return 42; });
+    expect(await attempt(androidRam(1700), accepted), 42);
+    await expectLater(attempt(androidRam(3500), accepted), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    for (final sample in [
+      null, androidRam(800), androidRam(300), androidRam(3500, lowMemory: true),
+      androidRam(1700, thresholdMiB: 0), androidRam(9000),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 1700 << 20,
+        'thresholdBytes': 400 << 20}),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 1700 << 20,
+        'thresholdBytes': 400 << 20, 'lowMemory': false, 'trimLevel': 10}),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 1700 << 20,
+        'thresholdBytes': 400 << 20, 'lowMemory': false, 'trimLevel': 0}, timestamp: DateTime.now().subtract(const Duration(seconds: 10))),
+    ]) {
+      await expectLater(attempt(sample, permit()), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    }
+    await expectLater(attempt(androidRam(1700), permit(), backend: 'CPU_FALLBACK'),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    await expectLater(attempt(androidRam(1700), permit(), layers: 0),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    await expectLater(attempt(androidRam(1700), permit(), path: '/other.gguf'),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    await expectLater(attempt(androidRam(1700),
+        permit(issued: DateTime.now().subtract(const Duration(minutes: 1)))),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    await expectLater(attempt(androidRam(1700), permit(), cancelled: true),
+        throwsA(isA<AndroidVulkanAdmissionCancelled>()));
+    expect(creates, 1);
+    // Ordinary gate still refuses exactly the same synthetic reading.
+    await expectLater(AndroidVulkanMemoryAdmission.admitCold(androidRam(1700),
+        modelBytes: model, requestedGpuLayers: 50, backend: 'VULKAN',
+        create: () async { creates++; return 42; }), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    expect(creates, 1);
+  });
+
+  test('experiment resident gate requires current explicit foreground telemetry', () async {
+    ResourceSample reading(Object? trim, {Object? low = false, DateTime? timestamp}) =>
+        ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 1700 << 20,
+          'thresholdBytes': 400 << 20, 'lowMemory': low, 'trimLevel': trim},
+          timestamp: timestamp);
+    for (final trim in [0, 5, 10, 15, 20, 40, 60, 80]) {
+      final sample = reading(trim);
+      expect(sample.androidPressureEvidenceKnown, isTrue);
+      expect(AndroidVulkanMemoryAdmission.experimentResidentRefusal(sample) == null, trim == 0);
+    }
+    for (final trim in [null, 1, 4, 99, -1, 0.0, '0']) {
+      final sample = reading(trim);
+      expect(sample.androidPressureEvidenceKnown, isFalse);
+      expect(AndroidVulkanMemoryAdmission.experimentResidentRefusal(sample)?.reason, 'unknown_memory');
+    }
+    expect(AndroidVulkanMemoryAdmission.experimentResidentRefusal(reading(0, low: null))?.reason, 'unknown_memory');
+    expect(AndroidVulkanMemoryAdmission.experimentResidentRefusal(reading(0,
+        timestamp: DateTime.now().subtract(const Duration(seconds: 5))))?.reason, 'unknown_memory');
+    // Ordinary resident policy is unchanged for the exact same lifecycle signal.
+    expect(AndroidVulkanMemoryAdmission.residentRefusal(reading(20)), isNull);
+    var releases = 0;
+    await expectLater(AndroidVulkanMemoryAdmission.ensureResident(reading(99),
+        experiment: true, release: () async { releases++; }), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    expect(releases, 1);
+    await AndroidVulkanMemoryAdmission.ensureResident(reading(0),
+        experiment: true, release: () async { releases++; });
+    expect(releases, 1);
+  });
+
+  test('experiment watcher refuses missing, malformed and background samples', () async {
+    Map<Object?, Object?>? data = {'totalBytes': 7 << 30, 'availableBytes': 1700 << 20,
+      'thresholdBytes': 400 << 20, 'lowMemory': false, 'trimLevel': 0};
+    final monitor = ResourceMonitor(sampler: () async => data, logger: (_) {});
+    addTearDown(monitor.dispose);
+    final reasons = <String>[];
+    final stop = monitor.watchVulkanHeadroom(enabled: () => true,
+      experiment: true, onRefusal: (refusal) => reasons.add(refusal.reason));
+    await monitor.sample();
+    expect(reasons, isEmpty);
+    data = {...data!, 'trimLevel': 99};
+    await monitor.sample();
+    data = {...data!, 'trimLevel': 20};
+    await monitor.sample();
+    data = {...data!, 'trimLevel': 0, 'lowMemory': null};
+    await monitor.sample();
+    data = null;
+    await monitor.sample();
+    expect(reasons, ['unknown_memory', 'experiment_trim', 'unknown_memory', 'unknown_memory']);
+    stop();
+    await monitor.sample();
+    expect(reasons.length, 4);
   });
 
   test('cold admission does not silently reroute or block other runtime profiles', () async {

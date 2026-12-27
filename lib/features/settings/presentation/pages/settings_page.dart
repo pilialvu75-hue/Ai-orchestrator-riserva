@@ -144,6 +144,53 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final accessibleNavigation = MediaQuery.of(context).accessibleNavigation;
+    final prioritizeAndroidModules =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final modelsCard = _ModuleCard(
+      icon: Icons.memory_outlined,
+      title: l10n.t('models'),
+      subtitle: l10n.t('models_subtitle'),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => const ModelsPage(),
+          ),
+        );
+      },
+    );
+    final aiModeCard = _ModuleCard(
+      icon: Icons.tune_outlined,
+      title: l10n.t('ai_mode'),
+      subtitle: l10n.t('ai_mode_subtitle'),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => AiModePage(
+              settingsService:
+                  _aiRuntimeSettingsService,
+            ),
+          ),
+        );
+      },
+    );
+    final updatesCard = _ModuleCard(
+      icon: Icons.system_update_alt_outlined,
+      title: l10n.t('updates'),
+      subtitle: l10n.t('updates_subtitle'),
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => UpdateSettingsPage(
+              updateManager:
+                  di.sl<UpdateManager>(),
+            ),
+          ),
+        );
+      },
+    );
 
     return BlocListener<ModelDownloadBloc, ModelDownloadState>(
       listenWhen: (previous, current) {
@@ -235,19 +282,15 @@ class _SettingsPageState extends State<SettingsPage> {
 
                 const SizedBox(height: 16),
 
-                _ModuleCard(
-                  icon: Icons.memory_outlined,
-                  title: l10n.t('models'),
-                  subtitle: l10n.t('models_subtitle'),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ModelsPage(),
-                      ),
-                    );
-                  },
-                ),
+                if (prioritizeAndroidModules) ...[
+                  updatesCard,
+                  const SizedBox(height: 12),
+                ],
+                modelsCard,
+                if (prioritizeAndroidModules) ...[
+                  const SizedBox(height: 12),
+                  aiModeCard,
+                ],
 
                 if (RuntimeBootstrap.localTestBridgeEnabled &&
                     !kIsWeb &&
@@ -339,24 +382,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
 
-                const SizedBox(height: 12),
-
-                _ModuleCard(
-                  icon: Icons.tune_outlined,
-                  title: l10n.t('ai_mode'),
-                  subtitle: l10n.t('ai_mode_subtitle'),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => AiModePage(
-                          settingsService:
-                              _aiRuntimeSettingsService,
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                if (!prioritizeAndroidModules) ...[
+                  const SizedBox(height: 12),
+                  aiModeCard,
+                ],
 
                 const SizedBox(height: 12),
 
@@ -377,24 +406,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
 
-                const SizedBox(height: 12),
-
-                _ModuleCard(
-                  icon: Icons.system_update_alt_outlined,
-                  title: l10n.t('updates'),
-                  subtitle: l10n.t('updates_subtitle'),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => UpdateSettingsPage(
-                          updateManager:
-                              di.sl<UpdateManager>(),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+                if (!prioritizeAndroidModules) ...[
+                  const SizedBox(height: 12),
+                  updatesCard,
+                ],
 
                 const SizedBox(height: 12),
 
