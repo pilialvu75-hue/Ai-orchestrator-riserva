@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 bool _isLocalTransition(String? notice) => const {
@@ -7,6 +8,12 @@ bool _isLocalTransition(String? notice) => const {
   'hybrid_fallback:provider_unavailable',
   'hybrid_fallback:consent_denied',
 }.contains(notice);
+
+// Exact cold admission message emitted before native model allocation.
+// Do not change the lifetime or layout of generic errors or HYBRID notices.
+bool _isAndroidColdVulkanRefusal(String? message) =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android &&
+    (message?.startsWith('Memoria insufficiente per avviare Vulkan: ') ?? false);
 
 String _runtimeNoticeText(BuildContext context, String notice) {
   final lang = Localizations.localeOf(context).languageCode;
@@ -135,7 +142,7 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
     _timer?.cancel();
     _message = next;
     _visible = next != null;
-    if (_visible) {
+    if (_visible && !_isAndroidColdVulkanRefusal(next)) {
       _timer = Timer(Duration(seconds: _isLocalTransition(next) ? 3 : 6), _dismiss);
     }
   }
@@ -156,6 +163,7 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
     if (!_visible) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
     final transition = _isLocalTransition(_message);
+    final memoryRefusal = _isAndroidColdVulkanRefusal(_message);
     final foreground = transition ? colors.onSurface : colors.onErrorContainer;
     return Material(
       key: const Key('inline-runtime-notice'),
@@ -174,6 +182,31 @@ class _InlineRuntimeNoticeState extends State<InlineRuntimeNotice> {
               ),
             ),
           ),
+          if (memoryRefusal)
+            IconButton(
+              key: const ValueKey('android-cold-vulkan-details'),
+              tooltip: 'Leggi il messaggio completo',
+              color: foreground,
+              onPressed: () {
+                final refusal = _message!;
+                showDialog<void>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Memoria del modello locale'),
+                    content: SingleChildScrollView(
+                      child: SelectableText(refusal),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('Chiudi'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+              icon: const Icon(Icons.info_outline),
+            ),
           if (!transition && widget.onSettings != null)
             IconButton(
               tooltip: widget.settingsLabel,

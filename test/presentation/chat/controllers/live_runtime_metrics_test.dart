@@ -46,6 +46,23 @@ void main() {
     ))));
     expect(find.text('Tokens generated: 0'), findsOneWidget);
     runtime.value = const ChatRuntimeSnapshot(
+        state: LocalRuntimeState(status: LocalRuntimeStatus.ready,
+            message: 'Qwen3 4B ready.'));
+    await tester.pump();
+    expect(find.text('MODELLO VERIFICATO • local'), findsOneWidget);
+    expect(find.text('Local Runtime: modello verificato; RAM controllata alla richiesta'), findsOneWidget);
+    expect(find.text('Local Runtime: ON'), findsNothing);
+    const refusal = 'Memoria insufficiente per avviare Vulkan: '
+        '1414 MiB disponibili, stima prudenziale minima 3284 MiB. '
+        'Libera memoria o scegli un modello più leggero.';
+    runtime.value = const ChatRuntimeSnapshot(
+        state: LocalRuntimeState(status: LocalRuntimeStatus.failed,
+            message: refusal));
+    await tester.pump();
+    expect(find.text('FAILED • local'), findsOneWidget);
+    expect(find.text('Local Runtime: errore; richiesta non completata'), findsOneWidget);
+    expect(find.text('Local Runtime: ON'), findsNothing);
+    runtime.value = const ChatRuntimeSnapshot(
         state: LocalRuntimeState(
       status: LocalRuntimeStatus.streaming,
       tokensGenerated: 7,
