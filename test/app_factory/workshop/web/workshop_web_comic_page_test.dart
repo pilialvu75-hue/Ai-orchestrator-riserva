@@ -434,6 +434,74 @@ void main() {
       throwsStateError);
   });
 
+  test('photo story styles preserve exact reference and full visual prompt', () {
+    for (final (style, prefix) in [
+      ('photo_color', 'Real color photo.'),
+      ('photo_bw', 'Real B&W photo.'),
+    ]) {
+      final characters = List.generate(4, (i) => ComicCharacter(
+          List.filled(50, '"').join(), ComicInputMode.photo, style,
+          Uint8List.fromList([i])));
+      final scene = 'C1 C2 C3 C4 '.padRight(320, 'x');
+      final panel = comicPanelInput(characters, [2, 0, 3, 1], scene);
+      expect(panel.prompt, startsWith(prefix));
+      expect(panel.prompt, endsWith(scene));
+      expect(panel.prompt.length, lessThanOrEqualTo(500));
+      expect(panel.references, [for (final i in [2, 0, 3, 1]) characters[i].image]);
+      expect(comicPortraitPrompt(style, 'realistic portrait'),
+        contains('Original photographic character'));
+      expect(comicPortraitPrompt(style, 'realistic portrait'),
+        isNot(contains('Original illustrated character')));
+    }
+    for (final style in ['chibi', 'storybook_doll', 'manga', 'cartoon', 'watercolor']) {
+      expect(comicPanelStylePrefix(style), '$style comic.');
+      expect(comicPortraitPrompt(style, 'original art'),
+        'Transform this private portrait into a original art. Preserve distinctive personal features. Original illustrated character, no text.');
+    }
+  });
+
+  testWidgets('same Fumetti style picker offers both photo styles in all locales without inference',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final language = WorkshopWebLanguage(initialCode: 'it');
+    var requests = 0;
+    final client = MockClient((request) async {
+      requests++;
+      return http.Response('{"error":"disabled"}', 503);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebLanguageScope(
+        language: language, child: WorkshopWebComicPage(client: client),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final picker = find.byKey(const Key('comic_style_picker'));
+    for (final (code, color, mono) in [
+      ('it', 'Fotoromanzo (colore)', 'Fotoromanzo (bianco e nero)'),
+      ('fr', 'Roman-photo (couleur)', 'Roman-photo (noir et blanc)'),
+      ('en', 'Photo story (color)', 'Photo story (black and white)'),
+      ('es', 'Fotonovela (color)', 'Fotonovela (blanco y negro)'),
+    ]) {
+      await language.select(code);
+      await tester.pumpAndSettle();
+      expect(find.text('Chibi'), findsOneWidget);
+      await tester.ensureVisible(picker);
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      expect(find.text(color), findsOneWidget);
+      expect(find.text(mono), findsOneWidget);
+      await tester.tap(find.text('Chibi').last);
+      await tester.pumpAndSettle();
+    }
+    expect(requests, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    language.dispose();
+  });
+
   testWidgets('comic beta starts private, supports photo/from-scratch/automatic without calling AI',
       (tester) async {
     tester.view.physicalSize = const Size(1400, 900);

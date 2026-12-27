@@ -210,3 +210,21 @@ test('three-person story permits genuine subsets and preserves a complete labell
   assert.equal(result.panels[1].scene, fullScene);
   assert.deepEqual(result.panels.map(p => p.castIndices), [[0], [2, 0], [1, 2]]);
 });
+
+test('photo story styles are additive and keep the same reference-only story model', async () => {
+  for (const style of ['photo_color', 'photo_bw']) {
+    const request = { ...input, characters: [{ ...input.characters[0], style }] };
+    let calls = 0;
+    const response = await planComicStory({ run: async (model, params) => {
+      calls++;
+      assert.equal(model, '@cf/google/gemma-4-26b-a4b-it');
+      assert.equal(params.store, false);
+      const {cast} = JSON.parse(params.messages[1].content);
+      assert.deepEqual(cast, [{index: 0, label: 'C1', name: 'Luna', style}]);
+      const panels = Array.from({length:3}, () => ({scene:'C1 in a room',castIndices:[0]}));
+      return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({panels})}}]};
+    } }, request);
+    assert.equal(response.status, 200);
+    assert.equal(calls, 1);
+  }
+});

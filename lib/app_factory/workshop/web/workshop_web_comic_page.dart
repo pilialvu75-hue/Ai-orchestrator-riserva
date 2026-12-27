@@ -143,6 +143,21 @@ const double comicExportCaptionWidth = comicExportPanelWidth - 16;
 
 enum ComicInputMode { photo, description, automatic }
 
+bool comicPhotographicStyle(String style) =>
+    style == 'photo_color' || style == 'photo_bw';
+
+String comicPanelStylePrefix(String style) => switch (style) {
+  'photo_color' => 'Real color photo.',
+  'photo_bw' => 'Real B&W photo.',
+  _ => '$style comic.',
+};
+
+String comicPortraitPrompt(String style, String guide) =>
+    'Transform this private portrait into a ' + guide +
+    '. Preserve distinctive personal features. Original ' +
+    (comicPhotographicStyle(style) ? 'photographic' : 'illustrated') +
+    ' character, no text.';
+
 class ComicCharacter {
   ComicCharacter(this.name, this.mode, this.style, this.image);
   final String name;
@@ -181,7 +196,7 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
           '${withNames ? ':${jsonEncode(characters[castIndices[slot]].name)}' : ''}',
   ].join('; ');
   String rulesFor({required bool withNames}) =>
-      '${characters.first.style} comic. '
+      '${comicPanelStylePrefix(characters.first.style)} '
       '${withNames ? 'Cast: ' : ''}${bindings(withNames: withNames)}. '
       'Same faces/outfits unless specified. One each. No swaps, extra people, IDs, text/bubbles. Scene: ';
   var rules = rulesFor(withNames: true);
@@ -228,6 +243,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
     'manga': 'Manga',
     'cartoon': 'Cartoon',
     'watercolor': 'Acquerello',
+    'photo_color': 'Fotoromanzo (colore)',
+    'photo_bw': 'Fotoromanzo (bianco e nero)',
   };
   static const styleGuides = <String, String>{
     'chibi': 'original cute chibi with expressive oversized head',
@@ -235,6 +252,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
     'manga': 'original manga-like comic art',
     'cartoon': 'original colorful cartoon illustration',
     'watercolor': 'original hand-painted watercolor storybook art',
+    'photo_color': 'realistic color photographic portrait with natural lighting, no illustration',
+    'photo_bw': 'realistic black-and-white photographic portrait with monochrome tones, no illustration',
   };
   static const spontaneousTraits = [
     'wavy dark hair, yellow sweater, cheerful adventurer',
@@ -372,9 +391,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final traits = _mode == ComicInputMode.automatic
         ? spontaneousTraits[(n - 1) % spontaneousTraits.length]
         : _description.text.trim();
+      final photographic = comicPhotographicStyle(_style);
       final prompt = _mode == ComicInputMode.photo
-        ? 'Transform this private portrait into a ' + styleGuides[_style]! +
-          '. Preserve distinctive personal features. Original illustrated character, no text.'
+        ? comicPortraitPrompt(_style, styleGuides[_style]!)
         : 'Create a completely new original character from this rough seed. ' +
           styleGuides[_style]! + '. Appearance: ' + traits +
           '. One character portrait, no lettering or existing fictional characters.';
@@ -382,7 +401,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
       try {
         result = await _edit(seed, prompt);
       } catch (_) {
-        if (_mode != ComicInputMode.automatic) rethrow;
+        // A procedural sketch is not a photographic portrait. Preserve the
+        // existing fallback for illustrated styles only.
+        if (_mode != ComicInputMode.automatic || photographic) rethrow;
         result = seed;
         _notice = 'Servizio IA non disponibile: creato un personaggio '
           'procedurale originale (non trasformato da IA).';
@@ -663,6 +684,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
                         _characters.removeAt(i); _scenes.clear();
                       }), icon: const Icon(Icons.delete_outline)),
                   )),
+                if (_characters.isNotEmpty)
+                  Text('${_tr('Stile delle vignette (primo personaggio)')}: '
+                    '${_tr(styles[_characters.first.style]!)}'),
                 const SizedBox(height: 16),
                 Text(_tr('3. Descrivi la scena'),
                   style: Theme.of(context).textTheme.titleLarge),

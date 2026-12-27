@@ -4,7 +4,8 @@ import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.
 
 const MODEL = '@cf/google/gemma-4-26b-a4b-it';
 const MAX_BYTES = 5000;
-const STYLES = new Set(['chibi', 'storybook_doll', 'manga', 'cartoon', 'watercolor']);
+const STYLES = new Set(['chibi', 'storybook_doll', 'manga', 'cartoon', 'watercolor',
+  'photo_color', 'photo_bw']);
 const MODE = new Set(['photo', 'described', 'automatic']);
 
 function json(data, status = 200) {
