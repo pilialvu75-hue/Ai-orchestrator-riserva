@@ -167,6 +167,7 @@ class ResidentCompletionRuntime {
     required CancellationToken cancellation,
     void Function(int cached, int evaluated)? onPromptUsage,
     bool rejectTokenLimit = false,
+    bool requireFreshCpuAdmission = false,
   }) async* {
     if (_busy) throw ResidentRuntimeBusy();
     // A rejected concurrent call must not clear the active request's data.
@@ -201,7 +202,8 @@ class ResidentCompletionRuntime {
       var sawContent = false;
       await _ensureStarted(executable, modelPath, sessionId, threads, cancellation,
           batchSize, ubatchSize, device, flashAttention, memory, gpuLayers,
-          (next) => stage = next);
+          (next) => stage = next,
+          requireFreshCpuAdmission: requireFreshCpuAdmission);
       stage = _ResidentStartupStage.resourceCheck;
       memory?.check();
       startupComplete = true;
@@ -298,11 +300,21 @@ class ResidentCompletionRuntime {
   Future<void> _ensureStarted(String executable, String model, String session,
       int threads, CancellationToken cancellation, int? batchSize, int? ubatchSize,
       String? device, bool flashAttention, WindowsMemoryGuard? memory,
-      int? gpuLayers, void Function(_ResidentStartupStage) setStage) async {
+      int? gpuLayers, void Function(_ResidentStartupStage) setStage,
+      {bool requireFreshCpuAdmission = false}) async {
     final layers = resolveGpuLayers(device, gpuLayers);
+    if (requireFreshCpuAdmission && (memory == null || device != null || layers != 0)) {
+      throw const WindowsMemoryPressure(WindowsMemoryPressureReason.liveCpuAdmission);
+    }
     final identity = '$executable\u0000$model\u0000$session\u0000$batchSize\u0000$ubatchSize\u0000$device\u0000$flashAttention\u0000$layers';
     if (_process != null && _identity == identity) {
-      if (device == null && layers == 0) memory?.enableCpuPressure();
+      if (requireFreshCpuAdmission) {
+        // Same engine/model/Live scope: no duplicate cold reservation, but
+        // current physical RAM and commit must still admit this turn.
+        await memory!.admitLiveCpuWarm();
+      } else if (device == null && layers == 0) {
+        memory?.enableCpuPressure();
+      }
       return;
     }
     final startupWatch = Stopwatch()..start();
@@ -319,8 +331,9 @@ class ResidentCompletionRuntime {
     memory?.check();
     if (memory != null && device == null && layers == 0) {
       final modelBytes = await File(model).length();
-      if (modelBytes <= WindowsLargeModelAdmission.protectedFileBytes) {
-        await memory.admitCpuColdLoad(modelBytes);
+      if (requireFreshCpuAdmission || modelBytes <= WindowsLargeModelAdmission.protectedFileBytes) {
+        await memory.admitCpuColdLoad(modelBytes,
+            requireFreshCommit: requireFreshCpuAdmission);
       } else {
         // Large models already use the request-scoped CPU/GPU budget and
         // optional explicitly confirmed reduced reserve in the provider.
