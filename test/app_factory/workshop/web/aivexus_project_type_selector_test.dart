@@ -83,6 +83,20 @@ void main() {
     }
 
     await openConstructor();
+    await select('photo');
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('web_cad_from_photo'))).selected, isTrue);
+    await openConstructor();
+    await select('web_only');
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Web')).value, isTrue);
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Android')).value, isFalse);
+    await openConstructor();
+    await select('app');
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Web')).value, isFalse);
+    await openConstructor();
+    await select('3d');
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('web_cad_from_description'))).selected, isTrue);
+
+    await openConstructor();
     await select('images');
     expect(find.byType(WorkshopWebImagePage), findsOneWidget);
     expect(tester.takeException(), isNull, reason: 'mobile Image Studio');
@@ -144,6 +158,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('web_constructor_menu')), findsOneWidget);
     expect(find.text('Applications'), findsOneWidget);
+    expect(find.text('Applications · Web'), findsOneWidget);
+    expect(find.text('Impression 3D · À partir d’une photo'), findsOneWidget);
     expect(find.text('Jeux vidéo'), findsOneWidget);
     expect(await storage.loadAll(), isEmpty);
     expect(provider.calls, 0);

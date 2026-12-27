@@ -192,6 +192,8 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   // Open on projects, not the technical diagnostics screen.
   int _selectedIndex = 1;
   int _newProjectRequest = 0;
+  bool _startWithPhoto = false;
+  bool _startWithWeb = false;
   AivexusProjectKind _newProjectKind = AivexusProjectKind.software;
   Timer? _presenceTimer;
 
@@ -233,9 +235,11 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
     super.dispose();
   }
 
-  void _openNewProject(AivexusProjectKind kind) {
+  void _openNewProject(AivexusProjectKind kind, {bool photo = false, bool web = false}) {
     setState(() {
       _newProjectKind = kind;
+      _startWithPhoto = photo;
+      _startWithWeb = web;
       _selectedIndex = 1;
       _newProjectRequest++;
     });
@@ -509,6 +513,8 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
             storage: widget.projectStorage,
             newProjectRequest: _newProjectRequest,
             newProjectKind: _newProjectKind,
+            startWithPhoto: _startWithPhoto,
+            startWithWeb: _startWithWeb,
             onOpenWebStudio: (projectId, brief) => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => WorkshopWebLanguageScope(
@@ -525,6 +531,8 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
           ),
           WorkshopWebConstructorPage(
             onNewProject: _openNewProject,
+            onNewWebApp: () => _openNewProject(AivexusProjectKind.software, web: true),
+            onNewPhoto: () => _openNewProject(AivexusProjectKind.cad, photo: true),
             onOpenImages: () => _openCreativeStudio(comic: false),
             onOpenComics: () => _openCreativeStudio(comic: true),
           ),

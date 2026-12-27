@@ -19,6 +19,8 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
     required this.storage,
     this.onOpenWebStudio,
     this.newProjectRequest = 0,
+    this.startWithPhoto = false,
+    this.startWithWeb = false,
     this.newProjectKind = AivexusProjectKind.software,
   });
 
@@ -27,6 +29,8 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
   final void Function(String projectId, String brief)? onOpenWebStudio;
   /// Change this token to open the existing new-project chooser from navigation.
   final int newProjectRequest;
+  final bool startWithPhoto;
+  final bool startWithWeb;
   /// Optional domain selected in Costruttore. Existing New Project defaults
   /// to software and the original editable chooser remains available.
   final AivexusProjectKind newProjectKind;
@@ -85,7 +89,13 @@ final class _WorkshopWebProjectsPageState
       _reload();
     }
     if (widget.newProjectRequest != oldWidget.newProjectRequest) {
-      if (!_busy) _startNewProject(kind: widget.newProjectKind);
+      if (!_busy) {
+        _startNewProject(
+          kind: widget.newProjectKind,
+          fromPhoto: widget.startWithPhoto,
+          webOnly: widget.startWithWeb,
+        );
+      }
     }
   }
 
@@ -249,13 +259,18 @@ final class _WorkshopWebProjectsPageState
     );
   }
 
-  void _startNewProject({AivexusProjectKind kind = AivexusProjectKind.software}) {
+  void _startNewProject({
+    AivexusProjectKind kind = AivexusProjectKind.software,
+    bool fromPhoto = false,
+    bool webOnly = false,
+  }) {
     widget.controller.clearConversation();
     _titleController.clear();
     _goalController.clear();
     _selectedPlatforms.clear();
     _newProjectKind = kind;
-    _cadFromPhoto = false;
+    if (kind == AivexusProjectKind.software && webOnly) _selectedPlatforms.add('Web');
+    _cadFromPhoto = kind == AivexusProjectKind.cad && fromPhoto;
     _editingProject = null;
     setState(() {
       _selectedProject = null;
