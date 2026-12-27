@@ -128,15 +128,24 @@ final class WorkshopProposalReviewRunner {
     }
 
     final coverage = _coverageManifest(session);
-    final batchCount = (changes.length + _filesPerBatch - 1) ~/ _filesPerBatch;
+    final filesPerBatch = _canReviewCompleteSmallCreate(
+      session: session,
+      changes: changes,
+      implementationPlan: implementationPlan,
+      coverage: coverage,
+      retainedPaths: retainedPaths,
+    )
+        ? changes.length
+        : _filesPerBatch;
+    final batchCount = (changes.length + filesPerBatch - 1) ~/ filesPerBatch;
     final summaries = <String>[];
     final findings = <String>[];
     final warnings = <String>[];
     final reviewedPaths = <String>{};
 
     for (var batchIndex = 0; batchIndex < batchCount; batchIndex += 1) {
-      final start = batchIndex * _filesPerBatch;
-      final proposedEnd = start + _filesPerBatch;
+      final start = batchIndex * filesPerBatch;
+      final proposedEnd = start + filesPerBatch;
       final end = proposedEnd < changes.length ? proposedEnd : changes.length;
       final batch = changes.sublist(start, end);
 
@@ -200,6 +209,50 @@ final class WorkshopProposalReviewRunner {
     );
 
     return aggregate;
+  }
+
+  /// Keep tiny cross-file CREATE tasks together only when their complete
+  /// evidence fits both normal and retry source budgets. Otherwise retain
+  /// the existing two-file schedule. The same fingerprint, verdict and
+  /// fail-closed prompt bounds still govern every proposal.
+  bool _canReviewCompleteSmallCreate({
+    required WorkspaceSession session,
+    required List<GitWorkspaceFileChange> changes,
+    required String? implementationPlan,
+    required _WorkshopReviewCoverageManifest coverage,
+    required Set<String> retainedPaths,
+  }) {
+    if (session.context.request.operation != WorkshopOperation.create ||
+        _isBuildRepairRequest(session) ||
+        changes.length <= _filesPerBatch ||
+        changes.length > _filesPerBatch * 2) {
+      return false;
+    }
+    final original = session.workspace.originalSnapshot;
+    final staged = session.workspace.snapshot;
+    final fileLimit = _primaryFileChars < _retryFileChars
+        ? _primaryFileChars
+        : _retryFileChars;
+    for (final change in changes) {
+      if ((original[change.path]?.trim().length ?? 0) > fileLimit ||
+          (staged[change.path]?.trim().length ?? 0) > fileLimit) {
+        return false;
+      }
+    }
+    // Require even the ordinary compact retry shape to fit without omitting
+    // any file. The primary path may choose its usual full or compact form.
+    final compact = _buildPrompt(
+      session,
+      implementationPlan: implementationPlan,
+      batch: changes,
+      batchIndex: 0,
+      batchCount: 1,
+      coverage: coverage,
+      retainedPaths: retainedPaths,
+      compact: true,
+      emitMetrics: false,
+    );
+    return compact.length <= _maxFullPromptChars;
   }
 
   Future<WorkshopReviewVerdict> _reviewBatch({
