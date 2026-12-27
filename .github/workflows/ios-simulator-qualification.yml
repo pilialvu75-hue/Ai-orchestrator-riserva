@@ -68,8 +68,9 @@ jobs:
           git diff --exit-code HEAD -- .
           assert_original_clean
           assert_qualification_sources() {
-            # Flutter regenerates two non-iOS files in the isolated worktree.
-            # Accept only the exact observed byte changes from job 161101246570.
+            test "$(git rev-parse HEAD)" = "$checked_commit"
+            test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+            # Only the iOS projection's exact analyzer migration is allowed.
             # The url_launcher hash quote change leaves its YAML value intact.
             python3 - <<'PY'
           import pathlib
@@ -79,8 +80,7 @@ jobs:
               return subprocess.check_output(["git", *args])
 
           changed = set(git("diff", "--name-only", "-z", "HEAD", "--", ".").split(b"\0")) - {b""}
-          allowed = {b"analysis_options.yaml",
-                     b"macos/Flutter/GeneratedPluginRegistrant.swift", b"pubspec.lock"}
+          allowed = {b"analysis_options.yaml", b"pubspec.lock"}
           if changed - allowed:
               raise SystemExit("Unexpected tracked source drift: " + repr(changed - allowed))
           untracked = set(git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
@@ -92,10 +92,7 @@ jobs:
           generated_blobs = {
               b"analysis_options.yaml": (
                   b"a0667d095180de6141b5be90968433d7810745b2",
-                  b"d7226eeeabd1b2595d5d2f0924e8bc7e105a7bfd"),
-              b"macos/Flutter/GeneratedPluginRegistrant.swift": (
-                  b"334a8e563be464e87671d145ff079f594bf27f90",
-                  b"db723d717fc2a4a1204f2ab300ce63199976edde"),
+                  b"c26af78d5cc3e3a2ce4c4f521d66aacdf69a1bc2"),
           }
           for path, (baseline_blob, observed_blob) in generated_blobs.items():
               if path in changed:
@@ -115,11 +112,48 @@ jobs:
           PY
             assert_original_clean
           }
-          flutter pub get --enforce-lockfile
-          assert_qualification_sources
-          flutter test test/native/runtime/ios_local_runtime_factory_test.dart
-          assert_qualification_sources
-          flutter build ios --simulator --debug --no-codesign --no-pub --target lib/main.dart
+          # Flutter's pinned project.regeneratePlatformSpecificTooling enables
+          # registrants according to existing host directories. Project only
+          # the iOS host for each command; restore the untouched other hosts
+          # before checking Git. These five directories are host scaffolds,
+          # not shared lib/, assets/, packages/ or a different app entrypoint.
+          # Unexpected recreation (even ignored or a symlink) fails closed;
+          # never overwrite it or weaken the untracked-source guard.
+          run_ios_only() {
+            assert_qualification_sources
+            local hidden="$staging/non-ios-hosts" platform outcome=0
+            test ! -e "$hidden"
+            test ! -L "$hidden"
+            mkdir "$hidden"
+            for platform in android linux macos windows web; do
+              test -d "$platform"
+              test ! -L "$platform"
+              test "$(git cat-file -t "HEAD:$platform")" = tree
+            done
+            for platform in android linux macos windows web; do
+              mv "$platform" "$hidden/$platform"
+            done
+            "$@" || outcome=$?
+            test -d "$hidden"
+            test ! -L "$hidden"
+            for platform in android linux macos windows web; do
+              if [[ -e "$platform" || -L "$platform" ]]; then
+                echo "Unexpected recreation of excluded host: $platform" >&2
+                return 1
+              fi
+              test -d "$hidden/$platform"
+              test ! -L "$hidden/$platform"
+            done
+            for platform in android linux macos windows web; do
+              mv "$hidden/$platform" "$platform"
+            done
+            rmdir "$hidden"
+            assert_qualification_sources
+            return "$outcome"
+          }
+          run_ios_only flutter pub get --enforce-lockfile
+          run_ios_only flutter test test/native/runtime/ios_local_runtime_factory_test.dart
+          run_ios_only flutter build ios --simulator --debug --no-codesign --no-pub --target lib/main.dart
           test -f build/ios/iphonesimulator/Runner.app/Info.plist
           test -f build/ios/iphonesimulator/Runner.app/Runner
           assert_qualification_sources

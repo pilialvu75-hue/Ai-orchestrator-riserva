@@ -15,11 +15,21 @@ exact-commit detached worktree (the original checkout stays clean, including
 on failure). When iOS is absent it generates an iOS Runner in a temporary
 Flutter project and copies only the iOS target into that worktree. It checks
 tracked files after target generation, dependency resolution, tests, and build.
-The isolated worktree permits only the exact Git blobs from Flutter's observed
-regeneration of `analysis_options.yaml` and the macOS plugin registrant in
-job 161101246570, plus the single
-byte-for-byte-equivalent `url_launcher` hash quote normalization in the lockfile.
-All other tracked changes, unexpected untracked paths outside iOS, or mode/path changes fail; `--enforce-lockfile` remains. The
+Flutter's pinned project tooling regenerates plugin registrants for existing
+host directories, as observed again in job 161117629022 (Android/Linux/Windows).
+Each Flutter command now runs in an iOS-only projection of the disposable
+worktree: Android, Linux, macOS, Windows and Web host roots are temporarily
+moved to a sibling staging directory and restored before every source guard.
+Shared Dart sources, assets and vendored packages remain present. Unexpected
+recreation of an excluded host, including an ignored path or broken symlink,
+fails rather than being overwritten; the original checkout is never projected.
+The analyzer migration for this projection allows only the exact candidate
+blob with `build/**` and `ios/**` excludes (derived from the pinned migration
+logic and the observed bytes in job 161101246570), plus the single byte-equivalent
+`url_launcher` hash quote normalization in the lockfile. No other tracked
+change, unexpected untracked path outside iOS, or mode/path change is allowed.
+The detached HEAD and submodule initialization state are rechecked every phase;
+`--enforce-lockfile` remains. The
 application entrypoint remains `lib/main.dart`, not a separate app. The
 generated bundle identifier is a simulator fixture, not a registered or
 approved App Store identity. The workflow retains no binary artifact.
@@ -60,3 +70,6 @@ Official references: Flutter iOS development setup
 https://docs.flutter.dev/platform-integration/ios/setup and pinned CLI source
 https://github.com/flutter/flutter/blob/3.47.5/packages/flutter_tools/lib/src/commands/build_ios.dart ;
 Apple App Review Guidelines https://developer.apple.com/app-store/review/guidelines/ .
+Pinned host regeneration and analyzer migration:
+https://github.com/flutter/flutter/blob/6a19cca56475dbfba1478ee68d7bd0c2ef891da1/packages/flutter_tools/lib/src/project.dart and
+https://github.com/flutter/flutter/blob/6a19cca56475dbfba1478ee68d7bd0c2ef891da1/packages/flutter_tools/lib/src/migrations/analysis_options_migration.dart .
