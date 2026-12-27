@@ -12,7 +12,7 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { mountStudioPhotoMeasurement, classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { mountStudioPhotoMeasurement, classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, photoPairEvidence, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
@@ -1393,3 +1393,199 @@ test('clearing local views invalidates pending success and failure completions',
     }
   }
 });
+
+test('opposite-view evidence preserves existing geometry and distinguishes why rejected', () => {
+  const full = {w:32,h:32,mask:new Uint8Array(1024).fill(1)};
+  const narrow = {w:16,h:32,mask:new Uint8Array(512).fill(1)};
+  const sparse = {...full,mask:new Uint8Array(1024)};
+  sparse.mask.fill(1,0,128);
+  assert.deepEqual(photoPairEvidence(full,null), {profile:full,status:'single'});
+  const aspect=photoPairEvidence(full,narrow);
+  assert.equal(aspect.status,'aspect-mismatch');
+  assert.equal(aspect.profile,full);
+  assert.equal(combinePhotoMasks(full,narrow),full);
+  const shape=photoPairEvidence(full,sparse);
+  assert.equal(shape.status,'shape-mismatch');
+  assert.equal(shape.profile,full);
+  assert.equal(combinePhotoMasks(full,sparse),full);
+  const accepted=photoPairEvidence(full,full);
+  assert.equal(accepted.status,'combined');
+  assert.deepEqual(accepted.profile,combinePhotoMasks(full,full));
+  assert.equal(accepted.profile.opposite,full);
+  assert.deepEqual(full.mask,new Uint8Array(1024).fill(1));
+});
+
+test('opposite angle incompatible: owner sees exclusion before and after generation', async () => {
+  const descriptor = key => Object.getOwnPropertyDescriptor(globalThis,key);
+  const old = Object.fromEntries(['createImageBitmap','document','fetch'].map(key=>[key,descriptor(key)]));
+  const field = () => {
+    let value='', files=[];
+    return {
+      events:{}, disabled:false, checked:false, validity:{valid:true}, textContent:'',
+      addEventListener(name,fn){ this.events[name]=fn; },
+      fire(name){ return this.events[name](); },
+      get value(){ return value; }, set value(next){ value=String(next); if(next==='') files=[]; },
+      get valueAsNumber(){ return value==='' ? NaN : Number(value); },
+      get files(){ return files; }, set files(next){ files=next; },
+    };
+  };
+  const views = ['[data-batch]','[data-add-views]','[data-front]','[data-side]'];
+  const rect = (w,h) => {
+    const width=64,height=64,data=new Uint8ClampedArray(width*height*4);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const i=4*(y*width+x),v=(Math.abs(x-32)<w/2&&Math.abs(y-32)<h/2)?0:255;
+      data[i]=data[i+1]=data[i+2]=v;data[i+3]=255;
+    }
+    return {width,height,data};
+  };
+  try {
+    globalThis.fetch=()=>{throw new Error('Unexpected public lookup');};
+    globalThis.document={createElement:()=>({
+      getContext:()=> {
+        let photo;
+        return {translate(){},scale(){},drawImage(bitmap){photo=bitmap.image;},getImageData(){return photo;}};
+      }
+    })};
+    globalThis.createImageBitmap=async blob=>({width:64,height:64,image:blob.image,close(){}});
+    const fields=new Map(), get=key=>{if(!fields.has(key))fields.set(key,field());return fields.get(key);};
+    const automatic={querySelector:get,querySelectorAll(selector){
+      return (selector==='input[type=file]'?views:['[data-front]','[data-side]','[data-rotation]','[data-relief]']).map(get);
+    }};
+    const other=new Map(),panel={querySelector(key){
+      if(key==='[data-auto-photo]')return automatic;
+      if(key==='canvas')return {getContext:()=>null};
+      if(!other.has(key))other.set(key,field());return other.get(key);
+    }};
+    let generated;
+    const signal=new AbortController().signal;
+    mountStudioPhotoMeasurement(panel,()=>{},signal,()=>{},source=>{generated=source;},
+      value=>value,'40 x 30 x 50 mm',()=>0);
+    const photo=(name,w,h)=>({name,size:50,type:'image/png',image:rect(w,h)});
+    const batch=get('[data-batch]'),run=get('[data-auto-analyze]'),generate=get('[data-auto-generate]'),status=get('output');
+    batch.files=[photo('object-front.png',24,40),photo('object-back.png',40,24),photo('object-side.png',20,40)];
+    batch.fire('change');
+    for(let tick=0;tick<10&&run.disabled;tick++)await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(run.disabled,false);
+    assert.equal(generate.disabled,false);
+    assert.match(status.textContent,/proporzioni incompatibili, vista opposta esclusa/);
+    assert.match(status.textContent,/stesso oggetto nella stessa posa/);
+    await generate.fire('click');
+    assert.ok(generated instanceof ArrayBuffer && generated.byteLength>84,status.textContent);
+    assert.match(status.textContent,/proporzioni incompatibili, vista opposta esclusa/);
+    assert.match(status.textContent,/STL pronto/);
+  } finally {
+    for(const [key,value] of Object.entries(old)){
+      if(value)Object.defineProperty(globalThis,key,value);else delete globalThis[key];
+    }
+  }
+});
+
+test('opposite-view warnings use the same French translator as the preview element', async () => {
+  // The actual module owns the dictionary; no copied translation table or DOM
+  // is used. Importing the Custom Element only needs inert registration here.
+  const globals = ['HTMLElement','customElements'];
+  const old = Object.fromEntries(globals.map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
+  try {
+    globalThis.HTMLElement = class {};
+    globalThis.customElements = {define(){}};
+    const {studio3dText} = await import('../../web/studio_3d_preview_element.mjs');
+    for (const [source, expected] of [
+      ['Vista frontale/posteriore: ', 'Vue de face/arrière : '],
+      ['Vista laterale opposta: ', 'Vue latérale opposée : '],
+      ['proporzioni incompatibili, vista opposta esclusa. ', 'proportions incompatibles, vue opposée exclue. '],
+      ['sagome incompatibili, vista opposta esclusa. ', 'silhouettes incompatibles, vue opposée exclue. '],
+      ['vista opposta esclusa per ottenere un volume ricostruibile. ', 'vue opposée exclue pour obtenir un volume reconstructible. '],
+      ['Verifica che le foto mostrino lo stesso oggetto nella stessa posa e con luce simile. ', 'Vérifiez que les photos montrent le même objet dans la même position et sous un éclairage similaire. '],
+    ]) {
+      assert.equal(studio3dText('fr',source), expected);
+      assert.equal(studio3dText('it',source), source);
+      assert.equal(studio3dText('fr',expected), expected);
+    }
+  } finally {
+    for(const key of globals) {
+      if(old[key]) Object.defineProperty(globalThis,key,old[key]); else delete globalThis[key];
+    }
+  }
+});
+
+test('Chromium opposite-view exclusion remains localized before and after STL generation',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names = ['studio_3d_preview.mjs','studio_3d_preview_element.mjs',
+      'studio_3d_phone_stand.mjs','studio_3d_fdm.mjs','studio_3d_photo.mjs'];
+    const buildRoot = process.env.AIVEXUS_CAD_STATIC_DIR;
+    const assets = new Map(await Promise.all(names.map(async name =>
+      [name,await readFile(buildRoot ? resolve(buildRoot,name)
+        : new URL('../../web/'+name,import.meta.url),'utf8')])));
+    assets.set('index.html','<!doctype html><button id="pick">Choisir les photos</button><button id="confirm" disabled>Confirmer le STL</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs',`
+      import './studio_3d_preview_element.mjs';
+      globalThis.fetch = async (url) => {
+        if (!String(url).startsWith('/api/cantiere/cad/')) throw Error('Unexpected public lookup');
+        return Response.json({revisions:[],activeJob:null});
+      };
+      const viewer = document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id','web-project:1795000000000000');
+      viewer.setAttribute('project-description','Da foto: oggetto personale 40 x 30 x 50 mm');
+      viewer.setAttribute('project-lang','fr');
+      document.body.append(viewer);
+      const root=viewer.shadowRoot, pick=root.querySelector('[data-batch]');
+      const generate=root.querySelector('[data-auto-generate]');
+      const link=root.querySelector('[data-profile-download]');
+      const status=root.querySelector('[data-auto-status]');
+      const select = new DataTransfer();
+      for (const [name,w,h] of [['object-front.png',24,40],['object-back.png',40,24],['object-side.png',20,40]]) {
+        const c = document.createElement('canvas');
+        c.width=64;c.height=64;
+        const ctx=c.getContext('2d');
+        ctx.fillStyle='white';ctx.fillRect(0,0,64,64);
+        ctx.fillStyle='black';ctx.fillRect((64-w)/2,(64-h)/2,w,h);
+        const bytes=Uint8Array.from(atob(c.toDataURL().split(',')[1]),ch=>ch.charCodeAt(0));
+        select.items.add(new File([bytes],name,{type:'image/png'}));
+      }
+      const warning = 'Vue de face/arrière : proportions incompatibles, vue opposée exclue.';
+      const advice = 'Vérifiez que les photos montrent le même objet dans la même position et sous un éclairage similaire.';
+      const wait = async predicate => {
+        for(let i=0;i<200;i++){
+          if(predicate()) return;
+          await new Promise(resolve=>setTimeout(resolve,20));
+        }
+        throw Error('Photo fixture did not reach expected state: '+status.textContent);
+      };
+      const choose=document.querySelector('#pick'), confirm=document.querySelector('#confirm');
+      const result=document.querySelector('#result');
+      if(!generate.disabled || !link.hidden) throw Error('Photo fixture starts with a premature STL');
+      choose.onclick=async ()=>{
+        choose.disabled=true;
+        pick.files=select.files;
+        pick.dispatchEvent(new Event('change'));
+        await wait(()=>!generate.disabled && link.hidden && status.textContent.includes(warning));
+        if(!status.textContent.includes(advice) || status.textContent.includes('proporzioni incompatibili')) throw Error('French warning unavailable before generation');
+        result.textContent='French exclusion visible, no STL';
+        confirm.disabled=false;
+      };
+      confirm.onclick=async ()=>{
+        if(result.textContent!=='French exclusion visible, no STL' || generate.disabled || !link.hidden) throw Error('No approved STL preparation');
+        confirm.disabled=true;
+        generate.click();
+        await wait(()=>!link.hidden && status.textContent.includes(warning));
+        if(!status.textContent.includes(advice) || status.textContent.includes('proporzioni incompatibili') ||
+          link.download!=='volume-da-foto.stl' || !link.href.startsWith('blob:')) throw Error('French warning or downloadable STL unavailable after generation');
+        result.textContent='French exclusion preserved, STL available';
+      };
+    `);
+    const result = await createChromiumWebVerifier({ executable: chromium })({
+      assets,
+      checks: [
+        {action:'click',selector:'#pick'},
+        // The verifier's text check is synchronous. Keep visible controls under
+        // the same bounded checks used by the existing photo fixtures while
+        // image decoding finishes; then require the exact pre-generation receipt.
+        ...Array(80).fill({action:'text',selector:'#pick',value:'Choisir les photos'}),
+        {action:'text',selector:'#result',value:'French exclusion visible, no STL'},
+        {action:'click',selector:'#confirm'},
+        ...Array(80).fill({action:'text',selector:'#confirm',value:'Confirmer le STL'}),
+        {action:'text',selector:'#result',value:'French exclusion preserved, STL available'},
+      ],
+    });
+    assert.equal(result.status, 'passed', JSON.stringify(result));
+  });

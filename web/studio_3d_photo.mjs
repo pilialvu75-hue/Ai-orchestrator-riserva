@@ -364,8 +364,17 @@ async function readPhotoMask(blob, mirror = false) {
 
 // Compare normalized, mirrored silhouettes with a small tolerance for perspective.
 export function combinePhotoMasks(primary, opposite) {
+  return photoPairEvidence(primary, opposite).profile;
+}
+
+// Preserve the existing geometry and rejection thresholds, but retain the
+// evidence of an unusable opposite view for the owner before exporting STL.
+export function photoPairEvidence(primary, opposite) {
   const {w,h,mask} = primary;
-  if (!opposite || Math.abs((opposite.w/opposite.h)/(w/h)-1) > 0.18) return primary;
+  if (!opposite) return {profile:primary, status:'single'};
+  if (Math.abs((opposite.w/opposite.h)/(w/h)-1) > 0.18) {
+    return {profile:primary, status:'aspect-mismatch'};
+  }
   const merged = mask.slice();
   const dx = Math.max(1,Math.round(opposite.w*0.02));
   const dy = Math.max(1,Math.round(opposite.h*0.01));
@@ -383,8 +392,8 @@ export function combinePhotoMasks(primary, opposite) {
     }
     if (!supported) { merged[i] = 0; removed++; }
   }
-  if (removed > occupied*0.15) return primary;
-  return {...primary,mask:merged,opposite};
+  if (removed > occupied*0.15) return {profile:primary, status:'shape-mismatch'};
+  return {profile:{...primary,mask:merged,opposite}, status:'combined'};
 }
 
 // For figurines only, round each pair of silhouette intervals instead of leaving square corners.
@@ -941,6 +950,14 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       catalogMeasurement.value === height && catalogMeasurement.accession === accession;
     let retrievedMeasurement = null;
     const sources = [];
+    const exclusions = [];
+    const combinePair = (axis, primary, opposite) => {
+      const pair = photoPairEvidence(primary,opposite);
+      if (pair.status === 'aspect-mismatch' || pair.status === 'shape-mismatch') {
+        exclusions.push({axis, reason:pair.status});
+      }
+      return pair.profile;
+    };
     const originals = {};
     profiles.rounded = /statuett|scultur|sculptur|figurine/i.test(description);
     profiles.figure = profiles.rounded;
@@ -972,7 +989,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         }
         if (masks.length) {
           originals[axis] = masks[0];
-          profiles[axis] = combinePhotoMasks(masks[0],masks[1]);
+          profiles[axis] = combinePair(axis,masks[0],masks[1]);
         } else if (savedViews[axis]) profiles[axis] = savedViews[axis];
       }
       let revolved = false;
@@ -1022,7 +1039,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
           }
           if (!masks.length) continue;
           originals[axis] = masks[0];
-          profiles[axis] = combinePhotoMasks(masks[0],masks[1]);
+          profiles[axis] = combinePair(axis,masks[0],masks[1]);
           sources.push((axis === 'front' ? 'frontale' : 'laterale') +
             (profiles[axis] !== masks[0] ? ' con vista opposta' : ''));
         }
@@ -1054,7 +1071,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         // Keep the retrieved public measurement editable.
         code.value = accession;
       }
-      prepared = {accession, profiles, originals, dimensions, sources,
+      prepared = {accession, profiles, originals, dimensions, sources, exclusions,
         catalogHeight, revolved, snapshot};
       message.textContent = summary(prepared) + ' ' + t('Controlla le quote e conferma la generazione STL.');
       generate.disabled = false;
@@ -1066,9 +1083,16 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     }
   }
 
-  function summary({accession, profiles, dimensions, sources, catalogHeight, revolved}) {
+  function summary({accession, profiles, dimensions, sources, exclusions, catalogHeight, revolved}) {
     const display = dimensions.map(value => Number(value.toFixed(2)));
-    return (sources.length ? 'Wikimedia Commons (' + accession + '): ' + sources.join(', ') + '. ' : '') +
+    const warnings = exclusions.map(({axis,reason}) =>
+      t(axis === 'front' ? 'Vista frontale/posteriore: ' : 'Vista laterale opposta: ') +
+      t(reason === 'aspect-mismatch' ? 'proporzioni incompatibili, vista opposta esclusa. ' :
+        reason === 'shape-mismatch' ? 'sagome incompatibili, vista opposta esclusa. ' :
+          'vista opposta esclusa per ottenere un volume ricostruibile. ')).join('');
+    return warnings +
+      (warnings ? t('Verifica che le foto mostrino lo stesso oggetto nella stessa posa e con luce simile. ') : '') +
+      (sources.length ? 'Wikimedia Commons (' + accession + '): ' + sources.join(', ') + '. ' : '') +
       (profiles.relief && profiles.front?.luminance ? 'Rilievo stimato dal contrasto, influenzato da luci e ombre. ' : '') +
       (revolved ? 'Esterno pieno per rotazione della vista frontale. ' : '') +
       t('Quote proposte (L × P × H): ') + display.join(' × ') + ' mm. ' +
@@ -1083,7 +1107,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       return;
     }
     const plan = prepared;
-    const {profiles, originals, dimensions, sources, revolved} = plan;
+    const {profiles, originals, dimensions, sources, exclusions, revolved} = plan;
     invalidate();
     const generationVersion = preparationVersion;
     message.textContent = t('Generazione STL in corso…');
@@ -1111,6 +1135,11 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
           catch { /* the original is still usable */ }
         }
         if (attempt.front !== profiles.front || attempt.side !== profiles.side) {
+          for (const axis of ['front','side']) {
+            if (profiles[axis]?.opposite && attempt[axis] !== profiles[axis]) {
+              exclusions.push({axis, reason:'geometry-fallback'});
+            }
+          }
           sources.splice(0,sources.length,...sources.map(s => s.replace(' con vista opposta','')));
         }
         break;

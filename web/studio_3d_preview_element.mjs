@@ -35,6 +35,12 @@ const french = Object.freeze({
   "Se non hai altre angolazioni, indica un titolo o codice pubblico e scegli la ricerca delle viste.": "Si vous n’avez pas d’autres vues, indiquez un titre ou un numéro public et lancez la recherche.",
   "Inserisci almeno una misura reale prima di generare STL.": "Indiquez au moins une dimension réelle avant de générer le STL.",
   "Controlla le quote e conferma la generazione STL.": "Vérifiez les dimensions et confirmez la génération STL.",
+  "Vista frontale/posteriore: ": "Vue de face/arrière : ",
+  "Vista laterale opposta: ": "Vue latérale opposée : ",
+  "proporzioni incompatibili, vista opposta esclusa. ": "proportions incompatibles, vue opposée exclue. ",
+  "sagome incompatibili, vista opposta esclusa. ": "silhouettes incompatibles, vue opposée exclue. ",
+  "vista opposta esclusa per ottenere un volume ricostruibile. ": "vue opposée exclue pour obtenir un volume reconstructible. ",
+  "Verifica che le foto mostrino lo stesso oggetto nella stessa posa e con luce simile. ": "Vérifiez que les photos montrent le même objet dans la même position et sous un éclairage similaire. ",
   "Quote proposte (L × P × H): ": "Dimensions proposées (L × P × H) : ",
   "Le quote mancanti sono stimate. Verifica dettagli, appoggio e supporti.": "Les dimensions manquantes sont estimées. Vérifiez les détails, l’appui et les supports.",
   "Controlla titolo e codice pubblici e scegli la ricerca delle viste.": "Vérifiez le titre et le numéro publics, puis lancez la recherche des vues.",
@@ -162,11 +168,16 @@ const french = Object.freeze({
   "Indica larghezza, profondità, altezza, pareti e fondo in millimetri.": "Indiquez en millimètres la largeur, la profondeur, la hauteur et l’épaisseur des parois et du fond."
 });
 
+// Keep the same translation path for the real view and deterministic fixtures.
+export function studio3dText(language, text) {
+  return language === 'fr' && Object.hasOwn(french, text) ? french[text] : text;
+}
+
 class AivexusStlPreview extends HTMLElement {
   connectedCallback() {
     const root = this.shadowRoot ?? this.attachShadow({ mode: 'open' });
     const language = (this.getAttribute('project-lang') ?? navigator.language ?? 'it').toLowerCase().split('-')[0];
-    const t = text => language === 'fr' && Object.hasOwn(french, text) ? french[text] : text;
+    const t = text => studio3dText(language, text);
     root.innerHTML = `
       <style>
         :host { display: block; overflow: auto; color: #e5edf5; background: #111822; font: 16px system-ui; }

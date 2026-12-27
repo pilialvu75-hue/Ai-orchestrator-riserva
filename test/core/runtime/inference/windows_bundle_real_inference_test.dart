@@ -21,6 +21,9 @@ enum _DiagnosticDisposition {
   executableUnavailable,
   setupOrSpawnFailed,
   childNonzero,
+  werQueryFailed,
+  werNoMatchingRecord,
+  werParseFailed,
   oversized,
   empty,
   invalidEncoding,
@@ -34,9 +37,16 @@ typedef _DiagnosticCapture = ({
   String? output,
 });
 
-_DiagnosticCapture _finishDiagnostic(int exitCode, bool oversized, List<int> bytes) {
+_DiagnosticCapture _finishDiagnostic(int exitCode, bool oversized, List<int> bytes,
+    {bool wer = false}) {
   if (exitCode != 0) {
-    return (disposition: _DiagnosticDisposition.childNonzero, output: null);
+    final disposition = !wer ? _DiagnosticDisposition.childNonzero : switch (exitCode) {
+      11 => _DiagnosticDisposition.werQueryFailed,
+      12 => _DiagnosticDisposition.werParseFailed,
+      13 => _DiagnosticDisposition.werNoMatchingRecord,
+      _ => _DiagnosticDisposition.childNonzero,
+    };
+    return (disposition: disposition, output: null);
   }
   if (oversized) {
     return (disposition: _DiagnosticDisposition.oversized, output: null);
@@ -50,6 +60,24 @@ _DiagnosticCapture _finishDiagnostic(int exitCode, bool oversized, List<int> byt
   } on FormatException {
     return (disposition: _DiagnosticDisposition.invalidEncoding, output: null);
   }
+}
+
+const _hashFailures = <String>{
+  'invalidPath', 'rootNotDirectory', 'reparsePoint', 'ancestorNotDirectory',
+  'notRegular', 'tooLarge', 'pathUnavailable', 'hashFailed', 'invalidDigest',
+};
+
+Map<String, String>? _parseHashDiagnostic(String output, Set<String> allowed) {
+  if (output.length > 1400 || output.isEmpty) return null;
+  final accepted = <String, String>{};
+  for (final line in output.split(RegExp(r'\r?\n'))) {
+    final match = RegExp(r'^([a-z0-9.-]{1,40})=([a-zA-Z0-9]{1,64})$').firstMatch(line);
+    if (match == null || !allowed.contains(match[1]) || accepted.containsKey(match[1])) return null;
+    final value = match[2]!;
+    if (!_hashFailures.contains(value) && !RegExp(r'^[a-f0-9]{64}$').hasMatch(value)) return null;
+    accepted[match[1]!] = value;
+  }
+  return accepted;
 }
 
 class _BundledProvider extends LocalRuntimeProvider {
@@ -195,35 +223,42 @@ class _BundledProvider extends LocalRuntimeProvider {
         function SafeFile([string]$path) {
           try {
             $full = [IO.Path]::GetFullPath($path)
-            if ($full -notmatch '^[A-Za-z]:\\') { return $false }
+            if ($full -notmatch '^[A-Za-z]:\\') { return 'invalidPath' }
             $cursor = [IO.Path]::GetPathRoot($full)
             $parts = $full.Substring($cursor.Length).Split([char]'\')
-            if ($parts.Length -lt 1 -or $parts.Length -gt 32) { return $false }
+            if ($parts.Length -lt 1 -or $parts.Length -gt 32) { return 'invalidPath' }
             $rootItem = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-            if ($rootItem -isnot [IO.DirectoryInfo] -or
-                ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+            if ($rootItem -isnot [IO.DirectoryInfo]) { return 'rootNotDirectory' }
+            if (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return 'reparsePoint' }
             for ($i=0; $i -lt $parts.Length; $i++) {
-              if (!$parts[$i] -or $parts[$i] -in @('.','..')) { return $false }
+              if (!$parts[$i] -or $parts[$i] -in @('.','..')) { return 'invalidPath' }
               $cursor = Join-Path $cursor $parts[$i]
               $item = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
-              if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+              if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return 'reparsePoint' }
               if ($i -lt $parts.Length-1) {
-                if ($item -isnot [IO.DirectoryInfo]) { return $false }
+                if ($item -isnot [IO.DirectoryInfo]) { return 'ancestorNotDirectory' }
               } else {
-                if ($item -isnot [IO.FileInfo] -or $item.Length -gt 536870912) { return $false }
+                if ($item -isnot [IO.FileInfo]) { return 'notRegular' }
+                if ($item.Length -gt 536870912) { return 'tooLarge' }
               }
             }
-            return $true
-          } catch { return $false }
+            return 'accepted'
+          } catch { return 'pathUnavailable' }
         }
         function EmitHash([string]$label,[string]$path) {
+          $disposition = SafeFile $path
+          if ($disposition -ne 'accepted') {
+            [Console]::WriteLine(('{0}={1}' -f $label,$disposition))
+            return
+          }
           try {
-            if (!(SafeFile $path)) { return }
             $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
             if ($digest -match '^[a-f0-9]{64}$') {
               [Console]::WriteLine(('{0}={1}' -f $label,$digest))
+            } else {
+              [Console]::WriteLine(('{0}=invalidDigest' -f $label))
             }
-          } catch {}
+          } catch { [Console]::WriteLine(('{0}=hashFailed' -f $label)) }
         }
         try {
           $root = Join-Path $env:GITHUB_WORKSPACE 'build\windows\x64\runner\Release'
@@ -249,20 +284,22 @@ class _BundledProvider extends LocalRuntimeProvider {
     }
     final allowed = modern ? <String>{..._modernFiles} : {'llama-completion.exe'};
     if (fixtureMatches) allowed.add('fixture.gguf');
-    final seen = <String>{};
-    final accepted = <String>[];
-    for (final line in output.split(RegExp(r'\r?\n'))) {
-      final match = RegExp(r'^([a-z0-9.-]{1,40})=([a-f0-9]{64})$').firstMatch(line);
-      if (match == null || !allowed.contains(match[1]) || !seen.add(match[1]!)) {
-        stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=sha256 outcome=${_DiagnosticDisposition.invalidPayload.name}');
-        return const ['unavailable'];
-      }
-      accepted.add(line);
+    final parsed = _parseHashDiagnostic(output, allowed);
+    if (parsed == null) {
+      stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=sha256 outcome=${_DiagnosticDisposition.invalidPayload.name}');
+      return const ['unavailable'];
     }
-    // No path traversal or reparse guard changes: missing labels remain
-    // unavailable, without guessing whether the file was absent or rejected.
+    final accepted = <String>[];
     stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=sha256 outcome=accepted');
-    for (final missing in allowed.difference(seen)) {
+    for (final entry in parsed.entries) {
+      if (_hashFailures.contains(entry.value)) {
+        stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=sha256 label=${entry.key} outcome=${entry.value}');
+        accepted.add('${entry.key}=unavailable');
+      } else {
+        accepted.add('${entry.key}=${entry.value}');
+      }
+    }
+    for (final missing in allowed.difference(parsed.keys.toSet())) {
       accepted.add('$missing=unavailable');
     }
     return accepted;
@@ -281,6 +318,8 @@ class _BundledProvider extends LocalRuntimeProvider {
         $end = [DateTimeOffset]::FromUnixTimeMilliseconds($endMs).LocalDateTime
         try {
           $events = Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000;StartTime=$start;EndTime=$end} -MaxEvents 64 -ErrorAction Stop
+        } catch { exit 11 }
+        try {
           foreach ($event in $events) {
             if ($event.ProviderName -ne 'Application Error' -or $event.Id -ne 1000) { continue }
             [xml]$xml = $event.ToXml()
@@ -308,10 +347,10 @@ class _BundledProvider extends LocalRuntimeProvider {
             [Console]::WriteLine(('event=1000 module=' + $module.ToLowerInvariant() + ' exception=' + $code.ToLowerInvariant()))
             exit 0
           }
-        } catch { }
-        exit 1
+        } catch { exit 12 }
+        exit 13
       ''';
-      final capture = await _runDiagnostic(command, maxBytes: 192, seconds: 4);
+      final capture = await _runDiagnostic(command, maxBytes: 192, seconds: 4, wer: true);
       final output = capture.output;
       if (output == null) {
         stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=wer outcome=${capture.disposition.name}');
@@ -332,7 +371,7 @@ class _BundledProvider extends LocalRuntimeProvider {
   }
 
   Future<_DiagnosticCapture> _runDiagnostic(String command,
-      {required int maxBytes, required int seconds}) async {
+      {required int maxBytes, required int seconds, bool wer = false}) async {
     if (_diagnosticShutdownUnconfirmed) {
       return (disposition: _DiagnosticDisposition.suppressedAfterUnconfirmedShutdown, output: null);
     }
@@ -359,7 +398,7 @@ class _BundledProvider extends LocalRuntimeProvider {
       final exitFuture = lookup.exitCode;
       await Future.wait<void>([output, errors, exitFuture.then<void>((_) {})])
           .timeout(Duration(seconds: seconds));
-      return _finishDiagnostic(await exitFuture, oversized, bytes);
+      return _finishDiagnostic(await exitFuture, oversized, bytes, wer: wer);
     } catch (error) {
       // No new file stream in the Dart test. Stop the diagnostic process on
       // any failure or timeout. Never print captured errors or partial data.
@@ -400,6 +439,38 @@ void main() {
     final accepted = _finishDiagnostic(0, false, ascii.encode('ok\r\n'));
     expect(accepted.disposition, _DiagnosticDisposition.accepted);
     expect(accepted.output, 'ok');
+  });
+  test('WER fixed exit-stage codes do not release child output', () {
+    final cases = <(int, _DiagnosticDisposition)>[
+      (11, _DiagnosticDisposition.werQueryFailed),
+      (12, _DiagnosticDisposition.werParseFailed),
+      (13, _DiagnosticDisposition.werNoMatchingRecord),
+      (14, _DiagnosticDisposition.childNonzero),
+    ];
+    for (final (code, expected) in cases) {
+      final result = _finishDiagnostic(code, false, ascii.encode('ignored'), wer: true);
+      expect(result.disposition, expected);
+      expect(result.output, isNull);
+      expect(_finishDiagnostic(code, false, const []).disposition,
+          _DiagnosticDisposition.childNonzero);
+    }
+  });
+  test('hash parser permits only fixed labels, digests and finite failure dispositions', () {
+    const allowed = {'llama-completion.exe', 'fixture.gguf'};
+    final hash = List.filled(64, 'a').join();
+    expect(_parseHashDiagnostic('llama-completion.exe=$hash\nfixture.gguf=reparsePoint', allowed),
+        {'llama-completion.exe': hash, 'fixture.gguf': 'reparsePoint'});
+    for (final failure in _hashFailures) {
+      expect(_parseHashDiagnostic('fixture.gguf=$failure', allowed), {'fixture.gguf': failure});
+    }
+    for (final invalid in [
+      '', 'fixture.gguf=unknownReason', 'other.dll=$hash',
+      'fixture.gguf=pathUnavailable\nfixture.gguf=$hash',
+      'fixture.gguf=C:\\private', 'fixture.gguf=${List.filled(1400, 'a').join()}',
+      'fixture.gguf=$hash\nraw output',
+    ]) {
+      expect(_parseHashDiagnostic(invalid, allowed), isNull);
+    }
   });
   final helper = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_HELPER'];
   final model = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_MODEL'];
