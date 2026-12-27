@@ -10,6 +10,7 @@ class _StreamFlowControlState {
   bool nativeSessionRouteKnown = false;
   bool firstFfiInvocationAttempted = false;
   bool firstFfiInvocationCompleted = false;
+  AndroidVulkanExperimentPermit? experiment;
 }
 
 class _GenerationStartupState {
@@ -240,6 +241,7 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
         resolvedModelPath,
         modelId: modelId,
         cancellationToken: cancellationToken,
+        experiment: flowState.experiment,
       );
       flowState.firstFfiInvocationCompleted = true;
       AndroidFfiRuntimeProvider._log( '[FORENSIC_AFTER_CREATE_SESSION] nativeSessionId=$nativeSessionId', );

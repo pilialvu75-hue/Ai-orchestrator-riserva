@@ -16,6 +16,7 @@ class _AndroidFfiNativeSessionSubsystem {
     String modelPath, {
     String? modelId,
     CancellationToken? cancellationToken,
+    AndroidVulkanExperimentPermit? experiment,
   }) async {
     try {
       final isolateHash = AndroidFfiRuntimeProvider._currentThreadId();
@@ -51,6 +52,9 @@ class _AndroidFfiNativeSessionSubsystem {
           AndroidVulkanMemoryAdmission.applies(reading,
               requestedGpuLayers: desiredGpuLayers, backend: backend);
       var existingSessionId = _owner._nativeSessionsByModel[modelPath];
+      if (experiment != null && existingSessionId != null) {
+        throw StateError('Esperimento Vulkan richiede un modello non residente.');
+      }
       if (scopedVulkan(sample) && existingSessionId != null &&
           bindings.sessionIsActive(existingSessionId) == 1 &&
           bindings.sessionMetrics(existingSessionId)['gpu_layers'] != 0) {
@@ -187,6 +191,7 @@ class _AndroidFfiNativeSessionSubsystem {
         admissionSample, modelBytes: modelBytes,
         requestedGpuLayers: desiredGpuLayers, backend: backend,
         isCancelled: () => cancellationToken?.isCancelled == true,
+        experiment: experiment, modelId: modelId, modelPath: modelPath,
         create: () {
           _log('[FFI_CREATE_SESSION] entering off-ui createSession path=$modelPath');
           _log(
@@ -201,12 +206,22 @@ class _AndroidFfiNativeSessionSubsystem {
           return createNativeSessionOffUi(
             modelPath,
             nGpuLayers: desiredGpuLayers,
+            requireVulkan: experiment != null,
             nCtx: profile.context,
             nBatch: profile.batch,
             nMicroBatch: profile.microBatch,
           );
         },
       );
+      if (experiment != null && created > 0) {
+        // Track the exact allocation before any later startup failure.
+        experiment.nativeSessionId = created;
+        _owner._nativeSessionId = created;
+        _owner._nativeSessionsByModel[modelPath] = created;
+        if ((bindings.sessionMetrics(created)['gpu_layers'] ?? 0) <= 0) {
+          throw StateError('Esperimento Vulkan: nessun offload GPU effettivo.');
+        }
+      }
       _log(
         '[NATIVE_SESSION_LOAD_OFF_UI_END] modelId=${modelId ?? 'unknown'} model_path=$modelPath session=$created gpu_layers=$desiredGpuLayers',
       );
@@ -225,7 +240,7 @@ class _AndroidFfiNativeSessionSubsystem {
       _log(
           '[FFI_CREATE_SESSION_RETURN] returned_session_id=$created path=$modelPath gpu_layers=$desiredGpuLayers');
 
-      if (created <= 0 && desiredGpuLayers > 0) {
+      if (created <= 0 && desiredGpuLayers > 0 && experiment == null) {
         if (scopedVulkan(admissionSample) && cancellationToken?.isCancelled == true) {
           throw const AndroidVulkanAdmissionCancelled();
         }
@@ -291,7 +306,8 @@ class _AndroidFfiNativeSessionSubsystem {
       final postLoad = protectResident
           ? await resources.sampleAfterPending() : await resources.sample();
       if (protectResident) {
-        await AndroidVulkanMemoryAdmission.ensureResident(postLoad, release: () async {
+        await AndroidVulkanMemoryAdmission.ensureResident(postLoad,
+            experiment: experiment != null, release: () async {
           _log('[RESOURCE_GUARD] action=release reason=vulkan_post_load_headroom');
           resources.recordModelPressure(modelId ?? modelPath);
           resources.readNative = null;

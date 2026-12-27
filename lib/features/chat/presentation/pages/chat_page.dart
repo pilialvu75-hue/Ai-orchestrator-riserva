@@ -52,6 +52,8 @@ import 'package:ai_orchestrator/features/chat/presentation/debug/debug_overlay.d
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_input_bar.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_runtime_app_bar.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_local_model_menu.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/android_vulkan_experiment_dialog.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_session_tile.dart';
 import 'package:ai_orchestrator/presentation/chat/components/high_performance_chat_list.dart';
 import 'package:ai_orchestrator/presentation/chat/components/chat_audio_playback_bar.dart';
@@ -1818,6 +1820,36 @@ class _ChatBodyState
     }
   }
 
+  void _openAndroidVulkanExperiment() {
+    if (!mounted || kIsWeb || defaultTargetPlatform != TargetPlatform.android ||
+        _runtimeSettingsService.runtimeMode != AiRuntimeMode.local ||
+        _runtimeSettingsService.localModelSelectionMode != LocalModelSelectionMode.manual) {
+      return;
+    }
+    final state = context.read<ModelDownloadBloc>().state;
+    if (state is! ModelsLoaded) return;
+    final installed = validatedLocalMenuModels(state);
+    for (final model in installed) {
+      if (model.id != state.selectedModelId &&
+          model.effectiveRuntimeModelId != state.selectedModelId) continue;
+      final path = model.localPath;
+      if (path == null || path.trim().isEmpty) return;
+      final id = model.effectiveRuntimeModelId;
+      final experimentSession = 'android-vulkan-experiment-${const Uuid().v4()}';
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => AndroidVulkanExperimentDialog(
+          modelLabel: model.displayName,
+          run: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
+            sessionId: experimentSession, modelId: id, modelPath: path,
+            prompt: prompt, callerToken: token),
+        ),
+      );
+      return;
+    }
+  }
+
   Widget _buildLocalModelSelector(Color surfaceColor, {required bool compact}) {
     final l10n = context.l10n;
     final automatic = _runtimeSettingsService.localModelSelectionMode ==
@@ -2459,6 +2491,11 @@ class _ChatBodyState
               key: ValueKey('runtime-notice-${widget.chatNavigation.sessionId}'),
               message: _runtimeMessageForState(state),
               settingsLabel: context.l10n.t('settings'),
+              onVulkanExperiment: !isLoading && !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.android &&
+                  _runtimeSettingsService.runtimeMode == AiRuntimeMode.local &&
+                  _runtimeSettingsService.localModelSelectionMode == LocalModelSelectionMode.manual
+                  ? _openAndroidVulkanExperiment : null,
               onSettings: state is ChatLoaded && state.suggestOpeningSettings
                   ? widget.onSettings
                   : null,
