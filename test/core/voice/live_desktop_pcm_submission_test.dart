@@ -136,6 +136,209 @@ void main() {
     expect(fixture.loop.isSessionActive, isFalse);
   });
 
+  test('token-only EOF fails instead of saving or speaking unfinished text', () async {
+    final native = _FakeAudioStream();
+    final fixture = _Fixture(native);
+    fixture.runtime.emitIncomplete = true;
+    addTearDown(fixture.dispose);
+    await fixture.turn().timeout(const Duration(seconds: 2));
+    expect(fixture.errors, [
+      'Risposta Live interrotta prima del completamento. Riprova.',
+    ]);
+    expect(fixture.userTexts, ['Domanda.']);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(native.pushes, 0);
+    expect(fixture.loop.phase, LiveVoicePhase.idle);
+    expect(fixture.loop.isSessionActive, isFalse);
+
+    fixture.runtime.emitIncomplete = false;
+    fixture.errors.clear();
+    await fixture.turn();
+    expect(fixture.errors, isEmpty);
+    expect(fixture.assistantTexts, ['Risposta.']);
+    expect(native.successfulPushes, 1);
+  });
+
+  test('Stop before a terminal result does not persist a partial answer', () async {
+    final native = _FakeAudioStream();
+    final fixture = _Fixture(native);
+    fixture.runtime.emitIncomplete = true;
+    fixture.runtime.blockAfterPartial = true;
+    addTearDown(fixture.dispose);
+    final firstTurn = fixture.turn();
+    await fixture.runtime.partialDelivered.future.timeout(const Duration(seconds: 2));
+    await fixture.loop.stopLiveSession();
+    fixture.runtime.releasePartial.complete();
+    await firstTurn.timeout(const Duration(seconds: 2));
+    expect(fixture.errors, isEmpty);
+    expect(fixture.userTexts, ['Domanda.']);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(native.pushes, 0);
+    expect(fixture.loop.phase, LiveVoicePhase.idle);
+
+    fixture.runtime.emitIncomplete = false;
+    fixture.runtime.blockAfterPartial = false;
+    await fixture.turn();
+    expect(fixture.errors, isEmpty);
+    expect(fixture.assistantTexts, ['Risposta.']);
+    expect(native.successfulPushes, 1);
+  });
+
+  test('unsuccessful terminal state is rejected even without the error flag', () async {
+    final native = _FakeAudioStream();
+    final fixture = _Fixture(native);
+    fixture.runtime.emitIncomplete = true;
+    fixture.runtime.emitFailedTerminal = true;
+    addTearDown(fixture.dispose);
+    await fixture.turn().timeout(const Duration(seconds: 2));
+    expect(fixture.errors, ['Voice inference error']);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(native.pushes, 0);
+    expect(fixture.loop.phase, LiveVoicePhase.idle);
+  });
+
+  for (final failure in ['eof', 'error', 'stop']) {
+    test('plain VoiceEngine aborts queued punctuation on $failure before next turn', () async {
+      final voice = _PlainVoice()..holdFirstStop = failure == 'stop';
+      final runtime = _Runtime()
+        ..emitIncomplete = true
+        ..incompleteText = 'Parziale.'
+        ..secondIncompleteText = ' Altra.'
+        ..blockAfterPartial = true
+        ..emitFailedTerminal = failure == 'error';
+      final loop = VoiceLoopManager(
+        engine: voice, runtimeProvider: runtime, localAiRepository: _Repository(),
+      );
+      addTearDown(() async {
+        if (!runtime.releasePartial.isCompleted) runtime.releasePartial.complete();
+        if (!voice.releaseSpeak.isCompleted) voice.releaseSpeak.complete();
+        if (!voice.releaseStop.isCompleted) voice.releaseStop.complete();
+        await loop.dispose();
+        await voice.dispose();
+      });
+      final assistant = <String>[], errors = <String>[];
+      Future<void> turn() => loop.startLiveSession(
+        modelPath: '/fixture/model.gguf', modelId: 'fixture-local',
+        onAssistantTranscript: (text) async { assistant.add(text); },
+        onError: errors.add,
+      );
+
+      final first = turn();
+      await runtime.partialDelivered.future.timeout(const Duration(seconds: 2));
+      await voice.firstSpeak.future.timeout(const Duration(seconds: 2));
+      final stop = failure == 'stop' ? loop.stopLiveSession() : null;
+      if (stop != null) await voice.firstStop.future.timeout(const Duration(seconds: 2));
+      runtime.releasePartial.complete();
+      await voice.firstStop.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      // A non-sequence engine may still be unwinding its speak Future
+      // after stopSpeaking completes. No overlapping session is admitted.
+      expect(loop.isSessionActive, isTrue);
+      expect(voice.speechStopCalls, 1, reason: 'initial Stop is shared');
+      if (stop != null) {
+        voice.releaseStop.complete();
+        await stop.timeout(const Duration(seconds: 2));
+      }
+      await turn().timeout(const Duration(seconds: 2));
+      expect(voice.spoken, ['Parziale.']);
+      voice.releaseSpeak.complete();
+      await first.timeout(const Duration(seconds: 2));
+      expect(assistant, isEmpty);
+      expect(voice.spoken, ['Parziale.']);
+      expect(voice.isSpeaking, isFalse);
+      expect(voice.speechStopCalls, 2, reason: 'one initial and one late-output stop');
+      expect(errors, switch (failure) {
+        'eof' => ['Risposta Live interrotta prima del completamento. Riprova.'],
+        'error' => ['Voice inference error'],
+        _ => <String>[],
+      });
+      expect(loop.isSessionActive, isFalse);
+      expect(loop.phase, LiveVoicePhase.idle);
+
+      runtime.emitIncomplete = false;
+      errors.clear();
+      await turn().timeout(const Duration(seconds: 3));
+      expect(assistant, ['Risposta.']);
+      expect(voice.spoken, ['Parziale.', 'Risposta.']);
+      expect(voice.speechStopCalls, 2, reason: 'successful next turn does not stop');
+      expect(errors, isEmpty);
+      expect(loop.isSessionActive, isFalse);
+    });
+  }
+
+  test('plain engine Stop before speech invokes only one native stop', () async {
+    final voice = _PlainVoice();
+    final runtime = _Runtime()..emitIncomplete = true..blockAfterPartial = true;
+    final loop = VoiceLoopManager(
+      engine: voice, runtimeProvider: runtime, localAiRepository: _Repository(),
+    );
+    addTearDown(() async {
+      if (!runtime.releasePartial.isCompleted) runtime.releasePartial.complete();
+      await loop.dispose();
+      await voice.dispose();
+    });
+    final assistant = <String>[], errors = <String>[];
+    final turn = loop.startLiveSession(
+      modelPath: '/fixture/model.gguf', modelId: 'fixture-local',
+      onAssistantTranscript: (text) async { assistant.add(text); },
+      onError: errors.add,
+    );
+    await runtime.partialDelivered.future.timeout(const Duration(seconds: 2));
+    await loop.stopLiveSession();
+    runtime.releasePartial.complete();
+    await turn.timeout(const Duration(seconds: 2));
+    expect(voice.speechStopCalls, 1);
+    expect(voice.spoken, isEmpty);
+    expect(assistant, isEmpty);
+    expect(errors, isEmpty);
+    expect(loop.isSessionActive, isFalse);
+  });
+
+  test('plain engine Stop during playback preserves completed text without third stop', () async {
+    final voice = _PlainVoice();
+    final runtime = _Runtime();
+    final loop = VoiceLoopManager(
+      engine: voice, runtimeProvider: runtime, localAiRepository: _Repository(),
+    );
+    addTearDown(() async {
+      if (!voice.releaseSpeak.isCompleted) voice.releaseSpeak.complete();
+      await loop.dispose();
+      await voice.dispose();
+    });
+    final assistant = <String>[], errors = <String>[];
+    final turn = loop.startLiveSession(
+      modelPath: '/fixture/model.gguf', modelId: 'fixture-local',
+      onAssistantTranscript: (text) async { assistant.add(text); },
+      onError: errors.add,
+    );
+    await voice.firstSpeak.future.timeout(const Duration(seconds: 2));
+    await runtime.terminalDelivered.future.timeout(const Duration(seconds: 2));
+    await loop.stopLiveSession();
+    expect(voice.speechStopCalls, 1);
+    voice.releaseSpeak.complete();
+    await turn.timeout(const Duration(seconds: 2));
+    expect(voice.speechStopCalls, 2);
+    expect(voice.isSpeaking, isFalse);
+    expect(assistant, ['Risposta.']);
+    expect(errors, isEmpty);
+    expect(loop.isSessionActive, isFalse);
+  });
+
+  for (final terminalText in ['Risposta.', 'Risposta normalizzata.']) {
+    test('successful terminal without new delta preserves streamed answer: $terminalText', () async {
+      final native = _FakeAudioStream();
+      final fixture = _Fixture(native);
+      fixture.runtime.terminalText = terminalText;
+      addTearDown(fixture.dispose);
+      await fixture.turn();
+      // The assembler's existing mismatch policy retains text already
+      // streamed/spoken, instead of duplicating a divergent final wording.
+      expect(fixture.assistantTexts, ['Risposta.']);
+      expect(native.successfulPushes, 1);
+      expect(fixture.errors, isEmpty);
+    });
+  }
+
   for (final initFailure in [true, false]) {
     test('Live native ${initFailure ? 'init' : 'push'} failure is visible; next turn succeeds', () async {
       final native = _FakeAudioStream()
@@ -212,6 +415,9 @@ void main() {
     addTearDown(fixture.dispose);
     final firstTurn = fixture.turn();
     await native.firstPush.future.timeout(const Duration(seconds: 2));
+    // Distinguish cancellation while playing a genuinely complete answer
+    // from cancellation before the runtime ever delivered a terminal result.
+    await fixture.runtime.terminalDelivered.future.timeout(const Duration(seconds: 2));
     await fixture.loop.stopLiveSession();
     await firstTurn;
     expect(fixture.errors, isEmpty);
@@ -258,12 +464,13 @@ final class _Fixture {
     );
     loop = VoiceLoopManager(
       engine: engine,
-      runtimeProvider: _Runtime(),
+      runtimeProvider: runtime,
       localAiRepository: _Repository(),
       sttTimeout: sttTimeout,
     );
   }
   final recognizer = _Recognizer();
+  final runtime = _Runtime();
   late final IsolatedKokoroVoiceEngine engine;
   late final VoiceLoopManager loop;
   final errors = <String>[];
@@ -337,15 +544,83 @@ final class _Recognizer implements VoiceEngine {
   Future<void> dispose() async {}
 }
 
+final class _PlainVoice extends _Recognizer {
+  final spoken = <String>[];
+  final firstSpeak = Completer<void>();
+  final firstStop = Completer<void>();
+  final releaseSpeak = Completer<void>();
+  final releaseStop = Completer<void>();
+  bool holdFirstStop = false;
+  bool _speaking = false;
+  int speechStopCalls = 0;
+
+  @override
+  bool get isSpeaking => _speaking;
+
+  @override
+  Future<void> speak(String text) async {
+    spoken.add(text);
+    _speaking = true;
+    if (!firstSpeak.isCompleted) {
+      firstSpeak.complete();
+      await releaseSpeak.future;
+      // Simulate native enqueue after the first stop returned.
+      _speaking = true;
+      return;
+    }
+    _speaking = false;
+  }
+
+  @override
+  Future<void> stopSpeaking() async {
+    speechStopCalls++;
+    final first = !firstStop.isCompleted;
+    if (first) firstStop.complete();
+    // Simulate native cancellation returning before its worker unwinds.
+    _speaking = false;
+    if (first && holdFirstStop) await releaseStop.future;
+  }
+}
+
 final class _Runtime implements LocalRuntimeProvider {
+  bool emitIncomplete = false;
+  bool blockAfterPartial = false;
+  bool emitFailedTerminal = false;
+  String incompleteText = 'Incompleta';
+  String? secondIncompleteText;
+  String terminalText = 'Risposta.';
+  final partialDelivered = Completer<void>();
+  final releasePartial = Completer<void>();
+  final terminalDelivered = Completer<void>();
+
   @override
   TokenStream streamInference({
     required InferenceRequest request,
     required CancellationToken cancellationToken,
   }) async* {
     expect(request.isOffline, isTrue);
+    if (emitIncomplete) {
+      // No punctuation: the unfinished reply is buffered until a valid
+      // terminal marker, and must never be flushed on error or cancellation.
+      yield InferenceResponse.token(text: incompleteText);
+      if (secondIncompleteText != null) {
+        yield InferenceResponse.token(text: secondIncompleteText!);
+      }
+      if (!partialDelivered.isCompleted) partialDelivered.complete();
+      if (blockAfterPartial) await releasePartial.future;
+      if (emitFailedTerminal && !cancellationToken.isCancelled) {
+        yield const InferenceResponse(
+          text: 'Incompleta',
+          timestamp: 0,
+          isFinal: true,
+          terminalState: InferenceTerminalState.failed,
+        );
+      }
+      return;
+    }
     yield InferenceResponse.token(text: 'Risposta.');
-    yield InferenceResponse.finalChunk(text: 'Risposta.', tokensGenerated: 1);
+    yield InferenceResponse.finalChunk(text: terminalText, tokensGenerated: 1);
+    if (!terminalDelivered.isCompleted) terminalDelivered.complete();
   }
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

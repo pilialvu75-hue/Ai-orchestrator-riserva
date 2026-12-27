@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:ai_orchestrator/core/voice/voice_tts_preference.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:ai_orchestrator/core/voice/sherpa_onnx_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
@@ -50,6 +51,7 @@ class _ModelManagementView extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
               children: [
+                if (Platform.isWindows) const _VoiceEndpointSelector(),
                 if (Platform.isAndroid) const _VoiceTtsSelector(),
                 if (Platform.isAndroid) const Padding(
                   padding: EdgeInsets.only(bottom: 16),
@@ -376,6 +378,103 @@ class _FileRow extends StatelessWidget {
   }
 }
 
+
+/// Save only the next-start profile. The shared engine and microphone are
+/// untouched here, including when a recognition session is in progress.
+class _VoiceEndpointSelector extends StatefulWidget {
+  const _VoiceEndpointSelector();
+
+  @override
+  State<_VoiceEndpointSelector> createState() => _VoiceEndpointSelectorState();
+}
+
+class _VoiceEndpointSelectorState extends State<_VoiceEndpointSelector> {
+  late final AsrEndpointPreferenceStore _store;
+  AsrEndpointProfile? _selected;
+  bool _busy = true;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _store = AsrEndpointPreferenceStore.fromPreferences(di.sl<SharedPreferences>());
+    _load();
+  }
+
+  Future<void> _load() async {
+    final persisted = await AsrEndpointPreference.reload(_store, isWindows: Platform.isWindows);
+    if (!mounted) return;
+    setState(() {
+      _selected = persisted;
+      _busy = false;
+      if (persisted == null) {
+        _notice = 'Impostazione non verificabile. Riapri questo menu per riprovare.';
+      }
+    });
+  }
+
+  Future<void> _change(bool enabled) async {
+    if (_busy || _selected == null || !Platform.isWindows) return;
+    final profile = enabled
+        ? AsrEndpointProfile.windowsRapidTrial : AsrEndpointProfile.standard;
+    setState(() { _busy = true; _notice = null; });
+    try {
+      final result = await AsrEndpointPreference.save(_store, profile, isWindows: true);
+      if (!mounted) return;
+      setState(() {
+        _selected = result.profile;
+        _notice = result.saved
+            ? 'Scelta salvata. Chiudi e riapri l’app per applicarla.'
+            : result.profile == null
+                ? 'Salvataggio non verificabile. Riapri questo menu per riprovare.'
+                : 'Salvataggio non confermato. Mostro il valore riletto.';
+      });
+    } catch (_) {
+      if (mounted) setState(() {
+        _selected = null;
+        _notice = 'Impostazione non verificabile. Riapri questo menu per riprovare.';
+      });
+    } finally {
+      if (mounted) setState(() { _busy = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: const Color(0xFF151515),
+      child: Column(
+        children: [
+          if (_selected == null)
+            ListTile(
+              title: const Text('Fine parlato rapida (sperimentale)',
+                style: TextStyle(color: Colors.white)),
+              subtitle: Text(_busy ? 'Lettura impostazione…' : 'Stato sconosciuto.',
+                style: const TextStyle(color: Colors.white70)),
+            )
+          else
+          SwitchListTile(
+            title: const Text('Fine parlato rapida (sperimentale)',
+              style: TextStyle(color: Colors.white)),
+            subtitle: const Text(
+              'Windows • Live e dettatura. Riduce l’attesa dopo il parlato da 1,4 a 0,8 s; '
+              'le pause nella frase possono essere interpretate come fine. '
+              'Serve riavviare l’app. Non riapre il microfono automaticamente.',
+              style: TextStyle(color: Colors.white70),
+            ),
+            value: _selected == AsrEndpointProfile.windowsRapidTrial,
+            onChanged: _busy ? null : _change,
+          ),
+          if (_notice != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(_notice!, style: const TextStyle(color: Colors.white70)),
+            ),
+        ],
+      ),
+    );
+  }
+}
 
 /// Audio-output choice is deliberately separate from the existing STT model
 /// integrity/download settings. Unsupported alternatives are not selectable.
