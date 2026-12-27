@@ -192,6 +192,9 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   // Open on projects, not the technical diagnostics screen.
   int _selectedIndex = 1;
   int _newProjectRequest = 0;
+  bool _startWithPhoto = false;
+  bool _startWithWeb = false;
+  String _newProjectBrief = '';
   AivexusProjectKind _newProjectKind = AivexusProjectKind.software;
   Timer? _presenceTimer;
 
@@ -228,14 +231,34 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   }
 
   @override
+  void didUpdateWidget(covariant WorkshopWebHome oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.projectStorage.accountScope != widget.projectStorage.accountScope) {
+      // Composer text is account-session local, not a saved draft.
+      _newProjectBrief = '';
+      _startWithPhoto = false;
+      _startWithWeb = false;
+      _newProjectKind = AivexusProjectKind.software;
+    }
+  }
+
+  @override
   void dispose() {
     _presenceTimer?.cancel();
     super.dispose();
   }
 
-  void _openNewProject(AivexusProjectKind kind) {
+  void _openNewProject(
+    AivexusProjectKind kind, {
+    bool photo = false,
+    bool web = false,
+    String brief = '',
+  }) {
     setState(() {
       _newProjectKind = kind;
+      _startWithPhoto = photo;
+      _startWithWeb = web;
+      _newProjectBrief = brief;
       _selectedIndex = 1;
       _newProjectRequest++;
     });
@@ -509,6 +532,9 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
             storage: widget.projectStorage,
             newProjectRequest: _newProjectRequest,
             newProjectKind: _newProjectKind,
+            startWithPhoto: _startWithPhoto,
+            startWithWeb: _startWithWeb,
+            newProjectBrief: _newProjectBrief,
             onOpenWebStudio: (projectId, brief) => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => WorkshopWebLanguageScope(
@@ -524,7 +550,11 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
             ),
           ),
           WorkshopWebConstructorPage(
+            key: ValueKey<String?>(widget.projectStorage.accountScope),
             onNewProject: _openNewProject,
+            onOpenDraft: (kind, brief) => _openNewProject(kind, brief: brief),
+            onNewWebApp: () => _openNewProject(AivexusProjectKind.software, web: true),
+            onNewPhoto: () => _openNewProject(AivexusProjectKind.cad, photo: true),
             onOpenImages: () => _openCreativeStudio(comic: false),
             onOpenComics: () => _openCreativeStudio(comic: true),
           ),

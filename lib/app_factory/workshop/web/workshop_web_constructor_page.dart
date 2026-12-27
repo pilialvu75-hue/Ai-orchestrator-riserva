@@ -1,115 +1,230 @@
 import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_project_extension.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-/// Navigation-only entry point: use the existing project/studio workflows,
-/// never start inference, persist a draft or grant access from this menu.
-class WorkshopWebConstructorPage extends StatelessWidget {
+/// Navigation-only conversation entry point: use the existing editable
+/// project/studio workflows. Never infer, persist a draft or grant access here.
+class WorkshopWebConstructorPage extends StatefulWidget {
   const WorkshopWebConstructorPage({
     super.key,
     required this.onNewProject,
+    required this.onOpenDraft,
+    required this.onNewWebApp,
+    required this.onNewPhoto,
     required this.onOpenImages,
     required this.onOpenComics,
   });
 
   final ValueChanged<AivexusProjectKind> onNewProject;
+  final void Function(AivexusProjectKind, String) onOpenDraft;
+  final VoidCallback onNewWebApp;
+  final VoidCallback onNewPhoto;
   final VoidCallback onOpenImages;
   final VoidCallback onOpenComics;
 
   @override
+  State<WorkshopWebConstructorPage> createState() =>
+      _WorkshopWebConstructorPageState();
+}
+
+class _WorkshopWebConstructorPageState
+    extends State<WorkshopWebConstructorPage> {
+  // Match the existing Web generator's public input ceiling. This composer
+  // is a handoff, not generation: it does not truncate overlong input.
+  static const _maxBriefLength = 8000;
+  final _brief = TextEditingController();
+  AivexusProjectKind _kind = AivexusProjectKind.software;
+
+  bool get _canOpenDraft =>
+      _brief.text.trim().isNotEmpty && _brief.text.length <= _maxBriefLength;
+
+  @override
+  void dispose() {
+    _brief.dispose();
+    super.dispose();
+  }
+
+  void _openDraft() {
+    if (!_canOpenDraft) return;
+    // Keep the text editable here as well if navigation is busy. The existing
+    // chooser owns validation, proposal generation and explicit approval.
+    widget.onOpenDraft(_kind, _brief.text);
+  }
+
+  @override
   Widget build(BuildContext context) {
     String tr(String source) => WorkshopWebLanguageScope.tr(context, source);
-    final entries = <({String id, String title, String detail,
-      IconData icon, VoidCallback open})>[
+    final colors = Theme.of(context).colorScheme;
+    final kinds = <(AivexusProjectKind, String)>[
+      (AivexusProjectKind.software, 'Applicazioni'),
+      (AivexusProjectKind.cad, 'Stampa 3D'),
+      (AivexusProjectKind.game, 'Videogiochi'),
+    ];
+    final entries = <({
+      String id,
+      String title,
+      String detail,
+      IconData icon,
+      VoidCallback open
+    })>[
       (
         id: 'app',
         title: 'Applicazioni',
         detail: 'Descrivi l’app e prepara una proposta da approvare.',
         icon: Icons.apps_outlined,
-        open: () => onNewProject(AivexusProjectKind.software),
+        open: () => widget.onNewProject(AivexusProjectKind.software),
       ),
       (
         id: '3d',
         title: 'Stampa 3D',
-        detail: 'Crea una bozza da descrizione o fotografia; apri poi lo Studio 3D.',
+        detail:
+            'Crea una bozza da descrizione o fotografia; apri poi lo Studio 3D.',
         icon: Icons.view_in_ar_outlined,
-        open: () => onNewProject(AivexusProjectKind.cad),
+        open: () => widget.onNewProject(AivexusProjectKind.cad),
       ),
       (
         id: 'game',
         title: 'Videogiochi',
         detail: 'Crea una bozza di gioco 2D per il browser.',
         icon: Icons.sports_esports_outlined,
-        open: () => onNewProject(AivexusProjectKind.game),
+        open: () => widget.onNewProject(AivexusProjectKind.game),
       ),
       (
         id: 'images',
         title: 'Immagini',
         detail: 'Apri lo Studio per lavorare sulle immagini.',
         icon: Icons.image_outlined,
-        open: onOpenImages,
+        open: widget.onOpenImages,
       ),
       (
         id: 'comics',
         title: 'Fumetti',
         detail: 'Apri lo Studio per preparare un fumetto.',
         icon: Icons.auto_stories_outlined,
-        open: onOpenComics,
+        open: widget.onOpenComics,
       ),
     ];
 
     return SafeArea(
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1050),
-          child: ListView(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: SingleChildScrollView(
             key: const Key('web_constructor_menu'),
             padding: const EdgeInsets.all(16),
-            children: [
-              Text(
-                tr('Cosa vuoi creare?'),
-                style: Theme.of(context).textTheme.headlineMedium,
-              ),
-              const SizedBox(height: 8),
-              Text(tr('Scegli un percorso: aprire il menu non avvia generazioni.')),
-              const SizedBox(height: 20),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  const gap = 12.0;
-                  final columns = constraints.maxWidth >= 660 ? 2 : 1;
-                  final width =
-                      (constraints.maxWidth - gap * (columns - 1)) / columns;
-                  return Wrap(
-                    spacing: gap,
-                    runSpacing: gap,
-                    children: [
-                      for (final entry in entries)
-                        SizedBox(
-                          width: width,
-                          child: Card(
-                            margin: EdgeInsets.zero,
-                            child: ListTile(
-                              key: Key('web_constructor_${entry.id}'),
-                              contentPadding: const EdgeInsets.all(16),
-                              leading: Icon(entry.icon, size: 28),
-                              title: Text(
-                                tr(entry.title),
-                                style: const TextStyle(fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: Padding(
-                                padding: const EdgeInsets.only(top: 6),
-                                child: Text(tr(entry.detail)),
-                              ),
-                              trailing: const Icon(Icons.chevron_right),
-                              onTap: entry.open,
-                            ),
-                          ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          tr('Cosa vuoi creare?'),
+                          style: Theme.of(context).textTheme.headlineSmall,
                         ),
+                        const SizedBox(height: 8),
+                        Text(tr(
+                            'Scegli un tipo e descrivi il risultato. Aprire la bozza non avvia generazioni.')),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: colors.outlineVariant),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      DropdownButton<AivexusProjectKind>(
+                        key: const Key('web_constructor_draft_kind'),
+                        value: _kind,
+                        isExpanded: true,
+                        items: [
+                          for (final (kind, title) in kinds)
+                            DropdownMenuItem<AivexusProjectKind>(
+                              value: kind,
+                              child: Text('${tr('Tipo')} · ${tr(title)}'),
+                            ),
+                        ],
+                        onChanged: (kind) {
+                          if (kind != null) setState(() => _kind = kind);
+                        },
+                      ),
+                      TextField(
+                        key: const Key('web_constructor_brief'),
+                        controller: _brief,
+                        minLines: 2,
+                        maxLines: 5,
+                        maxLength: _maxBriefLength,
+                        maxLengthEnforcement: MaxLengthEnforcement.none,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          labelText: tr('Scrivi cosa vuoi creare'),
+                          border: InputBorder.none,
+                          errorText: _brief.text.length > _maxBriefLength
+                              ? tr('Testo troppo lungo: riducilo prima di continuare.')
+                              : null,
+                        ),
+                      ),
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: FilledButton.icon(
+                          key: const Key('web_constructor_open_draft'),
+                          onPressed: _canOpenDraft ? _openDraft : null,
+                          icon: const Icon(Icons.arrow_upward),
+                          label: Text(tr('Apri bozza modificabile')),
+                        ),
+                      ),
                     ],
-                  );
-                },
-              ),
-            ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(tr(
+                    'Scegli un percorso: aprire il menu non avvia generazioni.')),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in entries)
+                      Tooltip(
+                        message: tr(entry.detail),
+                        child: OutlinedButton.icon(
+                          key: Key('web_constructor_${entry.id}'),
+                          onPressed: entry.open,
+                          icon: Icon(entry.icon),
+                          label: Text(tr(entry.title)),
+                        ),
+                      ),
+                    OutlinedButton.icon(
+                      key: const Key('web_constructor_web_only'),
+                      onPressed: widget.onNewWebApp,
+                      icon: const Icon(Icons.web),
+                      label: Text('${tr('Applicazioni')} · Web'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('web_constructor_photo'),
+                      onPressed: widget.onNewPhoto,
+                      icon: const Icon(Icons.add_a_photo_outlined),
+                      label: Text('${tr('Stampa 3D')} · ${tr('Da foto')}'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

@@ -108,6 +108,10 @@ const Map<String, Map<String, String>> _translations = {
   },
   'fr': {
     'Costruttore': 'Constructeur',
+    'Scegli un tipo e descrivi il risultato. Aprire la bozza non avvia generazioni.': 'Choisissez un type et décrivez le résultat. Ouvrir le brouillon ne lance aucune création.',
+    'Scrivi cosa vuoi creare': 'Décrivez ce que vous voulez créer',
+    'Apri bozza modificabile': 'Ouvrir le brouillon modifiable',
+    'Testo troppo lungo: riducilo prima di continuare.': 'Texte trop long : raccourcissez-le avant de continuer.',
     'Scegli un percorso: aprire il menu non avvia generazioni.': 'Choisissez un parcours : ouvrir le menu ne lance aucune création.',
     'Applicazioni': 'Applications',
     'Descrivi l’app e prepara una proposta da approvare.': 'Décrivez l’application et préparez une proposition à approuver.',
@@ -564,6 +568,10 @@ const Map<String, Map<String, String>> _translations = {
   },
   'en': {
     'Costruttore': 'Builder',
+    'Scegli un tipo e descrivi il risultato. Aprire la bozza non avvia generazioni.': 'Choose a type and describe the result. Opening the draft does not start generation.',
+    'Scrivi cosa vuoi creare': 'Describe what you want to create',
+    'Apri bozza modificabile': 'Open editable draft',
+    'Testo troppo lungo: riducilo prima di continuare.': 'Text is too long: shorten it before continuing.',
     'Scegli un percorso: aprire il menu non avvia generazioni.': 'Choose a workflow: opening this menu does not start generation.',
     'Applicazioni': 'Applications',
     'Descrivi l’app e prepara una proposta da approvare.': 'Describe the app and prepare a proposal for approval.',
@@ -973,6 +981,10 @@ const Map<String, Map<String, String>> _translations = {
   },
   'es': {
     'Costruttore': 'Constructor',
+    'Scegli un tipo e descrivi il risultato. Aprire la bozza non avvia generazioni.': 'Elige un tipo y describe el resultado. Abrir el borrador no inicia ninguna generación.',
+    'Scrivi cosa vuoi creare': 'Describe lo que quieres crear',
+    'Apri bozza modificabile': 'Abrir borrador editable',
+    'Testo troppo lungo: riducilo prima di continuare.': 'Texto demasiado largo: redúcelo antes de continuar.',
     'Scegli un percorso: aprire il menu non avvia generazioni.': 'Elige un proceso: abrir este menú no inicia ninguna generación.',
     'Applicazioni': 'Aplicaciones',
     'Descrivi l’app e prepara una proposta da approvare.': 'Describe la aplicación y prepara una propuesta para aprobar.',

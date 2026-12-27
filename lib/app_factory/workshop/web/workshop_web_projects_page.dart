@@ -20,6 +20,9 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
     required this.storage,
     this.onOpenWebStudio,
     this.newProjectRequest = 0,
+    this.startWithPhoto = false,
+    this.startWithWeb = false,
+    this.newProjectBrief = '',
     this.newProjectKind = AivexusProjectKind.software,
   });
 
@@ -28,6 +31,10 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
   final void Function(String projectId, String brief)? onOpenWebStudio;
   /// Change this token to open the existing new-project chooser from navigation.
   final int newProjectRequest;
+  final bool startWithPhoto;
+  final bool startWithWeb;
+  /// In-memory composer handoff; ordinary navigation still starts empty.
+  final String newProjectBrief;
   /// Optional domain selected in Costruttore. Existing New Project defaults
   /// to software and the original editable chooser remains available.
   final AivexusProjectKind newProjectKind;
@@ -76,6 +83,15 @@ final class _WorkshopWebProjectsPageState
   void didUpdateWidget(covariant WorkshopWebProjectsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.storage, oldWidget.storage)) {
+      if (widget.storage.accountScope != oldWidget.storage.accountScope) {
+        // A handed-off brief is only for the current account, even while the
+        // chooser is hidden. Reset its editor and transient selection state.
+        _titleController.clear();
+        _goalController.clear();
+        _selectedPlatforms.clear();
+        _newProjectKind = AivexusProjectKind.software;
+        _cadFromPhoto = false;
+      }
       _projects = const <WorkshopWebProject>[];
       _trash = const <WorkshopWebProject>[];
       _selectedProject = null;
@@ -86,7 +102,14 @@ final class _WorkshopWebProjectsPageState
       _reload();
     }
     if (widget.newProjectRequest != oldWidget.newProjectRequest) {
-      if (!_busy) _startNewProject(kind: widget.newProjectKind);
+      if (!_busy) {
+        _startNewProject(
+          kind: widget.newProjectKind,
+          fromPhoto: widget.startWithPhoto,
+          webOnly: widget.startWithWeb,
+          initialBrief: widget.newProjectBrief,
+        );
+      }
     }
   }
 
@@ -250,13 +273,19 @@ final class _WorkshopWebProjectsPageState
     );
   }
 
-  void _startNewProject({AivexusProjectKind kind = AivexusProjectKind.software}) {
+  void _startNewProject({
+    AivexusProjectKind kind = AivexusProjectKind.software,
+    bool fromPhoto = false,
+    bool webOnly = false,
+    String initialBrief = '',
+  }) {
     widget.controller.clearConversation();
     _titleController.clear();
-    _goalController.clear();
+    _goalController.text = initialBrief;
     _selectedPlatforms.clear();
     _newProjectKind = kind;
-    _cadFromPhoto = false;
+    if (kind == AivexusProjectKind.software && webOnly) _selectedPlatforms.add('Web');
+    _cadFromPhoto = kind == AivexusProjectKind.cad && fromPhoto;
     _editingProject = null;
     setState(() {
       _selectedProject = null;
@@ -910,6 +939,7 @@ proposta breve, concreta e approvabile.
               ],
               const SizedBox(height: 18),
               TextField(
+                key: const Key('web_project_goal'),
                 controller: _goalController,
                 enabled: !_busy,
                 minLines: 5,
