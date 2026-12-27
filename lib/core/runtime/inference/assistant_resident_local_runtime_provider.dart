@@ -22,6 +22,7 @@ import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart
 import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_generation_metrics.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart' show AndroidFfiRuntimeProvider;
 import 'package:ai_orchestrator/core/runtime/inference/windows_memory_guard.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_memory_review.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
@@ -210,6 +211,11 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     return null;
   }
 
+  /// Only the canonical Android FFI delegate can consume this one-shot permit.
+  /// A desktop resident engine or another local provider is not eligible.
+  bool get supportsAndroidVulkanExperiment =>
+      !_isWindowsHost() && _delegate is AndroidFfiRuntimeProvider;
+
   @override
   bool supportsModel(AiModel model) => _delegate.supportsModel(model);
   @override
@@ -255,6 +261,25 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       Set<String> failedLiveGpuBackends = const <String>{},
       WorkshopWindowsBackendPreference workshopWindowsBackend =
           WorkshopWindowsBackendPreference.inherit}) async* {
+    final experiment = AndroidVulkanExperimentPermit.forToken(cancellationToken);
+    if (experiment != null) {
+      // The explicit Android trial must never enter a resident desktop probe
+      // or fallback route. Forward the same request and token to the same FFI
+      // provider; that provider still claims the permit and checks live RAM.
+      if (!supportsAndroidVulkanExperiment || verification ||
+          workshopRole != null || windowsLiveStrict ||
+          !experiment.matches(request.sessionId, request.modelId, request.modelPath) ||
+          request.routeDirective != InferenceRouteDirective.localOnly ||
+          !request.isOffline || request.allowWebSearchTool ||
+          request.allowCloudProviderFailover || cancellationToken.isCancelled) {
+        yield InferenceResponse.error(
+            'Esperimento Vulkan annullato: percorso locale o autorizzazione non validi.');
+        return;
+      }
+      yield* _delegate.streamInference(
+        request: request, cancellationToken: cancellationToken);
+      return;
+    }
     if (windowsLiveStrict && (!_isWindowsHost() || !_isModernWindowsHost() ||
         _runtime.windowsResources == null)) {
       yield InferenceResponse.error('Live Windows: runtime moderno o misure di memoria non disponibili. Il modello resta selezionato.');
