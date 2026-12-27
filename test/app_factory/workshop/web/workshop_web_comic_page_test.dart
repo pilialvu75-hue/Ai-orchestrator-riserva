@@ -225,7 +225,7 @@ void main() {
     }
   });
 
-  test('actual export drawing retains all corners and white letterboxing',
+  test('contain drawing helper retains all corners and letterboxes incompatible cells',
       () async {
     final sourceRecorder = ui.PictureRecorder();
     final sourceCanvas = ui.Canvas(sourceRecorder);
@@ -246,7 +246,7 @@ void main() {
       final outputRecorder = ui.PictureRecorder();
       final outputCanvas = ui.Canvas(outputRecorder);
       outputCanvas.drawColor(const ui.Color(0xffffffff), ui.BlendMode.src);
-      // The exact helper used by _exportPng, with a portrait in a 2:1 cell.
+      // The helper must still contain a portrait in an incompatible cell.
       drawComicPanelImage(outputCanvas, source,
           const ui.Rect.fromLTWH(0, 0, 120, 60));
       outputPicture = outputRecorder.endRecording();
@@ -301,10 +301,12 @@ void main() {
     ];
     const canvas = {'width': 480, 'height': 320};
     for (final indices in [[2, 0, 1], [1], [0, 2]]) {
-      final input = comicPanelInput(characters, indices, 'C1 meets C3.');
+      final scene = indices.map((i) => 'C${i + 1}').join(' and ') + ' greet.';
+      final input = comicPanelInput(characters, indices, scene);
       expect(input.prompt.length, lessThanOrEqualTo(500));
-      expect(input.prompt, contains('IDs not visible.'));
-      expect(input.prompt, contains('No substitutions, extra people, lettering or speech bubbles.'));
+      expect(input.prompt, contains('Same faces/outfits unless specified. One each.'));
+      expect(input.prompt, contains('No swaps, extra people, IDs, text/bubbles.'));
+      expect(input.prompt, endsWith(scene));
       for (var slot = 0; slot < indices.length; slot++) {
         final index = indices[slot];
         expect(input.prompt, contains(
@@ -326,7 +328,7 @@ void main() {
         ComicCharacter(List.filled(50, 'N').join(), ComicInputMode.photo, 'chibi',
             Uint8List.fromList([i + 1])),
     ];
-    final input = comicPanelInput(characters, [0, 1, 2, 3], 'C1 meets C2.');
+    final input = comicPanelInput(characters, [0, 1, 2, 3], 'C1, C2, C3 and C4 meet.');
     expect(input.prompt.length, lessThanOrEqualTo(500));
     for (var i = 0; i < 4; i++) {
       expect(input.prompt, contains('image $i = C${i + 1}:${jsonEncode(characters[i].name)}'));
@@ -334,23 +336,102 @@ void main() {
     expect(input.references.length, 4);
     final fullScene = 'C1 C2 C3 C4 ' + List.filled(308, 'x').join();
     final longScene = comicPanelInput(characters, [0, 1, 2, 3], fullScene);
-    expect(longScene.prompt, contains('Cast IDs (names omitted)'));
+    expect(longScene.prompt, isNot(contains('Cast: ')));
     expect(longScene.prompt.length, lessThanOrEqualTo(500));
     expect(longScene.prompt, contains('image 0 = C1; image 1 = C2; image 2 = C3; image 3 = C4'));
     expect(longScene.prompt, contains('Scene: '));
-    expect(longScene.prompt.split('Scene: ').last.length, greaterThan(250));
+    expect(longScene.prompt.split('Scene: ').last, fullScene);
     expect(longScene.references, input.references);
     expect(() => comicPanelInput(characters, [1, 1], 'Scene'), throwsStateError);
     expect(() => comicPanelInput(characters, [4], 'Scene'), throwsStateError);
     final escapeHeavy = List.generate(4, (i) => ComicCharacter(
         List.filled(50, '"').join(), ComicInputMode.photo, 'chibi',
         Uint8List.fromList([i])));
-    final bounded = comicPanelInput(escapeHeavy, [3, 0, 1, 2], 'C4 meets C1.');
-    expect(bounded.prompt, contains('Cast IDs (names omitted)'));
+    final bounded = comicPanelInput(escapeHeavy, [3, 0, 1, 2], 'C4 meets C1, C2 and C3.');
+    expect(bounded.prompt, isNot(contains('Cast: ')));
     expect(bounded.prompt, contains('image 0 = C4; image 1 = C1; image 2 = C2; image 3 = C3'));
-    expect(bounded.prompt, endsWith('C4 meets C1.'));
+    expect(bounded.prompt, endsWith('C4 meets C1, C2 and C3.'));
     expect(bounded.prompt.length, lessThanOrEqualTo(500));
     expect(bounded.references, [for (final i in [3, 0, 1, 2]) escapeHeavy[i].image]);
+  });
+
+  test('all scene/reference subsets are checked before the first image request', () {
+    final characters = List.generate(3, (i) => ComicCharacter(
+        'Person ${i + 1}', ComicInputMode.photo, 'storybook_doll',
+        Uint8List.fromList([i + 1])));
+    ComicScene scene(String prompt, List<int> cast) =>
+        ComicScene(prompt, '', '', cast);
+    final valid = scene('C1 waits alone.', [0]);
+    for (final (prompt, cast) in [
+      ('C1 meets C3', [0, 1]),
+      ('C1 meets C2', [0, 1, 2]),
+      ('C1 and C2 meet C3', [0, 1]),
+      ('C1 meets C4', [0, 2]),
+      ('C1 meets C03', [0, 2]),
+      ('C1 meets c3', [0, 2]),
+      ('Person 1 and Person 3 meet', [0, 2]),
+      ('C1 ' + List.filled(321, 'x').join(), [0]),
+    ]) {
+      var submitted = 0;
+      expect(() {
+        for (final input in comicPanelInputs(characters,
+            [valid, scene(prompt, cast), valid])) {
+          expect(input.references, isNotEmpty);
+          submitted++;
+        }
+      }, throwsStateError);
+      expect(submitted, 0);
+    }
+    final fullScene = 'C1 waits; '.padRight(303, 'x') + ' C3 arrives now.';
+    final inputs = comicPanelInputs(characters, [
+      valid, scene(fullScene, [2, 0]), scene('C2 talks to C3', [1, 2]),
+    ]);
+    expect(inputs[1].prompt, endsWith(fullScene));
+    expect(inputs[1].references, [characters[2].image, characters[0].image]);
+    expect(inputs[2].references, [characters[1].image, characters[2].image]);
+    final four = List.generate(4, (i) => ComicCharacter(
+      List.filled(50, '"').join(), ComicInputMode.photo, 'storybook_doll',
+      Uint8List.fromList([i])));
+    final longest = 'C1 C2 C3 C4 '.padRight(320, 'x');
+    final bounded = comicPanelInput(four, [3, 0, 1, 2], longest);
+    expect(bounded.prompt.length, lessThanOrEqualTo(500));
+    expect(bounded.prompt, endsWith(longest));
+    expect(bounded.references, [four[3].image, four[0].image, four[1].image, four[2].image]);
+  });
+
+  test('comic export is a compact two-column page with full natural panel geometry', () {
+    for (final source in [
+      const Size(256, 480), const Size(320, 320), const Size(480, 256)
+    ]) {
+      final layout = comicExportLayout(source, [20, 200, 80, 40, 100]);
+      expect(layout.size.width, 900);
+      expect(layout.panels.length, 5);
+      expect(layout.panels[0].left, 20);
+      expect(layout.panels[1].left, 460);
+      expect(layout.panels[0].top, layout.panels[1].top);
+      expect(layout.panels[2].top,
+        greaterThan(layout.captions[1].dy + 200));
+      expect(layout.panels[4].center.dx, 450);
+      for (final box in layout.panels) {
+        final drawn = comicImageDestination(source, box);
+        expect(drawn.width, closeTo(box.width, 1e-8));
+        expect(drawn.height, closeTo(box.height, 1e-8));
+        expect(drawn.width / drawn.height, closeTo(source.aspectRatio, 1e-8));
+      }
+      expect(layout.size.height, greaterThan(layout.captions[4].dy + 100));
+      expect(layout.size.width * layout.size.height, lessThanOrEqualTo(8000000));
+    }
+    final portrait = comicExportLayout(const Size(256, 480), [0, 0, 0]);
+    expect(portrait.panels.first.width, 420);
+    // The old fixed 860×430 cell left over 600px of white around this portrait.
+    expect(comicImageDestination(const Size(256, 480), portrait.panels.first).width,
+      closeTo(420, 1e-8));
+    expect(() => comicExportLayout(const Size(256, 480), List.filled(8, 5000.0)),
+      throwsStateError);
+    expect(() => comicExportLayout(const Size(256, 480), [0, double.infinity, 0]),
+      throwsStateError);
+    expect(() => comicExportLayout(const Size(256, 480), [0, 0]),
+      throwsStateError);
   });
 
   testWidgets('comic beta starts private, supports photo/from-scratch/automatic without calling AI',

@@ -97,6 +97,50 @@ void drawComicPanelImage(Canvas canvas, ui.Image image, Rect box) {
     Paint()..filterQuality = FilterQuality.medium);
 }
 
+/// Lay out a compact, left-to-right two-column page without stretching
+/// portrait panels into landscape cells. The final odd panel stays centered.
+const double comicExportPanelWidth = 420;
+const double comicExportCaptionWidth = comicExportPanelWidth - 16;
+
+({Size size, List<Rect> panels, List<Offset> captions}) comicExportLayout(
+    Size source, List<double> captionHeights) {
+  if (!source.width.isFinite || !source.height.isFinite ||
+      source.width < 256 || source.width > 480 ||
+      source.height < 256 || source.height > 480 ||
+      captionHeights.length < 3 || captionHeights.length > 8 ||
+      captionHeights.any((height) => !height.isFinite || height < 0)) {
+    throw StateError('Dimensioni di esportazione non valide.');
+  }
+  const pageWidth = 900.0;
+  final panelHeight = comicExportPanelWidth / source.aspectRatio;
+  final panels = <Rect>[];
+  final captions = <Offset>[];
+  var top = 16.0;
+  for (var i = 0; i < captionHeights.length; i += 2) {
+    final paired = i + 1 < captionHeights.length;
+    final rowCaptionHeight = paired
+        ? math.max(captionHeights[i], captionHeights[i + 1])
+        : captionHeights[i];
+    for (var col = 0; col < (paired ? 2 : 1); col++) {
+      final left = paired ? 20.0 + col * 440.0
+          : (pageWidth - comicExportPanelWidth) / 2;
+      panels.add(Rect.fromLTWH(
+          left, top, comicExportPanelWidth, panelHeight));
+      captions.add(Offset(left + 8, top + panelHeight + 12));
+    }
+    top += panelHeight + 12 + rowCaptionHeight + 20;
+  }
+  // Reject pathological caption/line-break sizes before allocating a raster.
+  if (!top.isFinite) throw StateError('Pagina del fumetto troppo grande da esportare.');
+  final height = top.ceilToDouble();
+  if (height > 16384 || pageWidth * height > 8000000) {
+    throw StateError('Pagina del fumetto troppo grande da esportare.');
+  }
+  return (size: Size(pageWidth, height),
+      panels: List<Rect>.unmodifiable(panels),
+      captions: List<Offset>.unmodifiable(captions));
+}
+
 enum ComicInputMode { photo, description, automatic }
 
 class ComicCharacter {
@@ -107,13 +151,28 @@ class ComicCharacter {
   final Uint8List image;
 }
 
+/// A scene and its reference subset must describe the same canonical cast.
+bool comicSceneMatchesCast(String scene, List<int> castIndices) {
+  if (scene.trim().isEmpty || scene.length > 320) return false;
+  final labels = <int>{};
+  for (final match in RegExp(r'\bC([0-9]+)\b', caseSensitive: false)
+      .allMatches(scene)) {
+    final number = int.tryParse(match.group(1)!);
+    if (number == null || match.group(0) != 'C$number' ||
+        !castIndices.contains(number - 1)) return false;
+    labels.add(number - 1);
+  }
+  return labels.length == castIndices.length;
+}
+
 /// Keep the stable story cast label and the local multipart image slot distinct.
 /// Names are quoted data, never shortened into ambiguous shared prefixes.
 ({String prompt, List<Uint8List> references}) comicPanelInput(
     List<ComicCharacter> characters, List<int> castIndices, String scene) {
   if (castIndices.isEmpty || castIndices.length > 4 ||
       castIndices.toSet().length != castIndices.length ||
-      castIndices.any((i) => i < 0 || i >= characters.length)) {
+      castIndices.any((i) => i < 0 || i >= characters.length) ||
+      !comicSceneMatchesCast(scene, castIndices)) {
     throw StateError('Cast della vignetta non valido. Ricrea il fumetto.');
   }
   String bindings({required bool withNames}) => [
@@ -122,23 +181,18 @@ class ComicCharacter {
           '${withNames ? ':${jsonEncode(characters[castIndices[slot]].name)}' : ''}',
   ].join('; ');
   String rulesFor({required bool withNames}) =>
-      'Comic, ${characters.first.style}. '
-      '${withNames ? 'Cast' : 'Cast IDs (names omitted)'}: ${bindings(withNames: withNames)}. '
-      'Draw each C character once; match reference face and appearance. IDs not visible. '
-      'No substitutions, extra people, lettering or speech bubbles. Scene: ';
+      '${characters.first.style} comic. '
+      '${withNames ? 'Cast: ' : ''}${bindings(withNames: withNames)}. '
+      'Same faces/outfits unless specified. One each. No swaps, extra people, IDs, text/bubbles. Scene: ';
   var rules = rulesFor(withNames: true);
-  // Prefer the full scene to repeating names when the 500-character
-  // budget is tight. The storyboard is instructed to refer to the same C labels.
-  // Never shorten a name into a collision or drop a cast member.
-  final labelledScene = castIndices.every((i) =>
-      RegExp('\\bC${i + 1}\\b').hasMatch(scene));
-  if (rules.length >= 500 ||
-      (labelledScene && rules.length + scene.length > 500)) {
-    rules = rulesFor(withNames: false);
+  // Preserve the entire visual prompt. If names make it too large, the
+  // canonical IDs still bind every image; never silently truncate the scene.
+  if (rules.length + scene.length > 500) rules = rulesFor(withNames: false);
+  if (rules.length + scene.length > 500) {
+    throw StateError('Scena della vignetta troppo lunga. Ricrea il fumetto.');
   }
-  final remaining = 500 - rules.length;
   return (
-    prompt: rules + scene.substring(0, math.min(remaining, scene.length)),
+    prompt: rules + scene,
     references: [for (final i in castIndices) characters[i].image],
   );
 }
@@ -149,6 +203,12 @@ class ComicScene {
   final String scene, caption, dialogue;
   Uint8List? image;
 }
+
+/// Validate the whole storyboard before any individual panel request.
+List<({String prompt, List<Uint8List> references})> comicPanelInputs(
+    List<ComicCharacter> characters, List<ComicScene> scenes) =>
+    [for (final scene in scenes)
+      comicPanelInput(characters, scene.castIndices, scene.scene)];
 
 /// Beta owner-only. Uploaded photos and generated art are session-only
 /// (never placed in localStorage); manual PNG export is available.
@@ -398,6 +458,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
           (json['panels'] as List).length != _panelCount) {
         throw StateError('Storyboard IA non valido.');
       }
+      final scenes = <ComicScene>[];
       for (final data in json['panels'] as List) {
         if (data is! Map || data['scene'] is! String ||
           data['caption'] is! String || data['dialogue'] is! String) {
@@ -409,17 +470,21 @@ class _ComicState extends State<WorkshopWebComicPage> {
             indices.toSet().length != indices.length) {
           throw StateError('Cast della vignetta non valido. Ricrea il fumetto.');
         }
-        _scenes.add(ComicScene(data['scene'] as String,
+        scenes.add(ComicScene(data['scene'] as String,
           data['caption'] as String, data['dialogue'] as String,
           List<int>.unmodifiable(indices.cast<int>())));
       }
+      // Validate every exact reference subset and the full prompt before
+      // starting even the first image inference. A malformed later panel
+      // cannot consume image requests or leave a partial comic.
+      final inputs = comicPanelInputs(_characters, scenes);
+      _scenes.addAll(scenes);
       final firstPortrait = await ImageStudioRaster.apply(
         _characters.first.image, ImageStudioRasterOperation.resize, maxSide: 480);
       final canvas = comicCanvasFromPng(firstPortrait);
       if (mounted) setState(() {});
       for (var i = 0; i < _scenes.length; i++) {
-        final scene = _scenes[i];
-        final input = comicPanelInput(_characters, scene.castIndices, scene.scene);
+        final input = inputs[i];
         final image = await _editWithReferences(
           input.references, input.prompt, canvas: canvas);
         _scenes[i].image = image;
@@ -440,36 +505,47 @@ class _ComicState extends State<WorkshopWebComicPage> {
         _scenes.any((s) => s.image == null)) return;
     setState(() => _busy = true);
     final images = <ui.Image>[];
+    final painters = <TextPainter>[];
     try {
       for (final scene in _scenes) {
         final codec = await ui.instantiateImageCodec(scene.image!);
         try { images.add((await codec.getNextFrame()).image); }
         finally { codec.dispose(); }
       }
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawColor(const Color(0xFFFFFFFF), BlendMode.src);
+      final first = images.first;
+      if (images.any((image) =>
+          image.width != first.width || image.height != first.height)) {
+        throw StateError('Dimensioni delle vignette non allineate.');
+      }
       for (var i = 0; i < _scenes.length; i++) {
-        final top = i * 580.0;
-        final img = images[i];
-        final box = Rect.fromLTWH(20, top + 16, 860, 430);
-        drawComicPanelImage(canvas, img, box);
-        canvas.drawRect(box, Paint()..color = const Color(0xFF242424)
-          ..strokeWidth = 4..style = PaintingStyle.stroke);
         final text = (i + 1).toString() + '. ' + _scenes[i].caption +
           '\n' + _scenes[i].dialogue;
         final painter = TextPainter(
           text: TextSpan(text: text, style: const TextStyle(
             color: Color(0xFF242424), fontSize: 24)),
-          maxLines: 4, ellipsis: '…', textDirection: TextDirection.ltr,
-        )..layout(maxWidth: 845);
-        painter.paint(canvas, Offset(28, top + 458));
-        painter.dispose();
+          textDirection: TextDirection.ltr,
+        );
+        painters.add(painter);
+        painter.layout(maxWidth: comicExportCaptionWidth);
+      }
+      final layout = comicExportLayout(
+          Size(first.width.toDouble(), first.height.toDouble()),
+          painters.map((painter) => painter.height).toList());
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawColor(const Color(0xFFFFFFFF), BlendMode.src);
+      for (var i = 0; i < _scenes.length; i++) {
+        final box = layout.panels[i];
+        drawComicPanelImage(canvas, images[i], box);
+        canvas.drawRect(box, Paint()..color = const Color(0xFF242424)
+          ..strokeWidth = 4..style = PaintingStyle.stroke);
+        painters[i].paint(canvas, layout.captions[i]);
       }
       final picture = recorder.endRecording();
       ui.Image? png;
       try {
-        png = await picture.toImage(900, _scenes.length * 580);
+        png = await picture.toImage(
+            layout.size.width.toInt(), layout.size.height.toInt());
         final bytes = await png.toByteData(format: ui.ImageByteFormat.png);
         if (bytes == null) throw StateError('PNG unavailable');
         downloadWorkshopFile(bytes.buffer.asUint8List(),
@@ -481,6 +557,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
     } catch (_) {
       if (mounted) setState(() => _error = 'Esportazione PNG non riuscita.');
     } finally {
+      for (final painter in painters) { painter.dispose(); }
       for (final image in images) { image.dispose(); }
       if (mounted) setState(() => _busy = false);
     }
@@ -649,8 +726,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                       Text('${_tr('Vignetta')} ${i + 1}',
                         style: Theme.of(context).textTheme.titleMedium),
                       if (_scenes[i].image != null)
-                        Image.memory(_scenes[i].image!, height: 240,
-                          fit: BoxFit.contain)
+                        Image.memory(_scenes[i].image!, fit: BoxFit.contain)
                       else SizedBox(height: 120,
                         child: Center(child: Text(_tr('Immagine non generata')))),
                       Text(_scenes[i].caption),

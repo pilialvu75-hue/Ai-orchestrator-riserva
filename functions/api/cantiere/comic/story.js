@@ -38,6 +38,18 @@ function safeInput(raw) {
   return { where, event, characters, panelCount };
 }
 
+// The text model's cast declaration must agree with the exact identities
+// mentioned in the visual prompt. Captions/dialogue can name off-panel people.
+function sceneMatchesCast(scene, castIndices) {
+  const labels = new Set();
+  for (const match of scene.matchAll(/\bC([0-9]+)\b/gi)) {
+    const index = Number(match[1]) - 1;
+    if (match[0] !== 'C' + (index + 1) || !castIndices.includes(index)) return false;
+    labels.add(index);
+  }
+  return labels.size === castIndices.length;
+}
+
 function extractStory(raw, expectedCount, castSize) {
   if (typeof raw !== 'string' || raw.length > 18000) return null;
   let cleaned = raw.trim()
@@ -67,7 +79,8 @@ function extractStory(raw, expectedCount, castSize) {
     if (!Array.isArray(castIndices) || castIndices.length < 1 ||
         castIndices.length > castSize ||
         castIndices.some(i => !Number.isInteger(i) || i < 0 || i >= castSize) ||
-        new Set(castIndices).size !== castIndices.length) return null;
+        new Set(castIndices).size !== castIndices.length ||
+        !sceneMatchesCast(scene, castIndices)) return null;
     panels.push({ scene, caption, dialogue, castIndices });
   }
   return panels;
@@ -97,13 +110,13 @@ export async function planComicStory(ai, input) {
   }));
   const system = [
     'Write an original, family-friendly comic with exactly ' + valid.panelCount + ' consecutive panels.',
-    'Use ONLY the named cast; keep the same character names and appearances.',
+    'Use ONLY the named cast; preserve each face, age, hair, glasses and outfit across panels unless the event explicitly changes them. Keep the same setting and props across consecutive panels unless the story explicitly changes location.',
     'Make a complete beginning, middle and ending.',
     'Invent expressive actions, framing and concise Italian speech balloons.',
     'Return ONLY a JSON object with exactly ' + valid.panelCount +
       ' panels and each panel containing scene, caption and dialogue strings and a castIndices array.',
     'castIndices must list only the distinct zero-based indices of the actual visible characters in that panel; include at least one. Do not invent indices.',
-    'scene is a visual prompt describing environment, character actions and framing. Refer to people by their distinct C labels from cast, not name alone; names can be identical. Keep normal names in captions and dialogue.',
+    'scene is a visual prompt of at most 320 characters describing the persistent setting, actions and framing. Refer to each visible person by their distinct canonical uppercase C labels from cast, not name alone. The set of C labels in scene must exactly equal castIndices (C1 maps to index 0); never mention off-panel labels in scene. Keep normal names in captions and dialogue.',
     'caption is a brief caption. dialogue can be an empty string.',
     'Do not copy copyrighted existing characters or stories.',
   ].join(' ');
