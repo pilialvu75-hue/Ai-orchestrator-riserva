@@ -1400,7 +1400,7 @@ test('clearing local views invalidates pending success and failure completions',
 });
 
 // A narrow waist between two wider ends, with fixed outer dimensions.
-test('local reinforcement thickens a waist without changing the source or bounding box', () => {
+function reinforcementWaistFixture() {
   const faces=[];
   const ring=x=>[[x,0.2,0],[x,1,0],[x,1,1],[x,0.2,1]];
   const left=ring(0), mid=ring(3), right=ring(6);
@@ -1422,6 +1422,10 @@ test('local reinforcement thickens a waist without changing the source or boundi
     });
     normal.forEach((v,i)=>view.setFloat32(84+50*f+4*i,v/Math.hypot(...normal),true));
   });
+  return source;
+}
+test('local reinforcement thickens a waist without changing the source or bounding box', () => {
+  const source=reinforcementWaistFixture();
   const original=source.slice(0);
   const result=reinforcePhotoStl(source,0.4);
   assert.ok(result.before.thin>0);
@@ -1430,3 +1434,111 @@ test('local reinforcement thickens a waist without changing the source or boundi
   assert.deepEqual(source,original);
   assert.deepEqual(fitPhotoStl(result.copy,[8,8,8]).size,fitPhotoStl(source,[8,8,8]).size);
 });
+
+// Real custom-element/form/Blob lifecycle; inject only the already verified
+// synthetic mesh at the photo callback, never a provider or user image.
+test('Chromium Studio owner pilot restores original STL on invalid profile and analysis errors',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names=['studio_3d_preview.mjs','studio_3d_preview_element.mjs',
+      'studio_3d_phone_stand.mjs','studio_3d_fdm.mjs'];
+    const buildRoot=process.env.AIVEXUS_CAD_STATIC_DIR;
+    const assets=new Map(await Promise.all(names.map(async name =>
+      [name,await readFile(buildRoot ? resolve(buildRoot,name)
+        : new URL('../../web/'+name,import.meta.url),'utf8')])));
+    const source=reinforcementWaistFixture();
+    const expected=reinforcePhotoStl(source,0.4).copy;
+    assert.ok(expected);
+    assets.set('real-fdm.mjs',assets.get('studio_3d_fdm.mjs'));
+    assets.set('studio_3d_fdm.mjs',`
+      export * from './real-fdm.mjs';
+      import * as real from './real-fdm.mjs';
+      export function fitPhotoStl(...args) {
+        if(globalThis.fixtureFitError) throw Error('Fixture geometry error');
+        return real.fitPhotoStl(...args);
+      }
+      export function reinforcePhotoStl(...args) {
+        if(globalThis.fixtureReinforceError) throw Error('Fixture reinforcement error');
+        return real.reinforcePhotoStl(...args);
+      }
+    `);
+    assets.set('studio_3d_photo.mjs',`
+      export function extrudePhotoProfile(){throw Error('Unexpected Fold path');}
+      export function mountStudioPhotoMeasurement(panel,measure,signal,review,download) {
+        globalThis.fixtureEmitPhoto=()=>download(
+          Uint8Array.from(${JSON.stringify([...new Uint8Array(source)])}).buffer,'volume-da-foto.stl');
+        return ()=>{};
+      }
+    `);
+    assets.set('index.html','<!doctype html><button id="check">Check</button><output id="result">Loading</output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs',`
+      import './studio_3d_preview_element.mjs';
+      let external=0;
+      globalThis.fetch=async (url,opts)=>{
+        if(!String(url).startsWith('/api/cantiere/cad/')) external++;
+        return Response.json({revisions:[],activeJob:null});
+      };
+      const raw=${JSON.stringify([...new Uint8Array(source)])};
+      const reinforced=${JSON.stringify([...new Uint8Array(expected)])};
+      const blobs=new Map(),revoked=new Set();
+      const create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);
+      URL.createObjectURL=blob=>{const url=create(blob);blobs.set(url,blob);return url;};
+      URL.revokeObjectURL=url=>{revoked.add(url);revoke(url);};
+      const viewer=document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id','web-project:1795000000000000');
+      viewer.setAttribute('project-description','Da foto: oggetto personale');
+      viewer.setAttribute('project-lang','it');
+      document.body.append(viewer);
+      const root=viewer.shadowRoot, out=document.querySelector('#result');
+      const link=root.querySelector('[data-profile-download]'), rawLink=root.querySelector('[data-thin]');
+      const nozzle=root.querySelector('[data-nozzle]');
+      const require=(ok,label)=>{if(!ok)throw Error(label);};
+      async function bytes(anchor,expected,label) {
+        require(!anchor.hidden && anchor.href && !revoked.has(anchor.href),label+' live URL');
+        const blob=blobs.get(anchor.href);
+        require(blob,label+' blob');
+        require(JSON.stringify([...new Uint8Array(await blob.arrayBuffer())])===JSON.stringify(expected),label+' exact bytes');
+      }
+      function change(value){nozzle.value=value;nozzle.dispatchEvent(new Event('input',{bubbles:true}));}
+      document.querySelector('#check').onclick=async()=>{
+        try {
+          require(typeof fixtureEmitPhoto==='function','fixture photo callback');
+          fixtureEmitPhoto();
+          await bytes(link,reinforced,'valid reinforced');
+          await bytes(rawLink,raw,'valid original');
+          const stale=link.href,oldRaw=rawLink.href;
+          change('');
+          require(!nozzle.form.checkValidity(),'invalid profile');
+          await bytes(link,raw,'invalid original');
+          require(revoked.has(stale)&&revoked.has(oldRaw)&&rawLink.hidden&&!rawLink.hasAttribute('href'),'invalid revoke');
+          change('0.4');
+          await bytes(link,reinforced,'revalidated reinforced');
+          await bytes(rawLink,raw,'revalidated original');
+          const stale2=link.href;
+          globalThis.fixtureFitError=true;change('0.4');
+          await bytes(link,raw,'geometry error original');
+          require(revoked.has(stale2)&&rawLink.hidden,'geometry error revokes stale');
+          globalThis.fixtureFitError=false;change('0.4');
+          await bytes(link,reinforced,'geometry recovered');
+          const stale3=link.href;
+          globalThis.fixtureReinforceError=true;change('0.4');
+          await bytes(link,raw,'reinforcement error original');
+          require(revoked.has(stale3)&&rawLink.hidden,'reinforcement error revokes stale');
+          globalThis.fixtureReinforceError=false;change('0.4');
+          await bytes(link,reinforced,'reinforcement recovered');
+          await bytes(rawLink,raw,'source unchanged');
+          const finalLink=link.href,finalRaw=rawLink.href;
+          viewer.remove();
+          require(revoked.has(finalLink)&&revoked.has(finalRaw),'disconnect revokes');
+          require(external===0,'no external traffic');
+          out.textContent='Original retained across validation and analysis errors';
+        } catch(error) {out.textContent='Failure: '+error.message;}
+      };
+    `);
+    const result=await createChromiumWebVerifier({executable:chromium})({assets,checks:[
+      ...Array(12).fill({action:'text',selector:'#check',value:'Check'}),
+      {action:'click',selector:'#check'},
+      ...Array(10).fill({action:'text',selector:'#check',value:'Check'}),
+      {action:'text',selector:'#result',value:'Original retained across validation and analysis errors'},
+    ]});
+    assert.equal(result.status,'passed',JSON.stringify(result));
+  });

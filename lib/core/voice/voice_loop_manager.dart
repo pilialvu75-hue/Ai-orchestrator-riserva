@@ -196,6 +196,12 @@ class VoiceLoopManager with RuntimeEventEmitter {
           await speechStop.stopOnce();
         } catch (_) {}
       }
+      // A user interruption can arrive after error cleanup has already
+      // started its native speech stop. That existing future does not
+      // necessarily include microphone teardown. Keep the turn owned until
+      // the entire reserved explicit stop has actually settled.
+      final explicitStop = speechStop.explicitStop;
+      if (explicitStop != null) await explicitStop;
       if (identical(
         _activeCancellation,
         cancellation,
@@ -226,18 +232,19 @@ class VoiceLoopManager with RuntimeEventEmitter {
     final speechStop = _activeSpeechStop;
     cancellation?.cancel();
 
-    final listeningStopped = Future<void>.sync(() async {
+    if (speechStop != null) {
+      // Repeated taps and overlay close may race within one active turn.
+      // Share the whole explicit teardown, not only its speech half:
+      // a delayed second microphone stop could otherwise hit a new turn.
+      await speechStop.stopTurnOnce(_engine.stopListening);
+    } else {
       try {
         await _engine.stopListening();
       } catch (_) {}
-    });
-    // Reserve the shared future before the first await. The native stop
-    // itself still follows microphone teardown, as in the direct Stop path.
-    final speakingStopped = speechStop?.stopOnce(after: listeningStopped);
-    await listeningStopped;
-    try {
-      await (speakingStopped ?? _engine.stopSpeaking());
-    } catch (_) {}
+      try {
+        await _engine.stopSpeaking();
+      } catch (_) {}
+    }
 
     // Session stays active until _runLoop completes; a new turn cannot race.
     logEvent(
@@ -1024,10 +1031,32 @@ final class _LiveSpeechStop {
 
   final Future<void> Function() _stop;
   Future<void>? _firstStop;
+  Future<void>? _explicitStop;
+  Future<void>? get explicitStop => _explicitStop;
   bool speakInFlight = false;
   bool firstStopWhileInFlight = false;
 
   bool get hasStarted => _firstStop != null;
+
+  // Reserve both parts synchronously before either native operation starts.
+  // Normal STT finally still stops input independently, since a pending
+  // asynchronous microphone start may complete after an earlier Stop.
+  Future<void> stopTurnOnce(Future<void> Function() stopListening) {
+    final existing = _explicitStop;
+    if (existing != null) return existing;
+    final listeningStopped = Future<void>.microtask(() async {
+      try {
+        await stopListening();
+      } catch (_) {}
+    });
+    final speakingStopped = stopOnce(after: listeningStopped);
+    return _explicitStop = Future<void>.sync(() async {
+      await listeningStopped;
+      try {
+        await speakingStopped;
+      } catch (_) {}
+    });
+  }
 
   Future<void> stopOnce({Future<void>? after}) =>
       _firstStop ??= Future<void>.microtask(() async {
