@@ -79,14 +79,29 @@ class InferenceService {
     required CancellationToken callerToken,
   }) async* {
     final provider = _runtimeProvider;
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android ||
-        !(provider is AndroidFfiRuntimeProvider ||
-          (provider is AssistantWebContinuationLocalRuntimeProvider &&
-              provider.supportsAndroidVulkanExperiment)) ||
-        prompt.trim().isEmpty || prompt.length > 300 ||
-        modelId.isEmpty || modelPath.isEmpty ||
-        callerToken.isCancelled || _loadLocalModelSelectionMode == null) {
-      yield InferenceResponse.error('Esperimento Vulkan non disponibile.');
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      yield InferenceResponse.error('Prova Vulkan disponibile solo nell’app Android.');
+      return;
+    }
+    if (!(provider is AndroidFfiRuntimeProvider ||
+        (provider is AssistantWebContinuationLocalRuntimeProvider &&
+            provider.supportsAndroidVulkanExperiment))) {
+      yield InferenceResponse.error(
+          'Runtime Vulkan Android non collegato. Nessun tentativo eseguito.');
+      return;
+    }
+    if (callerToken.isCancelled) {
+      yield InferenceResponse.error('Esperimento Vulkan annullato.',
+          state: InferenceTerminalState.cancelled);
+      return;
+    }
+    if (prompt.trim().isEmpty || prompt.length > 300) {
+      yield InferenceResponse.error('Inserisci una domanda di massimo 300 caratteri.');
+      return;
+    }
+    if (modelId.isEmpty || modelPath.isEmpty || _loadLocalModelSelectionMode == null) {
+      yield InferenceResponse.error(
+          'Selezione del modello locale non verificabile. Riapri Modelli e scegli un modello validato.');
       return;
     }
     final issuedAt = DateTime.now();
@@ -103,12 +118,21 @@ class InferenceService {
       final selected = await _loadSelectedModel();
       final mode = await _loadRuntimeMode();
       final selection = await _loadLocalModelSelectionMode();
-      if (session.cancellationToken.isCancelled ||
-          mode != AiRuntimeMode.local || selection != LocalModelSelectionMode.manual ||
-          selected == null || selected.validationStatus != ModelValidationStatus.validatedOk ||
+      if (session.cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Esperimento Vulkan annullato.',
+            state: InferenceTerminalState.cancelled);
+        return;
+      }
+      if (mode != AiRuntimeMode.local || selection != LocalModelSelectionMode.manual) {
+        yield InferenceResponse.error(
+            'Modalità cambiata: seleziona LOCAL e un modello manuale.');
+        return;
+      }
+      if (selected == null || selected.validationStatus != ModelValidationStatus.validatedOk ||
           selected.effectiveRuntimeModelId != modelId ||
           selected.localPath != modelPath || !provider.supportsModel(selected)) {
-        yield InferenceResponse.error('Modello o modalità cambiati; esperimento annullato.');
+        yield InferenceResponse.error(
+            'Modello locale cambiato o non validato. Riapri Modelli prima di provare.');
         return;
       }
       waitTimer.cancel();
