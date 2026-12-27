@@ -1516,7 +1516,7 @@ test('Chromium opposite-view exclusion remains localized before and after STL ge
     const assets = new Map(await Promise.all(names.map(async name =>
       [name,await readFile(buildRoot ? resolve(buildRoot,name)
         : new URL('../../web/'+name,import.meta.url),'utf8')])));
-    assets.set('index.html','<!doctype html><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('index.html','<!doctype html><button id="pick">Choisir les photos</button><button id="confirm" disabled>Confirmer le STL</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
     assets.set('fixture.mjs',`
       import './studio_3d_preview_element.mjs';
       globalThis.fetch = async (url) => {
@@ -1551,18 +1551,41 @@ test('Chromium opposite-view exclusion remains localized before and after STL ge
         }
         throw Error('Photo fixture did not reach expected state: '+status.textContent);
       };
-      pick.files=select.files;
-      pick.dispatchEvent(new Event('change'));
-      await wait(()=>!generate.disabled && link.hidden && status.textContent.includes(warning));
-      if(!status.textContent.includes(advice) || status.textContent.includes('proporzioni incompatibili')) throw Error('French warning unavailable before generation');
-      generate.click();
-      await wait(()=>!link.hidden && status.textContent.includes(warning));
-      if(!status.textContent.includes(advice) || status.textContent.includes('proporzioni incompatibili')) throw Error('French warning unavailable after generation');
-      document.querySelector('#result').textContent='French exclusion preserved, STL available';
+      const choose=document.querySelector('#pick'), confirm=document.querySelector('#confirm');
+      const result=document.querySelector('#result');
+      if(!generate.disabled || !link.hidden) throw Error('Photo fixture starts with a premature STL');
+      choose.onclick=async ()=>{
+        choose.disabled=true;
+        pick.files=select.files;
+        pick.dispatchEvent(new Event('change'));
+        await wait(()=>!generate.disabled && link.hidden && status.textContent.includes(warning));
+        if(!status.textContent.includes(advice) || status.textContent.includes('proporzioni incompatibili')) throw Error('French warning unavailable before generation');
+        result.textContent='French exclusion visible, no STL';
+        confirm.disabled=false;
+      };
+      confirm.onclick=async ()=>{
+        if(result.textContent!=='French exclusion visible, no STL' || generate.disabled || !link.hidden) throw Error('No approved STL preparation');
+        confirm.disabled=true;
+        generate.click();
+        await wait(()=>!link.hidden && status.textContent.includes(warning));
+        if(!status.textContent.includes(advice) || status.textContent.includes('proporzioni incompatibili') ||
+          link.download!=='volume-da-foto.stl' || !link.href.startsWith('blob:')) throw Error('French warning or downloadable STL unavailable after generation');
+        result.textContent='French exclusion preserved, STL available';
+      };
     `);
     const result = await createChromiumWebVerifier({ executable: chromium })({
       assets,
-      checks: [{ action: 'text', selector: '#result', value: 'French exclusion preserved, STL available' }],
+      checks: [
+        {action:'click',selector:'#pick'},
+        // The verifier's text check is synchronous. Keep visible controls under
+        // the same bounded checks used by the existing photo fixtures while
+        // image decoding finishes; then require the exact pre-generation receipt.
+        ...Array(80).fill({action:'text',selector:'#pick',value:'Choisir les photos'}),
+        {action:'text',selector:'#result',value:'French exclusion visible, no STL'},
+        {action:'click',selector:'#confirm'},
+        ...Array(80).fill({action:'text',selector:'#confirm',value:'Confirmer le STL'}),
+        {action:'text',selector:'#result',value:'French exclusion preserved, STL available'},
+      ],
     });
     assert.equal(result.status, 'passed', JSON.stringify(result));
   });
