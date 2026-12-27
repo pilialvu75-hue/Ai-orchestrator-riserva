@@ -13,6 +13,7 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_checkpoint
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_counter_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_constructor_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_guided_planner.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_generator_page.dart';
@@ -197,6 +198,12 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   String _newProjectBrief = '';
   AivexusProjectKind _newProjectKind = AivexusProjectKind.software;
   Timer? _presenceTimer;
+  late final _guidedPlanner = WorkshopWebGuidedPlanner(WorkshopInferenceGateway(
+    provider: WorkshopWebCloudRuntimeProvider(
+      capability: WorkshopWebCloudCapability.orchestration,
+      selectedRouteId: () => widget.modelPreference.routeId,
+    ),
+  ));
 
   @override
   void initState() {
@@ -551,6 +558,8 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
           ),
           WorkshopWebConstructorPage(
             key: ValueKey<String?>(widget.projectStorage.accountScope),
+            storage: widget.projectStorage,
+            guidedPlanner: widget.projectStorage.accountScope == null ? _guidedPlanner : null,
             onNewProject: _openNewProject,
             onOpenDraft: (kind, brief) => _openNewProject(kind, brief: brief),
             onNewWebApp: () => _openNewProject(AivexusProjectKind.software, web: true),

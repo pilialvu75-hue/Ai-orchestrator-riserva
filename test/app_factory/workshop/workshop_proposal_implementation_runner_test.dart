@@ -1447,6 +1447,11 @@ class _StarScreenState extends State<StarScreen> {
           }
           expect(prompt, contains(mandatory.last),
               reason: 'Check the final project-wide acceptance entry.');
+          expect(prompt, contains('actual'));
+          expect(prompt, contains('defining file'));
+          expect(prompt, contains('existing/authorized'));
+          expect(prompt, contains('visual shapes,'));
+          expect(prompt, contains('size rules'));
         }
         expect(session.workspace.read('lib/app.dart'), 'new');
         expect(session.isApplyApproved, isFalse);

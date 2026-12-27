@@ -1,0 +1,263 @@
+import 'dart:convert';
+
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_constructor_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_guided_planner.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_guided_project.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_inference_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+WorkshopWebGuidedProject _plan(String id) => WorkshopWebGuidedProject.create(
+  id:id,goal:'Organizer',constraints:'Existing shelf only',materials:'Boxes and labels',
+  acceptance:'All items accessible',steps:['Measure shelf','Arrange boxes'],
+);
+
+class _Provider implements RuntimeInferenceProvider {
+  int calls=0;
+  InferenceRequest? last;
+  String reply='{"version":1,"kind":"plan","items":["Measure the space","Arrange containers"]}';
+  @override
+  TokenStream streamInference({required InferenceRequest request, required CancellationToken cancellationToken}) async* {
+    calls++; last=request;
+    yield InferenceResponse.finalChunk(text:reply,tokensGenerated:20);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(()=>SharedPreferences.setMockInitialValues({}));
+
+  test('saved guided project revision, progress, evidence, account isolation and no software route',() async {
+    final prefs=await SharedPreferences.getInstance();
+    await prefs.setString('workshop.web.projects.v1',jsonEncode({'version':1,'projects':[],
+      'futureField':{'untouched':['fixture',42]}}));
+    final owner=await WorkshopWebProjectStorage.open();
+    final client=await WorkshopWebProjectStorage.open(accountScope:'fixture-client');
+    final project=await owner.createGuidedProject(_plan('first'));
+    expect(await owner.loadAll(),isEmpty);
+    expect(await client.loadGuidedProjects(),isEmpty);
+    await expectLater(client.recordGuidedStep(project,'Foreign'),throwsA(isA<WorkshopWebProjectConflict>()));
+    expect(await client.loadGuidedProjects(),isEmpty);
+    await expectLater(owner.recordGuidedTrial(project,true,'Premature'),throwsStateError);
+    final tool=await owner.requestGuidedTool(project,GuidedToolCapability.webResearch,'Find a public tutorial');
+    expect(tool.tools.single.ownerEvidence,isNull);
+    final result=await owner.recordGuidedToolEvidence(tool,0,'Read a reference manually');
+    final tutorial=await owner.addGuidedTutorial(result,'Owner supplied title','https://youtu.be/aaaaaaaaaaa?si=x',42);
+    expect(tutorial.tutorials.single.url,'https://www.youtube.com/watch?v=aaaaaaaaaaa');
+    expect(tutorial.tutorials.single.seconds,42);
+    final first=await owner.recordGuidedStep(tutorial,'Measured');
+    await expectLater(owner.recordGuidedStep(project,'Stale'),throwsA(isA<WorkshopWebProjectConflict>()));
+    final second=await owner.recordGuidedStep(first,'Arranged');
+    final failed=await owner.recordGuidedTrial(second,false,'Box obstructed');
+    expect(failed.ownerReportedPass,isFalse);
+    final passed=await owner.recordGuidedTrial(failed,true,'Moved box and checked retrieval');
+    expect(passed.ownerReportedPass,isTrue);
+    expect(passed.trials.map((t)=>t.passed),[false,true]);
+    final reopened=await WorkshopWebProjectStorage.open();
+    expect((await reopened.loadGuidedProjects()).single.toJson(),passed.toJson());
+    await expectLater(reopened.recordGuidedTrial(passed,false,'Late'),throwsStateError);
+    await prefs.reload();
+    expect(jsonDecode(prefs.getString('workshop.web.projects.v1')!)['futureField'],{'untouched':['fixture',42]});
+  });
+
+  test('tutorial validation rejects nonpublic or malformed sources',(){
+    for(final value in ['https://youtube.com.evil.example/watch?v=aaaaaaaaaaa',
+      'https://user@www.youtube.com/watch?v=aaaaaaaaaaa','http://youtu.be/aaaaaaaaaaa',
+      'https://www.youtube.com/watch?v=short','https://www.youtube.com/watch?v=aaaaaaaaaaa&v=bbbbbbbbbbb']){
+      expect(()=>WorkshopWebGuidedProject.canonicalYouTubeLink(value),throwsFormatException);
+    }
+    expect(WorkshopWebGuidedProject.canonicalYouTubeLink('https://www.youtube.com/shorts/aaaaaaaaaaa'),
+      'https://www.youtube.com/watch?v=aaaaaaaaaaa');
+  });
+
+  test('structured provider suggestions are not saved or executed and malformed outputs fail',() async {
+    final provider=_Provider();
+    final planner=WorkshopWebGuidedPlanner(WorkshopInferenceGateway(provider:provider));
+    Future<GuidedPlanSuggestion> suggest()=>planner.suggest(goal:'Organizer',constraints:'existing shelf',
+        materials:'boxes',acceptance:'fits',language:'it',cancellation:CancellationToken());
+    expect(provider.calls,0);
+    final result=await suggest();
+    expect(result.steps,['Measure the space','Arrange containers']);
+    expect(provider.calls,1);
+    expect(provider.last!.prompt,contains('Organizer'));
+    expect(provider.last!.systemPrompt,contains('Do not claim'));
+    provider.reply='{"version":1,"kind":"clarify","items":["What size is the shelf?"]}';
+    expect((await suggest()).questions,['What size is the shelf?']);
+    provider.reply='{"version":1,"kind":"plan","items":["x"],"run":"automatic"}';
+    await expectLater(suggest(),throwsFormatException);
+    final owner=await WorkshopWebProjectStorage.open();
+    expect(await owner.loadGuidedProjects(),isEmpty);
+  });
+
+  testWidgets('Costruttore guided example saves and resumes actual project; legacy routes remain', (tester) async {
+    tester.view.physicalSize=const Size(1000,1300);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final storage=await WorkshopWebProjectStorage.open();
+    Widget home()=>MaterialApp(home:Scaffold(body:WorkshopWebConstructorPage(
+      storage:storage,onNewProject:(_){},onOpenDraft:(_,__){},onNewWebApp:(){},
+      onNewPhoto:(){},onOpenImages:(){},onOpenComics:(){},
+    )));
+    Future<void> tap(String key) async {
+      final target=find.byKey(Key(key));
+      await tester.ensureVisible(target);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(home());
+    for(final id in ['app','3d','game','images','comics']){
+      expect(find.byKey(Key('web_constructor_$id')),findsOneWidget);
+    }
+    await tap('web_constructor_guided');
+    await tap('guided_example');
+    await tap('guided_goal_next');
+    await tap('guided_clarify_next');
+    expect(await storage.loadGuidedProjects(),isEmpty);
+    await tap('guided_save');
+    final project=(await storage.loadGuidedProjects()).single;
+    expect(project.steps.length,3);
+    final evidenceField=find.byKey(const Key('guided_evidence'));
+    await tester.ensureVisible(evidenceField);
+    expect(evidenceField.hitTestable(),findsOneWidget);
+    final record=find.byKey(const Key('guided_record'));
+    expect(tester.widget<FilledButton>(record).onPressed,isNull);
+    await tester.enterText(evidenceField,'Measured the existing shelf.');
+    // Typing schedules the field's onChanged/setState rebuild. A tap before
+    // its next frame still sees the disabled button (desktop regression).
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(record);
+    await tester.pumpAndSettle();
+    expect(record.hitTestable(),findsOneWidget);
+    expect(tester.widget<FilledButton>(record).onPressed,isNotNull);
+    await tap('guided_record');
+    expect((await storage.loadGuidedProjects()).single.evidence.length,1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(home());
+    await tap('web_constructor_guided');
+    await tap('guided_saved_${project.id}');
+    expect(find.text('1/3 · v2'),findsOneWidget);
+    expect((await storage.loadGuidedProjects()).single.evidence.single,'Measured the existing shelf.');
+  });
+
+  testWidgets('owner AI explicit send only, proposal review before save', (tester) async {
+    tester.view.physicalSize=const Size(1000,1600);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final storage=await WorkshopWebProjectStorage.open();
+    final provider=_Provider();
+    final planner=WorkshopWebGuidedPlanner(WorkshopInferenceGateway(provider:provider));
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:WorkshopWebConstructorPage(
+      storage:storage,guidedPlanner:planner,onNewProject:(_){},onOpenDraft:(_,__){},
+      onNewWebApp:(){},onNewPhoto:(){},onOpenImages:(){},onOpenComics:(){},
+    ))));
+    Future<void> tap(String key) async {
+      final target=find.byKey(Key(key));await tester.ensureVisible(target);await tester.tap(target);await tester.pumpAndSettle();
+    }
+    await tap('web_constructor_guided');await tap('guided_example');await tap('guided_goal_next');
+    expect(provider.calls,0);
+    await tap('guided_ask_ai');
+    expect(provider.calls,1);
+    expect(await storage.loadGuidedProjects(),isEmpty);
+    expect(tester.widget<FilledButton>(find.byKey(const Key('guided_save'))).onPressed,isNull);
+    await tap('guided_use_proposal');await tap('guided_save');
+    expect((await storage.loadGuidedProjects()).single.steps,['Measure the space','Arrange containers']);
+  });
+
+  testWidgets('360x800 constructor clarification, revised plan review, scoped editor cancel and acceptance', (tester) async {
+    tester.view.physicalSize=const Size(360,800);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final owner=await WorkshopWebProjectStorage.open();
+    final client=await WorkshopWebProjectStorage.open(accountScope:'fixture-client');
+    final provider=_Provider();
+    final planner=WorkshopWebGuidedPlanner(WorkshopInferenceGateway(provider:provider));
+    Widget home(WorkshopWebProjectStorage storage)=>MaterialApp(home:Scaffold(body:WorkshopWebConstructorPage(
+      key:ValueKey(storage.accountScope),storage:storage,guidedPlanner:planner,onNewProject:(_){},onOpenDraft:(_,__){},
+      onNewWebApp:(){},onNewPhoto:(){},onOpenImages:(){},onOpenComics:(){},
+    )));
+    Future<Finder> locate(String key) async {
+      final target=find.byKey(Key(key));
+      final scroll=find.byType(Scrollable).first;
+      if(target.hitTestable().evaluate().isEmpty){
+        tester.state<ScrollableState>(scroll).position.jumpTo(0);
+        await tester.pumpAndSettle();
+        if(target.evaluate().isEmpty) await tester.scrollUntilVisible(target,180,scrollable:scroll,maxScrolls:50);
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+      }
+      expect(target.hitTestable(),findsOneWidget);
+      return target;
+    }
+    Future<void> tap(String key) async {await tester.tap(await locate(key));await tester.pumpAndSettle();}
+    Future<void> enter(String key,String value) async {
+      await tester.enterText(await locate(key),value);await tester.pumpAndSettle();
+    }
+    // Tester receives the same manual flow but no AI invocation.
+    await tester.pumpWidget(home(client));
+    await tap('web_constructor_guided');await tap('guided_new');
+    await enter('guided_goal','Organizer');await tap('guided_goal_next');
+    await enter('guided_constraints','Existing shelf');await enter('guided_materials','Boxes');
+    await enter('guided_acceptance','Accessible');
+    await locate('guided_clarify_next');
+    expect(find.byKey(const Key('guided_ask_ai')),findsNothing);
+    expect(provider.calls,0);
+    await tester.pumpWidget(home(owner));
+    await tester.pumpAndSettle();
+    for(final id in ['app','3d','game','images','comics']) await locate('web_constructor_$id');
+    await tap('web_constructor_guided');await tap('guided_new');
+    await enter('guided_goal','Organizer');await tap('guided_goal_next');
+    await enter('guided_constraints','Existing shelf');await enter('guided_materials','Boxes');
+    await enter('guided_acceptance','Accessible');
+    provider.reply='{"version":1,"kind":"clarify","items":["What size is the shelf?"]}';
+    await tap('guided_ask_ai');expect(provider.calls,1);
+    await locate('guided_question_0');expect(find.text('What size is the shelf?'),findsOneWidget);
+    await enter('guided_constraints','Existing shelf, 80 cm');
+    provider.reply='{"version":1,"kind":"plan","items":["Measure the shelf"]}';
+    await tap('guided_ask_ai');await tap('guided_use_proposal');expect(provider.calls,2);
+    // Go back and change a requirement. The previously accepted AI draft may
+    // still be edited but cannot be saved without explicit new review.
+    await tap('guided_plan_back');
+    await enter('guided_constraints','Existing shelf, 65 cm');await tap('guided_clarify_next');
+    final save=await locate('guided_save');expect(tester.widget<FilledButton>(save).onPressed,isNull);
+    expect(await owner.loadGuidedProjects(),isEmpty);
+    await enter('guided_steps','Measure actual shelf');
+    await tap('guided_review_kept_plan');await tap('guided_save');
+    final project=(await owner.loadGuidedProjects()).single;
+    expect(project.constraints,'Existing shelf, 65 cm');expect(project.steps,['Measure actual shelf']);
+    await tester.pumpWidget(const SizedBox());await tester.pumpWidget(home(owner));await tester.pumpAndSettle();
+    await tap('web_constructor_guided');await tap('guided_saved_${project.id}');
+    await enter('guided_tool_brief','Read a public tutorial');await tap('guided_tool_save');
+    await tap('guided_tool_evidence_0');await enter('guided_tool_note','Discarded');await tap('guided_tool_cancel');
+    expect((await owner.loadGuidedProjects()).single.tools.single.ownerEvidence,isNull);
+    await tap('guided_tool_evidence_0');await enter('guided_tool_note','Confirmed external result');
+    // Scope switch removes editor and its draft; it cannot save into either scope.
+    await tester.pumpWidget(home(client));await tester.pumpAndSettle();
+    expect(find.byKey(const Key('guided_tool_confirm')),findsNothing);
+    expect((await owner.loadGuidedProjects()).single.tools.single.ownerEvidence,isNull);
+    expect(await client.loadGuidedProjects(),isEmpty);
+    await tester.pumpWidget(home(owner));await tester.pumpAndSettle();
+    await tap('web_constructor_guided');await tap('guided_saved_${project.id}');
+    await tap('guided_tool_evidence_0');await enter('guided_tool_note','Read reference manually');await tap('guided_tool_confirm');
+    await enter('guided_evidence','Measured actual shelf');await tap('guided_record');
+    await enter('guided_trial_evidence','Box obstructed');await tap('guided_trial_fail');
+    await enter('guided_trial_evidence','Moved box and checked retrieval');await tap('guided_trial_pass');
+    final result=(await owner.loadGuidedProjects()).single;
+    expect(result.ownerReportedPass,isTrue);expect(result.trials.map((t)=>t.passed),[false,true]);
+    expect(result.tools.single.ownerEvidence,'Read reference manually');
+    expect(result.evidence,['Measured actual shelf']);
+    final done=find.text('Collaudo riuscito dichiarato da te, non verificato automaticamente.');
+    await locate('guided_final_pass');expect(done,findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
+
+}

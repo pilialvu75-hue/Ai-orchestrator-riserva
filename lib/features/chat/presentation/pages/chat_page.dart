@@ -14,6 +14,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:android_intent_plus/android_intent.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+import 'package:ai_orchestrator/core/runtime/inference/live_resident_session_scope.dart';
 import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
 import 'package:ai_orchestrator/core/runtime/chat_ui_preferences_service.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
@@ -1107,6 +1108,10 @@ class _ChatPageState extends State<ChatPage>
 
   Future<void> _openLiveVoiceSession() async {
     final sessionId = _activeSessionId;
+    // Create once per explicit modal open, not in the rebuilding builder.
+    // The associated chat is the same one captured for transcript saves.
+    final residentSessionScope = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows
+        ? LiveResidentSessionScope.forChat(sessionId) : null;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1115,6 +1120,7 @@ class _ChatPageState extends State<ChatPage>
       isDismissible: false,
       enableDrag: false,
       builder: (_) => LiveVoiceOverlay(
+        residentSessionScope: residentSessionScope,
         voiceLoopManager: _voiceLoopManager,
         // The actual isolated voice engine owns output and TTS playback;
         // the old Sherpa-only engine cannot report its output status.

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_project_extension.dart';
 import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_resource_exchange.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_storage_lock.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_guided_project.dart';
 
 enum WorkshopWebProjectStatus {
   draft,
@@ -283,6 +284,71 @@ final class WorkshopWebProjectStorage {
     }
     return projects;
   }
+
+  // Guided physical/general projects use the same account-scoped archive,
+  // revision lock and recoverable backup, but never enter software generation.
+  static const _guidedKey = 'guidedProjects';
+  List<WorkshopWebGuidedProject> _guidedProjects(Map<String, dynamic> envelope) {
+    final raw = envelope.containsKey(_guidedKey) ? envelope[_guidedKey] : const [];
+    if (raw is! List) throw const FormatException('Unsupported guided archive');
+    final projects = raw.map(WorkshopWebGuidedProject.fromJson).toList();
+    if (projects.map((p) => p.id).toSet().length != projects.length) {
+      throw const FormatException('Duplicate guided project identity');
+    }
+    return projects;
+  }
+
+  Future<List<WorkshopWebGuidedProject>> loadGuidedProjects() async {
+    await _preferences.reload();
+    return List.unmodifiable(_guidedProjects(_readEnvelope()).reversed);
+  }
+
+  Future<WorkshopWebGuidedProject> createGuidedProject(
+    WorkshopWebGuidedProject project,
+  ) => _mutate((envelope) {
+    final projects = _guidedProjects(envelope);
+    if (project.revision != 1 || projects.any((p) => p.id == project.id)) {
+      throw const WorkshopWebProjectConflict();
+    }
+    (envelope.putIfAbsent(_guidedKey, () => <Object?>[]) as List).add(project.toJson());
+    return project;
+  });
+
+  Future<WorkshopWebGuidedProject> recordGuidedStep(
+    WorkshopWebGuidedProject snapshot, String evidence,
+  ) => _mutateGuided(snapshot, (current) => current.recordStep(evidence));
+
+  Future<WorkshopWebGuidedProject> recordGuidedTrial(
+    WorkshopWebGuidedProject snapshot, bool passed, String evidence,
+  ) => _mutateGuided(snapshot, (current) => current.recordTrial(passed, evidence));
+
+  Future<WorkshopWebGuidedProject> requestGuidedTool(
+    WorkshopWebGuidedProject snapshot, GuidedToolCapability capability, String brief,
+  ) => _mutateGuided(snapshot, (current) => current.requestTool(capability, brief));
+
+  Future<WorkshopWebGuidedProject> recordGuidedToolEvidence(
+    WorkshopWebGuidedProject snapshot, int index, String evidence,
+  ) => _mutateGuided(snapshot, (current) => current.recordToolEvidence(index, evidence));
+
+  Future<WorkshopWebGuidedProject> addGuidedTutorial(
+    WorkshopWebGuidedProject snapshot, String title, String url, int? seconds,
+  ) => _mutateGuided(snapshot, (current) => current.addTutorial(title, url, seconds));
+
+  Future<WorkshopWebGuidedProject> _mutateGuided(
+    WorkshopWebGuidedProject snapshot,
+    WorkshopWebGuidedProject Function(WorkshopWebGuidedProject) update,
+  ) => _mutate((envelope) {
+    final projects = _guidedProjects(envelope);
+    final index = projects.indexWhere((p) => p.id == snapshot.id);
+    if (index < 0 || projects[index].revision != snapshot.revision ||
+        aivexusCanonicalJson(projects[index].toJson()) !=
+            aivexusCanonicalJson(snapshot.toJson())) {
+      throw const WorkshopWebProjectConflict();
+    }
+    final saved = update(projects[index]);
+    (envelope[_guidedKey] as List)[index] = saved.toJson();
+    return saved;
+  });
 
   /// Upserts only supplied projects. Missing rows never mean deletion.
   /// Retained for existing callers; new code should consume saveProject's result.

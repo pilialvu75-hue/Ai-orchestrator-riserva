@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
+import 'package:ai_orchestrator/core/runtime/inference/live_resident_session_scope.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
 import 'package:ai_orchestrator/core/voice/live_next_turn_gate.dart';
@@ -26,6 +27,7 @@ class LiveVoiceOverlay extends StatefulWidget {
     required this.voiceLoopManager,
     required this.voiceEngine,
     required this.voiceModelDownloader,
+    this.residentSessionScope,
     this.onUserTranscript,
     this.onAssistantTranscript,
   });
@@ -33,6 +35,7 @@ class LiveVoiceOverlay extends StatefulWidget {
   final VoiceLoopManager voiceLoopManager;
   final VoiceEngine voiceEngine;
   final VoiceModelDownloader voiceModelDownloader;
+  final LiveResidentSessionScope? residentSessionScope;
   final Future<void> Function(String text)? onUserTranscript;
   final Future<void> Function(String text)? onAssistantTranscript;
 
@@ -50,6 +53,8 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
   bool _starting = false;
   bool _sessionStarted = false;
   bool _resumeAfterInterrupt = false;
+  LiveResidentSessionScope? _residentSessionScope;
+  VoiceLoopManager? _rejectedReplacementOwner;
   final LiveNextTurnGate _nextTurnGate = LiveNextTurnGate();
   bool _isDownloadingModels = false;
 
@@ -62,6 +67,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
   @override
   void initState() {
     super.initState();
+    _residentSessionScope = widget.residentSessionScope;
 
     _stateTicker = Timer.periodic(
       const Duration(milliseconds: 200),
@@ -86,8 +92,22 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
   }
 
   @override
+  void didUpdateWidget(covariant LiveVoiceOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.residentSessionScope, widget.residentSessionScope)) {
+      // An existing overlay owns a fixed chat. Reject replacement rather
+      // than retargeting transcript callbacks or a pending native turn.
+      widget.residentSessionScope?.close();
+      _rejectedReplacementOwner ??= oldWidget.voiceLoopManager;
+      unawaited(_closeOverlay(manager: _rejectedReplacementOwner));
+    }
+  }
+
+  @override
   void dispose() {
     _closing = true;
+    _residentSessionScope?.close();
+    _residentSessionScope = null;
     _nextTurnGate.close();
 
     _stateTicker?.cancel();
@@ -104,7 +124,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
 
   Future<void> _safeStopLiveSession() async {
     try {
-      await widget.voiceLoopManager.stopLiveSession();
+      await (_rejectedReplacementOwner ?? widget.voiceLoopManager).stopLiveSession();
     } catch (_) {
       // Native shutdown must never escape widget disposal.
     }
@@ -391,6 +411,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
         var turnFailed = false;
         try {
           await widget.voiceLoopManager.startLiveSession(
+            residentSessionScope: _residentSessionScope,
             onUserTranscript: widget.onUserTranscript,
             onAssistantTranscript: widget.onAssistantTranscript,
             onError: (message) {
@@ -419,7 +440,9 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
           }
         }
 
-        if (!mounted || _closing || turnFailed) {
+        if (!mounted || _closing) break;
+        if (turnFailed) {
+          _residentSessionScope = _residentSessionScope?.renew();
           break;
         }
 
@@ -537,6 +560,7 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
     // Explicit user interruption is the only allowed immediate re-listening
     // path, not automatically generated VAD or the assistant's own voice.
     _resumeAfterInterrupt = true;
+    _residentSessionScope = _residentSessionScope?.renew();
     _log('[TURN_INTERRUPT_REQUESTED]');
     await widget.voiceLoopManager.stopLiveSession();
     if (mounted && !_closing) {
@@ -544,19 +568,21 @@ class _LiveVoiceOverlayState extends State<LiveVoiceOverlay> {
     }
   }
 
-  Future<void> _closeOverlay() async {
+  Future<void> _closeOverlay({VoiceLoopManager? manager}) async {
     if (_closing) {
       return;
     }
 
     _closing = true;
+    _residentSessionScope?.close();
+    _residentSessionScope = null;
     _nextTurnGate.close();
 
     _stateTicker?.cancel();
     _stateTicker = null;
 
     try {
-      await widget.voiceLoopManager.stopLiveSession();
+      await (manager ?? widget.voiceLoopManager).stopLiveSession();
     } catch (_) {
       // Never prevent the overlay from closing.
     }

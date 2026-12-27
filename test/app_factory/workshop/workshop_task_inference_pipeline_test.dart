@@ -592,8 +592,7 @@ void main() {
             '"Missing lib/screens/home_screen.dart and lib/widgets/star_widget.dart"],'
             '"warnings":[]}',
           ),
-          _success(_approvedReviewJson),
-          _success(_approvedReviewJson), // Second review batch.
+          _success(_approvedReviewJson), // One complete three-file review.
           _success(_validValidationJson),
           _success(_validValidationJson), // Second validation batch.
           _success(_validValidationJson), // Cross-file holistic check.
@@ -624,7 +623,14 @@ void main() {
       ).run(session: session);
 
       expect(result.readyForApproval, isTrue);
-      expect(reviewer.calls, 6); // Rejected batch, two review, three validation.
+      expect(reviewer.calls, 5); // Rejected batch, one full review, three validation.
+      expect(reviewer.prompts[1], contains('"index":1,"count":1'));
+      expect(reviewer.prompts[1], contains('"paths":["lib/main.dart",'
+          '"lib/screens/home_screen.dart","lib/widgets/star_widget.dart"]'));
+      expect(reviewer.prompts.skip(2).take(2),
+          everyElement(contains('"validationBatch"')));
+      expect(reviewer.prompts.last, contains('FINAL CROSS-FILE CONSISTENCY CHECK'));
+      expect(reviewer._results, isEmpty);
       expect(engineer.calls, 4);
       expect(engineer.prompts.first, contains('explicitly multi-file CREATE'));
       for (final prompt in engineer.prompts.skip(1)) {
@@ -676,8 +682,7 @@ void main() {
             '"findings":["HANDOFF:ARCHITECT","Missing lib/screens/home_screen.dart '
             'and lib/widgets/star_widget.dart"],"warnings":[]}',
           ),
-          _success(_approvedReviewJson),
-          _success(_approvedReviewJson), // Second review batch.
+          _success(_approvedReviewJson), // One complete three-file review.
           _success(_validValidationJson),
           _success(_validValidationJson), // Second validation batch.
           _success(_validValidationJson), // Cross-file holistic check.
@@ -718,7 +723,14 @@ void main() {
       ).run(session: session);
 
       expect(result.readyForApproval, isTrue);
-      expect(reviewer.calls, 6); // Rejected batch, two review, three validation.
+      expect(reviewer.calls, 5); // Rejected batch, one full review, three validation.
+      expect(reviewer.prompts[1], contains('"index":1,"count":1'));
+      expect(reviewer.prompts[1], contains('"paths":["lib/main.dart",'
+          '"lib/screens/home_screen.dart","lib/widgets/star_widget.dart"]'));
+      expect(reviewer.prompts.skip(2).take(2),
+          everyElement(contains('"validationBatch"')));
+      expect(reviewer.prompts.last, contains('FINAL CROSS-FILE CONSISTENCY CHECK'));
+      expect(reviewer._results, isEmpty);
       expect(engineer.calls, 2);
       final prompt = engineer.prompts.last;
       expect(prompt, contains('Missing lib/screens/home_screen.dart and '
@@ -735,7 +747,6 @@ void main() {
         AppAiRole.reviewer,
         AppAiRole.architect,
         AppAiRole.engineer,
-        AppAiRole.reviewer,
         AppAiRole.reviewer,
         AppAiRole.reviewer,
         AppAiRole.reviewer,
