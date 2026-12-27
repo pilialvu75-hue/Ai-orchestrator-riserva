@@ -112,6 +112,18 @@ final class WorkshopWebGuidedProject {
     });
   }
 
+  /// Only a still-pending CAD/App request on the exact current step can
+  /// open the ordinary editable draft. This is eligibility to navigate,
+  /// not evidence of tool execution or permission to generate anything.
+  GuidedToolIntent? editableToolDraftAt(int index) {
+    if (ownerReportedPass || allStepsRecorded || index < 0 || index >= tools.length) return null;
+    final tool = tools[index];
+    if (tool.step != evidence.length || tool.ownerEvidence != null ||
+        (tool.capability != GuidedToolCapability.cad &&
+         tool.capability != GuidedToolCapability.appBuilder)) return null;
+    return tool;
+  }
+
   static String canonicalYouTubeLink(String input) {
     final uri = Uri.tryParse(input.trim());
     if (input.length > 1000 || uri == null || uri.scheme != 'https' ||

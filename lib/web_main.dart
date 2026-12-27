@@ -192,6 +192,18 @@ class WorkshopWebHome extends StatefulWidget {
 class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   // Open on projects, not the technical diagnostics screen.
   int _selectedIndex = 1;
+  Object _guidedNavigationEpoch = Object();
+
+  void _invalidateGuidedNavigation() { _guidedNavigationEpoch = Object(); }
+
+  void _selectWorkspace(int index) {
+    _invalidateGuidedNavigation();
+    _selectedIndex = index;
+  }
+
+  Object? _currentGuidedNavigation() =>
+      mounted && _selectedIndex == 2 && ModalRoute.of(context)?.isCurrent == true
+          ? _guidedNavigationEpoch : null;
   int _newProjectRequest = 0;
   bool _startWithPhoto = false;
   bool _startWithWeb = false;
@@ -240,6 +252,9 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   @override
   void didUpdateWidget(covariant WorkshopWebHome oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.projectStorage, widget.projectStorage)) {
+      _invalidateGuidedNavigation();
+    }
     if (oldWidget.projectStorage.accountScope != widget.projectStorage.accountScope) {
       // Composer text is account-session local, not a saved draft.
       _newProjectBrief = '';
@@ -266,12 +281,13 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
       _startWithPhoto = photo;
       _startWithWeb = web;
       _newProjectBrief = brief;
-      _selectedIndex = 1;
+      _selectWorkspace(1);
       _newProjectRequest++;
     });
   }
 
   void _openCreativeStudio({required bool comic}) {
+    _invalidateGuidedNavigation();
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => comic
           ? const WorkshopWebComicPage()
@@ -281,6 +297,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
 
   void _openAiCoder({bool closeDrawer = false}) {
     if (widget.projectStorage.accountScope != null) return;
+    _invalidateGuidedNavigation();
     final navigator = Navigator.of(context);
     if (closeDrawer) navigator.pop();
     navigator.push(MaterialPageRoute<void>(
@@ -289,6 +306,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   }
 
   void _openCloudTools(int initialTab) {
+    _invalidateGuidedNavigation();
     Navigator.of(context).pop(); // close the hamburger drawer
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -305,6 +323,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      onDrawerChanged: (open) { if (open) _invalidateGuidedNavigation(); },
       drawer: Drawer(
         child: SafeArea(
           child: ListView(
@@ -321,7 +340,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 title: Text(widget.language.text('I miei progetti')),
                 onTap: () {
                   Navigator.of(context).pop();
-                  setState(() => _selectedIndex = 1);
+                  setState(() => _selectWorkspace(1));
                 },
               ),
               ListTile(
@@ -339,7 +358,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 title: Text(widget.language.text('Costruttore')),
                 onTap: () {
                   Navigator.of(context).pop();
-                  setState(() => _selectedIndex = 2);
+                  setState(() => _selectWorkspace(2));
                 },
               ),
               const Divider(),
@@ -349,13 +368,14 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 title: Text(widget.language.text('Stato servizi')),
                 onTap: () {
                   Navigator.of(context).pop();
-                  setState(() => _selectedIndex = 0);
+                  setState(() => _selectWorkspace(0));
                 },
               ),
               ListTile(
                 leading: const Icon(Icons.code_outlined),
                 title: Text(widget.language.text('Genera applicazione')),
                 onTap: () {
+                  _invalidateGuidedNavigation();
                   final navigator = Navigator.of(context);
                   navigator.pop();
                   navigator.push(MaterialPageRoute<void>(
@@ -373,6 +393,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                 leading: const Icon(Icons.exposure_outlined),
                 title: Text(widget.language.text('Contatore Web')),
                 onTap: () {
+                  _invalidateGuidedNavigation();
                   final navigator = Navigator.of(context);
                   navigator.pop();
                   navigator.push(MaterialPageRoute<void>(
@@ -426,10 +447,12 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
             icon: const Icon(Icons.account_circle_outlined),
             onSelected: (choice) {
               if (choice == 'account') {
+                _invalidateGuidedNavigation();
                 Navigator.of(context).push(MaterialPageRoute<void>(
                   builder: (_) => const WorkshopWebAccountPage(),
                 ));
               } else if (choice == 'access') {
+                _invalidateGuidedNavigation();
                 Navigator.of(context).push(MaterialPageRoute<void>(
                   builder: (_) => const WorkshopWebAccessAdminPage(),
                 ));
@@ -489,11 +512,11 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
                     _ => 1,
                   },
                   onDestinationSelected: (index) {
-                    setState(() => _selectedIndex = switch (index) {
+                    setState(() => _selectWorkspace(switch (index) {
                       0 => 1,
                       2 => 2,
                       _ => 0,
-                    });
+                    }));
                   },
                   leading: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -559,6 +582,7 @@ class _WorkshopWebHomeState extends State<WorkshopWebHome> {
           WorkshopWebConstructorPage(
             key: ValueKey<String?>(widget.projectStorage.accountScope),
             storage: widget.projectStorage,
+            guidedNavigationToken: _currentGuidedNavigation,
             guidedPlanner: widget.projectStorage.accountScope == null ? _guidedPlanner : null,
             onNewProject: _openNewProject,
             onOpenDraft: (kind, brief) => _openNewProject(kind, brief: brief),

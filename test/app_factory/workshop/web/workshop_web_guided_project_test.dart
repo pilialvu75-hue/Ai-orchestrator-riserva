@@ -1,8 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_constructor_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_models.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_checkpoint_store.dart';
+import 'package:ai_orchestrator/web_main.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_guided_planner.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_guided_project.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_guided_project_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
@@ -258,6 +266,139 @@ void main() {
     final done=find.text('Collaudo riuscito dichiarato da te, non verificato automaticamente.');
     await locate('guided_final_pass');expect(done,findsOneWidget);
     expect(tester.takeException(),isNull);
+  });
+
+
+  test('only current pending CAD/App intent permits editable draft handoff',() async {
+    final storage=await WorkshopWebProjectStorage.open();
+    final initial=await storage.createGuidedProject(_plan('tool-eligibility'));
+    final cad=await storage.requestGuidedTool(initial,GuidedToolCapability.cad,'Simple tray');
+    final app=await storage.requestGuidedTool(cad,GuidedToolCapability.appBuilder,'Local organizer');
+    final manual=await storage.requestGuidedTool(app,GuidedToolCapability.external,'Manual reference');
+    expect(manual.editableToolDraftAt(0)?.brief,'Simple tray');
+    expect(manual.editableToolDraftAt(1)?.brief,'Local organizer');
+    expect(manual.editableToolDraftAt(2),isNull);
+    expect(manual.editableToolDraftAt(-1),isNull);
+    expect(manual.editableToolDraftAt(99),isNull);
+    final recorded=await storage.recordGuidedToolEvidence(manual,0,'Already produced');
+    expect(recorded.editableToolDraftAt(0),isNull);
+    final advanced=await storage.recordGuidedStep(recorded,'Measured clearance');
+    expect(advanced.editableToolDraftAt(1),isNull);
+    final newStep=await storage.requestGuidedTool(advanced,GuidedToolCapability.cad,'Divider');
+    expect(newStep.editableToolDraftAt(3)?.brief,'Divider');
+    final complete=await storage.recordGuidedStep(newStep,'Arranged');
+    expect(complete.editableToolDraftAt(3),isNull);
+    final passed=await storage.recordGuidedTrial(complete,true,'Accessible');
+    expect(passed.editableToolDraftAt(3),isNull);
+  });
+
+  test('delayed guided read cannot hand off after navigation away, away-back or consumed epoch',() async {
+    final storage=await WorkshopWebProjectStorage.open();
+    final base=await storage.createGuidedProject(_plan('delayed-tool'));
+    final row=await storage.requestGuidedTool(base,GuidedToolCapability.cad,'Simple tray');
+    Object? navigation=Object();
+    bool currentAccount=true;
+    Future<GuidedToolIntent?> begin(Completer<List<WorkshopWebGuidedProject>> read) {
+      final captured=navigation;
+      return resolveGuidedToolDraft(row,0,readScopedProjects:()=>read.future,
+        mayContinue:()=>currentAccount && captured!=null && identical(navigation,captured));
+    }
+    final awayRead=Completer<List<WorkshopWebGuidedProject>>();
+    final away=begin(awayRead);
+    navigation=null; // hidden workspace
+    awayRead.complete([row]);expect(await away,isNull);
+    navigation=Object();
+    final returnRead=Completer<List<WorkshopWebGuidedProject>>();
+    final back=begin(returnRead);
+    navigation=null;navigation=Object(); // away then back uses a fresh epoch
+    returnRead.complete([row]);expect(await back,isNull);
+    final scopeRead=Completer<List<WorkshopWebGuidedProject>>();
+    final account=begin(scopeRead);
+    currentAccount=false;
+    scopeRead.complete([row]);expect(await account,isNull);
+    currentAccount=true;navigation=Object();
+    final firstRead=Completer<List<WorkshopWebGuidedProject>>(),secondRead=Completer<List<WorkshopWebGuidedProject>>();
+    final first=begin(firstRead),second=begin(secondRead);
+    firstRead.complete([row]);expect((await first)?.brief,'Simple tray');
+    navigation=Object(); // Home's existing explicit project open consumes epoch
+    secondRead.complete([row]);expect(await second,isNull);
+    expect((await storage.loadGuidedProjects()).single.toJson(),row.toJson());
+  });
+
+  testWidgets('explicit guided tool opens actual editable CAD/App chooser; stale and switched account do not route', (tester) async {
+    tester.view.physicalSize=const Size(1000,1600);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final owner=await WorkshopWebProjectStorage.open();
+    final client=await WorkshopWebProjectStorage.open(accountScope:'fixture-client');
+    final initial=await owner.createGuidedProject(_plan('explicit-tool'));
+    final cad=await owner.requestGuidedTool(initial,GuidedToolCapability.cad,'Measure and draft a tray');
+    final app=await owner.requestGuidedTool(cad,GuidedToolCapability.appBuilder,'Editable organizer application');
+    final project=await owner.requestGuidedTool(app,GuidedToolCapability.external,'Manual reference');
+    final provider=_Provider();
+    final controller=WorkshopChatController(inferenceGateway:WorkshopInferenceGateway(provider:provider));
+    addTearDown(controller.dispose);
+    final language=WorkshopWebLanguage();
+    final preference=WorkshopWebModelPreference();
+    addTearDown(language.dispose);addTearDown(preference.dispose);
+    Widget home()=>WorkshopWebApp(checkpointStore:Future.value(InMemoryWorkshopCheckpointStore()),
+      cloudHealth:Future.value(const WorkshopWebCloudBrokerHealth(capabilities:<WorkshopWebCloudCapability>{})),
+      chatController:controller,projectStorage:owner,language:language,modelPreference:preference);
+    Future<Finder> locate(String key) async {
+      final target=find.byKey(Key(key));
+      if(target.hitTestable().evaluate().isEmpty){
+        final root=find.byKey(const Key('guided_project_page'));
+        if(root.evaluate().isNotEmpty){
+          final scroll=find.descendant(of:root,matching:find.byType(Scrollable)).first;
+          tester.state<ScrollableState>(scroll).position.jumpTo(0);await tester.pumpAndSettle();
+          if(target.evaluate().isEmpty) await tester.scrollUntilVisible(target,180,scrollable:scroll,maxScrolls:50);
+        }
+        await tester.ensureVisible(target);await tester.pumpAndSettle();
+      }
+      expect(target.hitTestable(),findsOneWidget);return target;
+    }
+    Future<void> tap(String key) async {await tester.tap(await locate(key));await tester.pumpAndSettle();}
+    Future<void> openConstructor() async {
+      await tester.tap(find.byType(DrawerButton));await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('web_drawer_constructor')));await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(home());await tester.pumpAndSettle();
+    await openConstructor();await tap('web_constructor_guided');await tap('guided_saved_${project.id}');
+    expect(provider.calls,0);expect(await owner.loadAll(),isEmpty);
+    await tap('guided_tool_open_0');
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('web_project_type_cad'))).selected,isTrue);
+    final goal=await locate('web_project_goal');
+    expect(tester.widget<TextField>(goal).controller!.text,'Measure and draft a tray');
+    expect(find.text('Continua nello Studio 3D'),findsOneWidget);
+    expect(await owner.loadAll(),isEmpty);expect(provider.calls,0);
+    await openConstructor();await tap('guided_tool_open_1');
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('web_project_type_software'))).selected,isTrue);
+    expect(tester.widget<TextField>(await locate('web_project_goal')).controller!.text,'Editable organizer application');
+    expect(find.text('Prepara proposta'),findsOneWidget);
+    expect(await owner.loadAll(),isEmpty);expect(provider.calls,0);
+    await openConstructor();
+    expect((await owner.loadGuidedProjects()).single.toJson(),project.toJson());
+    // Another tab advances the saved project while this screen shows its old snapshot.
+    final updated=await owner.recordGuidedStep(project,'Measured shelf');
+    await tap('guided_tool_open_0');expect(find.byKey(const Key('guided_project_page')),findsOneWidget);
+    expect(find.byKey(const Key('web_project_goal')),findsNothing);
+    await tap('guided_reload');await tap('guided_saved_${project.id}');
+    expect(find.byKey(const Key('guided_tool_open_0')),findsNothing);
+    expect(find.byKey(const Key('guided_tool_open_1')),findsNothing);
+    expect(find.byKey(const Key('guided_tool_open_2')),findsNothing);
+    // Switching account must not carry the guided handoff or saved project.
+    int foreignCalls=0;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:WorkshopWebConstructorPage(
+      key:ValueKey(client.accountScope),storage:client,onNewProject:(_){},onNewWebApp:(){},onNewPhoto:(){},
+      onOpenImages:(){},onOpenComics:(){},onOpenDraft:(_,__){foreignCalls++;},
+    ))));await tester.pumpAndSettle();
+    await tap('web_constructor_guided');
+    expect(find.byKey(Key('guided_saved_${project.id}')),findsNothing);
+    expect(find.byKey(const Key('guided_tool_open_0')),findsNothing);
+    expect(await client.loadGuidedProjects(),isEmpty);expect(await client.loadAll(),isEmpty);
+    expect((await owner.loadGuidedProjects()).single.toJson(),updated.toJson());
+    expect(foreignCalls,0);expect(provider.calls,0);expect(tester.takeException(),isNull);
   });
 
 }
