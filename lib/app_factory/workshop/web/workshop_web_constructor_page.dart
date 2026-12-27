@@ -2,6 +2,10 @@ import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_proj
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'workshop_web_guided_project_page.dart';
+import 'workshop_web_guided_project.dart';
+import 'workshop_web_guided_planner.dart';
+import 'workshop_web_project_storage.dart';
 
 /// Navigation-only conversation entry point: use the existing editable
 /// project/studio workflows. Never infer, persist a draft or grant access here.
@@ -14,6 +18,9 @@ class WorkshopWebConstructorPage extends StatefulWidget {
     required this.onNewPhoto,
     required this.onOpenImages,
     required this.onOpenComics,
+    this.storage,
+    this.guidedPlanner,
+    this.guidedNavigationToken,
   });
 
   final ValueChanged<AivexusProjectKind> onNewProject;
@@ -22,6 +29,9 @@ class WorkshopWebConstructorPage extends StatefulWidget {
   final VoidCallback onNewPhoto;
   final VoidCallback onOpenImages;
   final VoidCallback onOpenComics;
+  final WorkshopWebProjectStorage? storage;
+  final WorkshopWebGuidedPlanner? guidedPlanner;
+  final Object? Function()? guidedNavigationToken;
 
   @override
   State<WorkshopWebConstructorPage> createState() =>
@@ -34,6 +44,7 @@ class _WorkshopWebConstructorPageState
   // is a handoff, not generation: it does not truncate overlong input.
   static const _maxBriefLength = 8000;
   final _brief = TextEditingController();
+  bool _guidedOpen = false;
   AivexusProjectKind _kind = AivexusProjectKind.software;
 
   bool get _canOpenDraft =>
@@ -54,6 +65,24 @@ class _WorkshopWebConstructorPageState
 
   @override
   Widget build(BuildContext context) {
+    if (_guidedOpen && widget.storage != null) {
+      return WorkshopWebGuidedProjectPage(key:ValueKey(widget.storage!.accountScope), storage: widget.storage!, planner:widget.guidedPlanner,
+          navigationToken:widget.guidedNavigationToken,
+          onOpenToolDraft: widget.guidedNavigationToken==null ? null : (capability, brief) {
+            // Same existing editable chooser as the normal Costruttore.
+            // Only the two supported capabilities are routed; no execution.
+            switch (capability) {
+              case GuidedToolCapability.cad:
+                widget.onOpenDraft(AivexusProjectKind.cad, brief);
+                break;
+              case GuidedToolCapability.appBuilder:
+                widget.onOpenDraft(AivexusProjectKind.software, brief);
+                break;
+              default:
+                break;
+            }
+          }, onBack: () => setState(() => _guidedOpen = false));
+    }
     String tr(String source) => WorkshopWebLanguageScope.tr(context, source);
     final colors = Theme.of(context).colorScheme;
     final kinds = <(AivexusProjectKind, String)>[
@@ -191,6 +220,15 @@ class _WorkshopWebConstructorPageState
                     ],
                   ),
                 ),
+                if (widget.storage != null) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    key: const Key('web_constructor_guided'),
+                    onPressed: () => setState(() => _guidedOpen = true),
+                    icon: const Icon(Icons.checklist),
+                    label: Text(guidedLabel(context, 'title')),
+                  ),
+                ],
                 const SizedBox(height: 18),
                 Text(tr(
                     'Scegli un percorso: aprire il menu non avvia generazioni.')),

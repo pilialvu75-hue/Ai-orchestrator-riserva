@@ -8,6 +8,10 @@ import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_provider
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show MaterialApp, SizedBox, TextField;
+import 'package:ai_orchestrator/core/runtime/inference/assistant_resident_local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/assistant_web_continuation_local_runtime_provider.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/android_vulkan_experiment_dialog.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_response.dart';
@@ -24,6 +28,7 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 
@@ -92,6 +97,162 @@ void main() {
     );
   }
 
+
+  test('explicit Android Vulkan experiment uses one exact local request, no retry or web/cloud tools', () async {
+    final priorPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      var cloudCalls = 0;
+      final fake = _ExperimentAndroidProvider();
+      final manager = RuntimeSessionManager();
+      var mode = AiRuntimeMode.local;
+      var selection = LocalModelSelectionMode.manual;
+      final service = InferenceService(
+        loadSelectedModel: () async => validModel,
+        loadRuntimeMode: () async => mode,
+        loadLocalModelSelectionMode: () async => selection,
+        runtimeProvider: fake, sessionManager: manager,
+        cloudRuntimeProvider: buildCloudProvider(sendQuery: (_, __) async {
+          cloudCalls++;
+          throw StateError('Cloud must not run');
+        }),
+      );
+      Future<List<InferenceResponse>> trial({String? id, CancellationToken? token}) =>
+          service.androidVulkanExperiment(sessionId: 'owner-synthetic-experiment',
+            modelId: id ?? validModel.effectiveRuntimeModelId,
+            modelPath: validModel.localPath!, prompt: 'A short question',
+            callerToken: token ?? CancellationToken()).toList();
+      final response = await trial();
+      expect(response.single.isError, isTrue);
+      expect(fake.calls, 1);
+      expect(fake.seen!.prompt, 'A short question');
+      expect(fake.seen!.modelId, validModel.effectiveRuntimeModelId);
+      expect(fake.seen!.modelPath, validModel.localPath);
+      expect(fake.seen!.allowWebSearchTool, isFalse);
+      expect(fake.seen!.allowCloudProviderFailover, isFalse);
+      expect(fake.seen!.routeDirective, InferenceRouteDirective.localOnly);
+      expect(fake.permit!.matches('owner-synthetic-experiment',
+          validModel.effectiveRuntimeModelId, validModel.localPath), isTrue);
+      expect(manager.activeSession, isNull);
+      await trial(id: 'different-model');
+      mode = AiRuntimeMode.hybrid;
+      await trial();
+      mode = AiRuntimeMode.local;
+      selection = LocalModelSelectionMode.automatic;
+      await trial();
+      selection = LocalModelSelectionMode.manual;
+      final cancelled = CancellationToken()..cancel();
+      await trial(token: cancelled);
+      expect(fake.calls, 1);
+      expect(cloudCalls, 0);
+      expect(manager.activeSession, isNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = priorPlatform;
+    }
+  });
+
+  testWidgets('Android experiment dialog reaches the exact composed Assistant FFI route',
+      (tester) async {
+    final native = _ExperimentAndroidProvider();
+    final manager = RuntimeSessionManager();
+    var probes = 0, cloudCalls = 0, wrongCalls = 0;
+    String? noDesktopProbe() {
+      probes++;
+      throw StateError('Desktop runtime must not be probed by an Android permit.');
+    }
+    final resident = AssistantResidentLocalRuntimeProvider(
+      delegate: native, executable: noDesktopProbe, isWindowsHost: () => false,
+    );
+    final continuation = AssistantWebContinuationLocalRuntimeProvider(delegate: resident);
+    final wrongResident = AssistantResidentLocalRuntimeProvider(
+      delegate: FakeLocalRuntimeProvider(streamBuilder: (_, __) async* {
+        wrongCalls++;
+        yield InferenceResponse.error('Unexpected provider');
+      }),
+      executable: noDesktopProbe, isWindowsHost: () => false,
+    );
+    final wrongContinuation =
+        AssistantWebContinuationLocalRuntimeProvider(delegate: wrongResident);
+    final cloud = buildCloudProvider(sendQuery: (_, __) async {
+      cloudCalls++;
+      throw StateError('Cloud must not run.');
+    });
+    DirectiveAwareInferenceService compose(
+        LocalRuntimeProvider provider, RuntimeSessionManager sessions) =>
+        DirectiveAwareInferenceService(
+          loadSelectedModel: () async => validModel,
+          loadRuntimeMode: () async => AiRuntimeMode.local,
+          loadLocalModelSelectionMode: () async => LocalModelSelectionMode.manual,
+          runtimeProvider: provider, cloudRuntimeProvider: cloud,
+          sessionManager: sessions,
+        );
+    final service = compose(continuation, manager);
+    const sessionId = 'android-vulkan-experiment-composed-qa';
+    const prompt = 'What is the current weather in Paris?';
+    try {
+      expect(continuation.supportsAndroidVulkanExperiment, isTrue);
+      expect(wrongContinuation.supportsAndroidVulkanExperiment, isFalse);
+      await tester.pumpWidget(MaterialApp(home: AndroidVulkanExperimentDialog(
+        modelLabel: validModel.displayName,
+        run: (question, token) => service.androidVulkanExperiment(
+          sessionId: sessionId, modelId: validModel.effectiveRuntimeModelId,
+          modelPath: validModel.localPath!, prompt: question, callerToken: token),
+      )));
+      expect(native.calls, 0);
+      await tester.enterText(find.byType(TextField), prompt);
+      await tester.tap(find.byKey(const ValueKey('android-vulkan-experiment-confirm')));
+      await tester.pumpAndSettle();
+      // The real dialog must now report the canonical native delegate's
+      // synthetic outcome, not the former generic pre-dispatch refusal.
+      expect(find.text('Synthetic native startup refusal'), findsOneWidget);
+      expect(native.calls, 1);
+      expect(native.seen!.prompt, prompt);
+      expect(native.seen!.modelId, validModel.effectiveRuntimeModelId);
+      expect(native.seen!.modelPath, validModel.localPath);
+      expect(native.seen!.isOffline, isTrue);
+      expect(native.seen!.routeDirective, InferenceRouteDirective.localOnly);
+      expect(native.seen!.allowWebSearchTool, isFalse);
+      expect(native.seen!.allowCloudProviderFailover, isFalse);
+      expect(native.seen!.maxTokens, 96);
+      expect(native.seen!.preserveMaxTokens, isTrue);
+      expect(native.permit!.matches(sessionId,
+          validModel.effectiveRuntimeModelId, validModel.localPath), isTrue);
+      expect(manager.activeSession, isNull);
+      expect(find.text('Chiudi'), findsOneWidget);
+
+      final wrongManager = RuntimeSessionManager();
+      final wrong = await compose(wrongContinuation, wrongManager)
+          .androidVulkanExperiment(sessionId: 'wrong-provider',
+            modelId: validModel.effectiveRuntimeModelId, modelPath: validModel.localPath!,
+            prompt: prompt, callerToken: CancellationToken()).toList();
+      expect(wrong.single.errorMessage,
+          'Runtime Vulkan Android non collegato. Nessun tentativo eseguito.');
+      expect(wrongManager.activeSession, isNull);
+
+      final invalidToken = CancellationToken();
+      AndroidVulkanExperimentPermit.bind(invalidToken,
+          AndroidVulkanExperimentPermit(sessionId: sessionId,
+            modelId: validModel.effectiveRuntimeModelId, modelPath: validModel.localPath!,
+            issuedAt: DateTime.now()));
+      // Even direct access to the resident wrapper must not dispatch a permit
+      // whose exact model path no longer matches the request.
+      final rejected = await resident.streamInference(
+        request: InferenceRequest(sessionId: sessionId, prompt: prompt,
+          modelId: validModel.effectiveRuntimeModelId, modelPath: '/tmp/other.gguf',
+          isOffline: true, routeDirective: InferenceRouteDirective.localOnly,
+          allowWebSearchTool: false, allowCloudProviderFailover: false),
+        cancellationToken: invalidToken).toList();
+      expect(rejected.single.isError, isTrue);
+      expect(native.calls, 1);
+      expect(probes, 0);
+      expect(cloudCalls, 0);
+      expect(wrongCalls, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await resident.dispose();
+      await wrongResident.dispose();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   test('HYBRID recovers provider network failure using ready LOCAL model',
       () async {
@@ -1960,6 +2121,22 @@ class _FinalThenNaturalCloseProvider extends FakeLocalRuntimeProvider {
     };
 
     return controller.stream;
+  }
+}
+
+class _ExperimentAndroidProvider extends AndroidFfiRuntimeProvider {
+  int calls = 0;
+  InferenceRequest? seen;
+  AndroidVulkanExperimentPermit? permit;
+  @override
+  bool supportsModel(AiModel model) => true;
+  @override
+  TokenStream streamInference({required InferenceRequest request,
+    required CancellationToken cancellationToken}) async* {
+    calls++;
+    seen = request;
+    permit = AndroidVulkanExperimentPermit.forToken(cancellationToken);
+    yield InferenceResponse.error('Synthetic native startup refusal');
   }
 }
 

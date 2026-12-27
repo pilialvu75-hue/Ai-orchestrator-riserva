@@ -740,12 +740,14 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
     String modelPath, {
     String? modelId,
     CancellationToken? cancellationToken,
+    AndroidVulkanExperimentPermit? experiment,
   }) =>
       _nativeSessionSubsystem.ensureNativeSession(
         bindings,
         modelPath,
         modelId: modelId,
         cancellationToken: cancellationToken,
+        experiment: experiment,
       );
 
   void _setPhase(RuntimePhase phase) {

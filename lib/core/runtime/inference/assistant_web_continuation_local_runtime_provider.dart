@@ -2,6 +2,9 @@ import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/runtime/inference/assistant_reasoning_output.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart';
+import 'package:ai_orchestrator/core/runtime/inference/assistant_resident_local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
@@ -29,6 +32,13 @@ final class AssistantWebContinuationLocalRuntimeProvider
   static const String _continuationSessionMarker = '::search';
 
   final LocalRuntimeProvider _delegate;
+
+  bool get supportsAndroidVulkanExperiment {
+    final delegate = _delegate;
+    return delegate is AndroidFfiRuntimeProvider ||
+        (delegate is AssistantResidentLocalRuntimeProvider &&
+            delegate.supportsAndroidVulkanExperiment);
+  }
 
   @override
   bool supportsModel(AiModel model) => _delegate.supportsModel(model);
@@ -58,7 +68,16 @@ final class AssistantWebContinuationLocalRuntimeProvider
     required InferenceRequest request,
     required CancellationToken cancellationToken,
   }) {
-    final rewritten = _rewriteAssistantRequest(request);
+    final experiment = AndroidVulkanExperimentPermit.forToken(cancellationToken);
+    if (experiment != null &&
+        (!supportsAndroidVulkanExperiment ||
+            !experiment.matches(request.sessionId, request.modelId, request.modelPath))) {
+      return Stream<InferenceResponse>.value(InferenceResponse.error(
+          'Esperimento Vulkan annullato: percorso locale o autorizzazione non validi.'));
+    }
+    // A one-shot experiment tests the exact entered question, not search
+    // rewriting. The ordinary Assistant reasoning/output boundary is retained.
+    final rewritten = experiment == null ? _rewriteAssistantRequest(request) : request;
     final source = _delegate.streamInference(
       request: rewritten,
       cancellationToken: cancellationToken,

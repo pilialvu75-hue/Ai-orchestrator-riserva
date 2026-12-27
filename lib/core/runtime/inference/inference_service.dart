@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:ai_orchestrator/core/runtime/inference/assistant_web_continuation_local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart';
 
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
@@ -65,6 +67,92 @@ class InferenceService {
   void cancel(String sessionId) {
     _log('cancel requested session=$sessionId');
     _sessionManager.cancel(sessionId);
+  }
+
+  /// Explicit owner-confirmed local experiment. Never uses the ordinary
+  /// Assistant verifier, tool interception, automatic route or retry path.
+  TokenStream androidVulkanExperiment({
+    required String sessionId,
+    required String modelId,
+    required String modelPath,
+    required String prompt,
+    required CancellationToken callerToken,
+  }) async* {
+    final provider = _runtimeProvider;
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      yield InferenceResponse.error('Prova Vulkan disponibile solo nell’app Android.');
+      return;
+    }
+    if (!(provider is AndroidFfiRuntimeProvider ||
+        (provider is AssistantWebContinuationLocalRuntimeProvider &&
+            provider.supportsAndroidVulkanExperiment))) {
+      yield InferenceResponse.error(
+          'Runtime Vulkan Android non collegato. Nessun tentativo eseguito.');
+      return;
+    }
+    if (callerToken.isCancelled) {
+      yield InferenceResponse.error('Esperimento Vulkan annullato.',
+          state: InferenceTerminalState.cancelled);
+      return;
+    }
+    if (prompt.trim().isEmpty || prompt.length > 300) {
+      yield InferenceResponse.error('Inserisci una domanda di massimo 300 caratteri.');
+      return;
+    }
+    if (modelId.isEmpty || modelPath.isEmpty || _loadLocalModelSelectionMode == null) {
+      yield InferenceResponse.error(
+          'Selezione del modello locale non verificabile. Riapri Modelli e scegli un modello validato.');
+      return;
+    }
+    final issuedAt = DateTime.now();
+    final session = _sessionManager.startSession(sessionId);
+    final cancelSession = session.cancellationToken.cancel;
+    callerToken.onCancel(cancelSession);
+    // Bound queue wait. The native watchdog still owns first-token timeout.
+    final waitTimer = Timer(const Duration(seconds: 30), cancelSession);
+    try {
+      if (!await _sessionManager.acquireLocal(session)) {
+        yield InferenceResponse.error('Esperimento Vulkan annullato.');
+        return;
+      }
+      final selected = await _loadSelectedModel();
+      final mode = await _loadRuntimeMode();
+      final selection = await _loadLocalModelSelectionMode();
+      if (session.cancellationToken.isCancelled) {
+        yield InferenceResponse.error('Esperimento Vulkan annullato.',
+            state: InferenceTerminalState.cancelled);
+        return;
+      }
+      if (mode != AiRuntimeMode.local || selection != LocalModelSelectionMode.manual) {
+        yield InferenceResponse.error(
+            'Modalità cambiata: seleziona LOCAL e un modello manuale.');
+        return;
+      }
+      if (selected == null || selected.validationStatus != ModelValidationStatus.validatedOk ||
+          selected.effectiveRuntimeModelId != modelId ||
+          selected.localPath != modelPath || !provider.supportsModel(selected)) {
+        yield InferenceResponse.error(
+            'Modello locale cambiato o non validato. Riapri Modelli prima di provare.');
+        return;
+      }
+      waitTimer.cancel();
+      final permit = AndroidVulkanExperimentPermit(sessionId: sessionId,
+          modelId: modelId, modelPath: modelPath, issuedAt: issuedAt);
+      AndroidVulkanExperimentPermit.bind(session.cancellationToken, permit);
+      yield* provider.streamInference(
+        request: InferenceRequest(sessionId: sessionId, prompt: prompt.trim(),
+            modelId: modelId, modelPath: modelPath, isOffline: true,
+            allowWebSearchTool: false, routeDirective: InferenceRouteDirective.localOnly,
+            allowCloudProviderFailover: false, maxTokens: 96, preserveMaxTokens: true),
+        cancellationToken: session.cancellationToken,
+      );
+    } catch (error) {
+      yield InferenceResponse.error('Esperimento Vulkan non riuscito: $error');
+    } finally {
+      waitTimer.cancel();
+      callerToken.removeOnCancel(cancelSession);
+      _sessionManager.complete(session);
+    }
   }
 
   TokenStream stream(InferenceRequest request) async* {
