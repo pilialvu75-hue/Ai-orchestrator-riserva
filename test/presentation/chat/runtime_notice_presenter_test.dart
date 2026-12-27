@@ -170,8 +170,9 @@ void main() {
 
   testWidgets('Android cold Vulkan refusal remains actionable on 360dp chat',
       (tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    try {
     tester.view.physicalSize = const Size(360, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -234,12 +235,16 @@ void main() {
     await tester.pump(const Duration(seconds: 7));
     expect(find.byKey(notice), findsNothing);
     expect(tester.takeException(), isNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    }
   });
 
   testWidgets('same cold Vulkan text on Windows keeps ordinary notice lifetime',
       (tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    try {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(body: InlineRuntimeNotice(
         message: 'Memoria insufficiente per avviare Vulkan: test',
@@ -248,6 +253,9 @@ void main() {
     expect(find.byKey(const ValueKey('android-cold-vulkan-details')), findsNothing);
     await tester.pump(const Duration(seconds: 7));
     expect(find.byKey(const Key('inline-runtime-notice')), findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = previousPlatform;
+    }
   });
 
   testWidgets('inline runtime error never covers desktop composer and expires',
