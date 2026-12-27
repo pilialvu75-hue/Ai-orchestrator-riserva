@@ -618,27 +618,39 @@ void main() {
     await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
     expect(submissions,0);
     final camera=find.text('Scatta una foto');
+    final rejection=find.text('Massimo 3 foto per luogo, 6 in totale, 20 MB complessivi e 4096 pixel per lato; JPG, PNG o WebP validi.');
+    final angle=find.byKey(const Key('comic_angle_0_0'));
+    // cross_file's Web openRead uses a real browser FileReader event even
+    // for XFile.fromData. Service that IO for every pick, not just the codec
+    // for a valid photo, before running fake-time pumpAndSettle.
+    Future<void> pickFixture(Finder receipt, int captureNumber) async {
+      await tester.ensureVisible(camera);
+      final settled=await tester.runAsync(() async {
+        await tester.tap(camera);
+        debugPrint('COMIC_LOCATION_QA fixture-tapped-$captureNumber');
+        for (var i = 0; i < 100; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+          if (find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+              receipt.evaluate().isNotEmpty) return true;
+        }
+        return false;
+      });
+      expect(settled,isTrue,reason:'Camera fixture $captureNumber did not complete local IO and validation');
+      await tester.pumpAndSettle();
+      expect(captures,captureNumber);
+    }
     for (var i = 0; i < 2; i++) {
       debugPrint('COMIC_LOCATION_QA reject-fixture-${i + 1}');
-      await tester.ensureVisible(camera);await tester.tap(camera);await tester.pumpAndSettle();
-      expect(find.byKey(const Key('comic_angle_0_0')), findsNothing);
+      await pickFixture(rejection,i+1);
+      expect(rejection,findsOneWidget);
+      expect(angle, findsNothing);
       expect(find.byType(Image), findsNothing);
       expect(submissions,0);
     }
     debugPrint('COMIC_LOCATION_QA valid-camera');
-    await tester.ensureVisible(camera);
-    // Flutter's codec completes on the real engine, not fake test time.
-    await tester.runAsync(() async {
-      await tester.tap(camera);
-      debugPrint('COMIC_LOCATION_QA valid-camera-tapped');
-      for (var i = 0; i < 100; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        await tester.pump();
-        if (find.byKey(const Key('comic_angle_0_0')).evaluate().isNotEmpty) break;
-      }
-    });
+    await pickFixture(angle,3);
     debugPrint('COMIC_LOCATION_QA camera-poll-complete');
-    await tester.pumpAndSettle();
     expect(captures,3);expect(submissions,0);
     final allowed=find.byKey(const Key('comic_angle_0_0'));
     final full=find.byKey(const Key('comic_angle_1_0'));
