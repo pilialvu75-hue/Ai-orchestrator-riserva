@@ -1,6 +1,6 @@
 import { mountPhoneStandPilot } from './studio_3d_phone_stand.mjs';
 import { fitPhotoStl, checkOpenBoxFdm, inspectPhotoStlTopology } from './studio_3d_fdm.mjs';
-import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
+import { isPhotoDraft, mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
 const french = Object.freeze({
@@ -735,7 +735,7 @@ class AivexusStlPreview extends HTMLElement {
     }
 
     if (projectId) {
-      const photoDraft = /\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo|Getty Museum)\b/i.test(projectDescription);
+      const photoDraft = isPhotoDraft(projectDescription);
       // A Fold-specific pilot is not the generic 3D entry point.
       if (!approvedGeometry && !photoDraft && /\b(?:z[\s-]*fold|galaxy\s+fold)(?:\d{1,2})?\b/i.test(projectDescription)) {
         void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
