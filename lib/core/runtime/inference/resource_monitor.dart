@@ -477,12 +477,21 @@ class ResourceMonitor extends ChangeNotifier {
   Future<ResourceSample?> _takeSample() async {
     ResourceSample? reading;
     try {
-      final pending = _sensorPending ??=
-          Future<Map<Object?, Object?>?>.sync(_sampler).whenComplete(() {
-        _sensorPending = null;
-      });
-      final data = await pending.timeout(const Duration(seconds: 1));
-      if (data != null) reading = ResourceSample(data);
+      if (_sensorPending != null) {
+        // Concurrent healthy callers already share _pending. A physical
+        // request still outstanding in a *new* logical sample has timed out.
+        // Never reinterpret its late bytes as a fresh RAM observation, or
+        // start another platform request while it remains in flight.
+        // Keep the async boundary so _pending owns listener notification.
+        await Future<void>.value();
+      } else {
+        final pending = _sensorPending =
+            Future<Map<Object?, Object?>?>.sync(_sampler).whenComplete(() {
+          _sensorPending = null;
+        });
+        final data = await pending.timeout(const Duration(seconds: 1));
+        if (data != null) reading = ResourceSample(data);
+      }
     } on Object {
       /* Missing plugin/unsupported platform is not zero RAM. */
     }

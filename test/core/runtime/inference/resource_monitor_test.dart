@@ -196,6 +196,55 @@ void main() {
     expect(calls, 2);
   });
 
+  testWidgets('timed-out physical sample stays unknown and late healthy bytes are never fresh',
+      (tester) async {
+    final late = Completer<Map<Object?, Object?>?>();
+    var calls = 0;
+    Map<Object?, Object?> ram(int mib) => {
+      'availableBytes': mib << 20, 'totalBytes': 7168 << 20,
+      'thresholdBytes': 400 << 20,
+    };
+    final monitor = ResourceMonitor(sampler: () {
+      calls++;
+      if (calls == 1) return late.future;
+      return Future.value(ram(calls == 2 ? 850 : 3500));
+    }, logger: (_) {});
+    addTearDown(monitor.dispose);
+    final refusals = <String>[];
+    final stop = monitor.watchVulkanHeadroom(enabled: () => true,
+      onRefusal: (refusal) => refusals.add(refusal.reason));
+    addTearDown(stop);
+    final old = monitor.sample();
+    expect(monitor.sample(), same(old));
+    expect(calls, 1);
+    await tester.pump(const Duration(seconds: 1));
+    expect(await old, isNull);
+    expect(monitor.latest, isNull);
+    expect(refusals, ['unknown_memory']);
+
+    // The logical request timed out; its physical future is still pending.
+    // Complete it with a healthy old reading while the fresh caller waits.
+    final afterEviction = monitor.sampleAfterPending();
+    late.complete(ram(3500));
+    await tester.pump();
+    expect(await afterEviction, isNull);
+    expect(calls, 1);
+    expect(monitor.latest, isNull);
+    expect(monitor.history, isEmpty);
+    expect(refusals, ['unknown_memory', 'unknown_memory']);
+
+    // Only a genuinely new platform sample may certify memory.
+    final current = await monitor.sampleAfterPending();
+    expect(current?.availableBytes, 850 << 20);
+    expect(calls, 2);
+    expect(refusals.last, 'resident_headroom');
+    final recovered = await monitor.sampleAfterPending();
+    expect(recovered?.availableBytes, 3500 << 20);
+    expect(calls, 3);
+    expect(refusals, ['unknown_memory', 'unknown_memory', 'resident_headroom']);
+    expect(monitor.history.length, 2);
+  });
+
   test('engine readings preserve zero and reject invalid CPU percentages', () {
     final tracker = WindowsEngineProcessTracker();
     addTearDown(tracker.dispose);
