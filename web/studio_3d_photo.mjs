@@ -463,6 +463,84 @@ function projectionLimits(front, side, nx, ny, rows) {
 }
 
 
+// Two disjoint silhouettes in a row can create four phantom intersections.
+// In figure mode estimate a stable trunk axis from the middle of the object.
+// Only pair a narrow outlying span with an extended side contour. The split
+// fades at the joint. Never impose this prior on mechanical parts.
+function figureDepthBands(front, side, nx, ny, rows) {
+  function ranges(mask, width, row) {
+    const line = mask.subarray(row*width,(row+1)*width);
+    const runs = [];
+    for (let i=0; i<width;) {
+      if (!line[i]) { i++; continue; }
+      const start = i;
+      while (i<width && line[i]) i++;
+      const last = runs.at(-1);
+      if (last && start-last.end <= width*0.045) last.end = i;
+      else runs.push({start,end:i});
+    }
+    return runs.map(({start,end})=>({start,end,width:end-start,center:(start+end)/2}));
+  }
+  const spans = Array.from({length:rows},(_,r)=>ranges(side,ny,r));
+  const cores = spans.slice(Math.floor(rows*0.25),Math.ceil(rows*0.65))
+    .filter(line=>line.length).map(line=>line.reduce((a,b)=>a.width>b.width?a:b));
+  if (!cores.length) return [];
+  const median = key => cores.map(s=>s[key]).sort((a,b)=>a-b)[Math.floor(cores.length/2)];
+  const center = median('center'), width = median('width');
+  const bands = [];
+  const sections = Array.from({length:rows},(_,r)=>ranges(front,nx,r));
+  for (let r=0;r<rows;r++) {
+    const line = sections[r];
+    const depth = spans[r];
+    if (line.length!==2 || !depth.length || depth.length>2) continue;
+    const [main,tip] = line.sort((a,b)=>b.width-a.width);
+    if (tip.width>0.72*main.width || Math.abs(main.center-tip.center)<0.32*nx) continue;
+    const near=depth[0].start, far=depth.at(-1).end;
+    const direction=far-center>center-near?1:-1;
+    const reach=direction>0?far-center:center-near;
+    if (reach<0.56*width || center<=near || center>=far) continue;
+    const cut=center+direction*Math.max(width*0.36,reach*0.57);
+    bands[r]={cut,direction,split:(main.center+tip.center)/2,tipRight:tip.center>main.center};
+  }
+  // Reject isolated detections. Interpolate through small gaps rather than
+  // switching back to a full cross product for a single noisy scanline.
+  const gap = Math.max(2,Math.round(rows*0.045));
+  let last = -1;
+  for (let r=0;r<rows;r++) {
+    const here=bands[r];
+    if (!here) continue;
+    const prev=bands[last];
+    if (prev && r-last<=gap && prev.direction===here.direction && prev.tipRight===here.tipRight) {
+      for (let j=last+1;j<r;j++) {
+        const t=(j-last)/(r-last);
+        bands[j]={...prev,cut:prev.cut*(1-t)+here.cut*t,split:prev.split*(1-t)+here.split*t};
+      }
+    }
+    last=r;
+  }
+  for (let i=0;i<rows;) {
+    if (!bands[i]) { i++; continue; }
+    const start=i;
+    while (i<rows && bands[i]?.direction===bands[start].direction &&
+      bands[i].tipRight===bands[start].tipRight) i++;
+    if (i-start<gap) { bands.fill(null,start,i); continue; }
+    // Use one depth boundary per track. A single truncation or a cast
+    // shadow must not flip the association halfway down a thin limb.
+    const cuts = bands.slice(start,i).map(b=>b.cut).sort((a,b)=>a-b);
+    const cut = cuts[Math.floor(cuts.length/2)];
+    for (let j=start;j<i;j++) {
+      const row = spans[j];
+      if (!row.length) { bands[j]=null; continue; }
+      const weight = Math.min(1,(i-j)/gap);
+      const far = bands[j].direction===1 ? row.at(-1).end : row[0].start;
+      const near = bands[j].direction===1 ? row[0].start : row.at(-1).end;
+      bands[j].mainEnd = far + (cut-far)*weight;
+      bands[j].tipStart = near + (cut-near)*weight;
+    }
+  }
+  return bands;
+}
+
 export function reconstructPhotoVolume(profiles, dimensions) {
   if (!profiles.front || !profiles.side) {
     if (!profiles.top || !(profiles.front || profiles.side)) throw new RangeError('Servono due viste ortogonali: frontale, laterale o superiore.');
@@ -517,12 +595,19 @@ export function reconstructPhotoVolume(profiles, dimensions) {
   const top = profiles.top && mask(profiles.top, nx, ny);
   const fx = profiles.rounded && ellipticalSections(front,nx);
   const sy = profiles.rounded && ellipticalSections(side,ny);
+  const bands = profiles.figure && !top && figureDepthBands(front,side,nx,ny,rows);
   const limits = profiles.figure && !top && projectionLimits(front,side,nx,ny,rows);
   for (let z = baseRows; z < nz; z++) {
     const row = nz - z - 1;
     for (let y = 0; y < ny; y++) {
       if (!side[row * ny + y]) continue;
       for (let x = 0; x < nx; x++) {
+        const band = bands && bands[row];
+        if (band) {
+          const tip = (x+0.5 > band.split) === band.tipRight;
+          const depth = (y+0.5-(tip ? band.tipStart : band.mainEnd))*band.direction;
+          if (tip ? depth < -1 : depth > 1) continue;
+        }
         const limit = limits && limits[row];
         if (limit && y<limit.core) {
           const t = (limit.core-y)/(limit.core-limit.near);

@@ -1284,3 +1284,20 @@ test('Chromium Studio owner pilot looks up only a confirmed public inventory and
     ]});
     assert.equal(result.status,'passed',JSON.stringify(result));
   });
+test('figure mode limits false depths on a raised arm and respects a measured top', () => {
+  const view = predicate => ({
+    w:96,h:96,mask:Uint8Array.from({length:96*96},(_,i)=>Number(predicate(i%96,Math.floor(i/96)))),
+  });
+  const front = view((x,r) => x<36 || (r<30 && x>=81) || (r>=30 && r<40));
+  const side = view((y,r) => (y>=20 && y<55) || (r<40 && y>=55));
+  const volume = reconstructPhotoVolume({front,side,figure:true,rounded:true},[96,96,96]);
+  assert.ok(inspectPhotoStlTopology(volume).edgeCheckPassed);
+  const mid = readStudioStl(volume,true).faces.flat().filter(([x,y,z]) => z>76 && z<81);
+  assert.ok(mid.some(([x,y])=>x>80 && y>80));
+  assert.ok(mid.some(([x,y])=>x<36 && y<35));
+  assert.ok(!mid.some(([x,y])=>(x<36 && y>76) || (x>80 && y<40)));
+  const top = view(()=>true);
+  const measured = {front,side,top,rounded:true};
+  assert.deepEqual(reconstructPhotoVolume({...measured,figure:true},[96,96,96]),
+    reconstructPhotoVolume(measured,[96,96,96]));
+});
