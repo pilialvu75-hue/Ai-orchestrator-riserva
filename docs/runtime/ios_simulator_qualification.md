@@ -10,10 +10,16 @@ Cloud selection/consent/spending preference.
 Use the existing pinned Flutter 3.47.5 (`6a19cca56475dbfba1478ee68d7bd0c2ef891da1`, verified from the official release tag) and locked dependencies on a macOS-15
 host with Xcode. The focused same-repository PR workflow is compile-only and
 uses read-only repository permissions; no secrets, device install, launch,
-Apple account, signing, upload, distribution or release. It generates an iOS
-Runner in a disposable temporary Flutter project when absent and copies only
-its iOS target into the unchanged application checkout. It checks tracked
-files after target generation, dependency resolution, tests, and build. The
+Apple account, signing, upload, distribution or release. It uses a disposable
+exact-commit detached worktree (the original checkout stays clean, including
+on failure). When iOS is absent it generates an iOS Runner in a temporary
+Flutter project and copies only the iOS target into that worktree. It checks
+tracked files after target generation, dependency resolution, tests, and build.
+The isolated worktree permits only the exact Git blobs from Flutter's observed
+regeneration of `analysis_options.yaml` and the macOS plugin registrant in
+job 161101246570, plus the single
+byte-for-byte-equivalent `url_launcher` hash quote normalization in the lockfile.
+All other tracked changes, unexpected untracked paths outside iOS, or mode/path changes fail; `--enforce-lockfile` remains. The
 application entrypoint remains `lib/main.dart`, not a separate app. The
 generated bundle identifier is a simulator fixture, not a registered or
 approved App Store identity. The workflow retains no binary artifact.

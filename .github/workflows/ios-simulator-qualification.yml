@@ -30,12 +30,30 @@ jobs:
           flutter-version: '3.47.5'
           channel: stable
           cache: false
-      - name: Record toolchain and generate iOS target only if absent
+      - name: Qualify unsigned simulator in a disposable exact-commit worktree
         shell: bash
         run: |
           set -euo pipefail
+          original="$(pwd -P)"
+          checked_commit="$(git rev-parse HEAD)"
+          assert_original_clean() {
+            test "$(git -C "$original" rev-parse HEAD)" = "$checked_commit" || return 1
+            git -C "$original" diff --exit-code HEAD -- . || return 1
+            test -z "$(git -C "$original" status --porcelain --untracked-files=all)" || return 1
+          }
+          assert_original_clean
+          trap 'status=$?; assert_original_clean || status=1; exit "$status"' EXIT
           flutter --version --machine | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["frameworkRevision"] == "6a19cca56475dbfba1478ee68d7bd0c2ef891da1", "Unexpected Flutter revision"; print("Flutter framework revision verified")'
           xcodebuild -version
+          staging="$(mktemp -d "$RUNNER_TEMP/aio-ios-qualification.XXXXXX")"
+          qualification="$staging/checkout"
+          git worktree add --detach "$qualification" "$checked_commit"
+          cd "$qualification"
+          test "$(git rev-parse HEAD)" = "$checked_commit"
+          # The original checkout uses default (non-recursive) submodule checkout.
+          # Preserve its exact pinned initialization state; do not fetch more sources.
+          test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+          git diff --exit-code HEAD -- .
           if [[ -e ios || -L ios ]]; then
             test -d ios && test ! -L ios
           else
@@ -47,20 +65,62 @@ jobs:
           fi
           test -f ios/Runner.xcodeproj/project.pbxproj
           plutil -lint ios/Runner/Info.plist
-          git diff --exit-code -- .
-      - name: Resolve existing locked dependencies and test iOS refusal
-        shell: bash
-        run: |
-          set -euo pipefail
+          git diff --exit-code HEAD -- .
+          assert_original_clean
+          assert_qualification_sources() {
+            # Flutter regenerates two non-iOS files in the isolated worktree.
+            # Accept only the exact observed byte changes from job 161101246570.
+            # The url_launcher hash quote change leaves its YAML value intact.
+            python3 - <<'PY'
+          import pathlib
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          changed = set(git("diff", "--name-only", "-z", "HEAD", "--", ".").split(b"\0")) - {b""}
+          allowed = {b"analysis_options.yaml",
+                     b"macos/Flutter/GeneratedPluginRegistrant.swift", b"pubspec.lock"}
+          if changed - allowed:
+              raise SystemExit("Unexpected tracked source drift: " + repr(changed - allowed))
+          untracked = set(git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
+          unexpected = {path for path in untracked if not path.startswith(b"ios/")}
+          if unexpected:
+              raise SystemExit("Unexpected untracked source drift: " + repr(unexpected))
+          if git("diff", "--summary", "HEAD", "--", "."):
+              raise SystemExit("Unexpected tracked mode, type, or path change")
+          generated_blobs = {
+              b"analysis_options.yaml": (
+                  b"a0667d095180de6141b5be90968433d7810745b2",
+                  b"d7226eeeabd1b2595d5d2f0924e8bc7e105a7bfd"),
+              b"macos/Flutter/GeneratedPluginRegistrant.swift": (
+                  b"334a8e563be464e87671d145ff079f594bf27f90",
+                  b"db723d717fc2a4a1204f2ab300ce63199976edde"),
+          }
+          for path, (baseline_blob, observed_blob) in generated_blobs.items():
+              if path in changed:
+                  name = path.decode("ascii")
+                  if (git("rev-parse", "HEAD:" + name).strip() != baseline_blob or
+                          git("hash-object", "--no-filters", "--", name).strip() != observed_blob):
+                      raise SystemExit("Unexpected generated content drift: " + name)
+          if b"pubspec.lock" in changed:
+              baseline = git("show", "HEAD:pubspec.lock")
+              actual = pathlib.Path("pubspec.lock").read_bytes()
+              quoted = b'      sha256: "e8cc955c97e06df9879140a1fe301f3d493f01b7c62dec7f46834be31d7e9fda"\n'
+              plain = quoted.replace(b'"', b'')
+              # No dependency, version, URL, checksum, or other byte changes.
+              if baseline.count(quoted) != 1 or actual != baseline.replace(quoted, plain, 1):
+                  raise SystemExit("Unexpected dependency lock drift")
+          print("Isolated tracked source guard passed")
+          PY
+            assert_original_clean
+          }
           flutter pub get --enforce-lockfile
+          assert_qualification_sources
           flutter test test/native/runtime/ios_local_runtime_factory_test.dart
-          git diff --exit-code -- .
-      - name: Build simulator bundle without signing or launching
-        shell: bash
-        run: |
-          set -euo pipefail
+          assert_qualification_sources
           flutter build ios --simulator --debug --no-codesign --no-pub --target lib/main.dart
           test -f build/ios/iphonesimulator/Runner.app/Info.plist
           test -f build/ios/iphonesimulator/Runner.app/Runner
-          git diff --exit-code -- .
+          assert_qualification_sources
           echo 'iOS simulator bundle built; no device install, launch, provider call or release.'
