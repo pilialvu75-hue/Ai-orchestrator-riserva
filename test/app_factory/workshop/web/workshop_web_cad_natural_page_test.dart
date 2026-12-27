@@ -9,22 +9,30 @@ import 'package:http/testing.dart';
 import 'package:url_launcher/link.dart';
 
 void main() {
-  testWidgets('a photographic draft opens the local tool without a natural CAD request', (tester) async {
-    var calls = 0;
-    final client = MockClient((request) async {
-      calls++;
-      return http.Response('{}', 500);
+  for (final brief in [
+    'Riproduci la statuetta da fotografia del Getty Museum, Roma o Virtus, altezza originale 331 mm.',
+    'Crea la statuetta da più foto',
+    'Parti da una fotografia',
+    'Reconstitue la figurine à partir de plusieurs photos',
+    'Create a sculpture from a photo',
+  ]) {
+    testWidgets('local photo draft: $brief', (tester) async {
+      var calls = 0;
+      final client = MockClient((request) async {
+        calls++;
+        return http.Response('{}', 500);
+      });
+      await tester.pumpWidget(MaterialApp(home: WorkshopWebCadPreviewPage(
+        client: client, projectId: 'photo', title: 'Statuetta',
+        description: brief,
+        startOnOpen: true,
+      )));
+      await tester.pumpAndSettle();
+      expect(calls, 0);
+      expect(find.text('Statuetta'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
     });
-    await tester.pumpWidget(MaterialApp(home: WorkshopWebCadPreviewPage(
-      client: client, projectId: 'photo', title: 'Statuetta',
-      description: 'Riproduci la statuetta da fotografia del Getty Museum, Roma o Virtus, altezza originale 331 mm.',
-      startOnOpen: true,
-    )));
-    await tester.pumpAndSettle();
-    expect(calls, 0);
-    expect(find.text('Statuetta'), findsOneWidget);
-    expect(find.byType(LinearProgressIndicator), findsNothing);
-  });
+  }
 
   testWidgets('a new ball project goes straight to the indispensable question', (tester) async {
     final requests = <Map<String, dynamic>>[];

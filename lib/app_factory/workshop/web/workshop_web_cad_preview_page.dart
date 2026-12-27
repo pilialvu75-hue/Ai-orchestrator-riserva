@@ -52,7 +52,7 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
     _checked = true;
     // The local photo component checks history and resumes pending jobs itself.
     // Avoid spending a natural-language CAD attempt for a photographic draft.
-    if (RegExp(r'\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo|Getty Museum)\b',
+    if (RegExp(r'(?:\b(?:da|dalla|dalle)\s+(?:(?:una|due|tre|quattro|più|piu|alcune|diverse|mie)\s+)?foto(?:grafi[ae])?|\bfrom\s+(?:(?:a|one|multiple|several|my)\s+)?photo(?:graph)?s?|(?:\bdepuis|à partir de)\s+(?:(?:une|des|plusieurs|mes)\s+)?photos?|\bGetty Museum)\b',
         caseSensitive: false).hasMatch(widget.description)) {
       _manual = true;
       _checking = false;

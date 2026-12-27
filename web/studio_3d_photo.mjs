@@ -1,3 +1,7 @@
+export function isPhotoDraft(brief) {
+  return /(?:\b(?:da|dalla|dalle)\s+(?:(?:una|due|tre|quattro|più|piu|alcune|diverse|mie)\s+)?foto(?:grafi[ae])?|\bfrom\s+(?:(?:a|one|multiple|several|my)\s+)?photo(?:graph)?s?|(?:\bdepuis|à partir de)\s+(?:(?:une|des|plusieurs|mes)\s+)?photos?|\bGetty Museum)\b/i.test(brief);
+}
+
 export function detectPhotoSilhouette({ data, width, height }, withPixels = false) {
   if (width < 8 || height < 8 || width * height > 1_000_000) return null;
   const count = width * height;
@@ -1359,7 +1363,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   return (brief, auto = false) => {
     const info = projectPhotoInfo(brief);
     const title = museumTitle(brief);
-    const photographic = /\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo)\b/i.test(brief);
+    const photographic = isPhotoDraft(brief);
     if (!photographic && ((!info.accession && !title) || !/foto|photo|statuett|scultur|sculptur|Getty Museum/i.test(brief))) return false;
     if (auto && (run.disabled || currentVersion() || input.files.length || panel.open)) return false;
     panel.open = automatic.open = true;

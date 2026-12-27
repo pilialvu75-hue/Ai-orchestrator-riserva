@@ -1099,7 +1099,7 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
       };
       const viewer = document.createElement('aivexus-stl-preview');
       viewer.setAttribute('project-id','web-project:1795000000000000');
-      viewer.setAttribute('project-description','Da foto: oggetto personale');
+      viewer.setAttribute('project-description','Da una foto: oggetto personale');
       viewer.setAttribute('project-lang','it');
       document.body.append(viewer);
       const root=viewer.shadowRoot, pick=root.querySelector('[data-batch]');
