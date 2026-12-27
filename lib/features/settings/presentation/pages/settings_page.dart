@@ -144,8 +144,10 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final accessibleNavigation = MediaQuery.of(context).accessibleNavigation;
-    final prioritizeAndroidModules =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final prioritizeNativeModules =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.windows);
     final modelsCard = _ModuleCard(
       icon: Icons.memory_outlined,
       title: l10n.t('models'),
@@ -282,12 +284,12 @@ class _SettingsPageState extends State<SettingsPage> {
 
                 const SizedBox(height: 16),
 
-                if (prioritizeAndroidModules) ...[
+                if (prioritizeNativeModules) ...[
                   updatesCard,
                   const SizedBox(height: 12),
                 ],
                 modelsCard,
-                if (prioritizeAndroidModules) ...[
+                if (prioritizeNativeModules) ...[
                   const SizedBox(height: 12),
                   aiModeCard,
                 ],
@@ -382,7 +384,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
 
-                if (!prioritizeAndroidModules) ...[
+                if (!prioritizeNativeModules) ...[
                   const SizedBox(height: 12),
                   aiModeCard,
                 ],
@@ -406,7 +408,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
 
-                if (!prioritizeAndroidModules) ...[
+                if (!prioritizeNativeModules) ...[
                   const SizedBox(height: 12),
                   updatesCard,
                 ],
