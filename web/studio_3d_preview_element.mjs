@@ -344,7 +344,13 @@ class AivexusStlPreview extends HTMLElement {
     const fitDownload = root.querySelector('[data-fit-download]');
     const baseDownload = root.querySelector('[data-base-download]');
     const thinLink = root.querySelector('[data-thin]');
-    let basedSource;
+    let basedSource, profileSource;
+    const setProfileDownload = source => {
+      if (profileSource === source && profileDownload.hasAttribute('href')) return;
+      if (profileDownload.hasAttribute('href')) URL.revokeObjectURL(profileDownload.href);
+      profileDownload.href = URL.createObjectURL(new Blob([source], {type:'model/stl'}));
+      profileSource = source;
+    };
     const clearFit = () => {
       if (thinLink.hasAttribute('href')) URL.revokeObjectURL(thinLink.href);
       thinLink.removeAttribute('href');
@@ -359,6 +365,7 @@ class AivexusStlPreview extends HTMLElement {
     const clearProfileDownload = () => {
       clearFit();
       basedSource = null;
+      profileSource = null;
       if (profileDownload.hasAttribute('href')) URL.revokeObjectURL(profileDownload.href);
       profileDownload.removeAttribute('href');
       profileDownload.hidden = true;
@@ -389,6 +396,10 @@ class AivexusStlPreview extends HTMLElement {
     function updatePrintReport() {
       clearFit();
       printReport.replaceChildren();
+      // Every profile edit invalidates the previous reinforced artifact.
+      // Keep the exact original photo STL downloadable even if validation
+      // or analysis of the current printer settings fails.
+      if (printParameters instanceof ArrayBuffer) setProfileDownload(printParameters);
       if (!printParameters || !printForm.checkValidity()) return;
       const nozzleMm = printForm.querySelector('[data-nozzle]').valueAsNumber;
       const layerMm = printForm.querySelector('[data-layer]').valueAsNumber;
@@ -413,7 +424,13 @@ class AivexusStlPreview extends HTMLElement {
         }
         function preparePrint(mesh,label) {
           const fr = language === 'fr';
-          const {before,after,copy} = reinforcePhotoStl(mesh,nozzleMm);
+          let result;
+          try { result = reinforcePhotoStl(mesh,nozzleMm); }
+          catch {
+            line(label + t('Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.'));
+            return mesh;
+          }
+          const {before,after,copy} = result;
           if (!before.samples) {
             line(label + (fr ? 'Échantillonnage insuffisant.' : 'Campionamento insufficiente.'));
             return mesh;
@@ -433,8 +450,7 @@ class AivexusStlPreview extends HTMLElement {
         }
         const {size,scale,copy,overhang,contact,volume} = fit;
         const original = preparePrint(printParameters,t('Modello originale: '));
-        if (profileDownload.hasAttribute('href')) URL.revokeObjectURL(profileDownload.href);
-        profileDownload.href = URL.createObjectURL(new Blob([original],{type:'model/stl'}));
+        setProfileDownload(original);
         if (original !== printParameters) {
           thinLink.href = URL.createObjectURL(new Blob([printParameters],{type:'model/stl'}));
           thinLink.hidden = false;
@@ -796,7 +812,7 @@ class AivexusStlPreview extends HTMLElement {
         show(source, filename === 'volume-da-foto.stl');
         profileDownload.download = filename;
         profileDownload.textContent = filename === 'sagoma.stl' ? 'Scarica STL della sagoma' : 'Scarica STL del volume';
-        profileDownload.href = URL.createObjectURL(new Blob([source], { type: 'model/stl' }));
+        setProfileDownload(source);
         profileDownload.hidden = false;
         if (filename === 'volume-da-foto.stl') {
           basedSource = based;
