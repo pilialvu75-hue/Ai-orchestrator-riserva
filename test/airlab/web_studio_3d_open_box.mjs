@@ -12,7 +12,7 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { mountStudioPhotoMeasurement, classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { mountStudioPhotoMeasurement, classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, photoPairEvidence, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
@@ -1387,6 +1387,92 @@ test('clearing local views invalidates pending success and failure completions',
         assert.equal(calls,2);
       }
     }
+  } finally {
+    for(const [key,value] of Object.entries(old)){
+      if(value)Object.defineProperty(globalThis,key,value);else delete globalThis[key];
+    }
+  }
+});
+
+test('opposite-view evidence preserves existing geometry and distinguishes why rejected', () => {
+  const full = {w:32,h:32,mask:new Uint8Array(1024).fill(1)};
+  const narrow = {w:16,h:32,mask:new Uint8Array(512).fill(1)};
+  const sparse = {...full,mask:new Uint8Array(1024)};
+  sparse.mask.fill(1,0,128);
+  assert.deepEqual(photoPairEvidence(full,null), {profile:full,status:'single'});
+  const aspect=photoPairEvidence(full,narrow);
+  assert.equal(aspect.status,'aspect-mismatch');
+  assert.equal(aspect.profile,full);
+  assert.equal(combinePhotoMasks(full,narrow),full);
+  const shape=photoPairEvidence(full,sparse);
+  assert.equal(shape.status,'shape-mismatch');
+  assert.equal(shape.profile,full);
+  assert.equal(combinePhotoMasks(full,sparse),full);
+  const accepted=photoPairEvidence(full,full);
+  assert.equal(accepted.status,'combined');
+  assert.deepEqual(accepted.profile,combinePhotoMasks(full,full));
+  assert.equal(accepted.profile.opposite,full);
+  assert.deepEqual(full.mask,new Uint8Array(1024).fill(1));
+});
+
+test('opposite angle incompatible: owner sees exclusion before and after generation', async () => {
+  const descriptor = key => Object.getOwnPropertyDescriptor(globalThis,key);
+  const old = Object.fromEntries(['createImageBitmap','document','fetch'].map(key=>[key,descriptor(key)]));
+  const field = () => {
+    let value='', files=[];
+    return {
+      events:{}, disabled:false, checked:false, validity:{valid:true}, textContent:'',
+      addEventListener(name,fn){ this.events[name]=fn; },
+      fire(name){ return this.events[name](); },
+      get value(){ return value; }, set value(next){ value=String(next); if(next==='') files=[]; },
+      get valueAsNumber(){ return value==='' ? NaN : Number(value); },
+      get files(){ return files; }, set files(next){ files=next; },
+    };
+  };
+  const views = ['[data-batch]','[data-add-views]','[data-front]','[data-side]'];
+  const rect = (w,h) => {
+    const width=64,height=64,data=new Uint8ClampedArray(width*height*4);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const i=4*(y*width+x),v=(Math.abs(x-32)<w/2&&Math.abs(y-32)<h/2)?0:255;
+      data[i]=data[i+1]=data[i+2]=v;data[i+3]=255;
+    }
+    return {width,height,data};
+  };
+  try {
+    globalThis.fetch=()=>{throw new Error('Unexpected public lookup');};
+    globalThis.document={createElement:()=>({
+      getContext:()=> {
+        let photo;
+        return {translate(){},scale(){},drawImage(bitmap){photo=bitmap.image;},getImageData(){return photo;}};
+      }
+    })};
+    globalThis.createImageBitmap=async blob=>({width:64,height:64,image:blob.image,close(){}});
+    const fields=new Map(), get=key=>{if(!fields.has(key))fields.set(key,field());return fields.get(key);};
+    const automatic={querySelector:get,querySelectorAll(selector){
+      return (selector==='input[type=file]'?views:['[data-front]','[data-side]','[data-rotation]','[data-relief]']).map(get);
+    }};
+    const other=new Map(),panel={querySelector(key){
+      if(key==='[data-auto-photo]')return automatic;
+      if(key==='canvas')return {getContext:()=>null};
+      if(!other.has(key))other.set(key,field());return other.get(key);
+    }};
+    let generated;
+    const signal=new AbortController().signal;
+    mountStudioPhotoMeasurement(panel,()=>{},signal,()=>{},source=>{generated=source;},
+      value=>value,'40 x 30 x 50 mm',()=>0);
+    const photo=(name,w,h)=>({name,size:50,type:'image/png',image:rect(w,h)});
+    const batch=get('[data-batch]'),run=get('[data-auto-analyze]'),generate=get('[data-auto-generate]'),status=get('output');
+    batch.files=[photo('object-front.png',24,40),photo('object-back.png',40,24),photo('object-side.png',20,40)];
+    batch.fire('change');
+    for(let tick=0;tick<10&&run.disabled;tick++)await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(run.disabled,false);
+    assert.equal(generate.disabled,false);
+    assert.match(status.textContent,/proporzioni incompatibili, vista opposta esclusa/);
+    assert.match(status.textContent,/stesso oggetto nella stessa posa/);
+    await generate.fire('click');
+    assert.ok(generated instanceof ArrayBuffer && generated.byteLength>84,status.textContent);
+    assert.match(status.textContent,/proporzioni incompatibili, vista opposta esclusa/);
+    assert.match(status.textContent,/STL pronto/);
   } finally {
     for(const [key,value] of Object.entries(old)){
       if(value)Object.defineProperty(globalThis,key,value);else delete globalThis[key];
