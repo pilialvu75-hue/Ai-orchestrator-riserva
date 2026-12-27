@@ -635,7 +635,7 @@ test('Pages stages and approves a counter, then serves only its verified ZIP to 
     publicExponent: new Uint8Array([1, 0, 1]),
   }, true, ['encrypt', 'decrypt']);
   const envelope = await sealCounterRunnerZip({ publicKey, ticket: submitted.ticket, zip });
-  const archive = execFileSync(process.env.AIVEXUS_COUNTER_PYTHON || 'python3', ['-c', [
+  const archive = execFileSync(process.env.AIVEXUS_COUNTER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-c', [
     'import io, sys, zipfile',
     'out = io.BytesIO()',
     "with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_STORED) as z:",
