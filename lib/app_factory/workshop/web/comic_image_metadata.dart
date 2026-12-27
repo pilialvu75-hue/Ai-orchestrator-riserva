@@ -3,9 +3,9 @@ import 'dart:typed_data';
 /// Read only bounded container metadata, before handing bytes to an image codec.
 /// This does not certify compressed pixels; the actual one-frame decode still
 /// validates them. All three formats accepted by Image Studio are supported.
-(int, int) comicIntrinsicSize(Uint8List bytes) {
+(int, int) comicIntrinsicSize(Uint8List bytes, {int maxEncodedBytes = 3000000}) {
   // The comic response is capped at 4,000,000 base64 characters.
-  if (bytes.length > 3000000 || bytes.length < 12) _invalid();
+  if (maxEncodedBytes < 12 || bytes.length > maxEncodedBytes || bytes.length < 12) _invalid();
   final data = ByteData.sublistView(bytes);
   if (_matches(bytes, 0, const [137, 80, 78, 71, 13, 10, 26, 10])) {
     return _pngSize(bytes, data);
@@ -187,4 +187,12 @@ int _le24(Uint8List bytes, int offset) =>
       image.$1 == 0 || image.$2 == 0 ||
       (canvas != null && canvas != image)) _invalid();
   return image;
+}
+
+/// Owner reference images have their own bounded encoded and raster budgets.
+(int, int) comicReferenceSize(Uint8List bytes) {
+  final (width, height) = comicIntrinsicSize(bytes, maxEncodedBytes: 20 * 1024 * 1024);
+  if (width < 1 || height < 1 || width > 4096 || height > 4096 ||
+      width * height > 16 * 1024 * 1024) _invalid();
+  return (width, height);
 }

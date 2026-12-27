@@ -2,12 +2,16 @@ import 'dart:typed_data';
 import 'dart:convert';
 import 'dart:ui' as ui;
 import 'package:ai_orchestrator/app_factory/workshop/web/comic_image_metadata.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/comic_continuity.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/comic_continuity_editor.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/comic_speech_bubbles.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image_picker/image_picker.dart';
 
 Future<Uint8List> _comicPng(int width, int height) async {
   final recorder = ui.PictureRecorder();
@@ -178,6 +182,8 @@ void main() {
     for (final valid in [jpeg, progressiveJpeg, lossyWebp,
         losslessWebp, alphaWebp]) {
       expect(comicIntrinsicSize(valid), (256, 256));
+      expect(comicReferenceSize(valid), (256, 256));
+      expect(() => comicIntrinsicSize(valid, maxEncodedBytes: valid.length - 1), throwsFormatException);
       expect(await decodeComicPanelResponse(response(valid), canvas), valid);
     }
     for (final (oversized, width) in [
@@ -187,6 +193,7 @@ void main() {
     ]) {
       // Container metadata can be read without decompressing impossible pixels.
       expect(comicIntrinsicSize(oversized), (width, 256));
+      expect(() => comicReferenceSize(oversized), throwsFormatException);
       await expectLater(decodeComicPanelResponse(response(oversized), canvas),
         throwsA(isA<StateError>().having((e) => e.message, 'message',
             'Dimensioni della vignetta non valide. Ricrea il fumetto.')));
@@ -197,6 +204,7 @@ void main() {
       animatedWebp,
     ]) {
       expect(() => comicIntrinsicSize(malformed), throwsFormatException);
+      expect(() => comicReferenceSize(malformed), throwsFormatException);
       await expectLater(decodeComicPanelResponse(response(malformed), canvas),
         throwsA(isA<StateError>().having((e) => e.message, 'message',
             'Immagine IA non valida.')));
@@ -500,6 +508,274 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     language.dispose();
+  });
+
+  test('continuity requires an explicit state change and reuses stable descriptors', () {
+    const locations = [ComicStateDescriptor('L1','Living room'),
+      ComicStateDescriptor('L2','Corridor')];
+    const props = [ComicStateDescriptor('P1','Square table'),
+      ComicStateDescriptor('P2','Playing cards'),ComicStateDescriptor('P3','Round table')];
+    const wardrobe = [ComicStateDescriptor('W1','Navy outfit',castIndex:0),
+      ComicStateDescriptor('W2','Red outfit',castIndex:0)];
+    ComicPanelState state(String location,List<String> props,List<String> clothes,[String transition = '']) =>
+      ComicPanelState(locationId:location,propIds:props,wardrobeIds:clothes,transition:transition);
+    ComicContinuityPlan plan(List<ComicPanelState> panels) => ComicContinuityPlan(
+      locations:locations,props:props,wardrobe:wardrobe,panels:panels);
+    final first=state('L1',['P1','P2'],['W1']);
+    final same=state('L1',['P2','P1'],['W1']);
+    final last=state('L2',[],['W1'],'Walk to corridor; table and cards not visible');
+    final valid=plan([first,same,last]);
+    validateComicContinuity(valid,[[0,1],[0,2],[0,2]],3);
+    expect(comicContinuityPrompt(valid,0),contains('P1="Square table"'));
+    expect(comicContinuityPrompt(valid,1),contains('P1="Square table"'));
+    expect(comicContinuityPrompt(valid,1),contains('P2="Playing cards"'));
+    expect(comicContinuityPrompt(valid,2),contains('L2="Corridor"'));
+    for(final changed in [
+      state('L2',['P1','P2'],['W1']),
+      state('L1',['P3','P2'],['W1']),
+      state('L1',['P1'],['W1']),
+      state('L1',['P1','P2'],['W2']),
+    ]) {
+      expect(()=>validateComicContinuity(plan([first,changed,last]),[[0,1],[0,2],[0,2]],3),
+        throwsStateError);
+    }
+    final returning=plan([first,state('L1',['P1','P2'],[]),
+      state('L1',['P1','P2'],['W2'])]);
+    expect(()=>validateComicContinuity(returning,[[0,1],[1],[0]],3),throwsStateError);
+    expect(comicContinuityFromJson(null,[null,null,null],[[0],[0],[0]],1),isNull);
+  });
+
+  test('optional exact location photos follow all cast slots with bounded preflight', () {
+    final characters=List.generate(4,(i)=>ComicCharacter('Fixture ${i+1}',
+      ComicInputMode.photo,'photo_color',Uint8List.fromList([i+1])));
+    final scenes=[
+      ComicScene('C1 and C2 play','','',[0,1]),
+      ComicScene('C1 C2 C3 talk','','',[0,1,2]),
+      ComicScene('C1 C2 C3 C4 talk','','',[0,1,2,3]),
+    ];
+    const state=ComicPanelState(locationId:'L1',propIds:['P1','P2'],wardrobeIds:[],transition:'');
+    const plan=ComicContinuityPlan(locations:[ComicStateDescriptor('L1','Living room')],
+      props:[ComicStateDescriptor('P1','Square table'),ComicStateDescriptor('P2','Playing cards')],
+      wardrobe:[],panels:[state,state,state]);
+    final a=Uint8List.fromList([9]),b=Uint8List.fromList([8]);
+    ComicContinuityReview review(List<List<int>> angles,Map<String,List<Uint8List>> photos,
+        {List<String>? actions}) => ComicContinuityReview(plan:plan,
+      actions:actions??scenes.map((scene)=>scene.scene).toList(),locationPhotos:photos,angles:angles);
+    final noPhoto=comicPanelInputs(characters,scenes,review:review([[],[],[]],{}));
+    expect(noPhoto[2].references,characters.map((row)=>row.image).toList());
+    expect(noPhoto[0].prompt,contains('P1="Square table"'));
+    expect(noPhoto[0].prompt,isNot(contains('location L1 view')));
+    final withPhoto=comicPanelInputs(characters,scenes,
+      review:review([[1,0],[0],[]],{'L1':[a,b]}));
+    expect(withPhoto[0].references,[characters[0].image,characters[1].image,b,a]);
+    expect(withPhoto[0].prompt,contains('image 2 = location L1 view 2'));
+    expect(withPhoto[0].prompt,contains('image 3 = location L1 view 1'));
+    expect(withPhoto[1].references,[characters[0].image,characters[1].image,characters[2].image,a]);
+    expect(withPhoto[2].references,characters.map((row)=>row.image).toList());
+    var submitted=0;
+    for(final bad in [
+      review([[],[],[0]],{'L1':[a]}), // all four actors already occupy the slots
+      review([[0,0],[],[]],{'L1':[a]}),
+      review([[0],[],[]],{}),
+      review([[],[],[]],{},actions:[
+        scenes[0].scene,scenes[1].scene,'C1 C2 C3 C4 '.padRight(320,'x')]),
+    ]) {
+      expect(() {for(final input in comicPanelInputs(characters,scenes,review:bad)) {
+        expect(input.references,isNotEmpty);submitted++;
+      }},throwsStateError);
+      expect(submitted,0);
+    }
+  });
+
+  testWidgets('location camera is local, photo optional, and four-actor panel cannot select a fifth input',
+      (tester) async {
+    tester.view.physicalSize=const Size(1200,1000);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    final huge = base64Decode('iVBORw0KGgoAAAANSUhEUgABhqAAAAEACAIAAAC/N1mTAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC');
+    final malformed = Uint8List.fromList(png.sublist(0, png.length - 2));
+    var captures=0, submissions=0;
+    ComicContinuityReview? selected;
+    const state=ComicPanelState(locationId:'L1',propIds:[],wardrobeIds:[],transition:'');
+    const plan=ComicContinuityPlan(locations:[ComicStateDescriptor('L1','Living room')],
+      props:[],wardrobe:[],panels:[state,state,state]);
+    await tester.pumpWidget(MaterialApp(home:Builder(builder:(context)=>Scaffold(
+      body:FilledButton(onPressed:() async {
+        selected=await showDialog<ComicContinuityReview>(context:context,
+          builder:(_)=>ComicContinuityEditor(initial:plan, previousReview:selected,
+            actions:const ['C1 waits','C1 C2 C3 C4 talk','C1 waits'],
+            ownerLocation:'Living room',casts:const [[0],[0,1,2,3],[0]],
+            names:const ['A','B','C','D'],translate:(s)=>s,
+            capturePhoto:() async {
+              final bytes=[huge,malformed,png][captures++];
+              return XFile.fromData(bytes,mimeType:'image/png');
+            },
+            preflight:(_){submissions++;}));
+      },child:const Text('Open review')),
+    ))));
+    await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
+    expect(submissions,0);
+    final camera=find.text('Scatta una foto');
+    for (var i = 0; i < 2; i++) {
+      await tester.ensureVisible(camera);await tester.tap(camera);await tester.pumpAndSettle();
+      expect(find.byKey(const Key('comic_angle_0_0')), findsNothing);
+      expect(find.byType(Image), findsNothing);
+      expect(submissions,0);
+    }
+    await tester.ensureVisible(camera);
+    // Flutter's codec completes on the real engine, not fake test time.
+    await tester.runAsync(() async {
+      await tester.tap(camera);
+      for (var i = 0; i < 100; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
+        if (find.byKey(const Key('comic_angle_0_0')).evaluate().isNotEmpty) break;
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(captures,3);expect(submissions,0);
+    final allowed=find.byKey(const Key('comic_angle_0_0'));
+    final full=find.byKey(const Key('comic_angle_1_0'));
+    expect(tester.widget<FilterChip>(full).onSelected,isNull);
+    await tester.ensureVisible(allowed);await tester.tap(allowed);await tester.pumpAndSettle();
+    final confirm=find.byKey(const Key('comic_confirm_continuity'));
+    await tester.tap(confirm);await tester.pumpAndSettle();
+    expect(submissions,1);expect(selected!.angles,[[0],[],[]]);
+    expect(selected!.locationPhotos['L1']!.single,png);
+    final preview=selected!.locationThumbnails['L1']!.single;
+    final (width,height)=comicIntrinsicSize(preview);
+    expect(width,lessThanOrEqualTo(128));expect(height,lessThanOrEqualTo(128));
+    expect(identical(preview,selected!.locationPhotos['L1']!.single),isFalse);
+    // Reopen the accepted draft after an illustration preflight failure.
+    await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
+    expect(tester.widget<FilterChip>(allowed).selected,isTrue);
+    expect(tester.widget<Image>(find.byType(Image)).image,isA<MemoryImage>());
+    expect((tester.widget<Image>(find.byType(Image)).image as MemoryImage).bytes,preview);
+    await tester.tap(confirm);await tester.pumpAndSettle();
+    expect(captures,3);expect(submissions,2);
+    expect(selected!.locationPhotos['L1']!.single,png);
+    expect(selected!.angles,[[0],[],[]]);
+    expect(tester.takeException(),isNull);
+  });
+
+  test('owner continuity review changes visual action without confirming or losing speech', () {
+    final original=ComicScene('C1 and C3 talk','Caption','Hello',[0,2],
+      speeches:const [ComicSpeechSuggestion(2,'Hello')]);
+    final reviewed=original.withReviewedAction('C1 and C3 play cards');
+    expect(reviewed.scene,'C1 and C3 play cards');
+    expect(reviewed.caption,original.caption);
+    expect(reviewed.dialogue,original.dialogue);
+    expect(reviewed.castIndices,original.castIndices);
+    expect(reviewed.speeches.single.speakerIndex,2);
+    expect(reviewed.speeches.single.text,'Hello');
+    expect(reviewed.bubbles,isEmpty);
+    expect(reviewed.image,isNull);
+    final legacy=ComicScene('C1 waits','','Legacy',[0]).withReviewedAction('C1 sits');
+    expect(legacy.dialogue,'Legacy');
+    expect(legacy.speeches,isEmpty);
+    expect(legacy.bubbles,isEmpty);
+  });
+
+  test('optional speaker data retains plain dialogue and rejects inconsistent association', () {
+    expect(comicSpeechSuggestions(null, [0, 2], 'Legacy dialogue'), isEmpty);
+    final raw = [
+      {'speakerIndex': 2, 'text': 'Good day'},
+      {'speakerIndex': 0, 'text': 'Hello'},
+    ];
+    final suggestions = comicSpeechSuggestions(raw, [0, 2], 'Good day\nHello');
+    expect(suggestions.map((s) => s.speakerIndex), [2, 0]);
+    expect(suggestions.map((s) => s.text), ['Good day', 'Hello']);
+    for (final (data, dialogue) in [
+      ([{'speakerIndex': 1, 'text': 'Hello'}], 'Hello'),
+      ([{'speakerIndex': '0', 'text': 'Hello'}], 'Hello'),
+      ([{'speakerIndex': 0, 'text': ' '}], 'Hello'),
+      ([{'speakerIndex': 0, 'text': 'Other'}], 'Hello'),
+      ([], 'Hello'),
+    ]) {
+      expect(() => comicSpeechSuggestions(data, [0, 2], dialogue), throwsStateError);
+    }
+  });
+
+  test('confirmed speech fits and rasterizes only in explicit panel geometry', () async {
+    const source = Size(480, 320);
+    const first = ComicSpeechBubble(speakerIndex: 0, text: 'Hello',
+      corner: ComicBubbleCorner.topLeft, tip: Offset(.35, .50));
+    const second = ComicSpeechBubble(speakerIndex: 2, text: 'Good day',
+      corner: ComicBubbleCorner.topRight, tip: Offset(.80, .50));
+    expect(comicSpeechBubblesFit(source, [0, 2], [first, second]), isTrue);
+    expect(comicSpeechBubblesFit(source, [0], [second]), isFalse);
+    for (final bubble in [
+      const ComicSpeechBubble(speakerIndex: 0, text: '',
+        corner: ComicBubbleCorner.topLeft, tip: Offset(.35, .50)),
+      const ComicSpeechBubble(speakerIndex: 0, text: 'Inside bubble',
+        corner: ComicBubbleCorner.topLeft, tip: Offset(.20, .15)),
+      const ComicSpeechBubble(speakerIndex: 0, text: 'Outside panel',
+        corner: ComicBubbleCorner.topLeft, tip: Offset(-.1, .5)),
+      ComicSpeechBubble(speakerIndex: 0, text: List.filled(160, 'X').join(),
+        corner: ComicBubbleCorner.topLeft, tip: const Offset(.35, .50)),
+    ]) {
+      expect(comicSpeechBubblesFit(source, [0, 2], [bubble]), isFalse);
+    }
+    expect(comicSpeechBubblesFit(source, [0, 2], [first, first]), isFalse);
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawColor(const Color(0xff336699), BlendMode.src);
+    paintComicSpeechBubbles(canvas, const Rect.fromLTWH(20, 20, 420, 280),
+      source, [0, 2], [first, second]);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(460, 320);
+    try {
+      final rgba = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+      List<int> at(int x, int y) => List<int>.generate(4,
+        (channel) => rgba.getUint8((y * 460 + x) * 4 + channel));
+      expect(at(5, 5), [51, 102, 153, 255]);
+      expect(at(48, 48), [255, 255, 255, 255]); // inside verified balloon
+      expect(at(230, 250), [51, 102, 153, 255]); // original art remains
+    } finally { image.dispose(); picture.dispose(); }
+  });
+
+  testWidgets('same-name speakers remain distinct and require an owner-placed tip', (tester) async {
+    tester.view.physicalSize = const Size(1000, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final png = (await tester.runAsync(() => _comicPng(480, 320)))!;
+    List<ComicSpeechBubble>? result;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => Scaffold(
+      body: FilledButton(onPressed: () async {
+        result = await showDialog<List<ComicSpeechBubble>>(context: context,
+          builder: (_) => ComicSpeechEditor(image: png, source: const Size(480, 320),
+          speakers: const {0:'Fixture',2:'Fixture'},
+          suggestions: const [ComicSpeechSuggestion(2, 'Hello')],
+          dialogue: 'Hello', previous: const [], translate: (s) => s));
+      }, child: const Text('Open speech editor')),
+    ))));
+    await tester.tap(find.text('Open speech editor'));
+    await tester.pumpAndSettle();
+    final confirm = find.byKey(const Key('comic_confirm_speech'));
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    final speaker = find.byKey(const Key('comic_speaker_0'));
+    await tester.ensureVisible(speaker);
+    await tester.tap(speaker);
+    await tester.pumpAndSettle();
+    expect(find.text('C1 · Fixture'), findsOneWidget);
+    expect(find.text('C3 · Fixture').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('C1 · Fixture').last);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    final panel = find.byKey(const Key('comic_speech_panel'));
+    await tester.ensureVisible(panel);
+    final rect = tester.getRect(panel);
+    await tester.tapAt(rect.topLeft + Offset(rect.width * .35, rect.height * .50));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(result, hasLength(1));
+    expect(result!.single.speakerIndex, 0);
+    expect(result!.single.text, 'Hello');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('comic beta starts private, supports photo/from-scratch/automatic without calling AI',

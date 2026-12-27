@@ -51,6 +51,85 @@ function sceneMatchesCast(scene, castIndices) {
   return labels.size === castIndices.length;
 }
 
+function readContinuity(raw, panels, castSize) {
+  // Legacy version-2 responses are still readable, but carry no assurance of
+  // shared location, props or wardrobe. The client asks the owner to review.
+  if (raw == null) return panels.every(panel => panel.state == null) ? {} : null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const descriptors = (rows, prefix, max, length, wardrobe = false) => {
+    if (!Array.isArray(rows) || rows.length > max) return null;
+    const result = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i], description = clean(row?.description, length);
+      if (row?.id !== prefix + (i + 1) || !description ||
+          /\bC[0-9]+\b/i.test(description) ||
+          (wardrobe && (!Number.isInteger(row.castIndex) ||
+            row.castIndex < 0 || row.castIndex >= castSize))) return null;
+      result.push({ id: row.id, description,
+        ...(wardrobe ? {castIndex: row.castIndex} : {}) });
+    }
+    return result;
+  };
+  const locations = descriptors(raw.locations, 'L', 4, 80);
+  const props = descriptors(raw.props, 'P', 6, 50);
+  const wardrobe = descriptors(raw.wardrobe, 'W', 8, 50, true);
+  if (!locations?.length || !props || !wardrobe) return null;
+  const includes = (rows, ids) => Array.isArray(ids) &&
+    ids.length <= rows.length && new Set(ids).size === ids.length &&
+    ids.every(id => typeof id === 'string' && rows.some(row => row.id === id));
+  const lastClothes = new Map();
+  let prior = null;
+  for (const panel of panels) {
+    const state = panel.state;
+    const transition = typeof state?.transition === 'string' ? state.transition.trim() : null;
+    if (!state || !locations.some(row => row.id === state.locationId) ||
+        !includes(props, state.propIds) || !includes(wardrobe, state.wardrobeIds) ||
+        transition === null || transition.length > 100 ||
+        /\bC[0-9]+\b/i.test(transition)) return null;
+    const outfits = new Map();
+    for (const id of state.wardrobeIds) {
+      const row = wardrobe.find(item => item.id === id);
+      if (!panel.castIndices.includes(row.castIndex) ||
+          outfits.has(row.castIndex)) return null;
+      outfits.set(row.castIndex, id);
+    }
+    let change = prior !== null && (prior.locationId !== state.locationId ||
+      prior.propIds.length !== state.propIds.length ||
+      prior.propIds.some(id => !state.propIds.includes(id)));
+    for (const index of panel.castIndices) {
+      const current = outfits.get(index) ?? null;
+      if (lastClothes.has(index) && lastClothes.get(index) !== current) change = true;
+      lastClothes.set(index, current);
+    }
+    // A changed visible set can be a framing change, not necessarily a change
+    // of prop identity. The owner sees the reason before any illustration.
+    if ((!prior && transition) || (change && !transition)) return null;
+    panel.state = {locationId:state.locationId,propIds:state.propIds,
+      wardrobeIds:state.wardrobeIds,transition};
+    prior = panel.state;
+  }
+  return { continuity: {locations, props, wardrobe} };
+}
+
+// Optional speaker suggestions are only data for an owner's visual review.
+// They cannot grant placement or bypass the legacy raw dialogue.
+function readSpeeches(raw, castIndices, dialogue) {
+  if (raw == null) return [];
+  if (!Array.isArray(raw) || raw.length > 2) return null;
+  if (raw.length === 0) return dialogue === '' ? [] : null;
+  const speeches = [];
+  for (const speech of raw) {
+    if (!speech || typeof speech !== 'object' ||
+        !Number.isInteger(speech.speakerIndex) ||
+        !castIndices.includes(speech.speakerIndex) ||
+        typeof speech.text !== 'string' || speech.text !== speech.text.trim() ||
+        !speech.text || speech.text.length > 160) return null;
+    speeches.push({ speakerIndex: speech.speakerIndex, text: speech.text });
+  }
+  return speeches.map(speech => speech.text).join('\n') === dialogue
+    ? speeches : null;
+}
+
 function extractStory(raw, expectedCount, castSize) {
   if (typeof raw !== 'string' || raw.length > 18000) return null;
   let cleaned = raw.trim()
@@ -82,9 +161,14 @@ function extractStory(raw, expectedCount, castSize) {
         castIndices.some(i => !Number.isInteger(i) || i < 0 || i >= castSize) ||
         new Set(castIndices).size !== castIndices.length ||
         !sceneMatchesCast(scene, castIndices)) return null;
-    panels.push({ scene, caption, dialogue, castIndices });
+    const speeches = readSpeeches(rawPanel.speeches, castIndices, dialogue);
+    if (speeches === null) return null;
+    panels.push({ scene, caption, dialogue, castIndices,
+      ...(speeches.length ? { speeches } : {}),
+      ...(rawPanel.state == null ? {} : {state: rawPanel.state}) });
   }
-  return panels;
+  const continuity = readContinuity(parsed.continuity, panels, castSize);
+  return continuity ? {panels, ...continuity} : null;
 }
 
 // Only sanitized public error codes; never return a provider response or
@@ -118,7 +202,8 @@ export async function planComicStory(ai, input) {
       ' panels and each panel containing scene, caption and dialogue strings and a castIndices array.',
     'castIndices must list only the distinct zero-based indices of the actual visible characters in that panel; include at least one. Do not invent indices.',
     'scene is a visual prompt of at most 320 characters describing the persistent setting, actions and framing. Refer to each visible person by their distinct canonical uppercase C labels from cast, not name alone. The set of C labels in scene must exactly equal castIndices (C1 maps to index 0); never mention off-panel labels in scene. Keep normal names in captions and dialogue.',
-    'caption is a brief caption. dialogue can be an empty string.',
+    'caption is a brief caption. dialogue can be an empty string. Optionally add speeches, at most two objects containing speakerIndex (an actual visible castIndices value) and text (spoken words only, no name prefix). For speeches the dialogue string must exactly equal their text joined by a newline, at most 160 characters total. If no reliable speaker, omit speeches and keep plain dialogue. Do not invent visual placement.',
+    'Add continuity: locations (1–4, L1,L2..., description max 80), props (0–6, P1,P2..., description max 50), wardrobe (0–8, W1,W2..., castIndex and description max 50). Define every stable descriptor once. Never infer wardrobe from unseen photos; leave wardrobe empty if the owner did not describe it. Each panel has state with locationId, propIds (only visible props), wardrobeIds (only visible cast, max one per actor), transition (empty at first; required reason, max 100, when location, visible props or a returning actor outfit changes). Use the same ID for the same object; describe actual shape/material and card vs paper consistently. Do not silently relocate or replace an object. Keep action scene concise to fit shared state and visual prompt; scene describes action/framing only, never redefines a stable descriptor. No C labels in descriptors or transition. If unsure, omit continuity and state entirely for owner review.',
     'Do not copy copyrighted existing characters or stories.',
   ].join(' ');
   let reply;
@@ -142,8 +227,8 @@ export async function planComicStory(ai, input) {
   }
   const completion = readCompletion(reply);
   if (completion.error) return json({ error: completion.error }, 502);
-  const panels = extractStory(completion.text, valid.panelCount, cast.length);
-  return panels ? json({ version: 2, panels, model: MODEL }) :
+  const story = extractStory(completion.text, valid.panelCount, cast.length);
+  return story ? json({ version: 2, ...story, model: MODEL }) :
     json({ error: 'comic_story_invalid' }, 502);
 }
 

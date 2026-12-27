@@ -8,6 +8,9 @@ import 'package:http/http.dart' as http;
 import '../../../features/image_studio/image_studio_engine.dart';
 import '../../../features/image_studio/image_studio_raster.dart';
 import 'comic_image_metadata.dart';
+import 'comic_continuity.dart';
+import 'comic_continuity_editor.dart';
+import 'comic_speech_bubbles.dart';
 import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
 
@@ -183,12 +186,20 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
 /// Keep the stable story cast label and the local multipart image slot distinct.
 /// Names are quoted data, never shortened into ambiguous shared prefixes.
 ({String prompt, List<Uint8List> references}) comicPanelInput(
-    List<ComicCharacter> characters, List<int> castIndices, String scene) {
+    List<ComicCharacter> characters, List<int> castIndices, String scene, {
+      String continuity = '', List<Uint8List> locationReferences = const [],
+      List<String> locationLabels = const [],
+    }) {
   if (castIndices.isEmpty || castIndices.length > 4 ||
       castIndices.toSet().length != castIndices.length ||
       castIndices.any((i) => i < 0 || i >= characters.length) ||
       !comicSceneMatchesCast(scene, castIndices)) {
     throw StateError('Cast della vignetta non valido. Ricrea il fumetto.');
+  }
+  if (locationReferences.length != locationLabels.length ||
+      castIndices.length + locationReferences.length > 4 ||
+      (continuity.isEmpty && locationReferences.isNotEmpty)) {
+    throw StateError('Massimo quattro immagini per vignetta, inclusi tutti i personaggi.');
   }
   String bindings({required bool withNames}) => [
     for (var slot = 0; slot < castIndices.length; slot++)
@@ -198,7 +209,10 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
   String rulesFor({required bool withNames}) =>
       '${comicPanelStylePrefix(characters.first.style)} '
       '${withNames ? 'Cast: ' : ''}${bindings(withNames: withNames)}. '
-      'Same faces/outfits unless specified. One each. No swaps, extra people, IDs, text/bubbles. Scene: ';
+      'Same faces/outfits unless specified. One each. No swaps, extra people, IDs, text/bubbles. '
+      '${locationLabels.isEmpty ? '' : locationLabels.join('; ') + '. Locations only, no people from these photos. '}'
+      '${continuity.isEmpty ? '' : 'State: ' + continuity + '. '}'
+      'Scene: ';
   var rules = rulesFor(withNames: true);
   // Preserve the entire visual prompt. If names make it too large, the
   // canonical IDs still bind every image; never silently truncate the scene.
@@ -208,22 +222,58 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
   }
   return (
     prompt: rules + scene,
-    references: [for (final i in castIndices) characters[i].image],
+    references: [for (final i in castIndices) characters[i].image, ...locationReferences],
   );
 }
 
 class ComicScene {
-  ComicScene(this.scene, this.caption, this.dialogue, this.castIndices);
+  ComicScene(this.scene, this.caption, this.dialogue, this.castIndices,
+      {this.speeches = const []});
   final List<int> castIndices;
   final String scene, caption, dialogue;
+  final List<ComicSpeechSuggestion> speeches;
+  List<ComicSpeechBubble> bubbles = const [];
   Uint8List? image;
+
+  // Owner-reviewed visual action alone cannot alter the proposed dialogue
+  // or speaker identities. The actual balloons still need visual approval.
+  ComicScene withReviewedAction(String action) =>
+    ComicScene(action, caption, dialogue, castIndices, speeches: speeches);
 }
 
 /// Validate the whole storyboard before any individual panel request.
 List<({String prompt, List<Uint8List> references})> comicPanelInputs(
-    List<ComicCharacter> characters, List<ComicScene> scenes) =>
-    [for (final scene in scenes)
+    List<ComicCharacter> characters, List<ComicScene> scenes, {
+      ComicContinuityReview? review,
+    }) {
+  if (review == null) return [for (final scene in scenes)
       comicPanelInput(characters, scene.castIndices, scene.scene)];
+  final plan = review.plan;
+  if (review.actions.length != scenes.length || review.angles.length != scenes.length) {
+    throw StateError('Stato del fumetto non valido. Verifica luoghi, oggetti e transizioni.');
+  }
+  if (plan != null) validateComicContinuity(plan,
+      scenes.map((scene) => scene.castIndices).toList(), characters.length);
+  return [for (var i = 0; i < scenes.length; i++)
+    _reviewedPanelInput(characters, scenes[i], review, i)];
+}
+
+({String prompt, List<Uint8List> references}) _reviewedPanelInput(
+    List<ComicCharacter> characters, ComicScene scene,
+    ComicContinuityReview review, int index) {
+  final refs = comicLocationReferences(review, index, scene.castIndices.length);
+  return comicPanelInput(characters, scene.castIndices, review.actions[index],
+    continuity: review.plan == null ? '' : comicContinuityPrompt(review.plan!, index),
+    locationReferences: refs.references, locationLabels: refs.labels);
+}
+
+class _PendingComicStory {
+  _PendingComicStory(this.scenes, this.plan, this.ownerLocation);
+  final List<ComicScene> scenes;
+  final ComicContinuityPlan? plan;
+  final String ownerLocation;
+  ComicContinuityReview? acceptedReview;
+}
 
 /// Beta owner-only. Uploaded photos and generated art are session-only
 /// (never placed in localStorage); manual PNG export is available.
@@ -267,6 +317,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
   final _event = TextEditingController();
   final _characters = <ComicCharacter>[];
   final _scenes = <ComicScene>[];
+  _PendingComicStory? _pendingStory;
   ComicInputMode _mode = ComicInputMode.photo;
   String _style = 'chibi';
   Uint8List? _uploaded;
@@ -327,7 +378,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
       _editWithReferences([reference], prompt);
 
   Future<Uint8List> _editWithReferences(
-      List<Uint8List> references, String prompt, {Map<String, int>? canvas}) async {
+      List<Uint8List> references, String prompt, {Map<String, int>? canvas,
+        bool referencesPrepared = false}) async {
     if (references.isEmpty || references.length > 4) {
       throw StateError('Sono supportati da 1 a 4 riferimenti per vignetta.');
     }
@@ -336,7 +388,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
     }
     final pngs = <Uint8List>[];
     for (final reference in references) {
-      pngs.add(await ImageStudioRaster.apply(
+      pngs.add(referencesPrepared ? reference : await ImageStudioRaster.apply(
         reference, ImageStudioRasterOperation.resize, maxSide: 480));
     }
     final request = http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
@@ -412,6 +464,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       setState(() {
         _characters.add(ComicCharacter(name, _mode, _style, result));
         _scenes.clear();
+        _pendingStory = null;
         _uploaded = null;
         _name.clear();
         _description.clear();
@@ -430,14 +483,16 @@ class _ComicState extends State<WorkshopWebComicPage> {
       setState(() => _error = 'Scegli i personaggi e indica dove e cosa succede.');
       return;
     }
-    setState(() { _busy = true; _error = null; _notice = null; _scenes.clear(); });
+    final ownerLocation = _where.text.trim();
+    setState(() { _busy = true; _error = null; _notice = null;
+      _scenes.clear(); _pendingStory = null; });
     final client = widget.client ?? http.Client();
     try {
       final request = http.Request('POST', Uri.base.resolve('/api/cantiere/comic/story'))
         ..followRedirects = false
         ..headers['Content-Type'] = 'application/json'
         ..body = jsonEncode({
-          'where': _where.text.trim(),
+          'where': ownerLocation,
           'event': _event.text.trim(),
           'version': 2,
           'panelCount': _panelCount,
@@ -480,6 +535,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         throw StateError('Storyboard IA non valido.');
       }
       final scenes = <ComicScene>[];
+      final states = <Object?>[];
       for (final data in json['panels'] as List) {
         if (data is! Map || data['scene'] is! String ||
           data['caption'] is! String || data['dialogue'] is! String) {
@@ -491,27 +547,20 @@ class _ComicState extends State<WorkshopWebComicPage> {
             indices.toSet().length != indices.length) {
           throw StateError('Cast della vignetta non valido. Ricrea il fumetto.');
         }
+        final cast = List<int>.unmodifiable(indices.cast<int>());
+        final dialogue = data['dialogue'] as String;
         scenes.add(ComicScene(data['scene'] as String,
-          data['caption'] as String, data['dialogue'] as String,
-          List<int>.unmodifiable(indices.cast<int>())));
+          data['caption'] as String, dialogue, cast,
+          speeches: comicSpeechSuggestions(data['speeches'], cast, dialogue)));
+        states.add(data['state']);
       }
-      // Validate every exact reference subset and the full prompt before
-      // starting even the first image inference. A malformed later panel
-      // cannot consume image requests or leave a partial comic.
-      final inputs = comicPanelInputs(_characters, scenes);
-      _scenes.addAll(scenes);
-      final firstPortrait = await ImageStudioRaster.apply(
-        _characters.first.image, ImageStudioRasterOperation.resize, maxSide: 480);
-      final canvas = comicCanvasFromPng(firstPortrait);
-      if (mounted) setState(() {});
-      for (var i = 0; i < _scenes.length; i++) {
-        final input = inputs[i];
-        final image = await _editWithReferences(
-          input.references, input.prompt, canvas: canvas);
-        _scenes[i].image = image;
-        if (mounted) setState(() {});
-      }
-      if (mounted) setState(() => _notice = 'Fumetto pronto. Puoi scaricarlo.');
+      // Legacy and structured storyboards both need an explicit owner review.
+      comicPanelInputs(_characters, scenes);
+      final plan = comicContinuityFromJson(json['continuity'], states,
+        scenes.map((scene) => scene.castIndices).toList(), _characters.length);
+      if (!mounted) return;
+      setState(() => _pendingStory = _PendingComicStory(scenes, plan, ownerLocation));
+      await _reviewPendingStory();
     } catch (error) {
       if (mounted) setState(() =>
         _error = error.toString().replaceFirst('Bad state: ', ''));
@@ -519,6 +568,132 @@ class _ComicState extends State<WorkshopWebComicPage> {
       if (widget.client == null) client.close();
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _discardPendingStory() {
+    if (_pendingStory != null && !_busy) setState(() {
+      _pendingStory = null; _notice = null;
+    });
+  }
+
+  Future<void> _resumePendingStory() async {
+    if (_busy || _pendingStory == null) return;
+    setState(() { _busy = true; _error = null; });
+    try { await _reviewPendingStory(); }
+    catch (error) {
+      if (mounted) setState(() =>
+        _error = error.toString().replaceFirst('Bad state: ', ''));
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _reviewPendingStory() async {
+    final pending = _pendingStory;
+    if (pending == null || !mounted) return;
+    final language = WorkshopWebLanguageScope.maybeOf(context);
+    final review = await showDialog<ComicContinuityReview>(
+      context: context,
+      builder: (_) => ComicContinuityEditor(initial: pending.plan,
+        previousReview: pending.acceptedReview,
+        actions: pending.scenes.map((scene) => scene.scene).toList(),
+        ownerLocation: pending.ownerLocation,
+        casts: pending.scenes.map((scene) => scene.castIndices).toList(),
+        names: _characters.map((character) => character.name).toList(),
+        translate: language?.text ?? ((String source) => source),
+        preflight: (candidate) {
+          comicPanelInputs(_characters, pending.scenes, review: candidate);
+        }),
+    );
+    if (!mounted || !identical(pending, _pendingStory)) return;
+    if (review == null) {
+      setState(() => _notice = 'Storyboard pronto: rivedilo senza una nuova richiesta IA.');
+      return;
+    }
+    // Keep the accepted editable state and original local photos if any
+    // normalization/preflight fails before the first illustration request.
+    pending.acceptedReview = review;
+    // Compute all prompt/reference pairs, including optional local location
+    // photos, before the first image inference. Never omit a cast reference.
+    final inputs = comicPanelInputs(_characters, pending.scenes, review: review);
+    // Decode and normalize every selected reference before any illustration
+    // request. A broken later location photo cannot consume earlier images.
+    final normalized = Map<Uint8List, Uint8List>.identity();
+    Future<Uint8List> prepare(Uint8List original) async {
+      final existing = normalized[original];
+      if (existing != null) return existing;
+      comicReferenceSize(original);
+      final png = await ImageStudioRaster.apply(
+        original, ImageStudioRasterOperation.resize, maxSide: 480);
+      normalized[original] = png;
+      return png;
+    }
+    final firstPortrait = await prepare(_characters.first.image);
+    final canvas = comicCanvasFromPng(firstPortrait);
+    final prepared = <List<Uint8List>>[];
+    for (final input in inputs) {
+      final pngs = <Uint8List>[];
+      for (final reference in input.references) {
+        if (!mounted || !identical(pending, _pendingStory)) return;
+        pngs.add(await prepare(reference));
+      }
+      if (utf8.encode(jsonEncode(comicImagePayload(pngs, input.prompt,
+          canvas: canvas))).length > 5500000) {
+        throw StateError('Riferimenti della vignetta troppo grandi.');
+      }
+      prepared.add(pngs);
+    }
+    if (!mounted || !identical(pending, _pendingStory)) return;
+    setState(() {
+      _pendingStory = null;
+      _notice = null;
+      _scenes.addAll([for (var i = 0; i < pending.scenes.length; i++)
+        pending.scenes[i].withReviewedAction(review.actions[i])]);
+    });
+    for (var i = 0; i < inputs.length; i++) {
+      if (!mounted) return;
+      final input = inputs[i];
+      final image = await _editWithReferences(prepared[i], input.prompt,
+        canvas: canvas, referencesPrepared: true);
+      if (!mounted) return;
+      setState(() => _scenes[i].image = image);
+    }
+    if (mounted) setState(() => _notice = 'Fumetto pronto. Puoi scaricarlo.');
+  }
+
+  Size _panelSize(ComicScene scene) {
+    final (width, height) = comicIntrinsicSize(scene.image!);
+    return Size(width.toDouble(), height.toDouble());
+  }
+
+  bool _hasConfirmedBubbles(ComicScene scene, Size size) =>
+      scene.bubbles.isNotEmpty &&
+      comicSpeechBubblesFit(size, scene.castIndices, scene.bubbles);
+
+  Future<void> _editSpeech(ComicScene scene) async {
+    if (_busy || scene.image == null || !_scenes.contains(scene)) return;
+    final size = _panelSize(scene);
+    final language = WorkshopWebLanguageScope.maybeOf(context);
+    final selected = await showDialog<List<ComicSpeechBubble>>(
+      context: context,
+      builder: (context) => ComicSpeechEditor(
+        image: scene.image!, source: size,
+        speakers: {for (final i in scene.castIndices) i: _characters[i].name},
+        suggestions: scene.speeches, dialogue: scene.dialogue,
+        previous: scene.bubbles,
+        translate: language?.text ?? ((String source) => source)),
+    );
+    if (!mounted || _busy || !_scenes.contains(scene) || selected == null ||
+        !comicSpeechBubblesFit(size, scene.castIndices, selected)) return;
+    setState(() => scene.bubbles = List<ComicSpeechBubble>.unmodifiable(selected));
+  }
+
+  Widget _panelPreview(ComicScene scene) {
+    final size = _panelSize(scene);
+    return AspectRatio(aspectRatio: size.aspectRatio,
+      child: Stack(fit: StackFit.expand, children: [
+        Image.memory(scene.image!, fit: BoxFit.contain),
+        if (_hasConfirmedBubbles(scene, size))
+          CustomPaint(painter: ComicSpeechOverlay(size, scene.castIndices, scene.bubbles)),
+      ]));
   }
 
   Future<void> _exportPng() async {
@@ -538,9 +713,11 @@ class _ComicState extends State<WorkshopWebComicPage> {
           image.width != first.width || image.height != first.height)) {
         throw StateError('Dimensioni delle vignette non allineate.');
       }
+      final panelSize = Size(first.width.toDouble(), first.height.toDouble());
+      final confirmed = _scenes.map((scene) => _hasConfirmedBubbles(scene, panelSize)).toList();
       for (var i = 0; i < _scenes.length; i++) {
         final text = (i + 1).toString() + '. ' + _scenes[i].caption +
-          '\n' + _scenes[i].dialogue;
+          (confirmed[i] ? '' : '\n' + _scenes[i].dialogue);
         final painter = TextPainter(
           text: TextSpan(text: text, style: const TextStyle(
             color: Color(0xFF242424), fontSize: 24)),
@@ -550,7 +727,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         painter.layout(maxWidth: comicExportCaptionWidth);
       }
       final layout = comicExportLayout(
-          Size(first.width.toDouble(), first.height.toDouble()),
+          panelSize,
           painters.map((painter) => painter.height).toList());
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
@@ -558,6 +735,10 @@ class _ComicState extends State<WorkshopWebComicPage> {
       for (var i = 0; i < _scenes.length; i++) {
         final box = layout.panels[i];
         drawComicPanelImage(canvas, images[i], box);
+        if (confirmed[i]) {
+          paintComicSpeechBubbles(canvas, box, panelSize,
+            _scenes[i].castIndices, _scenes[i].bubbles);
+        }
         canvas.drawRect(box, Paint()..color = const Color(0xFF242424)
           ..strokeWidth = 4..style = PaintingStyle.stroke);
         painters[i].paint(canvas, layout.captions[i]);
@@ -681,7 +862,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                     trailing: IconButton(
                       tooltip: _tr('Rimuovi'),
                       onPressed: _busy ? null : () => setState(() {
-                        _characters.removeAt(i); _scenes.clear();
+                        _characters.removeAt(i); _scenes.clear(); _pendingStory = null; _notice = null;
                       }), icon: const Icon(Icons.delete_outline)),
                   )),
                 if (_characters.isNotEmpty)
@@ -692,11 +873,13 @@ class _ComicState extends State<WorkshopWebComicPage> {
                   style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 10),
                 TextField(key: const Key('comic_where'), controller: _where,
+                  enabled: !_busy, onChanged: (_) => _discardPendingStory(),
                   maxLength: 180, decoration: InputDecoration(
                     border: const OutlineInputBorder(), labelText: _tr('Dove si svolge?'),
                     hintText: _tr('In un giardino incantato…'))),
                 const SizedBox(height: 10),
                 TextField(key: const Key('comic_event'), controller: _event,
+                  enabled: !_busy, onChanged: (_) => _discardPendingStory(),
                   maxLines: 4, maxLength: 600, decoration: InputDecoration(
                     border: const OutlineInputBorder(), labelText: _tr('Cosa succede?'),
                     hintText: _tr('Trovano un misterioso pacco…'))),
@@ -716,6 +899,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
                     if (value != null) setState(() {
                       _panelCount = value;
                       _scenes.clear();
+                      _pendingStory = null; _notice = null;
                     });
                   },
                 ),
@@ -726,6 +910,10 @@ class _ComicState extends State<WorkshopWebComicPage> {
                   label: Text(_busy ? _tr('L’IA lavora…') :
                     '${_tr('Crea fumetto')} ($_panelCount ${_tr('vignette')})'),
                 ),
+                if (_pendingStory != null)
+                  OutlinedButton(key: const Key('comic_review_pending'),
+                    onPressed: _busy ? null : _resumePendingStory,
+                    child: Text(_tr('Rivedi storyboard senza nuova richiesta'))),
                 const SizedBox(height: 6),
                 Text('${_tr('Una richiesta per la storia, fino a')} '
                   '$_panelCount ${_tr('per le illustrazioni. Nessuna generazione automatica.')}'),
@@ -750,11 +938,17 @@ class _ComicState extends State<WorkshopWebComicPage> {
                       Text('${_tr('Vignetta')} ${i + 1}',
                         style: Theme.of(context).textTheme.titleMedium),
                       if (_scenes[i].image != null)
-                        Image.memory(_scenes[i].image!, fit: BoxFit.contain)
+                        _panelPreview(_scenes[i])
                       else SizedBox(height: 120,
                         child: Center(child: Text(_tr('Immagine non generata')))),
                       Text(_scenes[i].caption),
-                      Text(_scenes[i].dialogue),
+                      if (_scenes[i].image == null ||
+                          !_hasConfirmedBubbles(_scenes[i], _panelSize(_scenes[i])))
+                        Text(_scenes[i].dialogue),
+                      if (_scenes[i].image != null)
+                        OutlinedButton(key: Key('comic_speech_edit_$i'),
+                          onPressed: _busy ? null : () => _editSpeech(_scenes[i]),
+                          child: Text(_tr('Modifica nuvolette'))),
                     ],
                   ),
                 )),

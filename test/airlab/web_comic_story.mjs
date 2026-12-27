@@ -228,3 +228,144 @@ test('photo story styles are additive and keep the same reference-only story mod
     assert.equal(calls, 1);
   }
 });
+
+const continuityInput = {...input, characters:[...input.characters,{name:'Third',style:'photo_bw',mode:'photo'}]};
+const stableContinuity = {
+  locations:[{id:'L1',description:'Living room'}, {id:'L2',description:'Corridor'}],
+  props:[{id:'P1',description:'Square table'}, {id:'P2',description:'Playing cards'},
+    {id:'P3',description:'Round table'}],
+  wardrobe:[{id:'W1',castIndex:0,description:'Navy outfit'}, {id:'W2',castIndex:0,description:'Red outfit'}],
+};
+function state(locationId='L1',propIds=['P1','P2'],wardrobeIds=['W1'],transition='') {
+  return {locationId,propIds,wardrobeIds,transition};
+}
+function panel(scene,castIndices,state) { return {scene,castIndices,state}; }
+async function stateStory(continuity,panels) {
+  return planComicStory({run:async(_model,params)=>{
+    assert.match(params.messages[0].content,/Define every stable descriptor once/);
+    assert.match(params.messages[0].content,/Never infer wardrobe from unseen photos/);
+    return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({continuity,panels})}}]};
+  }},continuityInput);
+}
+
+test('stable location/props are reused across panels; explicit transition is allowed',async()=>{
+  const panels=[
+    panel('C1 and C2 play',[0,1],state()),
+    panel('C3 joins C1',[0,2],state('L1',['P2','P1'])),
+    panel('C1 walks with C3',[0,2],state('L2',[],['W1'],'They move to corridor; table and cards not visible')),
+  ];
+  const response=await stateStory(stableContinuity,panels);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.deepEqual(body.continuity,stableContinuity);
+  assert.deepEqual(body.panels.map(row=>row.state),panels.map(row=>row.state));
+});
+
+test('unexplained location, prop or returning wardrobe changes are rejected',async()=>{
+  const first=panel('C1 and C2 play',[0,1],state());
+  const last=panel('C1 plays again',[0],state());
+  for(const middle of [
+    panel('C1 continues',[0],state('L2')),
+    panel('C1 continues',[0],state('L1',['P3','P2'])),
+    panel('C1 continues',[0],state('L1',['P1'])),
+    panel('C1 continues',[0],state('L1',['P1','P2'],['W2'])),
+    panel('C1 continues',[0],state('L1',['P4'])),
+    panel('C2 continues',[1],state('L1',['P1','P2'],['W1'])),
+    panel('C1 continues',[0],state('L1',['P1','P1'])),
+  ]) {
+    const response=await stateStory(stableContinuity,[first,middle,last]);
+    assert.equal(response.status,502);
+    assert.deepEqual(await response.json(),{error:'comic_story_invalid'});
+  }
+  const returning=[
+    first,panel('C2 waits',[1],state('L1',['P1','P2'],[])),
+    panel('C1 returns',[0],state('L1',['P1','P2'],['W2'])),
+  ];
+  assert.equal((await stateStory(stableContinuity,returning)).status,502);
+  returning[2].state.transition='Changes clothes before returning';
+  assert.equal((await stateStory(stableContinuity,returning)).status,200);
+});
+
+test('stable descriptor IDs cannot be duplicated or redefined; legacy remains readable',async()=>{
+  const panelRows=Array.from({length:3},()=>panel('C1 plays',[0],state()));
+  const duplicate={...stableContinuity,props:[{id:'P1',description:'Square table'},{id:'P1',description:'Round table'}]};
+  assert.equal((await stateStory(duplicate,panelRows)).status,502);
+  assert.equal((await stateStory(null,panelRows)).status,502);
+  assert.equal((await stateStory(stableContinuity,panelRows.map(row=>({...row,state:undefined})))).status,502);
+  const legacy=await stateStory(null,panelRows.map(row=>({...row,state:undefined})));
+  assert.equal(legacy.status,200);
+  const body=await legacy.json();
+  assert.equal('continuity' in body,false);
+  assert.equal('state' in body.panels[0],false);
+});
+
+test('optional speaker suggestions bind only visible cast and preserve legacy dialogue', async () => {
+  const request = {...input, characters:[...input.characters, {name:'Third',style:'photo_bw',mode:'photo'}]};
+  const panels = [
+    {scene:'C1 and C3 talk',castIndices:[2,0],dialogue:'Hello\nGood day',
+      speeches:[{speakerIndex:0,text:'Hello'},{speakerIndex:2,text:'Good day'}]},
+    {scene:'C2 waits',castIndices:[1],dialogue:'Old dialogue'},
+    {scene:'C1 waits',castIndices:[0],dialogue:'',speeches:[]},
+  ];
+  const response = await planComicStory({run: async (_model, params) => {
+    assert.match(params.messages[0].content, /Do not invent visual placement/);
+    return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({panels})}}]};
+  }}, request);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.deepEqual(body.panels[0].speeches,panels[0].speeches);
+  assert.equal(body.panels[0].dialogue,panels[0].dialogue);
+  assert.equal(body.panels[1].dialogue,'Old dialogue');
+  assert.equal('speeches' in body.panels[1],false);
+  assert.equal('speeches' in body.panels[2],false);
+});
+
+test('wrong, blank or inconsistent speech suggestions fail before any panel output', async () => {
+  const request = {...input,characters:[...input.characters,{name:'Third',style:'chibi',mode:'photo'}]};
+  for (const [dialogue,speeches] of [
+    ['Hello',[{speakerIndex:1,text:'Hello'}]], // C2 is not visible in scene
+    ['Hello',[{speakerIndex:'0',text:'Hello'}]],
+    ['Hello',[{speakerIndex:0,text:' '}]],
+    ['Hello',[{speakerIndex:0,text:' Hello '}]],
+    ['Hello',[{speakerIndex:0,text:'Different'}]],
+    ['Hello',[]],
+    ['A\nB\nC',[{speakerIndex:0,text:'A'},{speakerIndex:2,text:'B'},{speakerIndex:0,text:'C'}]],
+    ['Hello',{speakerIndex:0,text:'Hello'}],
+  ]) {
+    const panels=Array.from({length:3},()=>({scene:'C1 and C3 talk',castIndices:[0,2],dialogue,speeches}));
+    const response=await planComicStory({run:async()=>({choices:[{finish_reason:'stop',
+      message:{content:JSON.stringify({panels})}}]})},request);
+    assert.equal(response.status,502);
+    assert.deepEqual(await response.json(),{error:'comic_story_invalid'});
+  }
+});
+
+test('speech and continuity coexist without additional calls or weakening either gate',async()=>{
+  const rows=[
+    {...panel('C1 and C3 talk',[0,2],state()),dialogue:'Hello',speeches:[{speakerIndex:2,text:'Hello'}]},
+    {...panel('C2 waits',[1],state('L1',['P1','P2'],[])),dialogue:'Old dialogue'},
+    {...panel('C1 waits',[0],state()),dialogue:'',speeches:[]},
+  ];
+  let calls=0;
+  async function run(panels,continuity=stableContinuity){
+    return planComicStory({run:async(_,params)=>{
+      calls++;
+      assert.match(params.messages[0].content,/Add continuity/);
+      assert.match(params.messages[0].content,/Do not invent visual placement/);
+      return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({panels,continuity})}}]};
+    }},continuityInput);
+  }
+  const response=await run(rows);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.deepEqual(body.continuity,stableContinuity);
+  assert.deepEqual(body.panels[0].speeches,rows[0].speeches);
+  assert.deepEqual(body.panels[0].state,rows[0].state);
+  assert.equal(body.panels[1].dialogue,'Old dialogue');
+  assert.equal('speeches' in body.panels[1],false);
+  assert.equal('speeches' in body.panels[2],false);
+  assert.equal(calls,1);
+  assert.equal((await run([{...rows[0],speeches:[{speakerIndex:1,text:'Hello'}]},...rows.slice(1)])).status,502);
+  assert.equal((await run([rows[0],{...rows[1],state:{...rows[1].state,locationId:'L2'}},rows[2]])).status,502);
+  assert.equal(calls,3);
+});
