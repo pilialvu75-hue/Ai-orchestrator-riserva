@@ -1,6 +1,11 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_android_local_memory_guide.dart';
 import 'package:ai_orchestrator/features/local_ai/domain/entities/ai_model.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_state.dart';
 
@@ -25,6 +30,8 @@ class ChatLocalModelMenu extends StatelessWidget {
     required this.compact,
     required this.onSelected,
     required this.child,
+    this.memoryGuideSample,
+    this.memoryGuideReadBytes,
   });
 
   final ModelDownloadState state;
@@ -35,6 +42,8 @@ class ChatLocalModelMenu extends StatelessWidget {
   final bool compact;
   final ValueChanged<String> onSelected;
   final Widget child;
+  final Future<ResourceSample?> Function()? memoryGuideSample;
+  final Future<int?> Function(AiModel)? memoryGuideReadBytes;
 
   @override
   Widget build(BuildContext context) {
@@ -83,6 +92,28 @@ class ChatLocalModelMenu extends StatelessWidget {
                 Flexible(child: Text(model.displayName)),
               ]),
             )),
+        if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android &&
+            installed.isNotEmpty) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            // Null result: this is an explicit diagnostic action, never a model ID.
+            key: const Key('chat-local-memory-guide-action'),
+            onTap: () {
+              if (!context.mounted) return;
+              unawaited(showDialog<void>(
+                context: context,
+                barrierDismissible: false,
+                builder: (_) => ChatAndroidLocalMemoryGuide(
+                  installed: installed,
+                  sample: memoryGuideSample ??
+                      ResourceMonitor.instance.sampleAfterPending,
+                  readBytes: memoryGuideReadBytes ?? readInstalledGgufBytes,
+                ),
+              ));
+            },
+            child: Text(l10n.t('local_memory_guide_title')),
+          ),
+        ],
         if (installed.isEmpty)
           PopupMenuItem<String>(
             enabled: false,
