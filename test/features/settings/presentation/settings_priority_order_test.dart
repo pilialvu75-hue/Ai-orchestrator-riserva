@@ -27,7 +27,7 @@ class _SelfTest extends Mock implements RuntimeSelfTestService {}
 class _Models extends Mock implements ModelDownloadBloc {}
 
 void main() {
-  testWidgets('Settings orders Android priorities without dropping other cards',
+  testWidgets('Settings orders Android and Windows priorities without dropping other cards',
       (tester) async {
     final settings = _Settings();
     final diagnostics = _Diagnostics();
@@ -44,7 +44,7 @@ void main() {
     di.sl.registerSingleton<LocalRuntimeDiagnosticsService>(diagnostics);
     di.sl.registerSingleton<RuntimeSelfTestService>(_SelfTest());
     try {
-      // Exercise the real lazy scrolling surface at a phone-sized viewport.
+      // Exercise the real lazy scrolling surface at a compact viewport.
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(360, 800);
       await tester.pumpWidget(BlocProvider<ModelDownloadBloc>.value(
@@ -63,20 +63,27 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(find.text('Runtime idle'), findsOneWidget);
-      final android = defaultTargetPlatform == TargetPlatform.android;
+      final platform = defaultTargetPlatform;
+      final prioritize = platform == TargetPlatform.android ||
+          platform == TargetPlatform.windows;
       final expected = [
-        if (android) 'Aggiornamenti',
+        if (prioritize) 'Aggiornamenti',
         'Modelli',
-        if (android) 'Modalità AI',
-        if (!android && RuntimeBootstrap.localTestBridgeEnabled)
+        if (prioritize) 'Modalità AI',
+        if (platform == TargetPlatform.windows &&
+            RuntimeBootstrap.localTestBridgeEnabled)
           'Collegamento ChatGPT (test)',
-        if (ComputerUseLabBuildPolicy.enabled) 'Computer Use — Laboratorio',
+        if (ComputerUseLabBuildPolicy.enabled &&
+            (platform == TargetPlatform.android ||
+                platform == TargetPlatform.windows ||
+                platform == TargetPlatform.macOS))
+          'Computer Use — Laboratorio',
         'Gestione e Ripristino Voice Engine',
         'Dati personali (opzionale)',
         'Lingua',
-        if (!android) 'Modalità AI',
+        if (!prioritize) 'Modalità AI',
         'Token Configurator',
-        if (!android) 'Aggiornamenti',
+        if (!prioritize) 'Aggiornamenti',
         'Prompt di sistema',
         'Danger Zone',
         'Revisione memoria locale',
@@ -84,7 +91,7 @@ void main() {
         'Diagnostics remoto',
       ];
 
-      if (android) {
+      if (prioritize) {
         for (final title in expected.take(3)) {
           expect(find.text(title).hitTestable(), findsOneWidget);
         }
@@ -118,5 +125,7 @@ void main() {
   }, variant: const TargetPlatformVariant({
     TargetPlatform.android,
     TargetPlatform.windows,
+    TargetPlatform.macOS,
+    TargetPlatform.linux,
   }));
 }
