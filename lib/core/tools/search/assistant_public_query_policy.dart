@@ -26,9 +26,18 @@ abstract final class AssistantPublicQueryPolicy {
   );
 
   static String? admit(String originalQuestion, {bool allowTopicFragment = false}) {
+    if (AssistantWebSearchPolicy.isExplicitlyOfflineRequest(originalQuestion)) return null;
+    // Canonicalization must never turn a previously rejected question into
+    // an approved public query. Require both the legacy and final shapes to
+    // satisfy the exact existing admission test and limits.
+    final legacy = AssistantWebSearchPolicy.extractLegacyQuery(originalQuestion).trim();
+    if (!_allowsQuery(legacy, allowTopicFragment)) return null;
     final query = AssistantWebSearchPolicy.extractQuery(originalQuestion).trim();
+    return _allowsQuery(query, allowTopicFragment) ? query : null;
+  }
+
+  static bool _allowsQuery(String query, bool allowTopicFragment) {
     if (query.length < 8 || query.length > 200 ||
-        AssistantWebSearchPolicy.isExplicitlyOfflineRequest(originalQuestion) ||
         _privateSignals.hasMatch(query) ||
         // Reject links, email addresses, code, quoting, line breaks, and
         // numeric identifiers (dates with at most four consecutive digits
@@ -36,10 +45,10 @@ abstract final class AssistantPublicQueryPolicy {
         !RegExp(r"^[\p{L}\p{M}\p{N} .,'’?!¿¡:°-]+$", unicode: true).hasMatch(query) ||
         RegExp(r'\d{5,}|(?:\d[ .-]?){8,}|\bhttps?\b',
           caseSensitive: false).hasMatch(query)) {
-      return null;
+      return false;
     }
     if (!allowTopicFragment && !_factualQuestion.hasMatch(query) &&
-        !AssistantWebSearchPolicy.requiresFreshEvidence(query)) return null;
-    return query;
+        !AssistantWebSearchPolicy.requiresFreshEvidence(query)) return false;
+    return true;
   }
 }

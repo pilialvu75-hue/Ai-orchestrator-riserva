@@ -446,31 +446,21 @@ class Orchestrator {
   }
 
   String _extractSearchQuery(String input) {
-    var query = input.trim();
+    final trimmed = input.trim();
+    final canonical = AssistantWebSearchPolicy.extractQuery(trimmed);
+    if (canonical != trimmed) return canonical;
 
-    const prefixes = [
-      'cerca ',
-      'cerca su internet ',
-      'cerca online ',
-      'search ',
-      'search for ',
-      'find ',
-      'trovami ',
-      'notizie su ',
-      'news su ',
-      'aggiornamenti su ',
-    ];
-
-    final lower = query.toLowerCase();
-
+    // Preserve base Orchestrator's established news/find shortcuts without
+    // changing the shared public-query admission heuristics.
+    const prefixes = ['find ', 'notizie su ', 'news su ', 'aggiornamenti su '];
+    final lower = trimmed.toLowerCase();
     for (final prefix in prefixes) {
       if (lower.startsWith(prefix)) {
-        query = query.substring(prefix.length).trim();
-        break;
+        final topic = trimmed.substring(prefix.length).trim();
+        if (topic.isNotEmpty) return topic;
       }
     }
-
-    return query.isEmpty ? input : query;
+    return trimmed.isEmpty ? input : trimmed;
   }
 
   Future<InferenceRequest> _buildWebSearchRequest({

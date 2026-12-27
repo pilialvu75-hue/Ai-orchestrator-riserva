@@ -443,7 +443,8 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       yield _webUnavailable(topic, 'web_offline');
       return;
     }
-    final query = AssistantWebSearchPolicy.extractQuery(topic).trim();
+    // Preserve the exact existing Web review and automatic eligibility.
+    final query = AssistantWebSearchPolicy.extractLegacyQuery(topic).trim();
     final review = _hybridWebQueryReview;
     if (query.isEmpty || query.length > 500 || review == null) {
       yield _webUnavailable(topic, 'web_consent_required');
