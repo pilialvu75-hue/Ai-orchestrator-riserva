@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,47 @@ import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.da
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/native/runtime/windows/windows_llama_runtime.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+// Fixed diagnostic dispositions only. Never log child stderr, raw output,
+// path, command or exception details, even when classifying a failure.
+enum _DiagnosticDisposition {
+  accepted,
+  shutdownUnconfirmed,
+  suppressedAfterUnconfirmedShutdown,
+  invalidSystemRoot,
+  executableUnavailable,
+  setupOrSpawnFailed,
+  childNonzero,
+  oversized,
+  empty,
+  invalidEncoding,
+  invalidPayload,
+  deadline,
+  collectionFailed,
+}
+
+typedef _DiagnosticCapture = ({
+  _DiagnosticDisposition disposition,
+  String? output,
+});
+
+_DiagnosticCapture _finishDiagnostic(int exitCode, bool oversized, List<int> bytes) {
+  if (exitCode != 0) {
+    return (disposition: _DiagnosticDisposition.childNonzero, output: null);
+  }
+  if (oversized) {
+    return (disposition: _DiagnosticDisposition.oversized, output: null);
+  }
+  try {
+    final value = ascii.decode(bytes).trim();
+    if (value.isEmpty) {
+      return (disposition: _DiagnosticDisposition.empty, output: null);
+    }
+    return (disposition: _DiagnosticDisposition.accepted, output: value);
+  } on FormatException {
+    return (disposition: _DiagnosticDisposition.invalidEncoding, output: null);
+  }
+}
 
 class _BundledProvider extends LocalRuntimeProvider {
   _BundledProvider(this.helper, ResourceMonitor resources)
@@ -200,18 +242,26 @@ class _BundledProvider extends LocalRuntimeProvider {
         } catch { exit 1 }
       ''';
     final capture = await _runDiagnostic(command, maxBytes: 1400, seconds: 8);
-    if (capture == null) return const ['unavailable'];
+    final output = capture.output;
+    if (output == null) {
+      stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=sha256 outcome=${capture.disposition.name}');
+      return const ['unavailable'];
+    }
     final allowed = modern ? <String>{..._modernFiles} : {'llama-completion.exe'};
     if (fixtureMatches) allowed.add('fixture.gguf');
     final seen = <String>{};
     final accepted = <String>[];
-    for (final line in capture.split(RegExp(r'\r?\n'))) {
+    for (final line in output.split(RegExp(r'\r?\n'))) {
       final match = RegExp(r'^([a-z0-9.-]{1,40})=([a-f0-9]{64})$').firstMatch(line);
       if (match == null || !allowed.contains(match[1]) || !seen.add(match[1]!)) {
+        stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=sha256 outcome=${_DiagnosticDisposition.invalidPayload.name}');
         return const ['unavailable'];
       }
       accepted.add(line);
     }
+    // No path traversal or reparse guard changes: missing labels remain
+    // unavailable, without guessing whether the file was absent or rejected.
+    stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=sha256 outcome=accepted');
     for (final missing in allowed.difference(seen)) {
       accepted.add('$missing=unavailable');
     }
@@ -262,26 +312,41 @@ class _BundledProvider extends LocalRuntimeProvider {
         exit 1
       ''';
       final capture = await _runDiagnostic(command, maxBytes: 192, seconds: 4);
-      if (capture == null) return 'unavailable';
+      final output = capture.output;
+      if (output == null) {
+        stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=wer outcome=${capture.disposition.name}');
+        return 'unavailable';
+      }
       final match = RegExp(r'^event=1000 module=([a-z0-9.-]{1,40}) exception=([a-f0-9]{8})$')
-          .firstMatch(capture);
-      if (match == null || !_werModules.contains(match[1])) return 'unavailable';
-      return capture;
+          .firstMatch(output);
+      if (match == null || !_werModules.contains(match[1])) {
+        stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=wer outcome=${_DiagnosticDisposition.invalidPayload.name}');
+        return 'unavailable';
+      }
+      stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=wer outcome=accepted');
+      return output;
     } catch (_) {
+      stdout.writeln('[WINDOWS_SMOKE_DIAG] disposition phase=wer outcome=${_DiagnosticDisposition.collectionFailed.name}');
       return 'unavailable';
     }
   }
 
-  Future<String?> _runDiagnostic(String command,
+  Future<_DiagnosticCapture> _runDiagnostic(String command,
       {required int maxBytes, required int seconds}) async {
-    if (_diagnosticShutdownUnconfirmed) return null;
+    if (_diagnosticShutdownUnconfirmed) {
+      return (disposition: _DiagnosticDisposition.suppressedAfterUnconfirmedShutdown, output: null);
+    }
     Process? lookup;
     try {
       final systemRoot = Platform.environment['SystemRoot'];
-      if (systemRoot == null || !_localDrivePath(systemRoot)) return null;
+      if (systemRoot == null || !_localDrivePath(systemRoot)) {
+        return (disposition: _DiagnosticDisposition.invalidSystemRoot, output: null);
+      }
       final powershell = p.windows.join(systemRoot, 'System32', 'WindowsPowerShell',
           'v1.0', 'powershell.exe');
-      if (!File(powershell).existsSync()) return null;
+      if (!File(powershell).existsSync()) {
+        return (disposition: _DiagnosticDisposition.executableUnavailable, output: null);
+      }
       lookup = await Process.start(powershell,
           ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]);
       final bytes = <int>[];
@@ -294,10 +359,8 @@ class _BundledProvider extends LocalRuntimeProvider {
       final exitFuture = lookup.exitCode;
       await Future.wait<void>([output, errors, exitFuture.then<void>((_) {})])
           .timeout(Duration(seconds: seconds));
-      if (await exitFuture != 0 || oversized) return null;
-      final value = ascii.decode(bytes).trim();
-      return value.isEmpty ? null : value;
-    } catch (_) {
+      return _finishDiagnostic(await exitFuture, oversized, bytes);
+    } catch (error) {
       // No new file stream in the Dart test. Stop the diagnostic process on
       // any failure or timeout. Never print captured errors or partial data.
       if (lookup != null) {
@@ -308,12 +371,36 @@ class _BundledProvider extends LocalRuntimeProvider {
           _diagnosticShutdownUnconfirmed = true;
         }
       }
-      return null;
+      final disposition = _diagnosticShutdownUnconfirmed
+          ? _DiagnosticDisposition.shutdownUnconfirmed
+          : error is TimeoutException
+              ? _DiagnosticDisposition.deadline
+              : lookup == null
+                  ? _DiagnosticDisposition.setupOrSpawnFailed
+                  : _DiagnosticDisposition.collectionFailed;
+      return (disposition: disposition, output: null);
     }
   }
 }
 
 void main() {
+  test('diagnostic result dispositions never release rejected output', () {
+    final cases = <(int, bool, List<int>, _DiagnosticDisposition)>[
+      (1, false, ascii.encode('ignored'), _DiagnosticDisposition.childNonzero),
+      (0, true, ascii.encode('ignored'), _DiagnosticDisposition.oversized),
+      (0, false, const [], _DiagnosticDisposition.empty),
+      (0, false, ascii.encode('  \r\n'), _DiagnosticDisposition.empty),
+      (0, false, const [255], _DiagnosticDisposition.invalidEncoding),
+    ];
+    for (final (code, oversized, bytes, expected) in cases) {
+      final result = _finishDiagnostic(code, oversized, bytes);
+      expect(result.disposition, expected);
+      expect(result.output, isNull);
+    }
+    final accepted = _finishDiagnostic(0, false, ascii.encode('ok\r\n'));
+    expect(accepted.disposition, _DiagnosticDisposition.accepted);
+    expect(accepted.output, 'ok');
+  });
   final helper = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_HELPER'];
   final model = Platform.environment['AI_ORCHESTRATOR_WINDOWS_SMOKE_MODEL'];
   test('bundled Windows provider generates real GGUF text repeatedly', () async {
