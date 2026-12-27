@@ -173,6 +173,19 @@ export function reinforcePhotoStl(buffer,nozzle) {
   const defects=[];
   const before=thinPhotoWalls(buffer,nozzle,1,defects);
   if(!before.thin || before.thin>100 || nozzle>1) return {before};
+  // Retry from the original, never accumulate offsets on an edited mesh.
+  for (const fraction of [0.35,0.39,0.49]) {
+    const copy=tryReinforcement(buffer,nozzle,defects,fraction);
+    if (!copy) continue;
+    const after=thinPhotoWalls(copy,nozzle);
+    if (after.samples && !after.thin && inspectPhotoStlTopology(copy).edgeCheckPassed) {
+      return {before,after,copy};
+    }
+  }
+  return {before};
+}
+
+function tryReinforcement(buffer,nozzle,defects,fraction) {
   const copy=buffer.slice(0);
   const view=new DataView(copy);
   const count=view.getUint32(80,true);
@@ -188,13 +201,13 @@ export function reinforcePhotoStl(buffer,nozzle) {
         const d=p[axis]-(lo+hi)/2;
         const r=Math.hypot(p[1-axis]-x,p[2]-z,d)/(4*nozzle);
         if(r>=1) continue;
-        const shift=Math.sign(d)*nozzle*0.35*(1-r*r)**2;
+        const shift=Math.sign(d)*nozzle*fraction*(1-r*r)**2;
         if(Math.abs(shift)>Math.abs(delta[axis])) delta[axis]=shift;
       }
       for(let k=0;k<2;k++) {
         if(!delta[k]) continue;
         p[k]+=delta[k];
-        if(p[k]<0 || p[k]>size[k]) return {before};
+        if(p[k]<0 || p[k]>size[k]) return null;
         view.setFloat32(offset+k*4,p[k],true);
       }
       points.push(p);
@@ -205,11 +218,9 @@ export function reinforcePhotoStl(buffer,nozzle) {
       return (b[j]-a[j])*(c[k]-a[k])-(b[k]-a[k])*(c[j]-a[j]);
     });
     const length=Math.hypot(...n);
-    if(!length || n.reduce((sum,v,j)=>sum+v*view.getFloat32(start+4*j,true),0)<0.001*length) return {before};
+    if(!length || n.reduce((sum,v,j)=>sum+v*view.getFloat32(start+4*j,true),0)<0.001*length) return null;
     n.forEach((v,j)=>view.setFloat32(start+j*4,v/length,true));
   }
-  const after=thinPhotoWalls(copy,nozzle);
-  if(!after.samples || after.thin || !inspectPhotoStlTopology(copy).edgeCheckPassed ||
-     fitPhotoStl(copy,[1000,1000,1000]).size.some((n,i)=>n!==size[i])) return {before};
-  return {before,after,copy};
+  const finalSize=fitPhotoStl(copy,[1000,1000,1000]).size;
+  return finalSize.every((n,i)=>n===size[i]) ? copy : null;
 }
