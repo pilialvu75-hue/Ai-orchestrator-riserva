@@ -47,6 +47,10 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
     required CancellationToken cancellationToken,
   }) {
     try {
+      final experiment = AndroidVulkanExperimentPermit.forToken(cancellationToken);
+      if (experiment != null && !experiment.matches(request.sessionId, request.modelId, request.modelPath)) {
+        return Stream.value(InferenceResponse.error('Identità esperimento Vulkan non valida.'));
+      }
       AndroidFfiRuntimeProvider._log(
         '[FORENSIC_PROVIDER_ENTRY] sessionId=${request.sessionId} provider=$runtimeType modelId=${request.modelId} promptLength=${request.prompt.length}',
       );
@@ -75,6 +79,8 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
           request.sessionId.trim().isEmpty
               ? 'unknown'
               : request.sessionId.trim();
+
+      flowState.experiment = experiment;
 
       final firstTokenAttempt = _beginFirstTokenAttempt(
         sessionId: sessionId,
@@ -226,7 +232,8 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               }
               resources.addCriticalListener(handleCriticalMemory);
               final removeVulkanWatcher = resources.watchVulkanHeadroom(
-                enabled: () => flowState.protectVulkanResident,
+                enabled: () => flowState.protectVulkanResident || flowState.experiment != null,
+                experiment: flowState.experiment != null,
                 onRefusal: (refusal) => handleMemoryPressure('vulkan_memory_headroom', message: refusal.message),
               );
               try {
@@ -468,6 +475,16 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                 try {
                   resources.removeCriticalListener(handleCriticalMemory);
                   removeVulkanWatcher();
+                  final actualExperiment = flowState.experiment;
+                  final experimentSession = actualExperiment?.nativeSessionId;
+                  if (actualExperiment != null && experimentSession != null &&
+                      _bindings != null &&
+                      _nativeSessionsByModel[actualExperiment.modelPath] == experimentSession) {
+                    resources.readNative = null;
+                    await _shutdownNativeSessionGracefully(_bindings!, experimentSession,
+                        reason: 'single_vulkan_experiment_finished',
+                        modelPath: actualExperiment.modelPath);
+                  }
                   if (flowState.memoryCancellationSent && _bindings != null) {
                     if (flowState.memoryCancellationReason == 'vulkan_memory_headroom') {
                       resources.readNative = null;

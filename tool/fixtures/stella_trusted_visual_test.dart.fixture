@@ -1,0 +1,46 @@
+import 'package:cantiere_first_app/main.dart' as generated;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'stella_visual_gate.dart';
+
+void main() {
+  testWidgets('guarded emitted Stella matches the independent pixel contract',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 480);
+    tester.view.devicePixelRatio = 1;
+    try {
+      // Verify the actual generated entry point wires this app, then wrap the
+      // same root for independent pixel observation.
+      generated.main();
+      await tester.pumpAndSettle();
+      expect(find.byType(generated.StellaApp), findsOneWidget);
+      final boundaryKey = GlobalKey();
+      // This widget is imported from the applied project's actual lib/main.dart.
+      // The scripted Engineer does not create or modify this trusted test.
+      await tester.pumpWidget(RepaintBoundary(
+        key: boundaryKey,
+        child: const generated.StellaApp(),
+      ));
+      await tester.pumpAndSettle();
+      const colors = <Color>[
+        Colors.red, Colors.green, Colors.blue, Colors.yellow, Colors.red,
+      ];
+      for (var index = 0; index < colors.length; index++) {
+        final shot = await captureStellaVisual(tester, boundaryKey);
+        expect(shot.blackCorners, isTrue, reason: 'Black background required');
+        expect(shot.fivePointSilhouette, isTrue, reason: 'Not a five-point star');
+        expect(shot.approximateWidthRatio, closeTo(0.6, 0.045));
+        expect(shot.centerColor.toARGB32(), colors[index].toARGB32());
+        if (index + 1 < colors.length) {
+          await tester.tapAt(const Offset(160, 240));
+          await tester.pumpAndSettle();
+        }
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    }
+  });
+}

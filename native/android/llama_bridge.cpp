@@ -1,6 +1,7 @@
 #include "llama_bridge.h"
 
 #include "llama.h"
+#include "ggml-backend.h"
 
 #include <android/log.h>
 
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cinttypes>
 #include <condition_variable>
 #include <cstring>
@@ -37,12 +39,31 @@ namespace {
 // llama.cpp reports actual offloaded layer count during model loading.
 // Capture only on the loading thread; absent/unrecognised evidence stays -1.
 thread_local int loading_gpu_layers = -1;
+// Exact default Vulkan weight buffer, distinct from CPU/host buffers.
+thread_local std::string required_vulkan_weight_buffer;
+thread_local bool allocated_vulkan_weights = false;
+
+bool matches_vulkan_weight_buffer(const char* text, const std::string& expected) {
+    if (text == nullptr || expected.empty()) return false;
+    char buffer_name[128] = {0};
+    double mib = 0;
+    int consumed = -1;
+    if (std::sscanf(text, "load_tensors: %127s model buffer size = %lf MiB%n",
+                    buffer_name, &mib, &consumed) != 2 || consumed < 0 ||
+        expected != buffer_name || !std::isfinite(mib) || mib <= 0) return false;
+    return text[consumed] == '\0' ||
+           (text[consumed] == '\n' && text[consumed + 1] == '\0');
+}
+
 void telemetry_log(enum ggml_log_level level, const char* text, void*) {
     if (text == nullptr) return;
     const char* offloaded = std::strstr(text, "offloaded ");
     int layers = -1, total = -1;
     if (offloaded && std::sscanf(offloaded, "offloaded %d/%d layers to GPU", &layers, &total) == 2 &&
         layers >= 0 && layers <= total) loading_gpu_layers = layers;
+    if (matches_vulkan_weight_buffer(text, required_vulkan_weight_buffer)) {
+        allocated_vulkan_weights = true;
+    }
     __android_log_write(level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO,
                         LOG_TAG, text);
 }
@@ -1194,9 +1215,10 @@ int64_t llb_create_session(
                                  n_gpu_layers > 0 ? 512 : 128);
 }
 
-int64_t llb_create_session_ex(
+static int64_t create_session_impl(
     const char* model_path, int32_t n_ctx, int32_t n_threads,
-    int32_t n_gpu_layers, int32_t n_batch, int32_t n_ubatch
+    int32_t n_gpu_layers, int32_t n_batch, int32_t n_ubatch,
+    bool require_vulkan
 ) {
     llb_init_backend();
     set_global_error("");
@@ -1244,6 +1266,58 @@ int64_t llb_create_session_ex(
         return -2;
     }
 
+    // Experimental ABI requires a real Vulkan device before reading weights.
+    // Never use the compile-time backend name alone or select a CPU device.
+    ggml_backend_dev_t experiment_devices[2] = {nullptr, nullptr};
+    std::string experiment_buffer_name;
+    if (require_vulkan) {
+#if defined(GGML_USE_VULKAN)
+        if (effective_gpu_layers <= 0) {
+            set_global_error("Vulkan experiment requires positive GPU layers");
+            return -7;
+        }
+        try {
+            const auto reg = ggml_backend_reg_by_name("Vulkan");
+            if (reg != nullptr) {
+                for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); ++i) {
+                    const auto dev = ggml_backend_reg_dev_get(reg, i);
+                    if (dev == nullptr) continue;
+                    const auto type = ggml_backend_dev_type(dev);
+                    if (type != GGML_BACKEND_DEVICE_TYPE_GPU &&
+                        type != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
+                    // A registered device alone is not proof it can initialize.
+                    const auto probe = ggml_backend_dev_init(dev, nullptr);
+                    if (probe == nullptr) {
+                        set_global_error("Vulkan experiment GPU initialization failed");
+                        return -7;
+                    }
+                    ggml_backend_free(probe);
+                    const auto buft = ggml_backend_dev_buffer_type(dev);
+                    if (buft == nullptr) {
+                        set_global_error("Vulkan experiment GPU buffer type unavailable");
+                        return -7;
+                    }
+                    const char* name = ggml_backend_buft_name(buft);
+                    if (name == nullptr || *name == '\0') {
+                        set_global_error("Vulkan experiment GPU buffer name unavailable");
+                        return -7;
+                    }
+                    experiment_devices[0] = dev;
+                    experiment_buffer_name = name;
+                    break;
+                }
+            }
+        } catch (...) {
+            set_global_error("Vulkan experiment device preflight failed");
+            return -7;
+        }
+#endif
+        if (experiment_devices[0] == nullptr) {
+            set_global_error("Vulkan experiment has no initialized GPU device");
+            return -7;
+        }
+    }
+
     const int64_t session_id = g_next_session_id.fetch_add(1, std::memory_order_acq_rel);
     auto session = std::make_shared<RuntimeSession>(session_id);
 
@@ -1264,7 +1338,9 @@ int64_t llb_create_session_ex(
     // Zero model layers alone does not disable host-operation offload.
     static ggml_backend_dev_t cpu_only_devices[] = { nullptr };
     const bool gpu_enabled = mparams.n_gpu_layers > 0;
-    if (!gpu_enabled) {
+    if (require_vulkan) {
+        mparams.devices = experiment_devices;
+    } else if (!gpu_enabled) {
         mparams.devices = cpu_only_devices;
     }
     mparams.use_mmap = true;
@@ -1273,6 +1349,11 @@ int64_t llb_create_session_ex(
     {
         std::lock_guard<std::mutex> lock(session->native_mutex);
         loading_gpu_layers = -1;
+        required_vulkan_weight_buffer = experiment_buffer_name;
+        allocated_vulkan_weights = false;
+        struct WeightReceiptReset {
+            ~WeightReceiptReset() { required_vulkan_weight_buffer.clear(); }
+        } weight_receipt_reset;
         session->model = llama_model_load_from_file(model_path, mparams);
         session->telemetry_gpu_layers = gpu_enabled ? loading_gpu_layers : 0;
     }
@@ -1281,6 +1362,14 @@ int64_t llb_create_session_ex(
         session->set_error("Failed to load model");
         LOGE("[ERROR] [SESSION_LOAD] llama_model_load_from_file_failed path=%s", model_path);
         return -3;
+    }
+
+    if (require_vulkan && !allocated_vulkan_weights) {
+        // The upstream offloaded-layer log alone reflects requested geometry;
+        // require a nonempty actual Vulkan weight buffer before creating context.
+        session->destroy_native_resources();
+        set_global_error("Vulkan experiment found no actual GPU weight buffer");
+        return -7;
     }
 
     llama_context_params cparams = llama_context_default_params();
@@ -1370,6 +1459,22 @@ int64_t llb_create_session_ex(
     LOGI("[SESSION_CREATE_OK] session=%" PRId64 " created=true", session_id);
     LOGI("[GPU_EXIT] backend=%s", llb_gpu_backend_name());
     return session_id;
+}
+
+int64_t llb_create_session_ex(
+    const char* model_path, int32_t n_ctx, int32_t n_threads,
+    int32_t n_gpu_layers, int32_t n_batch, int32_t n_ubatch
+) {
+    return create_session_impl(model_path, n_ctx, n_threads, n_gpu_layers,
+                               n_batch, n_ubatch, false);
+}
+
+int64_t llb_create_session_ex_vulkan_required(
+    const char* model_path, int32_t n_ctx, int32_t n_threads,
+    int32_t n_gpu_layers, int32_t n_batch, int32_t n_ubatch
+) {
+    return create_session_impl(model_path, n_ctx, n_threads, n_gpu_layers,
+                               n_batch, n_ubatch, true);
 }
 
 int32_t llb_session_start_gen_scoped(
