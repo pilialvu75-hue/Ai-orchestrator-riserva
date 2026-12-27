@@ -8,7 +8,7 @@ import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
-import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_inference_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/live_voice_latency.dart';
@@ -31,7 +31,7 @@ import 'package:ai_orchestrator/core/voice/read_aloud_transport.dart';
 class VoiceLoopManager with RuntimeEventEmitter {
   VoiceLoopManager({
     required VoiceEngine engine,
-    required LocalRuntimeProvider runtimeProvider,
+    required RuntimeInferenceProvider runtimeProvider,
     required LocalAiRepository localAiRepository,
     Duration sttTimeout = const Duration(seconds: 30),
   })  : _engine = engine,
@@ -52,7 +52,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
   final Duration _sttTimeout;
 
   final VoiceEngine _engine;
-  final LocalRuntimeProvider _runtimeProvider;
+  final RuntimeInferenceProvider _runtimeProvider;
   final LocalAiRepository _localAiRepository;
 
   CancellationToken? _activeCancellation;

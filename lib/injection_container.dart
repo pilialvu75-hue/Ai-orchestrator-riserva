@@ -42,6 +42,7 @@ import 'package:ai_orchestrator/core/voice/sherpa_onnx_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_input_service.dart';
 import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
+import 'package:ai_orchestrator/core/voice/live_local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/voice/voice_model_downloader.dart';
 import 'package:ai_orchestrator/core/voice/voice_output_service.dart';
 import 'package:ai_orchestrator/core/voice/voice_text_normalizer.dart';
@@ -461,7 +462,8 @@ Future<void> initDependencies({
   sl.registerLazySingleton<VoiceLoopManager>(
     () => VoiceLoopManager(
       engine: sl<VoiceEngine>(),
-      runtimeProvider: sl<LocalRuntimeProvider>(),
+      runtimeProvider: createLiveLocalRuntimeProvider(sl,
+        windowsNative: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows),
       localAiRepository: sl<LocalAiRepository>(),
     ),
   );

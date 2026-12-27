@@ -67,6 +67,56 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    // The conversation entry point opens the real editable chooser only.
+    // Empty and over-limit text cannot navigate or start generation.
+    await openConstructor();
+    final composer = find.byKey(const Key('web_constructor_brief'));
+    final send = find.byKey(const Key('web_constructor_open_draft'));
+    expect(tester.widget<FilledButton>(send).onPressed, isNull);
+    await tester.enterText(composer, '   ');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(send).onPressed, isNull);
+    final tooLong = List<String>.filled(8001, 'a').join();
+    await tester.enterText(composer, tooLong);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(composer).controller!.text, tooLong);
+    expect(tester.widget<FilledButton>(send).onPressed, isNull);
+    const brief = '  Un piccolo gioco 2D\nCon una stella che cambia colore.  ';
+    await tester.enterText(composer, brief);
+    await tester.pumpAndSettle();
+    final kindSelector = find.byKey(const Key('web_constructor_draft_kind'));
+    await tester.ensureVisible(kindSelector);
+    await tester.tap(kindSelector);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tipo · Videogiochi').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(send);
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('web_project_type_game')))
+          .selected,
+      isTrue,
+    );
+    final goal = find.byKey(const Key('web_project_goal'));
+    expect(tester.widget<TextField>(goal).controller!.text, brief);
+    expect(await storage.loadAll(), isEmpty);
+    expect(provider.calls, 0);
+
+    Future<void> expectEmptyGoal() async {
+      final chooserList = find.descendant(
+        of: find.byType(WorkshopWebProjectsPage),
+        matching: find.byType(ListView),
+      );
+      final chooserScroll = find.descendant(
+        of: chooserList,
+        matching: find.byType(Scrollable),
+      ).first;
+      await tester.scrollUntilVisible(goal, 150, scrollable: chooserScroll);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(goal).controller!.text, isEmpty);
+    }
+
     for (final (id, kind) in <(String, AivexusProjectKind)>[
       ('app', AivexusProjectKind.software),
       ('3d', AivexusProjectKind.cad),
@@ -79,8 +129,25 @@ void main() {
       );
       expect(chip.selected, isTrue);
       expect(find.byKey(const Key('web_all_project_types')), findsOneWidget);
+      await expectEmptyGoal();
       expect(tester.takeException(), isNull, reason: 'project chooser $id');
     }
+
+    await openConstructor();
+    await select('photo');
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('web_cad_from_photo'))).selected, isTrue);
+    await expectEmptyGoal();
+    await openConstructor();
+    await select('web_only');
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Web')).value, isTrue);
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Android')).value, isFalse);
+    await expectEmptyGoal();
+    await openConstructor();
+    await select('app');
+    expect(tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, 'Web')).value, isFalse);
+    await openConstructor();
+    await select('3d');
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('web_cad_from_description'))).selected, isTrue);
 
     await openConstructor();
     await select('images');
@@ -144,10 +211,146 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('web_constructor_menu')), findsOneWidget);
     expect(find.text('Applications'), findsOneWidget);
+    expect(find.text('Applications · Web'), findsOneWidget);
+    expect(find.text('Impression 3D · À partir d’une photo'), findsOneWidget);
     expect(find.text('Jeux vidéo'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(
+        find.byKey(const Key('web_constructor_brief')),
+      ).decoration!.labelText,
+      'Décrivez ce que vous voulez créer',
+    );
+    expect(find.text('Ouvrir le brouillon modifiable'), findsOneWidget);
     expect(await storage.loadAll(), isEmpty);
     expect(provider.calls, 0);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Costruttore draft and chooser reset across account scopes only',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final ownerStorage = await WorkshopWebProjectStorage.open();
+    final sameOwnerStorage = await WorkshopWebProjectStorage.open();
+    final newScopeStorage =
+        await WorkshopWebProjectStorage.open(accountScope: 'qa-scope-b');
+    final provider = _CountingProvider();
+    final controller = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    final language = WorkshopWebLanguage();
+    final preference = WorkshopWebModelPreference();
+    final checkpoint = Future<WorkshopCheckpointStore>.value(
+      InMemoryWorkshopCheckpointStore(),
+    );
+    final health = Future.value(const WorkshopWebCloudBrokerHealth(
+      capabilities: <WorkshopWebCloudCapability>{},
+    ));
+    final homeKey = GlobalKey();
+    addTearDown(controller.dispose);
+    addTearDown(language.dispose);
+    addTearDown(preference.dispose);
+    // Exercise the real Web home. Mount the owner first so the presence
+    // service is never started by this account-switch widget fixture.
+    Widget home(WorkshopWebProjectStorage storage) => MaterialApp(
+          home: WorkshopWebLanguageScope(
+            language: language,
+            child: WorkshopWebHome(
+              key: homeKey,
+              checkpointStore: checkpoint,
+              cloudHealth: health,
+              chatController: controller,
+              projectStorage: storage,
+              language: language,
+              modelPreference: preference,
+            ),
+          ),
+        );
+    await tester.pumpWidget(home(ownerStorage));
+    await tester.pumpAndSettle();
+    final homeState = tester.state(find.byType(WorkshopWebHome));
+
+    Future<void> openConstructor() async {
+      final rail = find.byKey(const Key('web_desktop_navigation'));
+      await tester.tap(find.descendant(
+        of: rail,
+        matching: find.text('Costruttore'),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await openConstructor();
+    final composer = find.byKey(const Key('web_constructor_brief'));
+    const privateFixture = 'Bozza sintetica del primo account';
+    await tester.enterText(composer, privateFixture);
+    await tester.pumpAndSettle();
+    final composerController = tester.widget<TextField>(composer).controller!;
+    // Replacing the storage object with the same account must keep the text.
+    await tester.pumpWidget(home(sameOwnerStorage));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(WorkshopWebHome)), same(homeState));
+    expect(tester.widget<TextField>(composer).controller, same(composerController));
+    expect(composerController.text, privateFixture);
+
+    final send = find.byKey(const Key('web_constructor_open_draft'));
+    await tester.ensureVisible(send);
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    final goal = find.byKey(const Key('web_project_goal'));
+    final goalController = tester.widget<TextField>(goal).controller!;
+    final title = find.byWidgetPredicate((widget) =>
+        widget is TextField && widget.decoration?.labelText == 'Titolo');
+    final titleController = tester.widget<TextField>(title).controller!;
+    await tester.ensureVisible(title);
+    await tester.enterText(title, 'Titolo sintetico precedente');
+    await tester.pumpAndSettle();
+    final webPlatform = find.widgetWithText(CheckboxListTile, 'Web');
+    await tester.ensureVisible(webPlatform);
+    await tester.tap(webPlatform);
+    await tester.pumpAndSettle();
+    expect(goalController.text, privateFixture);
+
+    // Keep the same home/chooser state alive while changing the account scope.
+    // The old hidden editor values must actually be cleared, not merely
+    // covered by opening another new-project screen.
+    await tester.pumpWidget(home(newScopeStorage));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(WorkshopWebHome)), same(homeState));
+    expect(goalController.text, isEmpty);
+    expect(titleController.text, isEmpty);
+    await openConstructor();
+    expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(composer).controller,
+        isNot(same(composerController)));
+    await tester.tap(find.byKey(const Key('web_constructor_app')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(goal).controller!.text, isEmpty);
+    expect(tester.widget<CheckboxListTile>(
+      find.widgetWithText(CheckboxListTile, 'Web'),
+    ).value, isFalse);
+    expect(await ownerStorage.loadAll(), isEmpty);
+    expect(await newScopeStorage.loadAll(), isEmpty);
+    expect(provider.calls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Costruttore conversation labels are localized in every supported language',
+      () {
+    final expected = <String, (String, String)>{
+      'it': ('Scrivi cosa vuoi creare', 'Apri bozza modificabile'),
+      'fr': ('Décrivez ce que vous voulez créer', 'Ouvrir le brouillon modifiable'),
+      'en': ('Describe what you want to create', 'Open editable draft'),
+      'es': ('Describe lo que quieres crear', 'Abrir borrador editable'),
+    };
+    for (final entry in expected.entries) {
+      final language = WorkshopWebLanguage(initialCode: entry.key);
+      expect(language.text('Scrivi cosa vuoi creare'), entry.value.$1);
+      expect(language.text('Apri bozza modificabile'), entry.value.$2);
+      language.dispose();
+    }
   });
 
   testWidgets('one New Project chooser exposes App, 3D, Game, Images and Comics',
