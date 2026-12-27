@@ -636,6 +636,76 @@ void main() {
       expect(reviewer.calls, 2);
     });
 
+    test('small CREATE review keeps complete cross-file evidence on retry',
+        () async {
+      final reviewer = _StaticGateway(
+        result: const WorkshopInferenceResult(
+          text: '{"approved":false,"summary":"Missing HomeScreen import",'
+              '"findings":["main.dart references a public type without an import"],'
+              '"warnings":[]}',
+          terminalState: InferenceTerminalState.success,
+        ),
+        sequence: const <WorkshopInferenceResult>[
+          WorkshopInferenceResult(
+            text: '',
+            errorMessage: 'runtime failure',
+            terminalState: InferenceTerminalState.failed,
+          ),
+          WorkshopInferenceResult(
+            text: '{"approved":false,"summary":"Missing HomeScreen import",'
+                '"findings":["main.dart references a public type without an import"],'
+                '"warnings":[]}',
+            terminalState: InferenceTerminalState.success,
+          ),
+        ],
+      );
+      final session = await _smallCreateReviewSession();
+      final verdict = await WorkshopProposalReviewRunner(
+        inference: _stageInference(_gateways(reviewer)),
+      ).run(session: session);
+
+      expect(verdict.approved, isFalse);
+      expect(session.status, WorkspaceSessionStatus.blocked);
+      expect(session.isApplyApproved, isFalse);
+      expect(reviewer.calls, 2);
+      for (final prompt in reviewer.promptsSeen) {
+        expect(prompt.length, lessThanOrEqualTo(7000));
+        expect(prompt, contains('"index":1,"count":1'));
+        expect(prompt, contains('HomeScreen()'));
+        expect(prompt, contains('class HomeScreen'));
+        expect(prompt, contains('class ShapeWidget'));
+        expect(prompt, contains('BoxShape.circle'));
+        expect(prompt, contains('"paths":["lib/main.dart",'
+            '"lib/screens/home_screen.dart","lib/widgets/shape_widget.dart"]'));
+      }
+    });
+
+    test('small CREATE uses existing batches if retry would truncate source',
+        () async {
+      final reviewer = _StaticGateway(
+        result: const WorkshopInferenceResult(
+          text: '{"approved":true,"summary":"Batch passed","findings":[],"warnings":[]}',
+          terminalState: InferenceTerminalState.success,
+        ),
+      );
+      final session = await _smallCreateReviewSession();
+      final result = await WorkshopProposalReviewRunner(
+        inference: _stageInference(_gateways(reviewer)),
+        promptPolicy: const WorkshopSourcePromptPolicy(
+          primaryFileChars: 1200,
+          retryFileChars: 80,
+        ),
+      ).run(session: session);
+
+      expect(result.approved, isTrue);
+      expect(session.status, WorkspaceSessionStatus.validation);
+      expect(reviewer.calls, 2);
+      expect(reviewer.promptsSeen.first,
+          contains('"paths":["lib/main.dart","lib/screens/home_screen.dart"]'));
+      expect(reviewer.promptsSeen.last,
+          contains('"paths":["lib/widgets/shape_widget.dart"]'));
+    });
+
     test('reviews every staged file before aggregate approval', () async {
       final reviewer = _StaticGateway(
         result: const WorkshopInferenceResult(
@@ -1087,6 +1157,47 @@ Future<WorkspaceSession> _productionBuildRepairReviewSession() async {
     path: 'lib/main.dart',
     content: 'void main() { const app = ShoppingListApp(); print(app); }\n',
   );
+  session.beginReview();
+  return session;
+}
+
+Future<WorkspaceSession> _smallCreateReviewSession() async {
+  final session = WorkspaceSession(
+    request: const WorkshopRequest(
+      id: 'small-create-cross-file',
+      title: 'Create a centered interactive shape',
+      instruction: 'Create a large centered shape that changes color on tap.',
+      operation: WorkshopOperation.create,
+      targetFiles: <String>[
+        'lib/main.dart',
+        'lib/screens/home_screen.dart',
+        'lib/widgets/shape_widget.dart',
+      ],
+    ),
+    gateway: _RecordingWorkspaceGateway(files: <String, String>{}),
+  );
+  await session.initialize();
+  session.workspace.write(path: 'lib/main.dart', content: '''
+import 'package:flutter/material.dart';
+void main() => runApp(MaterialApp(home: HomeScreen()));
+''');
+  session.workspace.write(path: 'lib/screens/home_screen.dart', content: '''
+import 'package:flutter/material.dart';
+import '../widgets/shape_widget.dart';
+class HomeScreen extends StatelessWidget {
+  const HomeScreen({super.key});
+  @override Widget build(BuildContext context) => Center(child: ShapeWidget());
+}
+''');
+  session.workspace.write(path: 'lib/widgets/shape_widget.dart', content: '''
+import 'package:flutter/material.dart';
+class ShapeWidget extends StatelessWidget {
+  const ShapeWidget({super.key});
+  @override Widget build(BuildContext context) => Container(
+    width: 100, height: 100,
+    decoration: BoxDecoration(color: Colors.yellow, shape: BoxShape.circle));
+}
+''');
   session.beginReview();
   return session;
 }
