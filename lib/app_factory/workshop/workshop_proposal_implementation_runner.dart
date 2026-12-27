@@ -1227,9 +1227,8 @@ GestureDetector + setState). Never import Kotlin/Java classes into Dart.
 Native Kotlin/XML requires a real declared platform-channel integration.
 Opaque black in Flutter is 0xFF000000, not 0xFF0000.
 $createSourceShape
-Entry point: main() + runApp(); define custom widgets or import their actual
-defining files from existing/authorized changed files. Match visual shapes,
-size rules and interaction state. Container.color expects a Color (e.g.
+main() + runApp(); define widgets or import actual defining files from
+existing/authorized changed files. Match visual shapes, size rules, interaction state. Container.color expects a Color (e.g.
 Colors.black), not a bare int.
 Import dart:math when using Random; do not emit literal backslash-n escapes
 outside strings. No unresolved native XML classes or platform-view references.
@@ -1296,13 +1295,13 @@ JSON. Flutter Android UI belongs in Dart. Implement taps with Flutter widgets an
 state updates, not unimplemented Kotlin/XML classes. Never import JVM class
 names directly into Dart. Opaque black uses 0xFF000000 / Colors.black.
 $createSourceShape
-Entry point: main() + runApp(); define every referenced widget in changed files
-or import its actual defining file from existing/authorized source files.
-Match explicit visual shapes, size rules and interaction state.
+main() + runApp(); define all widgets in changed files or import actual
+defining files from existing/authorized source files. Match explicit visual shapes,
+size rules, interaction state.
 Container.color requires a Color, not a bare int (e.g. Colors.black or
 const Color(0xFF000000)). Random requires import 'dart:math'. Avoid literal
 backslash-n tokens outside source strings and unresolved native XML classes.
-Prefer Flutter/Dart SDK-only code for the smallest MVP. If a third-party
+Prefer SDK-only Flutter/Dart. If a third-party
 package is truly required and is not already declared, include the matching
 pubspec.yaml addition/modification in the same proposal. Never emit an
 undeclared package import or an unused import. Generated Dart must be clean

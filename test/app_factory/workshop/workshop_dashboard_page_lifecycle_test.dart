@@ -1002,6 +1002,7 @@ final class _SequenceProvider implements RuntimeInferenceProvider {
   _SequenceProvider(this.replies);
 
   final List<String> replies;
+  final List<InferenceRequest> requests = <InferenceRequest>[];
   int _index = 0;
 
   @override
@@ -1009,6 +1010,7 @@ final class _SequenceProvider implements RuntimeInferenceProvider {
     required InferenceRequest request,
     required CancellationToken cancellationToken,
   }) async* {
+    requests.add(request);
     if (_index >= replies.length) {
       throw StateError('Unexpected extra Workshop chat request.');
     }
