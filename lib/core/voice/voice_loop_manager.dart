@@ -7,6 +7,7 @@ import 'package:ai_orchestrator/core/ai/providers/local_ai_repository.dart';
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
@@ -55,6 +56,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
   final LocalAiRepository _localAiRepository;
 
   CancellationToken? _activeCancellation;
+  _LiveSpeechStop? _activeSpeechStop;
 
   bool _sessionActive = false;
   bool _disposed = false;
@@ -110,6 +112,8 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
     _activeCancellation =
         cancellation;
+    final speechStop = _LiveSpeechStop(_engine.stopSpeaking);
+    _activeSpeechStop = speechStop;
 
     final phaseTimeline = LiveVoicePhaseTimeline();
     void notifyPhase(LiveVoicePhase next) {
@@ -140,6 +144,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
     try {
       await _runLoop(
         token: cancellation,
+        speechStop: speechStop,
         modelPath: modelPath,
         modelId: modelId,
         systemPrompt: systemPrompt,
@@ -181,11 +186,19 @@ class VoiceLoopManager with RuntimeEventEmitter {
         }
       }
 
+      // Stop may have been requested before this turn reached TTS. Its
+      // reserved native stop must settle before another session starts.
+      if (speechStop.hasStarted) {
+        try {
+          await speechStop.stopOnce();
+        } catch (_) {}
+      }
       if (identical(
         _activeCancellation,
         cancellation,
       )) {
         _activeCancellation = null;
+        _activeSpeechStop = null;
       }
 
       _sessionActive = false;
@@ -205,14 +218,22 @@ class VoiceLoopManager with RuntimeEventEmitter {
     final cancellation =
         _activeCancellation;
 
+    // Capture the current turn even if the microphone stop awaits while
+    // its inference cleanup is already unwinding.
+    final speechStop = _activeSpeechStop;
     cancellation?.cancel();
 
+    final listeningStopped = Future<void>.sync(() async {
+      try {
+        await _engine.stopListening();
+      } catch (_) {}
+    });
+    // Reserve the shared future before the first await. The native stop
+    // itself still follows microphone teardown, as in the direct Stop path.
+    final speakingStopped = speechStop?.stopOnce(after: listeningStopped);
+    await listeningStopped;
     try {
-      await _engine.stopListening();
-    } catch (_) {}
-
-    try {
-      await _engine.stopSpeaking();
+      await (speakingStopped ?? _engine.stopSpeaking());
     } catch (_) {}
 
     // Session stays active until _runLoop completes; a new turn cannot race.
@@ -343,6 +364,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
   Future<void> _runLoop({
     required CancellationToken token,
+    required _LiveSpeechStop speechStop,
     required String? modelPath,
     required String? modelId,
     required String? systemPrompt,
@@ -664,6 +686,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
         StringBuffer();
     final responseAssembler = LiveResponseTextAssembler();
     var inferenceFailed = false;
+    var inferenceCompleted = false;
 
     final sentenceBoundaryPattern =
         RegExp(r'[.!?\n]');
@@ -673,6 +696,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
     Future<void> playbackTail = Future<void>.value();
     final pendingPlayback = <Future<void>>[];
     bool playbackFailed = false;
+    var playbackFinalized = false;
 
     Future<void> queueSpeech(String text) async {
       if (pendingPlayback.length >= 2) {
@@ -689,6 +713,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
         }
         try {
           notifyPhase(LiveVoicePhase.synthesizing);
+          speechStop.speakInFlight = true;
           await _engine.speak(text);
         } catch (error) {
           playbackFailed = true;
@@ -697,6 +722,8 @@ class VoiceLoopManager with RuntimeEventEmitter {
             logEvent(_tag, '[TTS_ERROR] $message');
             onError?.call(message);
           }
+        } finally {
+          speechStop.speakInFlight = false;
         }
       });
       pendingPlayback.add(playbackTail);
@@ -784,7 +811,9 @@ class VoiceLoopManager with RuntimeEventEmitter {
         break;
       }
 
-      if (response.isError) {
+      if (response.isError ||
+          (response.isFinal &&
+              response.terminalState != InferenceTerminalState.success)) {
         inferenceFailed = true;
         final message =
             response.errorMessage ??
@@ -800,6 +829,8 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
         break;
       }
+
+      if (response.isFinal) inferenceCompleted = true;
 
       // Final chunks contain the FULL canonical reply; all earlier token
       // chunks are deltas. Forward only genuinely new text to chat and TTS.
@@ -872,10 +903,19 @@ class VoiceLoopManager with RuntimeEventEmitter {
       if (playbackFailed) break;
     }
 
+    // A provider stream ending without a successful terminal response is
+    // not a completed answer, even when it emitted text before closing.
+    if (!inferenceCompleted && !inferenceFailed && !playbackFailed &&
+        !_disposed && !token.isCancelled && !_stopRequested) {
+      inferenceFailed = true;
+      logEvent(_tag, '[LIVE_INFERENCE_TERMINAL_MISSING]');
+      onError?.call('Risposta Live interrotta prima del completamento. Riprova.');
+    }
+
     // Persist completed output before waiting for native playback drain.
     // A later PCM failure must not erase a successfully generated reply.
     final completedResponseText = responseAssembler.text.trim();
-    if (!inferenceFailed &&
+    if (inferenceCompleted && !inferenceFailed &&
         completedResponseText.isNotEmpty &&
         onAssistantTranscript != null) {
       try {
@@ -892,9 +932,8 @@ class VoiceLoopManager with RuntimeEventEmitter {
     // 5. TRAILING TTS
     // -----------------------------------------------------------------------
 
-    if (_disposed ||
-        token.isCancelled ||
-        _stopRequested) {
+    if (_disposed || token.isCancelled || _stopRequested ||
+        inferenceFailed || playbackFailed) {
       return;
     }
 
@@ -909,6 +948,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
           !playbackFailed && !inferenceFailed) {
         await closeSpeechSequence(true);
         await awaitAudibleOutput();
+        playbackFinalized = true;
       }
       return;
     }
@@ -930,21 +970,60 @@ class VoiceLoopManager with RuntimeEventEmitter {
         !playbackFailed && !inferenceFailed) {
       await closeSpeechSequence(true);
       await awaitAudibleOutput();
+      playbackFinalized = true;
     }
     } finally {
-      if (speechSequenceOpen) {
-        // Prevent queued speech callbacks from starting AFTER a failed turn
-        // has stopped the PCM sink, even if the inference stream failed.
+      if (!playbackFinalized || _disposed || token.isCancelled || _stopRequested) {
+        // Invalidate queued callbacks for every VoiceEngine, not just
+        // engines supporting a shared Live PCM sequence. Stop active speech
+        // first, then wait for the in-flight callback to unwind before
+        // releasing the session; a new turn must never overlap stale audio.
         playbackFailed = true;
-        // A failed, cancelled or interrupted response may still have an
-        // in-flight TTS worker. Invalidate it before stopping the PCM stream.
-        try {
-          await _engine.stopSpeaking();
-        } catch (_) {
-          logEvent(_tag, '[LIVE_PCM_SEQUENCE_STOP_WARN]');
+        if (speechSequenceOpen || pendingPlayback.isNotEmpty || speechStop.hasStarted) {
+          try {
+            await speechStop.stopOnce();
+          } catch (_) {
+            logEvent(_tag, '[LIVE_PCM_SEQUENCE_STOP_WARN]');
+          }
+          try {
+            await playbackTail;
+          } catch (_) {
+            logEvent(_tag, '[LIVE_PLAYBACK_ABORT_DRAIN_WARN]');
+          }
+          // A generic engine can finish an asynchronous speak after its
+          // first stop returned. Clear any such late enqueue before idle.
+          if (speechStop.firstStopWhileInFlight) {
+            try {
+              await _engine.stopSpeaking();
+            } catch (_) {
+              logEvent(_tag, '[LIVE_PCM_SEQUENCE_STOP_WARN]');
+            }
+          }
         }
+      }
+      if (speechSequenceOpen) {
         await closeSpeechSequence(false);
       }
     }
   }
+}
+
+/// Keeps the initial stop shared by the user Stop action and turn cleanup.
+/// A later stop is only required when that initial stop overlapped speak().
+final class _LiveSpeechStop {
+  _LiveSpeechStop(this._stop);
+
+  final Future<void> Function() _stop;
+  Future<void>? _firstStop;
+  bool speakInFlight = false;
+  bool firstStopWhileInFlight = false;
+
+  bool get hasStarted => _firstStop != null;
+
+  Future<void> stopOnce({Future<void>? after}) =>
+      _firstStop ??= Future<void>.microtask(() async {
+        if (after != null) await after;
+        firstStopWhileInFlight = speakInFlight;
+        await _stop();
+      });
 }
