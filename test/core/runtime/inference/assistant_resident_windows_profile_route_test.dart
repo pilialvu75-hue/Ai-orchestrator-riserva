@@ -9,6 +9,7 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -29,6 +30,11 @@ class _RecordingCli extends LocalRuntimeProvider {
 }
 
 class _RecordingResident extends ResidentCompletionRuntime {
+  _RecordingResident({super.windowsResources});
+  final routes = <String>[];
+  final freshCpuAdmissions = <bool>[];
+  bool failOnVulkan = false;
+  bool failOnCpu = false;
   int calls = 0;
   String? lastExecutable;
   String? lastDevice;
@@ -58,8 +64,11 @@ class _RecordingResident extends ResidentCompletionRuntime {
     required CancellationToken cancellation,
     void Function(int cached, int evaluated)? onPromptUsage,
     bool rejectTokenLimit = false,
+    bool requireFreshCpuAdmission = false,
   }) async* {
     calls++;
+    routes.add(device ?? p.basename(p.dirname(executable)));
+    freshCpuAdmissions.add(requireFreshCpuAdmission);
     lastExecutable = executable;
     lastDevice = device;
     lastGpuLayers = gpuLayers;
@@ -70,12 +79,85 @@ class _RecordingResident extends ResidentCompletionRuntime {
     if (failOnCuda && device?.startsWith('CUDA') == true) {
       throw StateError('simulated CUDA startup failure');
     }
+    if (failOnVulkan && device?.startsWith('Vulkan') == true) {
+      throw StateError('simulated Vulkan startup failure');
+    }
+    if (failOnCpu && device == null) {
+      throw StateError('simulated CPU startup failure');
+    }
     yield 'RESIDENT';
   }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('strict Windows Live GPU ordering, CPU-only, and no legacy retry', () async {
+    final temp = await Directory.systemTemp.createTemp('aivexus-live-strict-');
+    try {
+      final model = File(p.join(temp.path, 'model.gguf'));
+      await model.writeAsBytes([71, 71, 85, 70]);
+      for (final backend in ['modern', 'cuda', 'vulkan']) {
+        final file = File(p.join(temp.path, 'runtime-$backend', 'llama-server.exe'));
+        await file.parent.create();
+        await file.writeAsString('fixture');
+      }
+      final cpu = p.join(temp.path, 'runtime-modern', 'llama-server.exe');
+      final cuda = p.join(temp.path, 'runtime-cuda', 'llama-server.exe');
+      final monitor = ResourceMonitor(sampler: () async => {
+        'windowsSample': true, 'totalBytes': 16 << 30,
+        'availableBytes': 8 << 30, 'windowsCommitAvailableBytes': 8 << 30,
+      }, logger: (_) {});
+      addTearDown(monitor.dispose);
+      for (final scenario in ['gpu', 'cudaQaOff', 'vulkan', 'cpu', 'onlyCpu',
+          'cpuFailure', 'cudaOnlyNoGpu', 'cudaOnlyEligible', 'noRuntime',
+          'noResources']) {
+        final resident = _RecordingResident(windowsResources:
+            scenario == 'noResources' ? null : monitor)
+          ..failOnCuda = ['vulkan', 'cpu', 'cpuFailure'].contains(scenario)
+          ..failOnVulkan = ['cpu', 'cpuFailure'].contains(scenario)
+          ..failOnCpu = scenario == 'cpuFailure';
+        final cli = _RecordingCli();
+        final provider = AssistantResidentLocalRuntimeProvider(
+          delegate: cli, runtime: resident,
+          executable: () => scenario == 'noRuntime' ? null :
+            scenario.startsWith('cudaOnly') ? cuda : cpu,
+          isWindowsHost: () => true, isModernWindowsHost: () => true,
+          cudaQaEnabled: () => scenario != 'cudaQaOff',
+          windowsCpuOnly: () => scenario == 'onlyCpu',
+          gpuDeviceListing: (executable) async {
+            if (scenario == 'cudaOnlyNoGpu') return '';
+            return executable.contains('runtime-cuda')
+              ? 'CUDA0: NVIDIA GPU (8192 MiB, 7000 MiB free)'
+              : 'Vulkan0: NVIDIA GPU (8192 MiB, 7000 MiB free)';
+          },
+        );
+        try {
+          final result = await provider.streamWindowsLiveInference(
+            request: InferenceRequest(sessionId: 'live-$scenario',
+              prompt: 'Rispondi OK', modelId: 'qwen2_5_3b_instruct',
+              modelPath: model.path, maxTokens: 16, isOffline: true),
+            cancellationToken: CancellationToken(),
+          ).toList();
+          expect(cli.calls, 0, reason: scenario);
+          final expected = switch (scenario) {
+            'gpu' || 'cudaOnlyEligible' => ['CUDA0'],
+            'vulkan' => ['CUDA0', 'Vulkan0'],
+            'cudaQaOff' => ['Vulkan0'],
+            'cpu' || 'cpuFailure' => ['CUDA0', 'Vulkan0', 'runtime-modern'],
+            'onlyCpu' => ['runtime-modern'],
+            _ => <String>[],
+          };
+          expect(resident.routes, expected, reason: scenario);
+          expect(resident.freshCpuAdmissions,
+            expected.map((route) => route == 'runtime-modern').toList(), reason: scenario);
+          expect(result.last.isError,
+            ['cpuFailure', 'cudaOnlyNoGpu', 'noRuntime', 'noResources'].contains(scenario),
+            reason: scenario);
+        } finally { await provider.dispose(); }
+      }
+    } finally { await temp.delete(recursive: true); }
+  });
 
   test('Windows Qwen2.5 3B uses resident inference instead of forced CLI', () async {
     final temp = await Directory.systemTemp.createTemp('aivexus-qwen-resident-');

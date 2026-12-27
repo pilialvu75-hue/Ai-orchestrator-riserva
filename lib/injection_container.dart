@@ -415,8 +415,15 @@ Future<void> initDependencies({
 
   // ── Voice ─────────────────────────────────────────────────────────────────
   // The concrete Sherpa engine remains the single STT/native delegate.
+  // Read once at application dependency initialization: a Settings change
+  // affects the next app start, never an existing native recognizer.
+  final endpointProfile = AsrEndpointPreference.read(
+    AsrEndpointPreferenceStore.fromPreferences(sharedPreferences),
+    isWindows: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows,
+  );
   sl.registerLazySingleton<SherpaOnnxVoiceEngine>(
     () => SherpaOnnxVoiceEngine(
+      endpointProfile: endpointProfile,
       languageCode: () => sl<LanguageService>().currentLocale.languageCode,
     ),
   );

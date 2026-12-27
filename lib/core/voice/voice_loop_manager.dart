@@ -8,6 +8,7 @@ import 'package:ai_orchestrator/core/config/app/app_constants.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/live_resident_session_scope.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_inference_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
@@ -86,6 +87,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
   }
 
   Future<void> startLiveSession({
+    LiveResidentSessionScope? residentSessionScope,
     String? modelPath,
     String? modelId,
     String? systemPrompt,
@@ -145,6 +147,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
       await _runLoop(
         token: cancellation,
         speechStop: speechStop,
+        residentSessionScope: residentSessionScope,
         modelPath: modelPath,
         modelId: modelId,
         systemPrompt: systemPrompt,
@@ -365,6 +368,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
   Future<void> _runLoop({
     required CancellationToken token,
     required _LiveSpeechStop speechStop,
+    required LiveResidentSessionScope? residentSessionScope,
     required String? modelPath,
     required String? modelId,
     required String? systemPrompt,
@@ -628,6 +632,11 @@ class VoiceLoopManager with RuntimeEventEmitter {
       sessionId:
           'voice_loop_'
           '${DateTime.now().microsecondsSinceEpoch}',
+      // Preserve the unique per-turn request session. Only the resident
+      // Windows process may use this explicitly opened overlay's key.
+      liveResidentSessionKey: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows
+          ? residentSessionScope?.keyForModel(resolvedModelId, resolvedModelPath)
+          : null,
       prompt: spokenText,
       systemPrompt: systemPrompt?.trim().isNotEmpty == true
           ? systemPrompt

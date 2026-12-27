@@ -243,11 +243,22 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       required CancellationToken cancellationToken}) =>
       _streamInference(request: request, cancellationToken: cancellationToken);
 
+  /// Native modern Windows Live is local-only and never retries the legacy CLI.
+  TokenStream streamWindowsLiveInference({required InferenceRequest request,
+      required CancellationToken cancellationToken}) =>
+      _streamInference(request: request, cancellationToken: cancellationToken,
+          windowsLiveStrict: true);
+
   TokenStream _streamInference({required InferenceRequest request,
       required CancellationToken cancellationToken, bool verification = false,
-      bool? cpuOnlyOverride, String? workshopRole,
+      bool? cpuOnlyOverride, String? workshopRole, bool windowsLiveStrict = false,
       WorkshopWindowsBackendPreference workshopWindowsBackend =
           WorkshopWindowsBackendPreference.inherit}) async* {
+    if (windowsLiveStrict && (!_isWindowsHost() || !_isModernWindowsHost() ||
+        _runtime.windowsResources == null)) {
+      yield InferenceResponse.error('Live Windows: runtime moderno o misure di memoria non disponibili. Il modello resta selezionato.');
+      return;
+    }
     final isWorkshop = workshopRole != null;
     final workshopWindows = isWorkshop && _isWindowsHost() && _isModernWindowsHost();
     final explicitWorkshopGpu = workshopWindows &&
@@ -263,9 +274,28 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         'cpu_only=$cpuOnly',
       );
     }
+    // The per-turn request session stays unchanged for diagnostics and raw
+    // CLI fallback. Only native Windows Live may reuse an opaque overlay
+    // process key; Workshop, verification and ordinary Chat keep their
+    // existing session identities.
+    final liveKey = !isWorkshop && !verification && _isWindowsHost() &&
+            request.isOffline &&
+            request.routeDirective != InferenceRouteDirective.cloudOnly &&
+            request.sessionId.startsWith('voice_loop_')
+        ? request.liveResidentSessionKey
+        : null;
+    bool liveScopeRevoked() => liveKey != null &&
+        !liveKey.isValidFor(request.modelId, request.modelPath);
+    InferenceResponse cancelledLiveScope() => InferenceResponse.error(
+        'Live session no longer active.', state: InferenceTerminalState.cancelled);
+    // Expired requests never revive the prior process identity or reroute.
+    if (liveScopeRevoked()) {
+      yield cancelledLiveScope();
+      return;
+    }
     final nativeSessionId = isWorkshop
         ? 'workshop-native:$workshopRole:${request.sessionId}'
-        : request.sessionId;
+        : liveKey?.nativeSessionId ?? request.sessionId;
     // Scope presentation telemetry to this attempt. A recursive fallback
     // obtains a newer id, so the outer finally cannot overwrite it.
     final metrics = Platform.isWindows ? WindowsGenerationMetrics.instance : null;
@@ -277,7 +307,27 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     try {
     // Use the ordinary resident CUDA/Vulkan/CPU route also for Qwen 2.5 3B.
     // Existing guarded CLI recovery remains available on actual failures.
-    final executable = cpuOnly ? _cpuExecutable() : (_unavailable ? null : _executable());
+    final candidateCpu = windowsLiveStrict ? _cpuExecutable() : null;
+    // The CUDA-only QA bundle may provide a discovery anchor but is never a
+    // CPU Modern executable. Keep the two identities separate.
+    final strictCpu = candidateCpu != null &&
+        p.basename(p.dirname(candidateCpu)).toLowerCase() == 'runtime-modern' &&
+        p.basename(candidateCpu).toLowerCase() == 'llama-server.exe'
+        ? candidateCpu : null;
+    final strictCpuAvailable = strictCpu != null && (cpuOnly || !_unavailable);
+    String? strictAnchor;
+    if (windowsLiveStrict) {
+      strictAnchor = cpuOnly ? strictCpu : (_executable() ?? strictCpu);
+      // Allow the exact bundled Vulkan server to be discovered when it is
+      // the only resident component installed; no PATH or external runtime.
+      if (!cpuOnly && strictAnchor == null && Platform.isWindows) {
+        final vulkan = p.join(p.dirname(Platform.resolvedExecutable),
+            'runtime-vulkan', 'llama-server.exe');
+        if (File(vulkan).existsSync()) strictAnchor = vulkan;
+      }
+    }
+    final executable = windowsLiveStrict ? strictAnchor :
+        (cpuOnly ? _cpuExecutable() : (_unavailable ? null : _executable()));
     var explicitWorkshopLarge = false;
     if (explicitWorkshopGpu) {
       // Classify before the legacy CLI handoff. Missing model metadata or
@@ -305,6 +355,10 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       }
     }
     if (executable == null) {
+      if (windowsLiveStrict) {
+        yield InferenceResponse.error('Live Windows: nessun motore locale moderno disponibile. Verifica CUDA/Vulkan o CPU Modern; il modello resta selezionato.');
+        return;
+      }
       if (metricId != null) metrics?.selectRoute(metricId, 'process_cli');
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_LOCAL_ROUTE] backend=process_cli reason=resident_server_missing_or_unavailable',
@@ -368,6 +422,10 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           '[WINDOWS_MODEL_ADMISSION] result=warning reason=workshop_resident_or_resources_unavailable action=defer_load');
       yield InferenceResponse.error(
           'Misure di memoria del Cantiere non disponibili. Il modello resta selezionato.');
+      return;
+    }
+    if (liveScopeRevoked()) {
+      yield cancelledLiveScope();
       return;
     }
     final largeAdmission = _isWindowsHost() && _isModernWindowsHost() &&
@@ -435,7 +493,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
             }
           }
           // Evaluate all candidates against the same final RAM reading.
-          final ram = explicitWorkshopGpu
+          final ram = (explicitWorkshopGpu || windowsLiveStrict)
               ? await _runtime.windowsResources!.sampleAfterPending()
               : await _runtime.windowsResources!.sample();
           final availableRam = ram?.windowsSample == true ? ram?.availableBytes : null;
@@ -443,7 +501,8 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           // a large model with unknown/exhausted Windows commit headroom.
           // Inherited/legacy behavior and small models remain unchanged.
           final commit = ram?.windowsSample == true ? ram?.windowsCommitAvailableBytes : null;
-          final commitKnown = !explicitWorkshopGpu || (commit != null && commit > 0);
+          final commitKnown = (!explicitWorkshopGpu && !windowsLiveStrict) ||
+              (commit != null && commit > 0);
           final gpuEvidenceKnown = !explicitWorkshopGpu ||
               (availableVram != null && measuredBlocks != null);
           if (!cancellationToken.isCancelled && ram?.critical == false &&
@@ -458,10 +517,13 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
                 blockBytes: measuredBlocks, freeRamBytes: availableRam, reduced: true,
               );
             }
-            if (WindowsLargeModelAdmission.cpuFits(modelBytes, availableRam)) {
+            if ((!windowsLiveStrict || (strictCpuAvailable && commit != null &&
+                  WindowsLargeModelAdmission.cpuFits(modelBytes, commit))) &&
+                WindowsLargeModelAdmission.cpuFits(modelBytes, availableRam)) {
               normal ??= const WindowsLargeModelAdmission('resident_cpu', null, 0);
             }
-            if (WindowsLargeModelAdmission.cpuFits(modelBytes, availableRam, reduced: true)) {
+            if (!windowsLiveStrict &&
+                WindowsLargeModelAdmission.cpuFits(modelBytes, availableRam, reduced: true)) {
               relaxed ??= const WindowsLargeModelAdmission('resident_cpu', null, 0);
             }
           }
@@ -584,6 +646,11 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         }
       }
     }
+    if (windowsLiveStrict && gpuExecutable == null && !strictCpuAvailable) {
+      yield InferenceResponse.error('Live Windows: GPU non idonea o non disponibile e CPU Modern non disponibile. Il modello resta selezionato; nessun avvio CLI alternativo.');
+      return;
+    }
+    final selectedExecutable = gpuExecutable ?? (windowsLiveStrict ? strictCpu! : executable);
     final prompt = LocalPromptTemplates.compose(modelId: request.modelId!,
         prompt: request.prompt, systemPrompt: request.systemPrompt, context: request.context,
         preserveHistoryPrefix: !isWorkshop && Platform.isWindows,
@@ -594,12 +661,18 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
     try {
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_LOCAL_ROUTE] backend=${gpuBackend ?? 'resident_cpu'} '
-        'engine=${p.basename(p.dirname(gpuExecutable ?? executable))} '
+        'engine=${p.basename(p.dirname(selectedExecutable))} '
         'device=${gpuDevice ?? 'none'} requested_gpu_layers=${gpuLayers ?? (gpuDevice == null ? 0 : 99)} '
-        'scope=${isWorkshop ? 'workshop' : 'assistant'}',
+        'scope=${windowsLiveStrict ? 'live' : (isWorkshop ? 'workshop' : 'assistant')}',
       );
       if (metricId != null) metrics?.selectRoute(metricId, gpuBackend ?? 'resident_cpu');
-      final output = _runtime.generate(executable: gpuExecutable ?? executable, modelPath: model,
+      // Admission/probing may have awaited while the overlay was closed,
+      // interrupted or changed models. Never dispatch a revoked identity.
+      if (liveScopeRevoked()) {
+        yield cancelledLiveScope();
+        return;
+      }
+      final output = _runtime.generate(executable: selectedExecutable, modelPath: model,
         sessionId: nativeSessionId, prompt: metadata.stripFrom(prompt),
         maxTokens: request.maxTokens, temperature: metadata.temperature ?? request.temperature,
         topP: metadata.topP ?? request.topP,
@@ -607,6 +680,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         threads: (Platform.numberOfProcessors ~/ 2).clamp(1, 8), cancellation: cancellationToken,
         device: gpuDevice,
         gpuLayers: cpuOnly ? 0 : gpuLayers,
+        requireFreshCpuAdmission: windowsLiveStrict && gpuExecutable == null,
         rejectTokenLimit: Platform.isWindows && !verification,
         batchSize: reducedSettings ? 128 : gpuBackend == 'cuda'
             ? 512
@@ -637,11 +711,19 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         answer = output;
       }
       await for (final chunk in CompletionOutput.visible(answer)) {
+        if (liveScopeRevoked()) {
+          yield cancelledLiveScope();
+          return;
+        }
         if (chunk.isEmpty) continue;
         if (chunks == 0 && metricId != null) metrics?.firstText(metricId);
         text.write(chunk);
         chunks++;
         yield InferenceResponse.token(text: chunk, model: request.modelId);
+      }
+      if (liveScopeRevoked()) {
+        yield cancelledLiveScope();
+        return;
       }
       if (cancellationToken.isCancelled) throw StateError('Inference cancelled.');
       if (text.toString().trim().isEmpty) throw StateError('No generated text.');
@@ -655,10 +737,18 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         _largeRoute = null;
         await _runtime.close();
       }
+      if (liveScopeRevoked()) {
+        yield cancelledLiveScope();
+        return;
+      }
       if (metricId != null) metrics?.finish(metricId, success: true, stats: _runtime.lastGenerationMetrics);
       yield InferenceResponse.finalChunk(text: text.toString(),
           tokensGenerated: (text.length / 4).ceil(), model: request.modelId);
     } catch (error) {
+      if (liveScopeRevoked()) {
+        yield cancelledLiveScope();
+        return;
+      }
       clearRuntimeVerification();
       if (error is ResidentRuntimeShutdownPending) {
         RuntimeEventLog.instance.emit('[ASSISTANT_RESIDENT_CLOSE] status=pending action=stop_no_fallback');
@@ -692,7 +782,12 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           if (metricId != null) metrics?.finish(metricId, success: false);
           yield* _streamInference(request: request, cancellationToken: cancellationToken,
               verification: verification, cpuOnlyOverride: cpuOnly, workshopRole: workshopRole,
-              workshopWindowsBackend: workshopWindowsBackend);
+              workshopWindowsBackend: workshopWindowsBackend,
+              windowsLiveStrict: windowsLiveStrict);
+          return;
+        }
+        if (windowsLiveStrict) {
+          yield InferenceResponse.error('Live Windows: avvio CPU Modern non riuscito. Il modello resta selezionato; nessun avvio CLI alternativo.');
           return;
         }
         if (!cpuOnly) _unavailable = true;

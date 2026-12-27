@@ -1,7 +1,7 @@
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/native/runtime/windows/windows_large_model_admission.dart';
 
-enum WindowsMemoryPressureReason { commitExhausted, cpuAdmission, cpuCritical }
+enum WindowsMemoryPressureReason { commitExhausted, cpuAdmission, cpuCritical, liveCpuAdmission }
 
 class WindowsMemoryPressure implements Exception {
   const WindowsMemoryPressure([this.reason = WindowsMemoryPressureReason.commitExhausted]);
@@ -21,6 +21,8 @@ class WindowsMemoryPressure implements Exception {
     WindowsMemoryPressureReason.commitExhausted => message,
     WindowsMemoryPressureReason.cpuAdmission => cpuAdmissionMessage,
     WindowsMemoryPressureReason.cpuCritical => cpuCriticalMessage,
+    WindowsMemoryPressureReason.liveCpuAdmission =>
+      'Live CPU Modern non avviato: RAM fisica o commit insufficienti o non verificabili. Libera memoria e riprova. Il modello resta selezionato.',
   };
 }
 
@@ -53,14 +55,43 @@ class WindowsMemoryGuard {
   /// Call immediately before a cold CPU load (after the previous resident has
   /// exited). The existing CPU estimate includes model bytes and a reserve.
   /// Unknown/failed samples must never be treated as free memory.
-  Future<void> admitCpuColdLoad(int modelBytes) async {
-    final reading = await monitor.sample();
+  Future<void> admitCpuColdLoad(int modelBytes, {bool requireFreshCommit = false}) async {
+    // Strict Live must not reuse a pre-shutdown or timed-out platform sample.
+    // Requires ResourceMonitor's logical/physical freshness fix (#1578).
+    final reading = requireFreshCommit
+        ? await monitor.sampleAfterPending() : await monitor.sample();
     check();
     final available = reading?.availableBytes;
+    final total = reading?.totalBytes;
+    final commit = reading?.windowsCommitAvailableBytes;
     if (reading?.windowsSample != true ||
         reading?.critical != false || available == null ||
-        !WindowsLargeModelAdmission.cpuFits(modelBytes, available)) {
-      throw const WindowsMemoryPressure(WindowsMemoryPressureReason.cpuAdmission);
+        !WindowsLargeModelAdmission.cpuFits(modelBytes, available) ||
+        (requireFreshCommit && (total == null || total <= 0 ||
+          available > total || commit == null ||
+          !WindowsLargeModelAdmission.cpuFits(modelBytes, commit)))) {
+      throw WindowsMemoryPressure(requireFreshCommit
+          ? WindowsMemoryPressureReason.liveCpuAdmission
+          : WindowsMemoryPressureReason.cpuAdmission);
+    }
+    enableCpuPressure();
+  }
+
+  /// Strict Live warm CPU keeps the resident model charged: reserve only
+  /// additional working headroom, against both real physical RAM and real
+  /// commit, instead of counting the model weights a second time.
+  Future<void> admitLiveCpuWarm() async {
+    final reading = await monitor.sampleAfterPending();
+    check();
+    final available = reading?.availableBytes;
+    final total = reading?.totalBytes;
+    final commit = reading?.windowsCommitAvailableBytes;
+    const reserve = WindowsLargeModelAdmission.reserveBytes;
+    if (reading?.windowsSample != true || reading?.critical != false ||
+        available == null || total == null || total <= 0 ||
+        available > total || available < reserve ||
+        commit == null || commit < reserve) {
+      throw const WindowsMemoryPressure(WindowsMemoryPressureReason.liveCpuAdmission);
     }
     enableCpuPressure();
   }

@@ -723,6 +723,7 @@ final class _RecordingWorkshopResident extends ResidentCompletionRuntime {
     required CancellationToken cancellation,
     void Function(int cached, int evaluated)? onPromptUsage,
     bool rejectTokenLimit = false,
+    bool requireFreshCpuAdmission = false,
   }) async* {
     sessionIds.add(sessionId);
     lastExecutable = executable;
