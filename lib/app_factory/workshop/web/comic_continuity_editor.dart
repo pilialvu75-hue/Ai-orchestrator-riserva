@@ -318,7 +318,7 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
         if(wardrobe.length<8)Wrap(children:[for(var actor=0;actor<widget.names.length;actor++)
           TextButton(onPressed:picking?null:()=>setState(() {
             wardrobe.add(_DescriptorDraft(ComicStateDescriptor('W${wardrobe.length+1}','',castIndex:actor)));
-          }),child:Text('${tr('Aggiungi abito')} C${actor+1}')))]),
+          }),child:Text('${tr('Aggiungi abito')} C${actor+1}'))]),
         for(var i=0;i<panels.length;i++)_panel(i),
         if(picking)const LinearProgressIndicator(),
         if(error!=null)Text(tr(error!),style:const TextStyle(color:Colors.orange)),
