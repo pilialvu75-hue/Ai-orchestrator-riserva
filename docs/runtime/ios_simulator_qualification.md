@@ -8,8 +8,8 @@ Cloud selection/consent/spending preference.
 ## Proposed first build
 
 Use the existing pinned Flutter 3.47.5 (`6a19cca56475dbfba1478ee68d7bd0c2ef891da1`, verified from the official release tag) and locked dependencies on a macOS-15
-host with Xcode. The focused same-repository PR workflow is compile-only and
-uses read-only repository permissions; no secrets, device install, launch,
+host with Xcode. The focused same-repository PR workflow builds and process-smokes the simulator bundle and
+uses read-only repository permissions; no secrets, physical-device install,
 Apple account, signing, upload, distribution or release. It uses a disposable
 exact-commit detached worktree (the original checkout stays clean, including
 on failure). When iOS is absent it generates an iOS Runner in a temporary
@@ -33,6 +33,22 @@ The detached HEAD and submodule initialization state are rechecked every phase;
 application entrypoint remains `lib/main.dart`, not a separate app. The
 generated bundle identifier is a simulator fixture, not a registered or
 approved App Store identity. The workflow retains no binary artifact.
+
+After the unsigned build and source guard, a bounded process smoke selects a
+compatible available iPhone device type from installed runtimes using
+`simctl list ... -j` and creates a fresh disposable simulator (not an existing
+device). Its receipt must be confirmed by inventory against a unique name,
+runtime, device type and new UUID in Shutdown state before any device action. It checks the built plist and exact executable installed, boots,
+launches by bundle ID, and verifies the returned PID identifies the installed
+Runner with the same start time and eligible runnable/sleeping/idle state at 5
+and 15 seconds. Stopped, zombie, dead or unknown states fail. Only after the
+new simulator ownership is verified, cleanup attempts shutdown and deletion
+by that identifier even on test failure; cleanup failure also fails the job.
+No runtime downloads, UI interaction, screenshots, credential access, prompt
+submission or artifact upload. A missing runtime or unobservable process
+fails the smoke. This is process-liveness evidence, not interactive UI QA.
+Apple command-line simulator guidance:
+https://developer.apple.com/documentation/xcode/interacting-with-devices-using-the-command-line .
 
 A successful simulator build proves native compilation, not a working
 Cloud chat, plugin behavior, or a signed physical-device installation. The

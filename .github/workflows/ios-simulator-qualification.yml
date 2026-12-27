@@ -157,4 +157,125 @@ jobs:
           test -f build/ios/iphonesimulator/Runner.app/Info.plist
           test -f build/ios/iphonesimulator/Runner.app/Runner
           assert_qualification_sources
-          echo 'iOS simulator bundle built; no device install, launch, provider call or release.'
+          # A new disposable simulator only: never boot or erase a preexisting
+          # device, never download runtimes. No account or network inference.
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import plistlib
+          import re
+          import subprocess
+          import time
+          import uuid
+
+          def run(*args, timeout=30):
+              return subprocess.check_output(args, timeout=timeout, text=True,
+                                             stderr=subprocess.PIPE).strip()
+
+          def sim(*args, timeout=30):
+              return run("xcrun", "simctl", *args, timeout=timeout)
+
+          def version(value):
+              if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", value):
+                  raise ValueError("Malformed OS version")
+              return tuple(map(int, value.split("."))) + (0,) * (2-value.count("."))
+
+          app = pathlib.Path("build/ios/iphonesimulator/Runner.app").resolve(strict=True)
+          with (app / "Info.plist").open("rb") as stream:
+              plist = plistlib.load(stream)
+          bundle = plist["CFBundleIdentifier"]
+          executable = plist["CFBundleExecutable"]
+          if not re.fullmatch(r"com\.aiorchestrator\.[A-Za-z0-9.-]+", bundle) or executable != "Runner":
+              raise SystemExit("Unexpected simulator bundle identity")
+          if plist.get("CFBundleSupportedPlatforms") != ["iPhoneSimulator"]:
+              raise SystemExit("Not an iPhone simulator bundle")
+          minimum = version(plist["MinimumOSVersion"])
+          runtimes = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
+          devices = json.loads(sim("list", "devices", "-j"))["devices"]
+          existing = {d["udid"].upper() for entries in devices.values() for d in entries}
+          available = {r["identifier"]: version(r["version"]) for r in runtimes
+                       if r.get("isAvailable") is True and r["identifier"].startswith(
+                           "com.apple.CoreSimulator.SimRuntime.iOS-")}
+          choices = []
+          for runtime, entries in devices.items():
+              if runtime not in available or available[runtime] < minimum:
+                  continue
+              for device in entries:
+                  kind = device.get("deviceTypeIdentifier", "")
+                  if device.get("isAvailable") is True and re.fullmatch(
+                          r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[A-Za-z0-9-]+", kind):
+                      choices.append((available[runtime], runtime, kind))
+          if not choices:
+              raise SystemExit("No installed compatible available iPhone simulator; no download attempted")
+          _, runtime, kind = sorted(choices, key=lambda item: (
+              tuple(-v for v in item[0]), item[1], item[2]))[0]
+          name = "AIVEXUS-smoke-" + uuid.uuid4().hex
+          device_id = None
+          try:
+              created = sim("create", name, kind, runtime, timeout=60)
+              if not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", created):
+                  raise RuntimeError("No verified disposable simulator ID")
+              if created.upper() in existing:
+                  raise RuntimeError("Simulator ID was preexisting; refusing to touch it")
+              # A create receipt alone is not ownership evidence. Bind the new
+              # UUID to our unique name, exact runtime and device type in inventory
+              # before any boot/install or cleanup action.
+              inventory = json.loads(sim("list", "devices", "-j"))["devices"]
+              matches = [(r, d) for r, entries in inventory.items() for d in entries
+                         if d.get("udid", "").upper() == created.upper()]
+              if len(matches) != 1:
+                  raise RuntimeError("Disposable simulator not uniquely observed")
+              observed_runtime, observed = matches[0]
+              if (observed_runtime != runtime or observed.get("name") != name or
+                      observed.get("deviceTypeIdentifier") != kind or
+                      observed.get("isAvailable") is not True or observed.get("state") != "Shutdown"):
+                  raise RuntimeError("New simulator ownership/initial state not verified; refusing to touch it")
+              device_id = created
+              sim("boot", device_id, timeout=60)
+              sim("bootstatus", device_id, "-b", timeout=180)
+              sim("install", device_id, str(app), timeout=120)
+              installed = pathlib.Path(sim("get_app_container", device_id, bundle, "app")).resolve(strict=True)
+              binary = (installed / executable).resolve(strict=True)
+              if binary.parent != installed:
+                  raise RuntimeError("Installed executable is outside its app container")
+              def digest(path):
+                  with path.open("rb") as stream:
+                      return hashlib.file_digest(stream, "sha256").digest()
+              if digest(binary) != digest(app / executable):
+                  raise RuntimeError("Installed executable differs from built Runner")
+              receipt = sim("launch", device_id, bundle, timeout=60)
+              match = re.fullmatch(re.escape(bundle) + r": ([1-9][0-9]*)", receipt)
+              if not match:
+                  raise RuntimeError("Unexpected launch receipt")
+              pid = match.group(1)
+              # Positive process observation twice, not just a launch receipt.
+              # Do not read logs, screenshots, app data or send a prompt.
+              def process():
+                  command = run("ps", "-p", pid, "-o", "comm=")
+                  if pathlib.Path(command).resolve() != binary:
+                      raise RuntimeError("Launch PID does not identify installed Runner")
+                  state = run("ps", "-p", pid, "-o", "state=")
+                  # BSD ps primary states: runnable (R), sleeping (S), idle
+                  # (I) are acceptable; stopped, zombie, dead and unknown fail.
+                  if not re.fullmatch(r"[RSI][<N+ELlsXWwV-]*", state):
+                      raise RuntimeError("Runner is not in an eligible live process state")
+                  started = run("ps", "-p", pid, "-o", "lstart=")
+                  if not started:
+                      raise RuntimeError("Launch PID no longer observable")
+                  return started
+              time.sleep(5)
+              started = process()
+              time.sleep(10)
+              if process() != started:
+                  raise RuntimeError("Runner process changed during smoke observation")
+              print("Unsigned Runner installed and eligible process state observed at 5s and 15s; UI not exercised")
+          finally:
+              if device_id is not None:
+                  try:
+                      sim("shutdown", device_id, timeout=60)
+                  finally:
+                      sim("delete", device_id, timeout=60)
+          PY
+          assert_qualification_sources
+          echo 'Simulator process smoke completed; no UI interaction, inference request, signing, upload or release.'
