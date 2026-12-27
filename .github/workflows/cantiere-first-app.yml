@@ -9,6 +9,8 @@ on:
       - 'tool/cantiere_local_build_smoke.dart'
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
+      - 'test/app_factory/workshop/stella_visual_gate.dart'
+      - 'tool/fixtures/stella_trusted_visual_test.dart.fixture'
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
       - 'test/app_factory/workshop/workshop_large_nvidia_dispatch_test.dart'
       - 'test/app_factory/workshop/workshop_proposal_implementation_runner_test.dart'
@@ -33,6 +35,8 @@ on:
       - 'tool/cantiere_local_build_smoke.dart'
       - 'test/app_factory/workshop/cantiere_first_app_smoke_test.dart'
       - 'test/app_factory/workshop/workshop_generated_star_negative_gate_test.dart'
+      - 'test/app_factory/workshop/stella_visual_gate.dart'
+      - 'tool/fixtures/stella_trusted_visual_test.dart.fixture'
       - 'test/app_factory/workshop/workshop_craft_audit_intake_test.dart'
       - 'test/app_factory/workshop/workshop_large_nvidia_dispatch_test.dart'
       - 'test/app_factory/workshop/workshop_proposal_implementation_runner_test.dart'
@@ -158,6 +162,15 @@ jobs:
             --org=ai.orchestrator.generated \
             "$WORKSPACE"
           echo "path=$WORKSPACE" >> "$GITHUB_OUTPUT"
+          STELLA_WORKSPACE="${RUNNER_TEMP}/cantiere-stella-visual"
+          rm -rf "$STELLA_WORKSPACE"
+          flutter create --no-pub \
+            --platforms=android \
+            --project-name=cantiere_first_app \
+            --org=ai.orchestrator.generated \
+            "$STELLA_WORKSPACE"
+          (cd "$STELLA_WORKSPACE" && flutter pub get --offline)
+          echo "stella_path=$STELLA_WORKSPACE" >> "$GITHUB_OUTPUT"
 
       - name: Run guarded Cantiere production lifecycle
         shell: bash
@@ -173,6 +186,33 @@ jobs:
             test/app_factory/workshop/cantiere_first_app_smoke_test.dart \
             --reporter expanded \
             2>&1 | tee "${RUNNER_TEMP}/cantiere-first-app.log"
+
+      - name: Verify guarded Stella workspace with independent pixel harness
+        shell: bash
+        env:
+          CANTIERE_FIRST_APP_WORKSPACE: ${{ steps.workspace.outputs.stella_path }}
+          CANTIERE_FIRST_APP_SCENARIO: stella
+          CANTIERE_FLUTTER_EXECUTABLE: ${{ env.FLUTTER_ROOT }}/bin/flutter
+          CANTIERE_DART_EXECUTABLE: ${{ env.FLUTTER_ROOT }}/bin/dart
+        run: |
+          set -euo pipefail
+          test -x "$CANTIERE_FLUTTER_EXECUTABLE"
+          test -x "$CANTIERE_DART_EXECUTABLE"
+          # The same production lifecycle prepares a second, isolated fixture.
+          # No model request, no additional APK packaging or signing.
+          flutter test test/app_factory/workshop/cantiere_first_app_smoke_test.dart \
+            --reporter expanded
+          WORKSPACE="$CANTIERE_FIRST_APP_WORKSPACE"
+          test ! -e "$WORKSPACE/test/stella_visual_gate.dart"
+          test ! -e "$WORKSPACE/test/stella_trusted_visual_test.dart"
+          cp test/app_factory/workshop/stella_visual_gate.dart "$WORKSPACE/test/"
+          cp tool/fixtures/stella_trusted_visual_test.dart.fixture \
+            "$WORKSPACE/test/stella_trusted_visual_test.dart"
+          (
+            cd "$WORKSPACE"
+            flutter analyze --no-pub
+            flutter test --no-pub --reporter expanded
+          )
 
       - name: Validate through offline local Build Lab
         shell: bash

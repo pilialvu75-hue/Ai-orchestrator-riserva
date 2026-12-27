@@ -10,13 +10,18 @@ void main() {
   final workspace =
       Platform.environment['CANTIERE_FIRST_APP_WORKSPACE']?.trim();
   final acceptanceEnabled = workspace != null && workspace.isNotEmpty;
+  final scenario = Platform.environment['CANTIERE_FIRST_APP_SCENARIO'];
+  final stella = scenario == 'stella';
 
   test(
-    'Cantiere prepares the guarded Android counter workspace',
+    stella
+        ? 'Cantiere prepares the guarded Android Stella workspace'
+        : 'Cantiere prepares the guarded Android counter workspace',
     () async {
+      expect(scenario, anyOf(isNull, 'stella'));
       await first_app_smoke.main(<String>[
         workspace!,
-        '--prepare-only',
+        stella ? '--prepare-stella' : '--prepare-only',
       ]);
 
       expect(
