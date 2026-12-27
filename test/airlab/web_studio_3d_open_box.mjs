@@ -1,4 +1,4 @@
-import { fitPhotoStl, inspectPhotoStlTopology } from '../../web/studio_3d_fdm.mjs';
+import { thinPhotoWalls, fitPhotoStl, inspectPhotoStlTopology } from '../../web/studio_3d_fdm.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -938,6 +938,10 @@ test('uses catalog data only for matching inventory numbers and isolates uneven 
   assert.equal(front.w,24);
   assert.equal(front.h,54);
   const stl = reconstructPhotoVolume({front,side:front},[24,24,54]);
+  const original = stl.slice(0);
+  assert.equal(thinPhotoWalls(stl,0.4).thin,0);
+  assert.ok(thinPhotoWalls(stl,0.4,0.01).thin>0);
+  assert.deepEqual(stl,original);
   assert.deepEqual(readStudioStl(stl,true).bounds,[[0,24],[0,24],[0,54]]);
 });
 

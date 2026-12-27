@@ -1,5 +1,5 @@
 import { mountPhoneStandPilot } from './studio_3d_phone_stand.mjs';
-import { fitPhotoStl, checkOpenBoxFdm, inspectPhotoStlTopology } from './studio_3d_fdm.mjs';
+import { thinPhotoWalls, fitPhotoStl, checkOpenBoxFdm, inspectPhotoStlTopology } from './studio_3d_fdm.mjs';
 import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
@@ -306,6 +306,7 @@ class AivexusStlPreview extends HTMLElement {
           </form>
           <a data-base-download hidden download="statuetta-con-base.stl">Scarica con base</a>
           <a data-fit-download hidden download="volume-in-scala.stl">Scarica copia in scala</a>
+          <a data-thin hidden download="studio-3d-arachne.ini">PrusaSlicer · Arachne (.ini)</a>
           <ul data-fdm-report aria-live="polite"></ul>
         </details>
         <p id="controls">Trascina per ruotare, usa Maiusc per spostare la vista.
@@ -342,8 +343,12 @@ class AivexusStlPreview extends HTMLElement {
     const profileDownload = root.querySelector('[data-profile-download]');
     const fitDownload = root.querySelector('[data-fit-download]');
     const baseDownload = root.querySelector('[data-base-download]');
+    const thinLink = root.querySelector('[data-thin]');
     let basedSource;
     const clearFit = () => {
+      if (thinLink.hasAttribute('href')) URL.revokeObjectURL(thinLink.href);
+      thinLink.removeAttribute('href');
+      thinLink.hidden = true;
       if (baseDownload.hasAttribute('href')) URL.revokeObjectURL(baseDownload.href);
       baseDownload.removeAttribute('href');
       baseDownload.hidden = true;
@@ -406,7 +411,26 @@ class AivexusStlPreview extends HTMLElement {
           line(t('Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.'));
           return;
         }
+        function checkDetails(mesh, ratio, label) {
+          const report = thinPhotoWalls(mesh,nozzleMm,ratio);
+          const fr = language === 'fr';
+          if (!report.samples) {
+            line(label + (fr ? 'Échantillonnage insuffisant.' : 'Campionamento insufficiente.'));
+            return;
+          }
+          line(label + (fr ? 'Minimum horizontal estimé : ' : 'Minimo orizzontale stimato: ') +
+            report.minimum.toFixed(3) + ' mm · ' + report.thin +
+            (fr ? ' échantillons sous le diamètre de buse.' : ' campioni sotto il diametro ugello.'));
+          if (!report.thin || !thinLink.hidden) return;
+          const ini = 'perimeter_generator = arachne\nmin_bead_width = 100%\nmin_feature_size = 10%\n';
+          thinLink.href = URL.createObjectURL(new Blob([ini],{type:'text/plain'}));
+          thinLink.hidden = false;
+          line(fr ? 'Importez le réglage pour les détails fins dans PrusaSlicer. Vérifiez les trajectoires. STL inchangé.' :
+            'Importa i parametri per dettagli sottili in PrusaSlicer. Controlla i percorsi. STL invariato.');
+        }
         const {size,scale,copy,overhang,contact,volume} = fit;
+        checkDetails(printParameters,1,t('Modello originale: '));
+        if (copy) checkDetails(copy,1,language === 'fr' ? 'Copie réduite : ' : 'Copia in scala: ');
         if (topology?.edgeCheckPassed) line('Volume geometrico ' + (volume/1000).toFixed(1) + ' cm³. Verifica il consumo effettivo nello slicer.');
         else if (topology) line(t('Volume non affidabile: il controllo dei bordi o delle facce ha rilevato problemi.'));
         else line(t('Volume non verificato: controllo dei bordi indisponibile.'));
@@ -422,6 +446,7 @@ class AivexusStlPreview extends HTMLElement {
           if (base.contact > contact) {
             try { reportTopology(basedSource, 'Copia con base (prima della scala): ', line); }
             catch { line(t('Controllo dei bordi non verificato per la copia con base.')); }
+            checkDetails(base.copy || basedSource,1,language === 'fr' ? 'Avec socle : ' : 'Con base: ');
             baseDownload.href = URL.createObjectURL(new Blob([base.copy || basedSource],{type:'model/stl'}));
             baseDownload.hidden = false;
             baseDownload.textContent = 'Scarica STL con base · ' + (base.size[2]*base.scale).toFixed(1) + ' mm totali';

@@ -106,3 +106,59 @@ export function fitPhotoStl(source, bed) {
   }
   return {size, scale, copy, overhang, contact, volume};
 }
+
+// Sample horizontal chords through opposed surfaces. A grazing cut through
+// a rounded edge has aligned normals and must not trigger wall compensation.
+export function thinPhotoWalls(buffer, nozzle, scale = 1) {
+  const view = new DataView(buffer);
+  const count = view.getUint32(80,true);
+  if (!count || 84+50*count !== buffer.byteLength || !(nozzle>0 && scale>0) ||
+      !Number.isFinite(nozzle+scale)) throw new RangeError('STL o scala non valida');
+  const step = nozzle / (2*scale);
+  let budget = 4000000;
+  let thin = 0, samples = 0, minimum = Infinity;
+  for (const axis of [0,1]) {
+    const rays = new Map();
+    for (let i=0;i<count;i++) {
+      const offset=84+i*50;
+      const normal=[0,1,2].map(j=>view.getFloat32(offset+j*4,true));
+      if (Math.abs(normal[axis])<0.7) continue;
+      const vertices=[0,1,2].map(j=>[1-axis,2,axis].map(k=>
+        view.getFloat32(offset+12+j*12+k*4,true)));
+      const [a,b,c]=vertices;
+      const det=(b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]);
+      if (!det) continue;
+      const bounds = k=>vertices.map(p=>Math.ceil(p[k]/step-0.5));
+      const x=bounds(0), y=bounds(1);
+      const end=Math.max(...x), top=Math.max(...y);
+      budget -= (end-Math.min(...x))*(top-Math.min(...y));
+      if (budget<0) return {thin:0,samples:0,minimum:null};
+      for(let j=Math.min(...y);j<top;j++) {
+        const dy=(j+0.5)*step-a[1];
+        for(let k=Math.min(...x);k<end;k++) {
+          const dx=(k+0.5)*step-a[0];
+          const u=(dx*(c[1]-a[1])-dy*(c[0]-a[0]))/det;
+          const v=(dy*(b[0]-a[0])-dx*(b[1]-a[1]))/det;
+          if(u<0 || v<0 || u+v>1) continue;
+          const key=j+','+k;
+          if(!rays.has(key)) rays.set(key,[]);
+          rays.get(key).push({depth:a[2]+u*(b[2]-a[2])+v*(c[2]-a[2]),normal});
+        }
+      }
+    }
+    for(const hits of rays.values()) {
+      hits.sort((a,b)=>a.depth-b.depth);
+      for(let i=1;i<hits.length;i++) {
+        const a=hits[i-1], b=hits[i];
+        if(a.normal[axis]>=0 || b.normal[axis]<=0 ||
+           a.normal.reduce((sum,n,k)=>sum+n*b.normal[k],0)>-0.8) continue;
+        const width=(b.depth-a.depth)*scale;
+        if(width<=0) continue;
+        samples++;
+        minimum=Math.min(minimum,width);
+        if(width<nozzle-1e-6) thin++;
+      }
+    }
+  }
+  return {thin,samples,minimum};
+}
