@@ -3,6 +3,7 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.d
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'workshop_web_guided_project_page.dart';
+import 'workshop_web_guided_project.dart';
 import 'workshop_web_guided_planner.dart';
 import 'workshop_web_project_storage.dart';
 
@@ -19,6 +20,7 @@ class WorkshopWebConstructorPage extends StatefulWidget {
     required this.onOpenComics,
     this.storage,
     this.guidedPlanner,
+    this.guidedNavigationToken,
   });
 
   final ValueChanged<AivexusProjectKind> onNewProject;
@@ -29,6 +31,7 @@ class WorkshopWebConstructorPage extends StatefulWidget {
   final VoidCallback onOpenComics;
   final WorkshopWebProjectStorage? storage;
   final WorkshopWebGuidedPlanner? guidedPlanner;
+  final Object? Function()? guidedNavigationToken;
 
   @override
   State<WorkshopWebConstructorPage> createState() =>
@@ -64,7 +67,21 @@ class _WorkshopWebConstructorPageState
   Widget build(BuildContext context) {
     if (_guidedOpen && widget.storage != null) {
       return WorkshopWebGuidedProjectPage(key:ValueKey(widget.storage!.accountScope), storage: widget.storage!, planner:widget.guidedPlanner,
-          onBack: () => setState(() => _guidedOpen = false));
+          navigationToken:widget.guidedNavigationToken,
+          onOpenToolDraft: widget.guidedNavigationToken==null ? null : (capability, brief) {
+            // Same existing editable chooser as the normal Costruttore.
+            // Only the two supported capabilities are routed; no execution.
+            switch (capability) {
+              case GuidedToolCapability.cad:
+                widget.onOpenDraft(AivexusProjectKind.cad, brief);
+                break;
+              case GuidedToolCapability.appBuilder:
+                widget.onOpenDraft(AivexusProjectKind.software, brief);
+                break;
+              default:
+                break;
+            }
+          }, onBack: () => setState(() => _guidedOpen = false));
     }
     String tr(String source) => WorkshopWebLanguageScope.tr(context, source);
     final colors = Theme.of(context).colorScheme;

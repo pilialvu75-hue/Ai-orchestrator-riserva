@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_project_extension.dart';
 import 'package:uuid/uuid.dart';
 
 import 'workshop_web_guided_project.dart';
@@ -59,6 +60,9 @@ const _labels = <String, List<String>>{
   'askAI': ['Chiedi proposta IA gratuita (invia i campi al broker)', 'Demander une proposition IA gratuite (envoyer les champs au service)', 'Request free AI proposal (send fields to broker)', 'Solicitar propuesta IA gratuita (enviar campos al servicio)'],
   'stalePlan': ['I requisiti sono cambiati dopo la proposta IA. Il testo precedente resta una bozza; richiedi una nuova proposta o riesamina esplicitamente il piano.', 'Les exigences ont changé depuis la proposition IA. Le texte précédent reste un brouillon ; demandez une nouvelle proposition ou réexaminez explicitement le plan.', 'Requirements changed after the AI proposal. The previous text remains a draft; request a new proposal or explicitly review the plan.', 'Los requisitos cambiaron tras la propuesta IA. El texto anterior sigue como borrador; solicita una nueva propuesta o revisa explícitamente el plan.'],
   'reviewKeptPlan': ['Ho riesaminato il piano per i nuovi requisiti', 'J’ai réexaminé le plan selon les nouvelles exigences', 'I reviewed the plan for the changed requirements', 'He revisado el plan para los nuevos requisitos'],
+  'toolOpenInfo': ['Apri solo una bozza modificabile nel Cantiere esistente. Verrà copiato soltanto il testo della richiesta sopra; nessuna generazione o verifica automatica.', 'Ouvrez uniquement un brouillon modifiable dans l’atelier existant. Seul le texte de la demande ci-dessus sera copié ; aucune génération ni validation automatique.', 'Open only an editable draft in the existing Workshop. Only the request text above will be copied; no automatic generation or verification.', 'Abre solo un borrador editable en el taller existente. Solo se copiará el texto de la solicitud anterior; sin generación ni verificación automática.'],
+  'toolOpenCad': ['Apri bozza modificabile Stampa 3D', 'Ouvrir le brouillon modifiable Impression 3D', 'Open editable 3D printing draft', 'Abrir borrador editable Impresión 3D'],
+  'toolOpenApp': ['Apri bozza modificabile Applicazioni', 'Ouvrir le brouillon modifiable Applications', 'Open editable App draft', 'Abrir borrador editable Aplicaciones'],
   'aiPrivacy': ['Invio esplicito: obiettivo, limiti, materiali e criterio di collaudo saranno trasmessi dal broker a un provider esterno gratuito autorizzato; può essere usato un altro provider gratuito idoneo. Non inserire segreti o dati sensibili.', 'Envoi explicite : objectif, contraintes, matériaux et critère de validation seront transmis par le service à un fournisseur externe gratuit autorisé ; un autre fournisseur gratuit éligible peut être utilisé. N’indiquez aucun secret ni donnée sensible.', 'Explicit send: the broker sends your goal, constraints, materials and test criterion to an approved external free provider; another eligible free provider may be used. Do not enter secrets or sensitive data.', 'Envío explícito: el servicio transmite objetivo, límites, materiales y criterio de prueba a un proveedor externo gratuito autorizado; puede recurrir a otro proveedor gratuito apto. No introduzcas secretos ni datos sensibles.'],
   'cancelEvidence': ['Annulla', 'Annuler', 'Cancel', 'Cancelar'],
   'confirmEvidence': ['Conferma evidenza', 'Confirmer la preuve', 'Confirm evidence', 'Confirmar evidencia'],
@@ -76,11 +80,34 @@ const _labels = <String, List<String>>{
   'sampleStep3': ['Disponi ed etichetta i contenitori senza modificare lo spazio; verifica la stabilità.', 'Disposez et étiquetez les contenants sans modifier l’espace ; vérifiez la stabilité.', 'Arrange and label the containers without modifying the space; check stability.', 'Coloca y etiqueta los recipientes sin modificar el espacio; comprueba la estabilidad.'],
 };
 
+/// Verify one explicit handoff against the latest scoped archive. A live
+/// navigation/scope fence must remain valid before and after the single read.
+/// No write, provider, or tool execution; null means cancelled navigation.
+Future<GuidedToolIntent?> resolveGuidedToolDraft(
+    WorkshopWebGuidedProject snapshot, int index, {
+    required Future<List<WorkshopWebGuidedProject>> Function() readScopedProjects,
+    required bool Function() mayContinue,
+  }) async {
+  final requested=snapshot.editableToolDraftAt(index);
+  if (requested==null || !mayContinue()) return null;
+  final rows=await readScopedProjects();
+  if (!mayContinue()) return null;
+  final matching=rows.where((row)=>row.id==snapshot.id).toList();
+  if (matching.length!=1 || matching.single.revision!=snapshot.revision ||
+      aivexusCanonicalJson(matching.single.toJson())!=aivexusCanonicalJson(snapshot.toJson()) ||
+      matching.single.editableToolDraftAt(index)!=requested) {
+    throw StateError('Guided tool request changed');
+  }
+  return requested;
+}
+
 class WorkshopWebGuidedProjectPage extends StatefulWidget {
-  const WorkshopWebGuidedProjectPage({super.key, required this.storage, required this.onBack,this.planner});
+  const WorkshopWebGuidedProjectPage({super.key, required this.storage, required this.onBack,this.planner,this.onOpenToolDraft,this.navigationToken});
   final WorkshopWebProjectStorage storage;
   final VoidCallback onBack;
   final WorkshopWebGuidedPlanner? planner;
+  final void Function(GuidedToolCapability, String)? onOpenToolDraft;
+  final Object? Function()? navigationToken;
   @override
   State<WorkshopWebGuidedProjectPage> createState() => _WorkshopWebGuidedProjectPageState();
 }
@@ -288,6 +315,29 @@ class _WorkshopWebGuidedProjectPageState extends State<WorkshopWebGuidedProjectP
     ];
   }
 
+  Future<void> _openToolDraft(WorkshopWebGuidedProject project, int index) async {
+    final storage = widget.storage;
+    final open = widget.onOpenToolDraft;
+    final epoch = widget.navigationToken?.call();
+    if (_busy || _active != project || open == null || epoch == null ||
+        project.editableToolDraftAt(index)==null) return;
+    bool mayContinue() => mounted && identical(widget.storage, storage) &&
+        _active==project && identical(widget.navigationToken?.call(),epoch);
+    setState(() { _busy = true; _error = false; });
+    try {
+      final requested = await resolveGuidedToolDraft(project,index,
+        readScopedProjects:storage.loadGuidedProjects,mayContinue:mayContinue);
+      if (requested == null || !mayContinue()) return;
+      // Final synchronous scope/epoch check closes the async gap. The real
+      // Home callback invalidates this epoch when opening its editor.
+      widget.onOpenToolDraft?.call(requested.capability, requested.brief);
+    } catch (_) {
+      if (mayContinue()) setState(()=>_error=true);
+    } finally {
+      if (mounted && identical(widget.storage, storage)) setState(()=>_busy=false);
+    }
+  }
+
   List<Widget> _activeWidgets(WorkshopWebGuidedProject project) => [
     _bubble(project.goal,owner:true), _bubble('${t('constraints')}: ${project.constraints}'),
     _bubble('${t('materials')}: ${project.materials}'),
@@ -318,6 +368,11 @@ class _WorkshopWebGuidedProjectPageState extends State<WorkshopWebGuidedProjectP
     _bubble(t('tools')),
     for (var i=0;i<project.tools.length;i++) ...[
       _bubble('${t(project.tools[i].capability.name)} · ${project.tools[i].step+1}: ${project.tools[i].brief}'),
+      if (widget.onOpenToolDraft!=null && project.editableToolDraftAt(i)!=null) ...[
+        _bubble(t('toolOpenInfo')),
+        _button('tool_open_$i',project.tools[i].capability==GuidedToolCapability.cad?'toolOpenCad':'toolOpenApp',
+          ()=>_openToolDraft(project,i)),
+      ],
       if (project.tools[i].ownerEvidence!=null) _bubble(project.tools[i].ownerEvidence!,owner:true)
       else if (!project.ownerReportedPass) ...[
         if (_toolEditorIndex==i) _GuidedToolEvidenceEditor(
@@ -371,7 +426,7 @@ class _WorkshopWebGuidedProjectPageState extends State<WorkshopWebGuidedProjectP
           tooltip:t('back'),icon:const Icon(Icons.arrow_back)),Expanded(child:Text(t('title'),style:Theme.of(context).textTheme.headlineSmall))]),
         _bubble(t('intro')),
         if (_busy) const LinearProgressIndicator(),
-        if (_error) ...[_bubble(t('error')),OutlinedButton(onPressed:_busy?null:_load,child:Text(t('reload')))],
+        if (_error) ...[_bubble(t('error')),OutlinedButton(key:const Key('guided_reload'),onPressed:_busy?null:_load,child:Text(t('reload')))],
         if (_active!=null) ..._activeWidgets(_active!)
         else if (_draft!=null) ..._draftWidgets()
         else ...[
