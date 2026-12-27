@@ -1,5 +1,5 @@
 import { mountPhoneStandPilot } from './studio_3d_phone_stand.mjs';
-import { thinPhotoWalls, fitPhotoStl, checkOpenBoxFdm, inspectPhotoStlTopology } from './studio_3d_fdm.mjs';
+import { reinforcePhotoStl, fitPhotoStl, checkOpenBoxFdm, inspectPhotoStlTopology } from './studio_3d_fdm.mjs';
 import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
@@ -306,7 +306,7 @@ class AivexusStlPreview extends HTMLElement {
           </form>
           <a data-base-download hidden download="statuetta-con-base.stl">Scarica con base</a>
           <a data-fit-download hidden download="volume-in-scala.stl">Scarica copia in scala</a>
-          <a data-thin hidden download="studio-3d-arachne.ini">PrusaSlicer · Arachne (.ini)</a>
+          <a data-thin hidden download="originale-senza-rinforzo.stl">Scarica originale senza rinforzo</a>
           <ul data-fdm-report aria-live="polite"></ul>
         </details>
         <p id="controls">Trascina per ruotare, usa Maiusc per spostare la vista.
@@ -411,33 +411,42 @@ class AivexusStlPreview extends HTMLElement {
           line(t('Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.'));
           return;
         }
-        function checkDetails(mesh, ratio, label) {
-          const report = thinPhotoWalls(mesh,nozzleMm,ratio);
+        function preparePrint(mesh,label) {
           const fr = language === 'fr';
-          if (!report.samples) {
+          const {before,after,copy} = reinforcePhotoStl(mesh,nozzleMm);
+          if (!before.samples) {
             line(label + (fr ? 'Échantillonnage insuffisant.' : 'Campionamento insufficiente.'));
-            return;
+            return mesh;
           }
           line(label + (fr ? 'Minimum horizontal estimé : ' : 'Minimo orizzontale stimato: ') +
-            report.minimum.toFixed(3) + ' mm · ' + report.thin +
+            before.minimum.toFixed(3) + ' mm · ' + before.thin +
             (fr ? ' échantillons sous le diamètre de buse.' : ' campioni sotto il diametro ugello.'));
-          if (!report.thin || !thinLink.hidden) return;
-          const ini = 'perimeter_generator = arachne\nmin_bead_width = 100%\nmin_feature_size = 10%\n';
-          thinLink.href = URL.createObjectURL(new Blob([ini],{type:'text/plain'}));
-          thinLink.hidden = false;
-          line(fr ? 'Importez le réglage pour les détails fins dans PrusaSlicer. Vérifiez les trajectoires. STL inchangé.' :
-            'Importa i parametri per dettagli sottili in PrusaSlicer. Controlla i percorsi. STL invariato.');
+          if (copy) {
+            line(label + (fr ? 'Renfort local automatique dans le STL téléchargé. Minimum estimé : ' :
+              'Rinforzo locale automatico nello STL scaricato. Minimo stimato: ') +
+              after.minimum.toFixed(3) + ' mm.');
+          } else if (before.thin) {
+            line(label + (fr ? 'Renfort impossible, vérifiez dans le trancheur.' :
+              'Rinforzo non riuscito, verifica nello slicer.'));
+          }
+          return copy || mesh;
         }
         const {size,scale,copy,overhang,contact,volume} = fit;
-        checkDetails(printParameters,1,t('Modello originale: '));
-        if (copy) checkDetails(copy,1,language === 'fr' ? 'Copie réduite : ' : 'Copia in scala: ');
+        const original = preparePrint(printParameters,t('Modello originale: '));
+        if (profileDownload.hasAttribute('href')) URL.revokeObjectURL(profileDownload.href);
+        profileDownload.href = URL.createObjectURL(new Blob([original],{type:'model/stl'}));
+        if (original !== printParameters) {
+          thinLink.href = URL.createObjectURL(new Blob([printParameters],{type:'model/stl'}));
+          thinLink.hidden = false;
+          thinLink.textContent = language === 'fr' ? 'Télécharger l’original sans renfort' : 'Scarica originale senza rinforzo';
+        }
         if (topology?.edgeCheckPassed) line('Volume geometrico ' + (volume/1000).toFixed(1) + ' cm³. Verifica il consumo effettivo nello slicer.');
         else if (topology) line(t('Volume non affidabile: il controllo dei bordi o delle facce ha rilevato problemi.'));
         else line(t('Volume non verificato: controllo dei bordi indisponibile.'));
         if (copy) {
           line('Il modello originale supera il piano. Copia al ' + (100*scale).toFixed(1) +
                '% con margine del 2%: ' + size.map(n => (scale*n).toFixed(1)).join(' × ') + ' mm.');
-          fitDownload.href = URL.createObjectURL(new Blob([copy],{type:'model/stl'}));
+          fitDownload.href = URL.createObjectURL(new Blob([preparePrint(copy,language === 'fr' ? 'Copie réduite : ' : 'Copia in scala: ')],{type:'model/stl'}));
           fitDownload.hidden = false;
         } else line(t('Compatibile con il volume scelto.'));
         if (basedSource) {
@@ -446,8 +455,8 @@ class AivexusStlPreview extends HTMLElement {
           if (base.contact > contact) {
             try { reportTopology(basedSource, 'Copia con base (prima della scala): ', line); }
             catch { line(t('Controllo dei bordi non verificato per la copia con base.')); }
-            checkDetails(base.copy || basedSource,1,language === 'fr' ? 'Avec socle : ' : 'Con base: ');
-            baseDownload.href = URL.createObjectURL(new Blob([base.copy || basedSource],{type:'model/stl'}));
+            const printableBase = preparePrint(base.copy || basedSource,language === 'fr' ? 'Avec socle : ' : 'Con base: ');
+            baseDownload.href = URL.createObjectURL(new Blob([printableBase],{type:'model/stl'}));
             baseDownload.hidden = false;
             baseDownload.textContent = 'Scarica STL con base · ' + (base.size[2]*base.scale).toFixed(1) + ' mm totali';
             line('Base integrata compresa nell’altezza. Appoggio stimato ' +

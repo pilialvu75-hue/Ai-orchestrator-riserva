@@ -109,7 +109,7 @@ export function fitPhotoStl(source, bed) {
 
 // Sample horizontal chords through opposed surfaces. A grazing cut through
 // a rounded edge has aligned normals and must not trigger wall compensation.
-export function thinPhotoWalls(buffer, nozzle, scale = 1) {
+export function thinPhotoWalls(buffer, nozzle, scale = 1, defects = null) {
   const view = new DataView(buffer);
   const count = view.getUint32(80,true);
   if (!count || 84+50*count !== buffer.byteLength || !(nozzle>0 && scale>0) ||
@@ -146,7 +146,7 @@ export function thinPhotoWalls(buffer, nozzle, scale = 1) {
         }
       }
     }
-    for(const hits of rays.values()) {
+    for(const [key,hits] of rays) {
       hits.sort((a,b)=>a.depth-b.depth);
       for(let i=1;i<hits.length;i++) {
         const a=hits[i-1], b=hits[i];
@@ -156,9 +156,60 @@ export function thinPhotoWalls(buffer, nozzle, scale = 1) {
         if(width<=0) continue;
         samples++;
         minimum=Math.min(minimum,width);
-        if(width<nozzle-1e-6) thin++;
+        if(width<nozzle-1e-6) {
+          thin++;
+          if(defects && defects.length<100) { const [j,k]=key.split(",").map(Number); defects.push({axis,lo:a.depth,hi:b.depth,
+            x:(k+0.5)*step,z:(j+0.5)*step}); }
+        }
       }
     }
   }
   return {thin,samples,minimum};
+}
+
+// Preserve the source. Move shared vertices together, only within a small
+// neighbourhood of an opposed pair, and reject changes to the envelope.
+export function reinforcePhotoStl(buffer,nozzle) {
+  const defects=[];
+  const before=thinPhotoWalls(buffer,nozzle,1,defects);
+  if(!before.thin || before.thin>100 || nozzle>1) return {before};
+  const copy=buffer.slice(0);
+  const view=new DataView(copy);
+  const count=view.getUint32(80,true);
+  const size=fitPhotoStl(buffer,[1000,1000,1000]).size;
+  for(let i=0;i<count;i++) {
+    const start=84+50*i;
+    const points=[];
+    for(let j=0;j<3;j++) {
+      const offset=start+12+j*12;
+      const p=[0,1,2].map(k=>view.getFloat32(offset+4*k,true));
+      const delta=[0,0,0];
+      for(const {axis,lo,hi,x,z} of defects) {
+        const d=p[axis]-(lo+hi)/2;
+        const r=Math.hypot(p[1-axis]-x,p[2]-z,d)/(4*nozzle);
+        if(r>=1) continue;
+        const shift=Math.sign(d)*nozzle*0.35*(1-r*r)**2;
+        if(Math.abs(shift)>Math.abs(delta[axis])) delta[axis]=shift;
+      }
+      for(let k=0;k<2;k++) {
+        if(!delta[k]) continue;
+        p[k]+=delta[k];
+        if(p[k]<0 || p[k]>size[k]) return {before};
+        view.setFloat32(offset+k*4,p[k],true);
+      }
+      points.push(p);
+    }
+    const [a,b,c]=points;
+    const n=[0,1,2].map(i=>{
+      const j=(i+1)%3,k=(i+2)%3;
+      return (b[j]-a[j])*(c[k]-a[k])-(b[k]-a[k])*(c[j]-a[j]);
+    });
+    const length=Math.hypot(...n);
+    if(!length || n.reduce((sum,v,j)=>sum+v*view.getFloat32(start+4*j,true),0)<0.001*length) return {before};
+    n.forEach((v,j)=>view.setFloat32(start+j*4,v/length,true));
+  }
+  const after=thinPhotoWalls(copy,nozzle);
+  if(!after.samples || after.thin || !inspectPhotoStlTopology(copy).edgeCheckPassed ||
+     fitPhotoStl(copy,[1000,1000,1000]).size.some((n,i)=>n!==size[i])) return {before};
+  return {before,after,copy};
 }

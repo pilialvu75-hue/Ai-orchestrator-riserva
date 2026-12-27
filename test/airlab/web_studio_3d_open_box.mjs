@@ -1,4 +1,4 @@
-import { thinPhotoWalls, fitPhotoStl, inspectPhotoStlTopology } from '../../web/studio_3d_fdm.mjs';
+import { reinforcePhotoStl, thinPhotoWalls, fitPhotoStl, inspectPhotoStlTopology } from '../../web/studio_3d_fdm.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -940,6 +940,7 @@ test('uses catalog data only for matching inventory numbers and isolates uneven 
   const stl = reconstructPhotoVolume({front,side:front},[24,24,54]);
   const original = stl.slice(0);
   assert.equal(thinPhotoWalls(stl,0.4).thin,0);
+  assert.equal(reinforcePhotoStl(stl,0.4).copy,undefined);
   assert.ok(thinPhotoWalls(stl,0.4,0.01).thin>0);
   assert.deepEqual(stl,original);
   assert.deepEqual(readStudioStl(stl,true).bounds,[[0,24],[0,24],[0,54]]);
@@ -1396,4 +1397,36 @@ test('clearing local views invalidates pending success and failure completions',
       if(value)Object.defineProperty(globalThis,key,value);else delete globalThis[key];
     }
   }
+});
+
+// A narrow waist between two wider ends, with fixed outer dimensions.
+test('local reinforcement thickens a waist without changing the source or bounding box', () => {
+  const faces=[];
+  const ring=x=>[[x,0.2,0],[x,1,0],[x,1,1],[x,0.2,1]];
+  const left=ring(0), mid=ring(3), right=ring(6);
+  for (const p of mid) p[1]=p[1]<0.8 ? 0.42 : 0.78;
+  for (const [a,b] of [[left,mid],[mid,right]]) {
+    for(let i=0;i<4;i++) {
+      const j=(i+1)%4;
+      faces.push([a[i],a[j],b[j]],[a[i],b[j],b[i]]);
+    }
+  }
+  faces.push([left[0],left[2],left[1]],[left[0],left[3],left[2]],
+    [right[0],right[1],right[2]],[right[0],right[2],right[3]]);
+  const source=topologyFixture(faces);
+  const view=new DataView(source);
+  faces.forEach(([a,b,c],f)=>{
+    const normal=[0,1,2].map(i=>{
+      const j=(i+1)%3,k=(i+2)%3;
+      return (b[j]-a[j])*(c[k]-a[k])-(b[k]-a[k])*(c[j]-a[j]);
+    });
+    normal.forEach((v,i)=>view.setFloat32(84+50*f+4*i,v/Math.hypot(...normal),true));
+  });
+  const original=source.slice(0);
+  const result=reinforcePhotoStl(source,0.4);
+  assert.ok(result.before.thin>0);
+  assert.equal(result.after.thin,0);
+  assert.ok(inspectPhotoStlTopology(result.copy).edgeCheckPassed);
+  assert.deepEqual(source,original);
+  assert.deepEqual(fitPhotoStl(result.copy,[8,8,8]).size,fitPhotoStl(source,[8,8,8]).size);
 });
