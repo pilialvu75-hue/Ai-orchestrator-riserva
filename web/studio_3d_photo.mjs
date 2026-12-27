@@ -902,6 +902,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     for (const field of automatic.querySelectorAll('input[type=file]')) field.value = '';
     localViews = {};
     invalidate();
+    rerun = false;
     showCount();
     message.textContent = t('Foto locali rimosse.');
   }, {signal});
@@ -914,6 +915,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         autoRun();
       } catch (error) {
         invalidate();
+        rerun = false;
         message.textContent = t(error.message);
       } finally {
         field.value = '';
@@ -928,6 +930,8 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   async function prepare(allowCatalog) {
     if (signal.aborted || run.disabled) return;
     invalidate();
+    const version = preparationVersion;
+    const current = () => !signal.aborted && version === preparationVersion;
     let accession = code.value.trim().toUpperCase();
     const title = titleField.value.trim();
     const snapshot = currentVersion();
@@ -935,6 +939,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     let height = heightField.valueAsNumber;
     let catalogHeight = catalogMeasurement != null &&
       catalogMeasurement.value === height && catalogMeasurement.accession === accession;
+    let retrievedMeasurement = null;
     const sources = [];
     const originals = {};
     profiles.rounded = /statuett|scultur|sculptur|figurine/i.test(description);
@@ -960,7 +965,10 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       ]) {
         const masks = [];
         for (const [file,mirror] of candidates) {
-          if (file) masks.push(await readPhotoMask(file,mirror));
+          if (file) {
+            masks.push(await readPhotoMask(file,mirror));
+            if (!current()) return;
+          }
         }
         if (masks.length) {
           originals[axis] = masks[0];
@@ -981,7 +989,10 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         url.search = new URLSearchParams({action:'query', generator:'search', gsrnamespace:'6',
           gsrsearch:accession ? 'intitle:"' + accession + '"' : 'intitle:"' + title + '" intitle:"Getty Museum"', gsrlimit:'12', prop:'imageinfo',
           iiprop:'url|metadata', iiurlwidth:'960', format:'json', origin:'*'});
-        const data = await (await load(url)).json();
+        const response = await load(url);
+        if (!current()) return;
+        const data = await response.json();
+        if (!current()) return;
         if (data.error) throw new RangeError('Ricerca temporaneamente non disponibile.');
         if (!accession) {
           if (data.continue) throw new RangeError('Troppe corrispondenze. Indica il codice di inventario.');
@@ -991,7 +1002,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         if (Number.isNaN(height) && found.height >= 0.1 && found.height <= 500) {
           height = found.height;
           catalogHeight = true;
-          catalogMeasurement = {value:height, accession};
+          retrievedMeasurement = {value:height, accession};
         }
         for (const axis of ['front','side']) {
           if (profiles[axis]) continue;
@@ -1001,8 +1012,13 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
           for (const [address,mirror] of candidates) {
             if (!address || signal.aborted) continue;
             try {
-              masks.push(await readPhotoMask(await (await load(address)).blob(), mirror));
+              const response = await load(address);
+              if (!current()) return;
+              const blob = await response.blob();
+              if (!current()) return;
+              masks.push(await readPhotoMask(blob, mirror));
             } catch { /* try the opposite view before asking for a photo */ }
+            if (!current()) return;
           }
           if (!masks.length) continue;
           originals[axis] = masks[0];
@@ -1030,8 +1046,9 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       if (dimensions.some(value => !Number.isFinite(value) || value < 0.1 || value > 500)) {
         throw new RangeError('Ogni misura deve essere compresa tra 0,1 e 500 mm.');
       }
-      if (rerun) return;
-      if (signal.aborted || currentVersion() !== snapshot) { message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.'; return; }
+      if (!current() || rerun) return;
+      if (currentVersion() !== snapshot) { message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.'; return; }
+      if (retrievedMeasurement) catalogMeasurement = retrievedMeasurement;
       if (catalogHeight && heightField.value === '') {
         heightField.value = String(height);
         // Keep the retrieved public measurement editable.
@@ -1042,7 +1059,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       message.textContent = summary(prepared) + ' ' + t('Controlla le quote e conferma la generazione STL.');
       generate.disabled = false;
     } catch (error) {
-      message.textContent = error instanceof RangeError ? error.message : 'Recupero non riuscito. Riprova o usa foto locali.';
+      if (current()) message.textContent = error instanceof RangeError ? error.message : 'Recupero non riuscito. Riprova o usa foto locali.';
     } finally {
       run.disabled = false;
       if (rerun && !signal.aborted) { rerun = false; void prepare(false); }
