@@ -324,6 +324,98 @@ void main() {
     expect(loop.isSessionActive, isFalse);
   });
 
+  test('repeated explicit Stop shares microphone teardown before next Live turn', () async {
+    final voice = _PlainVoice();
+    final runtime = _Runtime();
+    final loop = VoiceLoopManager(
+      engine: voice, runtimeProvider: runtime, localAiRepository: _Repository(),
+    );
+    addTearDown(() async {
+      if (!voice.releaseExplicitInputStop.isCompleted) voice.releaseExplicitInputStop.complete();
+      if (!voice.releaseSpeak.isCompleted) voice.releaseSpeak.complete();
+      await loop.dispose();
+      await voice.dispose();
+    });
+    final assistant = <String>[], errors = <String>[];
+    Future<void> turn() => loop.startLiveSession(
+      modelPath: '/fixture/model.gguf', modelId: 'fixture-local',
+      onAssistantTranscript: (text) async { assistant.add(text); },
+      onError: errors.add,
+    );
+    final firstTurn = turn();
+    await voice.firstSpeak.future.timeout(const Duration(seconds: 2));
+    await runtime.terminalDelivered.future.timeout(const Duration(seconds: 2));
+    expect(voice.stopCalls, 1, reason: 'normal recognition already stopped');
+    voice.holdExplicitInputStop = true;
+    final firstStop = loop.stopLiveSession();
+    await voice.explicitInputStopStarted.future.timeout(const Duration(seconds: 2));
+    final duplicateStop = loop.stopLiveSession();
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.stopCalls, 2, reason: 'duplicate Stop must not dispatch another microphone teardown');
+    expect(voice.speechStopCalls, 0, reason: 'explicit speech stop follows microphone teardown');
+    expect(loop.isSessionActive, isTrue);
+    voice.releaseExplicitInputStop.complete();
+    await Future.wait([firstStop, duplicateStop]).timeout(const Duration(seconds: 2));
+    expect(voice.speechStopCalls, 1);
+    voice.releaseSpeak.complete();
+    await firstTurn.timeout(const Duration(seconds: 2));
+    expect(voice.stopCalls, 2);
+    expect(voice.speechStopCalls, 2, reason: 'late native speak still receives cleanup stop');
+    expect(voice.isSpeaking, isFalse);
+    expect(loop.isSessionActive, isFalse);
+    expect(errors, isEmpty);
+    voice.holdExplicitInputStop = false;
+    await turn().timeout(const Duration(seconds: 3));
+    expect(voice.stopCalls, 3);
+    expect(voice.spoken, ['Risposta.', 'Risposta.']);
+    expect(assistant, ['Risposta.', 'Risposta.']);
+    expect(errors, isEmpty);
+  });
+
+  test('explicit microphone stop during earlier error cleanup blocks idle until settled', () async {
+    final voice = _PlainVoice()..holdFirstStop = true;
+    final runtime = _Runtime()
+      ..emitIncomplete = true
+      ..incompleteText = 'Parziale.'
+      ..blockAfterPartial = true;
+    final loop = VoiceLoopManager(
+      engine: voice, runtimeProvider: runtime, localAiRepository: _Repository(),
+    );
+    addTearDown(() async {
+      if (!runtime.releasePartial.isCompleted) runtime.releasePartial.complete();
+      if (!voice.releaseStop.isCompleted) voice.releaseStop.complete();
+      if (!voice.releaseSpeak.isCompleted) voice.releaseSpeak.complete();
+      if (!voice.releaseExplicitInputStop.isCompleted) voice.releaseExplicitInputStop.complete();
+      await loop.dispose();
+      await voice.dispose();
+    });
+    final errors = <String>[];
+    final turn = loop.startLiveSession(
+      modelPath: '/fixture/model.gguf', modelId: 'fixture-local',
+      onError: errors.add,
+    );
+    await voice.firstSpeak.future.timeout(const Duration(seconds: 2));
+    await runtime.partialDelivered.future.timeout(const Duration(seconds: 2));
+    runtime.releasePartial.complete();
+    await voice.firstStop.future.timeout(const Duration(seconds: 2));
+    // Error cleanup has already reserved the native speech stop. A later
+    // explicit Stop must also hold the turn until its mic stop returns.
+    voice.holdExplicitInputStop = true;
+    final explicitStop = loop.stopLiveSession();
+    await voice.explicitInputStopStarted.future.timeout(const Duration(seconds: 2));
+    voice.releaseStop.complete();
+    voice.releaseSpeak.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(voice.stopCalls, 2);
+    expect(loop.isSessionActive, isTrue, reason: 'earlier speech-stop future excludes the later microphone stop');
+    voice.releaseExplicitInputStop.complete();
+    await explicitStop.timeout(const Duration(seconds: 2));
+    await turn.timeout(const Duration(seconds: 2));
+    expect(loop.isSessionActive, isFalse);
+    expect(voice.isSpeaking, isFalse);
+    expect(errors, ['Risposta Live interrotta prima del completamento. Riprova.']);
+  });
+
   for (final terminalText in ['Risposta.', 'Risposta normalizzata.']) {
     test('successful terminal without new delta preserves streamed answer: $terminalText', () async {
       final native = _FakeAudioStream();
@@ -551,11 +643,23 @@ final class _PlainVoice extends _Recognizer {
   final releaseSpeak = Completer<void>();
   final releaseStop = Completer<void>();
   bool holdFirstStop = false;
+  bool holdExplicitInputStop = false;
+  final explicitInputStopStarted = Completer<void>();
+  final releaseExplicitInputStop = Completer<void>();
   bool _speaking = false;
   int speechStopCalls = 0;
 
   @override
   bool get isSpeaking => _speaking;
+
+  @override
+  Future<void> stopListening() async {
+    await super.stopListening();
+    if (holdExplicitInputStop) {
+      if (!explicitInputStopStarted.isCompleted) explicitInputStopStarted.complete();
+      await releaseExplicitInputStop.future;
+    }
+  }
 
   @override
   Future<void> speak(String text) async {
