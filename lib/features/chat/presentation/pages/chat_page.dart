@@ -1831,7 +1831,9 @@ class _ChatBodyState
     final installed = validatedLocalMenuModels(state);
     for (final model in installed) {
       if (model.id != state.selectedModelId &&
-          model.effectiveRuntimeModelId != state.selectedModelId) continue;
+          model.effectiveRuntimeModelId != state.selectedModelId) {
+        continue;
+      }
       final path = model.localPath;
       if (path == null || path.trim().isEmpty) return;
       final id = model.effectiveRuntimeModelId;

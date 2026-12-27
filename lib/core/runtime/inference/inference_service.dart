@@ -102,7 +102,7 @@ class InferenceService {
       }
       final selected = await _loadSelectedModel();
       final mode = await _loadRuntimeMode();
-      final selection = await _loadLocalModelSelectionMode!();
+      final selection = await _loadLocalModelSelectionMode();
       if (session.cancellationToken.isCancelled ||
           mode != AiRuntimeMode.local || selection != LocalModelSelectionMode.manual ||
           selected == null || selected.validationStatus != ModelValidationStatus.validatedOk ||
