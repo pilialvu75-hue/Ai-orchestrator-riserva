@@ -124,7 +124,19 @@ void main() {
     await tap('guided_save');
     final project=(await storage.loadGuidedProjects()).single;
     expect(project.steps.length,3);
-    await tester.enterText(find.byKey(const Key('guided_evidence')),'Measured the existing shelf.');
+    final evidenceField=find.byKey(const Key('guided_evidence'));
+    await tester.ensureVisible(evidenceField);
+    expect(evidenceField.hitTestable(),findsOneWidget);
+    final record=find.byKey(const Key('guided_record'));
+    expect(tester.widget<FilledButton>(record).onPressed,isNull);
+    await tester.enterText(evidenceField,'Measured the existing shelf.');
+    // Typing schedules the field's onChanged/setState rebuild. A tap before
+    // its next frame still sees the disabled button (desktop regression).
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(record);
+    await tester.pumpAndSettle();
+    expect(record.hitTestable(),findsOneWidget);
+    expect(tester.widget<FilledButton>(record).onPressed,isNotNull);
     await tap('guided_record');
     expect((await storage.loadGuidedProjects()).single.evidence.length,1);
     await tester.pumpWidget(const SizedBox());
