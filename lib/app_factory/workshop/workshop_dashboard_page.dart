@@ -137,6 +137,13 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   late final bool _ownsChatController;
 
   final TextEditingController _messageController = TextEditingController();
+  final TextEditingController _ownerSpecController = TextEditingController();
+  // Only actual accepted owner submissions in this conversation are candidates.
+  final List<String> _ownerSpecCandidates = <String>[];
+  String? _proposalInstruction;
+  bool _ownerRevisionBusy = false;
+  bool _ownerSpecRevisionRequired = false;
+  static const int _maxOwnerSpecChars = 1800;
 
   final ScrollController _scrollController = ScrollController();
 
@@ -212,6 +219,7 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
 
     _messageController.removeListener(_onComposerTextChanged);
     _messageController.dispose();
+    _ownerSpecController.dispose();
     _scrollController.dispose();
 
     if (_ownsChatController) {
@@ -306,6 +314,10 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     setState(() {
       _pendingConfirmation = false;
       _pendingInstruction = instruction;
+      _ownerSpecCandidates.clear();
+      _ownerSpecController.clear();
+      _ownerSpecRevisionRequired = false;
+      _proposalInstruction = null;
       _pendingWorkspaceProjectId = draft.workspaceProjectId;
       _pendingTitle = title;
       _pendingApprovedProposal = null;
@@ -369,9 +381,12 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     }
   }
 
+  bool get _ownerRetryPending => _pendingConfirmation && _ownerSpecRevisionRequired;
+
   Future<void> _sendMessage() async {
+    if (_ownerRevisionBusy || _ownerRetryPending) return;
     await _initialDraftRecovery;
-    if (!mounted) return;
+    if (!mounted || _ownerRevisionBusy || _ownerRetryPending) return;
     final originalText = _messageController.text;
     final message = originalText.trim();
     final composerRevisionAtSubmit = _composerTextRevision;
@@ -384,7 +399,8 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     if (!await _prepareForNewRequest()) {
       return;
     }
-    if (!mounted || startingSubmissionEpoch != _submissionEpoch) return;
+    if (!mounted || _ownerRevisionBusy || _ownerRetryPending ||
+        startingSubmissionEpoch != _submissionEpoch) return;
 
     _pendingConfirmation = false;
     final recoveredInstruction = _recoveredDraftInstruction;
@@ -393,6 +409,10 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       // modify the previous project's workspace. Keep its saved source intact.
       widget._startNewDraftScope?.call();
       _pendingInstruction = null;
+      _ownerSpecCandidates.clear();
+      _ownerSpecController.clear();
+      _ownerSpecRevisionRequired = false;
+      _proposalInstruction = null;
       _pendingTitle = null;
       _pendingWorkspaceProjectId = null;
       _chatController.clearConversation();
@@ -401,10 +421,14 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     _recoveredDraftInstruction = null;
     if (!_chatController.messages.any((turn) => turn.role == ChatRole.user)) {
       _pendingInstruction = message;
+      _ownerSpecCandidates.clear();
+      _ownerSpecController.clear();
+      _ownerSpecRevisionRequired = false;
     }
     _pendingInstruction ??= message;
     _pendingTitle ??= _deriveProjectTitle(_pendingInstruction);
     _pendingApprovedProposal = null;
+    _proposalInstruction = null;
 
     final submissionEpoch = ++_submissionEpoch;
     final submittedInstruction = _pendingInstruction;
@@ -438,7 +462,8 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       }
     }
 
-    if (!mounted || submissionEpoch != _submissionEpoch) return;
+    if (!mounted || _ownerRevisionBusy || _ownerRetryPending ||
+        submissionEpoch != _submissionEpoch) return;
     // The composer remains editable while preparation/persistence is
     // pending. Send the reviewed input once, but never clear newer text.
     final clearedBySubmission = _composerTextRevision == composerRevisionAtSubmit &&
@@ -448,7 +473,8 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
 
     final result = await _chatController.send(message, isOffline: widget.localOnly);
 
-    if (!mounted || submissionEpoch != _submissionEpoch) {
+    if (!mounted || _ownerRevisionBusy || _ownerRetryPending ||
+        submissionEpoch != _submissionEpoch) {
       return;
     }
 
@@ -472,11 +498,22 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       return;
     }
 
+    // Only successful, actual user-authored submissions become selectable.
+    // Never use the response text as an owner instruction or append candidates.
+    if (message != _pendingInstruction && message.length <= _maxOwnerSpecChars &&
+        !_ownerSpecCandidates.contains(message)) {
+      if (_ownerSpecCandidates.length >= 8) _ownerSpecCandidates.removeAt(0);
+      _ownerSpecCandidates.add(message);
+    }
     if (_chatController.lastResponseReadyForApproval) {
       _pendingApprovedProposal = result.content.trim();
+      _proposalInstruction = _pendingInstruction;
+      _ownerSpecController.text = _pendingInstruction ?? '';
+      _ownerSpecRevisionRequired = false;
       _pendingConfirmation = true;
     } else {
       _pendingApprovedProposal = null;
+      _proposalInstruction = null;
       _pendingConfirmation = false;
     }
 
@@ -553,6 +590,10 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     setState(() {
       _pendingConfirmation = false;
       _pendingInstruction = null;
+      _ownerSpecCandidates.clear();
+      _ownerSpecController.clear();
+      _ownerSpecRevisionRequired = false;
+      _proposalInstruction = null;
       _pendingTitle = null;
       _pendingApprovedProposal = null;
       _recoveredDraftInstruction = null;
@@ -568,6 +609,94 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     return true;
   }
 
+  // This is a revision of the pending proposal, never a request to park or
+  // close a production project. Reserve the existing confirmation immediately
+  // and do not call _prepareForNewRequest (which may close a project).
+  Future<void> _reviseOwnerSpec(String spec) async {
+    final dashboard = _dashboardController;
+    if (_ownerRevisionBusy || !mounted || !_pendingConfirmation ||
+        widget.productionBusy || _chatController.isBusy ||
+        dashboard == null || dashboard.state.isBusy || dashboard.state.hasProject ||
+        spec.isEmpty || spec.length > _maxOwnerSpecChars ||
+        spec != _ownerSpecController.text.trim() ||
+        (!_ownerSpecRevisionRequired && _pendingApprovedProposal == null)) return;
+    final originalInstruction = _pendingInstruction;
+    final title = _pendingTitle;
+    final workspace = _pendingWorkspaceProjectId;
+    final requestId = dashboard.state.requestId;
+    if (title == null || title.trim().isEmpty || originalInstruction == null) {
+      _showError('La richiesta o il nome del progetto non sono disponibili.');
+      return;
+    }
+    final epoch = ++_submissionEpoch;
+    // Keep the editor visible even after invalidating the old proposal. The
+    // old proposal can never be approved after a revision attempt.
+    setState(() {
+      _ownerRevisionBusy = true;
+      _ownerSpecRevisionRequired = true;
+      _pendingApprovedProposal = null;
+      _proposalInstruction = null;
+    });
+    String? expectedInstruction = originalInstruction;
+    bool sameScope() =>
+        mounted && _submissionEpoch == epoch && _ownerRevisionBusy &&
+        _pendingConfirmation && _pendingInstruction == expectedInstruction &&
+        _pendingTitle == title && _pendingWorkspaceProjectId == workspace &&
+        dashboard.state.requestId == requestId && !dashboard.state.hasProject &&
+        !dashboard.state.isBusy && !widget.productionBusy;
+    bool currentEditor() => sameScope() && _ownerSpecController.text.trim() == spec;
+    try {
+      if (!currentEditor() || _chatController.isBusy) return;
+      final saveDraft = widget._savePendingDraft;
+      final savePrompt = widget._savePendingPrompt;
+      if (saveDraft != null) {
+        await saveDraft(WorkshopPendingPromptDraft(
+          instruction: spec,
+          title: title,
+          updatedAt: DateTime.now().toUtc(),
+          workspaceProjectId: workspace,
+        ));
+      } else if (savePrompt != null) {
+        if (workspace != null) {
+          throw StateError('Project modification draft persistence is unavailable.');
+        }
+        await savePrompt(spec, title);
+      }
+      // Never dispatch stale text or attach it to a changed project, even if a
+      // save callback finished after the editor or conversation changed.
+      if (!currentEditor() || _chatController.isBusy) return;
+      _pendingInstruction = spec;
+      expectedInstruction = spec;
+      final result = await _chatController.send(spec, isOffline: widget.localOnly);
+      if (!currentEditor()) return;
+      if (result == null) {
+        _showError('La proposta non è stata aggiornata. Riprova dalla richiesta visibile.');
+        return;
+      }
+      if (_chatController.lastResponseReadyForApproval) {
+        final proposal = result.content.trim();
+        if (proposal.isEmpty) return;
+        _pendingApprovedProposal = proposal;
+        _proposalInstruction = spec;
+        _ownerSpecRevisionRequired = false;
+      } else {
+        // A genuine clarification can continue in the ordinary composer;
+        // the explicitly chosen owner specification remains authoritative.
+        _pendingConfirmation = false;
+      }
+    } catch (error) {
+      if (currentEditor()) {
+        // Never restore into or overwrite the unrelated chat composer. The
+        // edited owner specification stays in this card for deliberate retry.
+        _showError('Impossibile aggiornare la proposta: $error');
+      }
+    } finally {
+      if (mounted && _ownerRevisionBusy) {
+        setState(() => _ownerRevisionBusy = false);
+      }
+    }
+  }
+
   Future<void> _confirmProposal() async {
     final controller = _dashboardController;
 
@@ -577,6 +706,16 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
     }
 
     final instruction = _pendingInstruction?.trim();
+    final ownerSpec = _ownerSpecController.text.trim();
+    if (_ownerRevisionBusy || !_pendingConfirmation || _chatController.isBusy ||
+        widget.productionBusy || controller.state.isBusy || controller.state.hasProject ||
+        ownerSpec.isEmpty || ownerSpec.length > _maxOwnerSpecChars) return;
+    if (_ownerSpecRevisionRequired || ownerSpec != instruction) {
+      await _reviseOwnerSpec(ownerSpec);
+      return;
+    }
+    if (_pendingApprovedProposal == null ||
+        _proposalInstruction?.trim() != instruction) return;
 
     if (instruction == null || instruction.isEmpty) {
       _showError('Non è disponibile una richiesta da avviare.');
@@ -640,6 +779,10 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
 
       setState(() {
         _pendingInstruction = null;
+        _ownerSpecCandidates.clear();
+        _ownerSpecController.clear();
+        _ownerSpecRevisionRequired = false;
+        _proposalInstruction = null;
         _pendingTitle = null;
         _pendingApprovedProposal = null;
         _pendingWorkspaceProjectId = null;
@@ -659,16 +802,25 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   }
 
   void _rejectProposal() {
-    if (!mounted) {
+    if (!mounted || _ownerRevisionBusy) {
       return;
     }
 
     setState(() {
+      _submissionEpoch++;
       _pendingConfirmation = false;
       _pendingApprovedProposal = null;
+      _proposalInstruction = null;
+      _ownerSpecRevisionRequired = false;
+      _ownerSpecController.clear();
+      _ownerSpecCandidates.clear();
     });
 
-    _messageController.text = 'No. Voglio modificare la proposta: ';
+    // Explicit abandonment permits normal conversation again without erasing
+    // text the owner already typed in the independent composer.
+    if (_messageController.text.trim().isEmpty) {
+      _messageController.text = 'No. Voglio modificare la proposta: ';
+    }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -710,8 +862,9 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
   }
 
   Future<void> _startNewConversation() async {
+    if (_ownerRevisionBusy) return;
     await _initialDraftRecovery;
-    if (!mounted) {
+    if (!mounted || _ownerRevisionBusy) {
       return;
     }
 
@@ -774,6 +927,10 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
       _submissionEpoch++;
       _pendingConfirmation = false;
       _pendingInstruction = null;
+      _ownerSpecCandidates.clear();
+      _ownerSpecController.clear();
+      _ownerSpecRevisionRequired = false;
+      _proposalInstruction = null;
       _pendingTitle = null;
       _pendingApprovedProposal = null;
       _pendingWorkspaceProjectId = null;
@@ -885,8 +1042,20 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
           ),
           if (_pendingConfirmation)
             _WorkshopProposalActions(
-              busy: _chatController.isBusy || dashboardState?.isBusy == true,
+              busy: _ownerRevisionBusy || widget.productionBusy ||
+                  _chatController.isBusy || dashboardState?.isBusy == true,
               initialTitle: _pendingTitle ?? '',
+              ownerSpecController: _ownerSpecController,
+              maxOwnerSpecChars: _maxOwnerSpecChars,
+              ownerSpecCandidates: List<String>.unmodifiable(_ownerSpecCandidates),
+              ownerSpecChanged: _ownerSpecRevisionRequired ||
+                  _ownerSpecController.text.trim() != _pendingInstruction?.trim(),
+              onOwnerSpecChanged: () => setState(() {}),
+              onOwnerSpecSelected: (value) {
+                if (_ownerRevisionBusy) return;
+                _ownerSpecController.text = value;
+                setState(() {});
+              },
               onTitleChanged: (value) {
                 _pendingTitle = value;
               },
@@ -897,10 +1066,12 @@ class _WorkshopDashboardPageState extends State<WorkshopDashboardPage> {
             controller: _messageController,
             focusNode: _messageFocusNode,
             busy:
+                _ownerRevisionBusy ||
                 _chatController.isBusy ||
                 dashboardState?.isBusy == true ||
                 widget.productionBusy,
             busyHint: widget.productionBusy ? 'Cantiere in esecuzione…' : null,
+            sendBlocked: _ownerRetryPending,
             onSend: _sendMessage,
           ),
           _WorkshopBottomStatus(
@@ -1417,6 +1588,12 @@ class _WorkshopProposalActions extends StatelessWidget {
   const _WorkshopProposalActions({
     required this.busy,
     required this.initialTitle,
+    required this.ownerSpecController,
+    required this.maxOwnerSpecChars,
+    required this.ownerSpecCandidates,
+    required this.ownerSpecChanged,
+    required this.onOwnerSpecChanged,
+    required this.onOwnerSpecSelected,
     required this.onTitleChanged,
     required this.onConfirm,
     required this.onReject,
@@ -1424,6 +1601,12 @@ class _WorkshopProposalActions extends StatelessWidget {
 
   final bool busy;
   final String initialTitle;
+  final TextEditingController ownerSpecController;
+  final int maxOwnerSpecChars;
+  final List<String> ownerSpecCandidates;
+  final bool ownerSpecChanged;
+  final VoidCallback onOwnerSpecChanged;
+  final ValueChanged<String> onOwnerSpecSelected;
   final ValueChanged<String> onTitleChanged;
   final VoidCallback onConfirm;
   final VoidCallback onReject;
@@ -1431,6 +1614,8 @@ class _WorkshopProposalActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final spec = ownerSpecController.text.trim();
+    final validSpec = spec.isNotEmpty && spec.length <= maxOwnerSpecChars;
 
     return Material(
       color: theme.colorScheme.surface,
@@ -1457,22 +1642,46 @@ class _WorkshopProposalActions extends StatelessWidget {
                 isDense: true,
               ),
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: <Widget>[
-                const Expanded(
-                  child: Text('Vuoi che proceda con questa proposta?'),
+            TextField(
+              key: const Key('workshop_owner_spec'),
+              controller: ownerSpecController,
+              enabled: !busy,
+              minLines: 1,
+              maxLines: 3,
+              onChanged: (_) => onOwnerSpecChanged(),
+              decoration: InputDecoration(
+                labelText: 'Richiesta da realizzare (solo testo tuo)',
+                isDense: true,
+                errorText: !validSpec ? 'Richiesta vuota o oltre $maxOwnerSpecChars caratteri.' : null,
+                suffixIcon: ownerSpecCandidates.isEmpty ? null : PopupMenuButton<String>(
+                  key: const Key('workshop_owner_spec_candidates'),
+                  enabled: !busy,
+                  tooltip: 'Scegli un tuo messaggio come nuova richiesta',
+                  onSelected: onOwnerSpecSelected,
+                  itemBuilder: (_) => <PopupMenuEntry<String>>[
+                    for (final value in ownerSpecCandidates)
+                      PopupMenuItem<String>(value: value, child: Text(value, maxLines: 3, overflow: TextOverflow.ellipsis)),
+                  ],
                 ),
-                const SizedBox(width: 8),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(ownerSpecChanged
+                ? 'La richiesta modificata richiede una nuova proposta.'
+                : 'Vuoi che proceda con questa proposta?'),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 4,
+              children: <Widget>[
                 OutlinedButton(
                   onPressed: busy ? null : onReject,
                   child: const Text('No'),
                 ),
-                const SizedBox(width: 8),
                 FilledButton.icon(
-                  onPressed: busy ? null : onConfirm,
+                  onPressed: busy || !validSpec ? null : onConfirm,
                   icon: const Icon(Icons.build_outlined),
-                  label: const Text('Sì, procedi'),
+                  label: Text(ownerSpecChanged ? 'Rivedi proposta' : 'Sì, procedi'),
                 ),
               ],
             ),
@@ -1490,6 +1699,7 @@ class _WorkshopComposer extends StatelessWidget {
     required this.busy,
     required this.onSend,
     this.busyHint,
+    this.sendBlocked = false,
   });
 
   final TextEditingController controller;
@@ -1499,6 +1709,7 @@ class _WorkshopComposer extends StatelessWidget {
   final bool busy;
 
   final String? busyHint;
+  final bool sendBlocked;
 
   final VoidCallback onSend;
 
@@ -1522,7 +1733,7 @@ class _WorkshopComposer extends StatelessWidget {
                 textInputAction: TextInputAction.newline,
                 enabled: !busy,
                 onSubmitted: (_) {
-                  if (!busy) {
+                  if (!busy && !sendBlocked) {
                     onSend();
                   }
                 },
@@ -1549,7 +1760,7 @@ class _WorkshopComposer extends StatelessWidget {
               width: 48,
               height: 48,
               child: FilledButton(
-                onPressed: busy ? null : onSend,
+                onPressed: busy || sendBlocked ? null : onSend,
                 style: FilledButton.styleFrom(
                   shape: const CircleBorder(),
                   padding: EdgeInsets.zero,
