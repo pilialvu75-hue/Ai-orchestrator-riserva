@@ -47,6 +47,22 @@ by that identifier even on test failure; cleanup failure also fails the job.
 No runtime downloads, UI interaction, screenshots, credential access, prompt
 submission or artifact upload. A missing runtime or unobservable process
 fails the smoke. This is process-liveness evidence, not interactive UI QA.
+Job 161156103809 built and installed Runner, verified its executable, then
+`simctl launch` timed out at the 60-second receipt deadline. The prior
+AIVEXUS Pet job 151940789403 successfully launched on a different, existing
+simulator; its install and launch together took about 127 seconds after
+boot completion, with no separate launch duration. Neither result identifies
+an AI Orchestrator bootstrap hang or a runner/launch-service cause.
+Keep the same deadline and fail without receipt; report bounded phase timings
+and, only on launch timeout, make one process metadata observation for the
+exact installed Runner executable. Binary output is bounded to 128 KiB and
+2048 rows within ten seconds, stderr discarded; on failure the owned ps child
+is killed if necessary and a bounded reap attempted. Malformed output and
+unavailable observation never replace the original launch timeout. Only
+counts of exact matches and eligible process states are logged, not process
+paths/arguments, UI, logs or app data.
+Even an eligible process observation is not a successful launch receipt or
+proof of Dart startup. No launch retry or relaxed success gate.
 Apple command-line simulator guidance:
 https://developer.apple.com/documentation/xcode/interacting-with-devices-using-the-command-line .
 

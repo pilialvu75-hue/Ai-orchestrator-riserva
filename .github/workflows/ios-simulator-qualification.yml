@@ -162,9 +162,11 @@ jobs:
           python3 - <<'PY'
           import hashlib
           import json
+          import os
           import pathlib
           import plistlib
           import re
+          import selectors
           import subprocess
           import time
           import uuid
@@ -175,6 +177,83 @@ jobs:
 
           def sim(*args, timeout=30):
               return run("xcrun", "simctl", *args, timeout=timeout)
+
+          def timed_sim(stage, *args, timeout=30):
+              began = time.monotonic()
+              try:
+                  result = sim(*args, timeout=timeout)
+              except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                  # Fixed stage name and exception class only: never print
+                  # tool stdout/stderr, process command lines or app data.
+                  print(f"SIM_PHASE {stage} outcome={type(error).__name__} seconds={time.monotonic()-began:.1f}", flush=True)
+                  raise
+              print(f"SIM_PHASE {stage} outcome=ok seconds={time.monotonic()-began:.1f}", flush=True)
+              return result
+
+          def eligible(state):
+              return re.fullmatch(r"[RSI][<N+ELlsXWwV-]*", state) is not None
+
+          def read_process_metadata(timeout=10, maximum_bytes=131072, maximum_rows=2048):
+              # Read bounded binary chunks instead of check_output's unbounded
+              # accumulation. On any failure stop/reap only our ps child.
+              deadline = time.monotonic() + timeout
+              child = subprocess.Popen(
+                  ["ps", "-axww", "-o", "pid=", "-o", "state=", "-o", "comm="],
+                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              data = bytearray()
+              rows = 0
+              try:
+                  with selectors.DefaultSelector() as selector:
+                      selector.register(child.stdout, selectors.EVENT_READ)
+                      while True:
+                          remaining = deadline - time.monotonic()
+                          if remaining <= 0 or not selector.select(remaining):
+                              raise TimeoutError("Process metadata deadline")
+                          chunk = os.read(child.stdout.fileno(), min(4096, maximum_bytes-len(data)+1))
+                          if not chunk:
+                              break
+                          rows += chunk.count(b"\n")
+                          if len(data)+len(chunk) > maximum_bytes or rows > maximum_rows:
+                              raise ValueError("Process metadata limit")
+                          data.extend(chunk)
+                  remaining = deadline - time.monotonic()
+                  if remaining <= 0 or child.wait(timeout=remaining) != 0:
+                      raise RuntimeError("Process metadata command failed")
+                  # Strict decoding; even binary garbage cannot replace the
+                  # original simctl launch failure or be reflected in logs.
+                  listing = data.decode("utf-8", errors="strict")
+                  if len(listing.splitlines()) > maximum_rows:
+                      raise ValueError("Process metadata row limit")
+                  return listing
+              finally:
+                  try:
+                      if child.poll() is None:
+                          try:
+                              child.kill()
+                          except ProcessLookupError:
+                              pass
+                      child.wait(timeout=2)
+                  finally:
+                      child.stdout.close()
+
+          def diagnose_launch_timeout(binary):
+              # One bounded host-process metadata observation, restricted in
+              # reporting to exact installed Runner executable path matches.
+              # No argv, environment, logs, screenshots or app data are read.
+              # This is not a launch receipt or a diagnosis of a Dart hang.
+              try:
+                  listing = read_process_metadata()
+                  states = []
+                  for row in listing.splitlines():
+                      fields = row.strip().split(None, 2)
+                      if len(fields) == 3 and fields[0].isdigit() and fields[2] == str(binary):
+                          states.append(eligible(fields[1]))
+                  print(f"SIM_LAUNCH_TIMEOUT exact_runner_matches={len(states)} eligible={sum(states)} "
+                        "receipt=missing diagnosis=unqualified", flush=True)
+              except Exception:
+                  # Diagnostics are best-effort and must never mask the
+                  # original launch TimeoutExpired, including decode failure.
+                  print("SIM_LAUNCH_TIMEOUT process_observation=unavailable receipt=missing diagnosis=unqualified", flush=True)
 
           def version(value):
               if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", value):
@@ -195,15 +274,16 @@ jobs:
           devices = json.loads(sim("list", "devices", "-j"))["devices"]
           existing = {d["udid"].upper() for entries in devices.values() for d in entries}
           available = {r["identifier"]: version(r["version"]) for r in runtimes
-                       if r.get("isAvailable") is True and r["identifier"].startswith(
-                           "com.apple.CoreSimulator.SimRuntime.iOS-")}
+                       if r.get("isAvailable") is True and isinstance(r.get("identifier"), str) and
+                       len(r["identifier"]) <= 80 and re.fullmatch(
+                           r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9]{1,3}(?:-[0-9]{1,3}){1,2}", r["identifier"])}
           choices = []
           for runtime, entries in devices.items():
               if runtime not in available or available[runtime] < minimum:
                   continue
               for device in entries:
                   kind = device.get("deviceTypeIdentifier", "")
-                  if device.get("isAvailable") is True and re.fullmatch(
+                  if device.get("isAvailable") is True and isinstance(kind, str) and len(kind) <= 100 and re.fullmatch(
                           r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[A-Za-z0-9-]+", kind):
                       choices.append((available[runtime], runtime, kind))
           if not choices:
@@ -213,7 +293,8 @@ jobs:
           name = "AIVEXUS-smoke-" + uuid.uuid4().hex
           device_id = None
           try:
-              created = sim("create", name, kind, runtime, timeout=60)
+              print(f"SIM_SELECTION runtime={runtime} type={kind}", flush=True)
+              created = timed_sim("create", "create", name, kind, runtime, timeout=60)
               if not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", created):
                   raise RuntimeError("No verified disposable simulator ID")
               if created.upper() in existing:
@@ -221,7 +302,7 @@ jobs:
               # A create receipt alone is not ownership evidence. Bind the new
               # UUID to our unique name, exact runtime and device type in inventory
               # before any boot/install or cleanup action.
-              inventory = json.loads(sim("list", "devices", "-j"))["devices"]
+              inventory = json.loads(timed_sim("inventory", "list", "devices", "-j"))["devices"]
               matches = [(r, d) for r, entries in inventory.items() for d in entries
                          if d.get("udid", "").upper() == created.upper()]
               if len(matches) != 1:
@@ -232,10 +313,10 @@ jobs:
                       observed.get("isAvailable") is not True or observed.get("state") != "Shutdown"):
                   raise RuntimeError("New simulator ownership/initial state not verified; refusing to touch it")
               device_id = created
-              sim("boot", device_id, timeout=60)
-              sim("bootstatus", device_id, "-b", timeout=180)
-              sim("install", device_id, str(app), timeout=120)
-              installed = pathlib.Path(sim("get_app_container", device_id, bundle, "app")).resolve(strict=True)
+              timed_sim("boot", "boot", device_id, timeout=60)
+              timed_sim("bootstatus", "bootstatus", device_id, "-b", timeout=180)
+              timed_sim("install", "install", device_id, str(app), timeout=120)
+              installed = pathlib.Path(timed_sim("container", "get_app_container", device_id, bundle, "app")).resolve(strict=True)
               binary = (installed / executable).resolve(strict=True)
               if binary.parent != installed:
                   raise RuntimeError("Installed executable is outside its app container")
@@ -244,7 +325,14 @@ jobs:
                       return hashlib.file_digest(stream, "sha256").digest()
               if digest(binary) != digest(app / executable):
                   raise RuntimeError("Installed executable differs from built Runner")
-              receipt = sim("launch", device_id, bundle, timeout=60)
+              print("SIM_PHASE installed_executable_hash outcome=ok", flush=True)
+              try:
+                  receipt = timed_sim("launch", "launch", device_id, bundle, timeout=60)
+              except subprocess.TimeoutExpired:
+                  diagnose_launch_timeout(binary)
+                  # Keep the original deadline and fail even if a process is
+                  # observed: the launch receipt was not obtained.
+                  raise
               match = re.fullmatch(re.escape(bundle) + r": ([1-9][0-9]*)", receipt)
               if not match:
                   raise RuntimeError("Unexpected launch receipt")
@@ -258,7 +346,7 @@ jobs:
                   state = run("ps", "-p", pid, "-o", "state=")
                   # BSD ps primary states: runnable (R), sleeping (S), idle
                   # (I) are acceptable; stopped, zombie, dead and unknown fail.
-                  if not re.fullmatch(r"[RSI][<N+ELlsXWwV-]*", state):
+                  if not eligible(state):
                       raise RuntimeError("Runner is not in an eligible live process state")
                   started = run("ps", "-p", pid, "-o", "lstart=")
                   if not started:
@@ -273,9 +361,9 @@ jobs:
           finally:
               if device_id is not None:
                   try:
-                      sim("shutdown", device_id, timeout=60)
+                      timed_sim("shutdown", "shutdown", device_id, timeout=60)
                   finally:
-                      sim("delete", device_id, timeout=60)
+                      timed_sim("delete", "delete", device_id, timeout=60)
           PY
           assert_qualification_sources
           echo 'Simulator process smoke completed; no UI interaction, inference request, signing, upload or release.'
