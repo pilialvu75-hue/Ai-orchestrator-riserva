@@ -538,10 +538,8 @@ class StellaApp extends StatelessWidget {
   const StellaApp({super.key});
 
   @override
-  Widget build(BuildContext context) => const MaterialApp(
-    debugShowCheckedModeBanner: false,
-    home: StellaPage(),
-  );
+  Widget build(BuildContext context) =>
+      const MaterialApp(debugShowCheckedModeBanner: false, home: StellaPage());
 }
 
 class StellaPage extends StatefulWidget {
