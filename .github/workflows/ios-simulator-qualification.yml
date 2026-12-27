@@ -1,0 +1,66 @@
+name: iOS simulator qualification (unsigned)
+
+# Bounded proof only. No signing, distribution, runtime claims or heavy artifacts.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'lib/native/runtime/local_runtime_provider_factory.dart'
+      - 'lib/core/runtime/inference/cloud_routing_bootstrap.dart'
+      - 'lib/core/runtime/inference/runtime_self_test_service.dart'
+      - 'test/native/runtime/ios_local_runtime_factory_test.dart'
+      - '.github/workflows/ios-simulator-qualification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ios-simulator-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  simulator-build:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Record toolchain and generate iOS target only if absent
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version --machine | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["frameworkRevision"] == "6a19cca56475dbfba1478ee68d7bd0c2ef891da1", "Unexpected Flutter revision"; print("Flutter framework revision verified")'
+          xcodebuild -version
+          if [[ -e ios || -L ios ]]; then
+            test -d ios && test ! -L ios
+          else
+            template="$(mktemp -d "$RUNNER_TEMP/aio-ios-template.XXXXXX")"
+            flutter create --no-pub --platforms ios --org com.aiorchestrator --project-name ai_orchestrator "$template/ai_orchestrator"
+            test -f "$template/ai_orchestrator/ios/Runner.xcodeproj/project.pbxproj"
+            test -f "$template/ai_orchestrator/ios/Runner/Info.plist"
+            cp -R "$template/ai_orchestrator/ios" ios
+          fi
+          test -f ios/Runner.xcodeproj/project.pbxproj
+          plutil -lint ios/Runner/Info.plist
+          git diff --exit-code -- .
+      - name: Resolve existing locked dependencies and test iOS refusal
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter test test/native/runtime/ios_local_runtime_factory_test.dart
+          git diff --exit-code -- .
+      - name: Build simulator bundle without signing or launching
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter build ios --simulator --debug --no-codesign --no-pub --target lib/main.dart
+          test -f build/ios/iphonesimulator/Runner.app/Info.plist
+          test -f build/ios/iphonesimulator/Runner.app/Runner
+          git diff --exit-code -- .
+          echo 'iOS simulator bundle built; no device install, launch, provider call or release.'

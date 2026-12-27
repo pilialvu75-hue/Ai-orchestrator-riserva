@@ -143,7 +143,11 @@ abstract final class CloudRoutingBootstrap {
     }
     final assistantLocalRuntimeProvider =
         AssistantWebContinuationLocalRuntimeProvider(
-      delegate: residentAssistantRuntime,
+      // iOS has no qualified resident or executable local engine. Route
+      // straight to its explicit refusal adapter, not the CLI fallback log.
+      delegate: !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS
+          ? sl<LocalRuntimeProvider>()
+          : residentAssistantRuntime,
     );
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
       // Start the measured GPU model while the UI opens, without a synthetic
