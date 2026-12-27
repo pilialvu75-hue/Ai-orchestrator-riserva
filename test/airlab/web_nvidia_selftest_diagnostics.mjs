@@ -450,3 +450,27 @@ test('prototype deadline cancels the polling delay without another request', asy
   assert.equal((await result.json()).error.failureKind, 'upstream_timeout');
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+test('owner AUTO continues after HTTP 410 only over configured free routes', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push(new URL(url).hostname);
+    if (calls.length === 1) return new Response('private provider message', {status:410});
+    assert.equal(body.model, 'google/gemma-4-31b-it:free');
+    assert.deepEqual(body.provider.max_price,{prompt:0,completion:0});
+    return Response.json({model:body.model,choices:[{
+      finish_reason:'stop',message:{content:'PROPOSAL: Registro spese offline'},
+    }]});
+  });
+  const result = await onRequest({
+    request:new Request('https://aivexus.pages.dev/api/cantiere/inference',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({version:1,capability:'orchestration',messages:[{role:'user',content:'Synthetic only'}]}),
+    }),
+    env:{AIVEXUS_WEB_GEMINI_API_KEY:'synthetic-google',AIVEXUS_WEB_OPENROUTER_API_KEY:'synthetic-router'},
+  },{productionOwner:true});
+  assert.equal(result.status,200);
+  assert.deepEqual(calls,['generativelanguage.googleapis.com','openrouter.ai']);
+  assert.equal((await result.json()).text,'PROPOSAL: Registro spese offline');
+});
