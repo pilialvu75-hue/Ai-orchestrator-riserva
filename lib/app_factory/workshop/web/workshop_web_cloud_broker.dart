@@ -135,6 +135,8 @@ final class WorkshopWebCloudBrokerClient {
   }
 }
 
+const retiredProposalError = 'Cantiere Web Cloud broker failed (HTTP 410).';
+
 /// Browser-safe RuntimeInferenceProvider that delegates one Cantiere
 /// capability to the same-origin server-side broker.
 ///
@@ -254,6 +256,13 @@ final class WorkshopWebCloudRuntimeProvider
       return;
     }
 
+    if (response.statusCode == 410) {
+      yield InferenceResponse.error(
+        retiredProposalError,
+        providerId: 'web_auto',
+      );
+      return;
+    }
     if (response.statusCode != 200) {
       yield InferenceResponse.error(
         'Cantiere Web Cloud broker failed (HTTP ${response.statusCode}).',

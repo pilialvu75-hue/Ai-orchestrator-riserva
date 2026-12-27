@@ -273,9 +273,9 @@ export function catalogViews(pages, accession) {
 }
 
 // Local files never leave the browser. Named views take precedence over capture order.
-export function classifyPhotoSet(files) {
+export function classifyPhotoSet(files, previous = {}) {
   if (files.length > 5) throw new RangeError('Seleziona al massimo cinque viste della stessa posa.');
-  const result = {}, unnamed = [];
+  const result = {...previous}, unnamed = [];
   const labels = {
     back: /^(back|rear|retro|dietro|posteriore|dos)$/,
     left: /^(sinistra|sinistro|left|gauche)$/,
@@ -296,6 +296,7 @@ export function classifyPhotoSet(files) {
     if (result[key] || (key === 'side' && result.left)) continue;
     result[key] = unnamed.shift();
   }
+  if (Object.keys(result).length > 5) throw new RangeError('Seleziona al massimo cinque viste della stessa posa.');
   if (unnamed.length) throw new RangeError('Specifica le angolazioni nei nomi dei file.');
   return result;
 }
@@ -462,6 +463,84 @@ function projectionLimits(front, side, nx, ny, rows) {
 }
 
 
+// Two disjoint silhouettes in a row can create four phantom intersections.
+// In figure mode estimate a stable trunk axis from the middle of the object.
+// Only pair a narrow outlying span with an extended side contour. The split
+// fades at the joint. Never impose this prior on mechanical parts.
+function figureDepthBands(front, side, nx, ny, rows) {
+  function ranges(mask, width, row) {
+    const line = mask.subarray(row*width,(row+1)*width);
+    const runs = [];
+    for (let i=0; i<width;) {
+      if (!line[i]) { i++; continue; }
+      const start = i;
+      while (i<width && line[i]) i++;
+      const last = runs.at(-1);
+      if (last && start-last.end <= width*0.045) last.end = i;
+      else runs.push({start,end:i});
+    }
+    return runs.map(({start,end})=>({start,end,width:end-start,center:(start+end)/2}));
+  }
+  const spans = Array.from({length:rows},(_,r)=>ranges(side,ny,r));
+  const cores = spans.slice(Math.floor(rows*0.25),Math.ceil(rows*0.65))
+    .filter(line=>line.length).map(line=>line.reduce((a,b)=>a.width>b.width?a:b));
+  if (!cores.length) return [];
+  const median = key => cores.map(s=>s[key]).sort((a,b)=>a-b)[Math.floor(cores.length/2)];
+  const center = median('center'), width = median('width');
+  const bands = [];
+  const sections = Array.from({length:rows},(_,r)=>ranges(front,nx,r));
+  for (let r=0;r<rows;r++) {
+    const line = sections[r];
+    const depth = spans[r];
+    if (line.length!==2 || !depth.length || depth.length>2) continue;
+    const [main,tip] = line.sort((a,b)=>b.width-a.width);
+    if (tip.width>0.72*main.width || Math.abs(main.center-tip.center)<0.32*nx) continue;
+    const near=depth[0].start, far=depth.at(-1).end;
+    const direction=far-center>center-near?1:-1;
+    const reach=direction>0?far-center:center-near;
+    if (reach<0.56*width || center<=near || center>=far) continue;
+    const cut=center+direction*Math.max(width*0.36,reach*0.57);
+    bands[r]={cut,direction,split:(main.center+tip.center)/2,tipRight:tip.center>main.center};
+  }
+  // Reject isolated detections. Interpolate through small gaps rather than
+  // switching back to a full cross product for a single noisy scanline.
+  const gap = Math.max(2,Math.round(rows*0.045));
+  let last = -1;
+  for (let r=0;r<rows;r++) {
+    const here=bands[r];
+    if (!here) continue;
+    const prev=bands[last];
+    if (prev && r-last<=gap && prev.direction===here.direction && prev.tipRight===here.tipRight) {
+      for (let j=last+1;j<r;j++) {
+        const t=(j-last)/(r-last);
+        bands[j]={...prev,cut:prev.cut*(1-t)+here.cut*t,split:prev.split*(1-t)+here.split*t};
+      }
+    }
+    last=r;
+  }
+  for (let i=0;i<rows;) {
+    if (!bands[i]) { i++; continue; }
+    const start=i;
+    while (i<rows && bands[i]?.direction===bands[start].direction &&
+      bands[i].tipRight===bands[start].tipRight) i++;
+    if (i-start<gap) { bands.fill(null,start,i); continue; }
+    // Use one depth boundary per track. A single truncation or a cast
+    // shadow must not flip the association halfway down a thin limb.
+    const cuts = bands.slice(start,i).map(b=>b.cut).sort((a,b)=>a-b);
+    const cut = cuts[Math.floor(cuts.length/2)];
+    for (let j=start;j<i;j++) {
+      const row = spans[j];
+      if (!row.length) { bands[j]=null; continue; }
+      const weight = Math.min(1,(i-j)/gap);
+      const far = bands[j].direction===1 ? row.at(-1).end : row[0].start;
+      const near = bands[j].direction===1 ? row[0].start : row.at(-1).end;
+      bands[j].mainEnd = far + (cut-far)*weight;
+      bands[j].tipStart = near + (cut-near)*weight;
+    }
+  }
+  return bands;
+}
+
 export function reconstructPhotoVolume(profiles, dimensions) {
   if (!profiles.front || !profiles.side) {
     if (!profiles.top || !(profiles.front || profiles.side)) throw new RangeError('Servono due viste ortogonali: frontale, laterale o superiore.');
@@ -516,12 +595,19 @@ export function reconstructPhotoVolume(profiles, dimensions) {
   const top = profiles.top && mask(profiles.top, nx, ny);
   const fx = profiles.rounded && ellipticalSections(front,nx);
   const sy = profiles.rounded && ellipticalSections(side,ny);
+  const bands = profiles.figure && !top && figureDepthBands(front,side,nx,ny,rows);
   const limits = profiles.figure && !top && projectionLimits(front,side,nx,ny,rows);
   for (let z = baseRows; z < nz; z++) {
     const row = nz - z - 1;
     for (let y = 0; y < ny; y++) {
       if (!side[row * ny + y]) continue;
       for (let x = 0; x < nx; x++) {
+        const band = bands && bands[row];
+        if (band) {
+          const tip = (x+0.5 > band.split) === band.tipRight;
+          const depth = (y+0.5-(tip ? band.tipStart : band.mainEnd))*band.direction;
+          if (tip ? depth < -1 : depth > 1) continue;
+        }
         const limit = limits && limits[row];
         if (limit && y<limit.core) {
           const t = (limit.core-y)/(limit.core-limit.near);
@@ -757,6 +843,9 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   const message = automatic.querySelector('output');
   const titleField = automatic.querySelector('[data-museum-title]');
   const batch = automatic.querySelector('[data-batch]');
+  const additions = automatic.querySelector('[data-add-views]');
+  const count = automatic.querySelector('[data-view-count]');
+  let localViews = {};
   const fields = [automatic.querySelector('[data-width]'),automatic.querySelector('[data-depth]'),heightField];
   const rotation = automatic.querySelector('[data-rotation]');
   const relief = automatic.querySelector('[data-relief]');
@@ -785,7 +874,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (run.disabled) rerun = true;
   },{signal});
   for (const field of fields) field.addEventListener('change', () => {
-    if (batch.files.length || automatic.querySelector('[data-front]').files.length ||
+    if (Object.keys(localViews).length || automatic.querySelector('[data-front]').files.length ||
         automatic.querySelector('[data-side]').files.length) autoRun();
     else {
       invalidate();
@@ -806,7 +895,34 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     if (run.disabled) rerun = true;
     message.textContent = t('Dati pubblici modificati. Ripeti l’analisi.');
   },{signal});
-  for (const field of automatic.querySelectorAll('input[type=file],input[type=checkbox]')) {
+  const showCount = () => {
+    count.textContent = t('Foto locali selezionate: ') + Object.keys(localViews).length;
+  };
+  automatic.querySelector('[data-clear-views]').addEventListener('click', () => {
+    for (const field of automatic.querySelectorAll('input[type=file]')) field.value = '';
+    localViews = {};
+    invalidate();
+    rerun = false;
+    showCount();
+    message.textContent = t('Foto locali rimosse.');
+  }, {signal});
+  for (const field of [batch, additions]) {
+    field.addEventListener('change', () => {
+      if (!field.files.length) return;
+      try {
+        localViews = classifyPhotoSet([...field.files], field === batch ? {} : localViews);
+        showCount();
+        autoRun();
+      } catch (error) {
+        invalidate();
+        rerun = false;
+        message.textContent = t(error.message);
+      } finally {
+        field.value = '';
+      }
+    }, {signal});
+  }
+  for (const field of automatic.querySelectorAll('input[data-front],input[data-side],input[type=checkbox]')) {
     field.addEventListener('change',autoRun,{signal});
   }
   run.addEventListener('click', () => void prepare(true), {signal});
@@ -814,6 +930,8 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   async function prepare(allowCatalog) {
     if (signal.aborted || run.disabled) return;
     invalidate();
+    const version = preparationVersion;
+    const current = () => !signal.aborted && version === preparationVersion;
     let accession = code.value.trim().toUpperCase();
     const title = titleField.value.trim();
     const snapshot = currentVersion();
@@ -821,6 +939,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     let height = heightField.valueAsNumber;
     let catalogHeight = catalogMeasurement != null &&
       catalogMeasurement.value === height && catalogMeasurement.accession === accession;
+    let retrievedMeasurement = null;
     const sources = [];
     const originals = {};
     profiles.rounded = /statuett|scultur|sculptur|figurine/i.test(description);
@@ -834,7 +953,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       return response;
     };
     try {
-      const files = classifyPhotoSet([...batch.files]);
+      const files = {...localViews};
       for (const axis of ['front','side']) {
         const file = automatic.querySelector('[data-' + axis + ']').files[0];
         if (file) files[axis] = file;
@@ -846,7 +965,10 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       ]) {
         const masks = [];
         for (const [file,mirror] of candidates) {
-          if (file) masks.push(await readPhotoMask(file,mirror));
+          if (file) {
+            masks.push(await readPhotoMask(file,mirror));
+            if (!current()) return;
+          }
         }
         if (masks.length) {
           originals[axis] = masks[0];
@@ -867,7 +989,10 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         url.search = new URLSearchParams({action:'query', generator:'search', gsrnamespace:'6',
           gsrsearch:accession ? 'intitle:"' + accession + '"' : 'intitle:"' + title + '" intitle:"Getty Museum"', gsrlimit:'12', prop:'imageinfo',
           iiprop:'url|metadata', iiurlwidth:'960', format:'json', origin:'*'});
-        const data = await (await load(url)).json();
+        const response = await load(url);
+        if (!current()) return;
+        const data = await response.json();
+        if (!current()) return;
         if (data.error) throw new RangeError('Ricerca temporaneamente non disponibile.');
         if (!accession) {
           if (data.continue) throw new RangeError('Troppe corrispondenze. Indica il codice di inventario.');
@@ -877,7 +1002,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
         if (Number.isNaN(height) && found.height >= 0.1 && found.height <= 500) {
           height = found.height;
           catalogHeight = true;
-          catalogMeasurement = {value:height, accession};
+          retrievedMeasurement = {value:height, accession};
         }
         for (const axis of ['front','side']) {
           if (profiles[axis]) continue;
@@ -887,8 +1012,13 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
           for (const [address,mirror] of candidates) {
             if (!address || signal.aborted) continue;
             try {
-              masks.push(await readPhotoMask(await (await load(address)).blob(), mirror));
+              const response = await load(address);
+              if (!current()) return;
+              const blob = await response.blob();
+              if (!current()) return;
+              masks.push(await readPhotoMask(blob, mirror));
             } catch { /* try the opposite view before asking for a photo */ }
+            if (!current()) return;
           }
           if (!masks.length) continue;
           originals[axis] = masks[0];
@@ -916,8 +1046,9 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       if (dimensions.some(value => !Number.isFinite(value) || value < 0.1 || value > 500)) {
         throw new RangeError('Ogni misura deve essere compresa tra 0,1 e 500 mm.');
       }
-      if (rerun) return;
-      if (signal.aborted || currentVersion() !== snapshot) { message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.'; return; }
+      if (!current() || rerun) return;
+      if (currentVersion() !== snapshot) { message.textContent = 'Anteprima cambiata. Ripeti per aggiornare.'; return; }
+      if (retrievedMeasurement) catalogMeasurement = retrievedMeasurement;
       if (catalogHeight && heightField.value === '') {
         heightField.value = String(height);
         // Keep the retrieved public measurement editable.
@@ -928,7 +1059,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       message.textContent = summary(prepared) + ' ' + t('Controlla le quote e conferma la generazione STL.');
       generate.disabled = false;
     } catch (error) {
-      message.textContent = error instanceof RangeError ? error.message : 'Recupero non riuscito. Riprova o usa foto locali.';
+      if (current()) message.textContent = error instanceof RangeError ? error.message : 'Recupero non riuscito. Riprova o usa foto locali.';
     } finally {
       run.disabled = false;
       if (rerun && !signal.aborted) { rerun = false; void prepare(false); }

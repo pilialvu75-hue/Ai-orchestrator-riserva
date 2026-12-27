@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 
 const builder = 'scripts/web/build_counter_smoke.py';
-const python = process.env.AIVEXUS_COUNTER_PYTHON || 'python3';
+const python = process.env.AIVEXUS_COUNTER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 const digest = (buffer) => createHash('sha256').update(buffer).digest('hex');
 
 function execute(args) {

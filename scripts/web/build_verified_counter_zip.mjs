@@ -10,7 +10,7 @@ const builder = fileURLToPath(new URL('./build_verified_counter_zip.py', import.
 // Only for the trusted Node/Python runner. The browser never supplies a command,
 // path, or input to the fixed counter build.
 export async function buildAndTestCounter() {
-  const python = process.env.AIVEXUS_COUNTER_PYTHON || 'python3';
+  const python = process.env.AIVEXUS_COUNTER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const env = { AIVEXUS_COUNTER_PYTHON: python };
   for (const name of ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR']) {
     if (process.env[name]) env[name] = process.env[name];

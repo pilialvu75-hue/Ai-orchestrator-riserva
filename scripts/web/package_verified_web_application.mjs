@@ -15,7 +15,7 @@ export async function packageVerifiedWebApplication(verification) {
   if (sourceSha256 !== attempts.at(-1).sourceSha256 || Buffer.byteLength(serialized) > 65536) {
     throw new Error('Verified application source has changed');
   }
-  const python = process.env.AIVEXUS_COUNTER_PYTHON || 'python3';
+  const python = process.env.AIVEXUS_COUNTER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const env = {};
   for (const key of ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'TMPDIR']) {
     if (process.env[key]) env[key] = process.env[key];

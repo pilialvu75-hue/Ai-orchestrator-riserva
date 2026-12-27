@@ -12,7 +12,7 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { mountStudioPhotoMeasurement, classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
@@ -941,6 +941,15 @@ test('uses catalog data only for matching inventory numbers and isolates uneven 
   assert.deepEqual(readStudioStl(stl,true).bounds,[[0,24],[0,24],[0,54]]);
 });
 
+test('adding a missing side preserves the first upload and refuses conflicting labels', () => {
+  const front = {name:'roma-front.jpg'}, right = {name:'roma-right_side.jpg'};
+  const first = classifyPhotoSet([front]);
+  assert.deepEqual(classifyPhotoSet([right], first), {front, right});
+  assert.deepEqual(classifyPhotoSet([{name:'IMG_02.jpg'}], first), {front, side:{name:'IMG_02.jpg'}});
+  assert.throws(() => classifyPhotoSet([front], first), /stessa vista/);
+  assert.deepEqual(first, {front});
+});
+
 test('recognizes a public museum title, rejects ambiguity and avoids treating width as height', () => {
   const title = museumTitle('Riproduci la statuetta da fotografia del Getty Museum, Roma o Virtus, altezza originale 331 mm.');
   assert.equal(title, 'Roma or Virtus');
@@ -1114,9 +1123,10 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
       }
       function select(count) {
         const selection = new DataTransfer();
-        files.slice(0,count).forEach(file => selection.items.add(file));
-        pick.files=selection.files;
-        pick.dispatchEvent(new Event('change'));
+        selection.items.add(files[count-1]);
+        const field = count===1 ? pick : root.querySelector('[data-add-views]');
+        field.files=selection.files;
+        field.dispatchEvent(new Event('change'));
       }
       const status = root.querySelector('[data-auto-status]');
       new MutationObserver(async ()=>{
@@ -1274,3 +1284,112 @@ test('Chromium Studio owner pilot looks up only a confirmed public inventory and
     ]});
     assert.equal(result.status,'passed',JSON.stringify(result));
   });
+test('figure mode limits false depths on a raised arm and respects a measured top', () => {
+  const view = predicate => ({
+    w:96,h:96,mask:Uint8Array.from({length:96*96},(_,i)=>Number(predicate(i%96,Math.floor(i/96)))),
+  });
+  const front = view((x,r) => x<36 || (r<30 && x>=81) || (r>=30 && r<40));
+  const side = view((y,r) => (y>=20 && y<55) || (r<40 && y>=55));
+  const volume = reconstructPhotoVolume({front,side,figure:true,rounded:true},[96,96,96]);
+  assert.ok(inspectPhotoStlTopology(volume).edgeCheckPassed);
+  const mid = readStudioStl(volume,true).faces.flat().filter(([x,y,z]) => z>76 && z<81);
+  assert.ok(mid.some(([x,y])=>x>80 && y>80));
+  assert.ok(mid.some(([x,y])=>x<36 && y<35));
+  assert.ok(!mid.some(([x,y])=>(x<36 && y>76) || (x>80 && y<40)));
+  const top = view(()=>true);
+  const measured = {front,side,top,rounded:true};
+  assert.deepEqual(reconstructPhotoVolume({...measured,figure:true},[96,96,96]),
+    reconstructPhotoVolume(measured,[96,96,96]));
+});
+
+// Exercise the real automatic-photo event handlers with a deliberately
+// suspended image decode. No public catalog or user photo is involved.
+test('clearing local views invalidates pending success and failure completions', async () => {
+  const descriptor = key => Object.getOwnPropertyDescriptor(globalThis,key);
+  const old = Object.fromEntries(['createImageBitmap','document','fetch'].map(key=>[key,descriptor(key)]));
+  const field = () => {
+    let value='', files=[];
+    return {
+      events:{}, disabled:false, checked:false, validity:{valid:true}, textContent:'',
+      addEventListener(name,fn){ this.events[name]=fn; },
+      fire(name){ return this.events[name](); },
+      get value(){ return value; }, set value(next){ value=String(next); if(next==='') files=[]; },
+      get valueAsNumber(){ return value==='' ? NaN : Number(value); },
+      get files(){ return files; }, set files(next){ files=next; },
+    };
+  };
+  const views = ['[data-batch]','[data-add-views]','[data-front]','[data-side]'];
+  try {
+    globalThis.fetch = () => { throw new Error('Unexpected public lookup'); };
+    globalThis.document = {createElement:()=>({getContext:()=>({
+      translate(){},scale(){},drawImage(){},
+      getImageData(){
+        const width=48,height=48,data=new Uint8ClampedArray(width*height*4);
+        for(let y=0;y<height;y++) for(let x=0;x<width;x++){
+          const i=4*(y*width+x),v=(x>=10&&x<38&&y>=8&&y<40)?0:255;
+          data[i]=data[i+1]=data[i+2]=v; data[i+3]=255;
+        }
+        return {width,height,data};
+      },
+    })})};
+    for (const [clear,fail,queued] of [[false,false,false],[false,true,false],
+      [true,false,false],[true,true,false],[true,false,true]]) {
+      const fields=new Map(), get=key=>{
+        if(!fields.has(key)) fields.set(key,field());
+        return fields.get(key);
+      };
+      const automatic={querySelector:get,querySelectorAll(selector){
+        return (selector==='input[type=file]' ? views :
+          ['[data-front]','[data-side]','[data-rotation]','[data-relief]']).map(get);
+      }};
+      const other=new Map(),panel={querySelector(key){
+        if(key==='[data-auto-photo]')return automatic;
+        // The unused manual photo canvas is deliberately unavailable.
+        if(key==='canvas')return {getContext:()=>null};
+        if(!other.has(key))other.set(key,field());
+        return other.get(key);
+      }};
+      let resume, reject, calls=0;
+      const deferred=new Promise((yes,no)=>{resume=yes; reject=no;});
+      globalThis.createImageBitmap=async()=>{
+        if(++calls===1)await deferred;
+        return {width:48,height:48,close(){}};
+      };
+      const signal=new AbortController().signal;
+      let generated=0;
+      mountStudioPhotoMeasurement(panel,()=>{},signal,()=>{},()=>{generated++;},
+        value=>value,'40 x 30 x 50 mm',()=>0);
+      const batch=get('[data-batch]'), add=get('[data-add-views]'), run=get('[data-auto-analyze]'),
+        generate=get('[data-auto-generate]'), count=get('[data-view-count]'), status=get('output');
+      const photo=name=>({name,size:50,type:'image/png'});
+      batch.files=[photo('fixture-front.png'),photo('fixture-side.png')];
+      batch.fire('change');
+      assert.equal(run.disabled,true);
+      assert.equal(calls,1);
+      if(queued){add.files=[photo('fixture-top.png')];add.fire('change');}
+      if(clear){
+        get('[data-clear-views]').fire('click');
+        assert.equal(generate.disabled,true);
+        assert.equal(count.textContent,'Foto locali selezionate: 0');
+      }
+      if(fail)reject(new RangeError('Fixture decode failure'));else resume();
+      for(let tick=0;tick<10&&run.disabled;tick++)await new Promise(resolve=>setTimeout(resolve,0));
+      assert.equal(run.disabled,false);
+      assert.equal(generate.disabled,clear||fail,JSON.stringify({clear,fail,queued}));
+      assert.equal(generated,0);
+      if(clear){
+        assert.equal(status.textContent,'Foto locali rimosse.');
+        assert.equal(calls,1,'must not continue decoding stale photos');
+      }else if(fail){
+        assert.match(status.textContent,/Fixture decode failure/);
+      }else{
+        assert.match(status.textContent,/Controlla le quote/);
+        assert.equal(calls,2);
+      }
+    }
+  } finally {
+    for(const [key,value] of Object.entries(old)){
+      if(value)Object.defineProperty(globalThis,key,value);else delete globalThis[key];
+    }
+  }
+});
