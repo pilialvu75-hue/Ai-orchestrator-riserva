@@ -15,6 +15,56 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'aivexus_test_fixtures.dart';
 
 void main() {
+  for (final (status, platform) in [(410,'Web'), (401,'Web'), (403,'Web'), (429,'Web'), (410,'Android')]) {
+    testWidgets('$platform broker $status preserves the request and approval gate', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final store = await WorkshopWebProjectStorage.open();
+      final project = await store.saveProject(aivexusProject('offline').copyWith(
+        status: WorkshopWebProjectStatus.blocked,
+        platforms: [platform],
+        error: 'Cantiere Web Cloud broker failed (HTTP $status).',
+      ));
+      final provider = _ProposalProvider();
+      final controller = WorkshopChatController(
+        inferenceGateway: WorkshopInferenceGateway(provider: provider),
+      );
+      addTearDown(controller.dispose);
+      String? brief;
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: WorkshopWebProjectsPage(
+        controller: controller, storage: store, onOpenWebStudio: (id, value) {
+          expect(id, project.id);
+          brief = value;
+        },
+      ))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('offline'));
+      await tester.pumpAndSettle();
+      final recover = find.text('Usa la richiesta come proposta');
+      if (status != 410 || platform != 'Web') {
+        expect(recover, findsNothing);
+        return;
+      }
+      await tester.ensureVisible(recover);
+      await tester.pumpAndSettle();
+      await tester.tap(recover);
+      await tester.pumpAndSettle();
+      final ready = (await store.loadAll()).single;
+      expect(ready.status, WorkshopWebProjectStatus.proposalReady);
+      expect(ready.error, isNull);
+      expect(ready.goal, project.goal);
+      expect(brief, isNull);
+      expect(find.text('Inizia creazione'), findsNothing);
+      for (final label in ['Approva progetto','Approva','Inizia creazione']) {
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+      expect(brief, startsWith(project.goal));
+      expect(provider.calls, 0);
+    });
+  }
+
   testWidgets('draft removal is confirmed and the same draft can be restored',
       (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});

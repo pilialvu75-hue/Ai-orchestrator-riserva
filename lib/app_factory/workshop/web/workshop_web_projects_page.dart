@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
 import 'workshop_web_cad_preview_page.dart';
+import 'workshop_web_cloud_broker.dart' show retiredProposalError;
 import 'workshop_web_image_page.dart';
 import 'workshop_web_comic_page.dart';
 
@@ -460,6 +461,37 @@ proposta breve, concreta e approvabile.
     }
 
     _editingProject = await _persist(project);
+  }
+
+  // A retired inference endpoint can leave a persisted Web brief at 5%.
+  // Only restore the proposal step. Approval and generation stay separate.
+  bool _canReviewBrief(WorkshopWebProject project) =>
+      !project.isReadOnly &&
+      project.projectKind == AivexusProjectKind.software &&
+      project.status == WorkshopWebProjectStatus.blocked &&
+      project.platforms.length == 1 &&
+      project.platforms.single.toLowerCase() == 'web' &&
+      project.goal.trim().isNotEmpty &&
+      (project.proposal?.trim().isEmpty ?? true) &&
+      project.error?.trim() == retiredProposalError;
+
+  Future<void> _reviewBrief(WorkshopWebProject project) async {
+    if (_busy || !_canReviewBrief(project) || _selectedProject != project) return;
+    setState(() => _busy = true);
+    try {
+      await _persist(project.copyWith(
+        status: WorkshopWebProjectStatus.proposalReady,
+        progress: 0.10,
+        currentPhase: 'Proposta pronta',
+        currentItem: 'Attende approvazione del proprietario',
+        proposal: _tr('Proposta manuale basata sulla richiesta originale.'),
+        clearError: true,
+      ));
+    } catch (error) {
+      _storageError(error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _approveProject() async {
@@ -1042,11 +1074,21 @@ proposta breve, concreta e approvabile.
                   child: ListTile(
                     leading: const Icon(Icons.error_outline),
                     title: Text(_tr('Errore')),
-                    subtitle: Text(project.error!),
+                    subtitle: Text(_canReviewBrief(project)
+                        ? _tr('Servizio di analisi non disponibile (HTTP 410).')
+                        : project.error!),
                   ),
                 ),
               ],
               const SizedBox(height: 18),
+              if (_canReviewBrief(project) && widget.onOpenWebStudio != null) ...[
+                Text(_tr('Il modello non è disponibile. Puoi usare la descrizione come proposta e approvarla prima della generazione.')),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _reviewBrief(project),
+                  icon: const Icon(Icons.description_outlined),
+                  label: Text(_tr('Usa la richiesta come proposta')),
+                ),
+              ],
               if (project.isReadOnly)
                 Card(
                   child: ListTile(
