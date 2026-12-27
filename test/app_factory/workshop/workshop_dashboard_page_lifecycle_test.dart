@@ -773,8 +773,17 @@ void main() {
     ).first;
     expect(tester.widget<FilledButton>(sendButton).onPressed, isNull);
     expect(tester.widget<TextField>(composer).enabled, isTrue);
-    await tester.tap(sendButton, warnIfMissed: false);
-    await tester.tap(composer);
+    // The disabled button cannot invoke Send. Wait for the real transient
+    // error to expire before exercising the editable composer/keyboard.
+    final error = find.byType(SnackBar);
+    expect(error, findsOneWidget);
+    expect(find.textContaining('fixture save refusal'), findsOneWidget);
+    await tester.pump(tester.widget<SnackBar>(error).duration);
+    await tester.pumpAndSettle();
+    expect(error, findsNothing);
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNull);
+    expect(composer.hitTestable(), findsOneWidget);
+    await tester.tap(composer.hitTestable());
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(saved, hasLength(2));
@@ -845,11 +854,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(provider.requests, hasLength(1));
     expect(saves, 2);
-    await tester.tap(find.text('No'));
+    final error = find.byType(SnackBar);
+    expect(error, findsOneWidget);
+    expect(find.textContaining('fixture save refusal'), findsOneWidget);
+    expect(find.text('No').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('No').hitTestable());
     await tester.pumpAndSettle();
     expect(spec, findsNothing);
     expect(tester.widget<TextField>(composer).controller!.text, unsent);
-    await tester.tap(find.byIcon(Icons.send));
+    // A floating SnackBar may still cover Send after rejecting. Let the
+    // actual notification expire instead of tapping through its barrier.
+    if (error.evaluate().isNotEmpty) {
+      await tester.pump(tester.widget<SnackBar>(error).duration);
+      await tester.pumpAndSettle();
+    }
+    expect(error, findsNothing);
+    expect(find.byIcon(Icons.send).hitTestable(), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.send).hitTestable());
     await tester.pumpAndSettle();
     expect(saves, 3);
     expect(provider.requests, hasLength(2));
