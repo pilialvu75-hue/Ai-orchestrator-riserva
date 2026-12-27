@@ -252,6 +252,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
   TokenStream _streamInference({required InferenceRequest request,
       required CancellationToken cancellationToken, bool verification = false,
       bool? cpuOnlyOverride, String? workshopRole, bool windowsLiveStrict = false,
+      Set<String> failedLiveGpuBackends = const <String>{},
       WorkshopWindowsBackendPreference workshopWindowsBackend =
           WorkshopWindowsBackendPreference.inherit}) async* {
     if (windowsLiveStrict && (!_isWindowsHost() || !_isModernWindowsHost() ||
@@ -259,6 +260,12 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
       yield InferenceResponse.error('Live Windows: runtime moderno o misure di memoria non disponibili. Il modello resta selezionato.');
       return;
     }
+    // A strict Live startup failure can be specific to the current request
+    // or overlay. Exclude that backend only during this bounded fallback
+    // chain; do not poison the shared Chat/Workshop/preparation quarantine.
+    // Previously established shared unavailability still applies.
+    bool cudaUnavailable() => _cudaUnavailable || failedLiveGpuBackends.contains('cuda');
+    bool gpuUnavailable() => _gpuUnavailable || failedLiveGpuBackends.contains('vulkan');
     final isWorkshop = workshopRole != null;
     final workshopWindows = isWorkshop && _isWindowsHost() && _isModernWindowsHost();
     final explicitWorkshopGpu = workshopWindows &&
@@ -475,8 +482,8 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
           final readings = <String, List<WindowsGpuDeviceCapacity>>{};
           for (final backend in cpuOnly ? const <String>[] : const ['cuda', 'vulkan']) {
             if (cancellationToken.isCancelled) break;
-            if (backend == 'cuda' && (!_cudaQaEnabled() || _cudaUnavailable)) continue;
-            if (backend == 'vulkan' && _gpuUnavailable) continue;
+            if (backend == 'cuda' && (!_cudaQaEnabled() || cudaUnavailable())) continue;
+            if (backend == 'vulkan' && gpuUnavailable()) continue;
             final candidate = p.join(p.dirname(executable), '..', 'runtime-$backend', 'llama-server.exe');
             if (!File(candidate).existsSync()) continue;
             final listing = await _listGpuDevices(candidate);
@@ -606,7 +613,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         gpuExecutable = p.join(p.dirname(executable), '..', 'runtime-${plan.backend}', 'llama-server.exe');
       }
       RuntimeEventLog.instance.emit('[WINDOWS_MODEL_ADMISSION] result=allowed backend=${plan.backend} requested_gpu_layers=${plan.layers}');
-    } else if (!cpuOnly && _isWindowsHost() && _cudaQaEnabled() && !_cudaUnavailable &&
+    } else if (!cpuOnly && _isWindowsHost() && _cudaQaEnabled() && !cudaUnavailable() &&
         _isModernWindowsHost() &&
         AssistantWindowsGpuPolicy.supports(request.modelId!)) {
       final candidate = p.join(p.dirname(executable), '..', 'runtime-cuda', 'llama-server.exe');
@@ -626,7 +633,7 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         }
       }
     }
-    if (!cpuOnly && !largeAdmission && gpuDevice == null && _isWindowsHost() && !_gpuUnavailable &&
+    if (!cpuOnly && !largeAdmission && gpuDevice == null && _isWindowsHost() && !gpuUnavailable() &&
         _isModernWindowsHost() &&
         AssistantWindowsGpuPolicy.supports(request.modelId!)) {
       final candidate = p.join(p.dirname(executable), '..', 'runtime-vulkan', 'llama-server.exe');
@@ -773,17 +780,23 @@ final class AssistantResidentLocalRuntimeProvider extends LocalRuntimeProvider {
         yield InferenceResponse.error('Large model inference failed. No unbudgeted fallback was attempted.');
       } else if (chunks == 0) {
         if (gpuExecutable != null) {
-          if (gpuBackend == 'cuda') {
-            _cudaUnavailable = true;
-          } else {
-            _gpuUnavailable = true;
+          final failedBackend = gpuBackend == 'cuda' ? 'cuda' : 'vulkan';
+          if (!windowsLiveStrict) {
+            if (failedBackend == 'cuda') {
+              _cudaUnavailable = true;
+            } else {
+              _gpuUnavailable = true;
+            }
           }
-          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=${gpuBackend ?? 'unknown'} status=unavailable action=resident_fallback');
+          RuntimeEventLog.instance.emit('[ASSISTANT_LOCAL_GPU] backend=$failedBackend status=unavailable action=resident_fallback scope=${windowsLiveStrict ? 'live_request' : 'shared'}');
           if (metricId != null) metrics?.finish(metricId, success: false);
           yield* _streamInference(request: request, cancellationToken: cancellationToken,
               verification: verification, cpuOnlyOverride: cpuOnly, workshopRole: workshopRole,
               workshopWindowsBackend: workshopWindowsBackend,
-              windowsLiveStrict: windowsLiveStrict);
+              windowsLiveStrict: windowsLiveStrict,
+              failedLiveGpuBackends: windowsLiveStrict
+                  ? {...failedLiveGpuBackends, failedBackend}
+                  : const <String>{});
           return;
         }
         if (windowsLiveStrict) {

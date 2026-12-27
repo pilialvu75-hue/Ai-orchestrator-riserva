@@ -2,15 +2,19 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
+import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/assistant_resident_local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/assistant_web_continuation_local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/live_resident_session_scope.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resident_completion_runtime.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
+import 'package:ai_orchestrator/core/runtime/inference/windows_memory_guard.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _RecordingCli extends LocalRuntimeProvider {
@@ -44,6 +48,17 @@ class _RecordingResident extends ResidentCompletionRuntime {
   bool lastFlashAttention = false;
   bool? lastRejectTokenLimit;
   bool failOnCuda = false;
+  bool partialCuda = false;
+  Object? cudaFailure;
+  void Function()? beforeCudaFailure;
+  final preparedDevices = <String?>[];
+
+  @override
+  Future<void> prepare({required String executable, required String modelPath,
+      required String sessionId, required int threads, String? device,
+      int? batchSize, int? ubatchSize, bool flashAttention = false}) async {
+    preparedDevices.add(device);
+  }
 
   @override
   Stream<String> generate({
@@ -77,7 +92,9 @@ class _RecordingResident extends ResidentCompletionRuntime {
     lastFlashAttention = flashAttention;
     lastRejectTokenLimit = rejectTokenLimit;
     if (failOnCuda && device?.startsWith('CUDA') == true) {
-      throw StateError('simulated CUDA startup failure');
+      if (partialCuda) yield 'VISIBLE PARTIAL';
+      beforeCudaFailure?.call();
+      throw cudaFailure ?? StateError('simulated CUDA startup failure');
     }
     if (failOnVulkan && device?.startsWith('Vulkan') == true) {
       throw StateError('simulated Vulkan startup failure');
@@ -155,6 +172,123 @@ void main() {
             ['cpuFailure', 'cudaOnlyNoGpu', 'noRuntime', 'noResources'].contains(scenario),
             reason: scenario);
         } finally { await provider.dispose(); }
+      }
+    } finally { await temp.delete(recursive: true); }
+  });
+
+  test('strict Live fallback quarantine is request-local, not shared', () async {
+    final temp = await Directory.systemTemp.createTemp('aivexus-live-quarantine-');
+    try {
+      final model = File(p.join(temp.path, 'model.gguf'));
+      await model.writeAsBytes([71, 71, 85, 70]);
+      for (final backend in ['modern', 'cuda', 'vulkan']) {
+        final file = File(p.join(temp.path, 'runtime-$backend', 'llama-server.exe'));
+        await file.parent.create();
+        await file.writeAsString('fixture');
+      }
+      final cpu = p.join(temp.path, 'runtime-modern', 'llama-server.exe');
+      final monitor = ResourceMonitor(sampler: () async => {
+        'windowsSample': true, 'totalBytes': 16 << 30,
+        'availableBytes': 8 << 30, 'windowsCommitAvailableBytes': 8 << 30,
+      }, logger: (_) {});
+      addTearDown(monitor.dispose);
+      for (final scenario in ['liveVulkan', 'liveCpu', 'liveCancelled',
+          'liveRevoked', 'livePartial', 'liveMemoryPressure', 'sharedFailure']) {
+        final resident = _RecordingResident(windowsResources: monitor)
+          ..failOnCuda = true
+          ..failOnVulkan = ['liveCpu', 'sharedFailure'].contains(scenario)
+          ..partialCuda = scenario == 'livePartial'
+          ..cudaFailure = scenario == 'liveMemoryPressure'
+              ? const WindowsMemoryPressure() : null;
+        final cli = _RecordingCli();
+        final cancel = CancellationToken();
+        var cudaQaEligible = true;
+        final scope = LiveResidentSessionScope.forChat('fixture');
+        final provider = AssistantResidentLocalRuntimeProvider(
+          delegate: cli, runtime: resident, executable: () => cpu,
+          isWindowsHost: () => true, isModernWindowsHost: () => true,
+          cudaQaEnabled: () => cudaQaEligible,
+          gpuDeviceListing: (executable) async =>
+              executable.contains('runtime-cuda')
+                ? 'CUDA0: NVIDIA GPU (8192 MiB, 7000 MiB free)'
+                : 'Vulkan0: NVIDIA GPU (8192 MiB, 7000 MiB free)',
+        );
+        InferenceRequest request(String sessionId, {bool live = false}) =>
+            InferenceRequest(sessionId: sessionId, prompt: 'Rispondi OK',
+              modelId: 'qwen2_5_3b_instruct', modelPath: model.path,
+              maxTokens: 16, isOffline: true,
+              liveResidentSessionKey: live
+                ? scope.keyForModel('qwen2_5_3b_instruct', model.path) : null);
+        try {
+          if (scenario == 'liveCancelled') resident.beforeCudaFailure = cancel.cancel;
+          if (scenario == 'liveRevoked') resident.beforeCudaFailure = scope.close;
+          final first = await (scenario == 'sharedFailure'
+            ? provider.streamInference(request: request('chat-first'), cancellationToken: cancel)
+            : provider.streamWindowsLiveInference(
+                request: request('voice_loop_first', live: true), cancellationToken: cancel)
+          ).toList();
+          final firstRoutes = switch (scenario) {
+            'liveVulkan' => ['CUDA0', 'Vulkan0'],
+            'liveCpu' || 'sharedFailure' => ['CUDA0', 'Vulkan0', 'runtime-modern'],
+            _ => ['CUDA0'],
+          };
+          expect(resident.routes, firstRoutes, reason: scenario);
+          expect(first.last.isError, !['liveVulkan', 'liveCpu', 'sharedFailure'].contains(scenario),
+            reason: scenario);
+          expect(resident.freshCpuAdmissions, firstRoutes.map((route) =>
+            scenario == 'liveCpu' && route == 'runtime-modern').toList(), reason: scenario);
+          if (scenario == 'liveCancelled' || scenario == 'liveRevoked') {
+            expect(first.last.terminalState, InferenceTerminalState.cancelled, reason: scenario);
+          }
+          if (scenario == 'livePartial') {
+            expect(first.any((response) => response.text.contains('VISIBLE PARTIAL')), isTrue);
+          }
+          resident
+            ..failOnCuda = false
+            ..failOnVulkan = false
+            ..partialCuda = false
+            ..cudaFailure = null
+            ..beforeCudaFailure = null;
+          resident.routes.clear();
+          resident.freshCpuAdmissions.clear();
+          // A new Chat and a Cantiere role use the same singleton instance.
+          final chat = await provider.streamInference(request: request('chat-next'),
+              cancellationToken: CancellationToken()).toList();
+          final workshop = WorkshopResidentLocalRuntimeProvider(resident: provider, role: 'engineer',
+            windowsBackendPreference: () => WorkshopWindowsBackendPreference.allowGpu);
+          final build = await workshop.streamInference(request: request('workshop-next'),
+              cancellationToken: CancellationToken()).toList();
+          expect(chat.last.isError, isFalse, reason: scenario);
+          expect(build.last.isError, isFalse, reason: scenario);
+          expect(resident.routes, scenario == 'sharedFailure'
+              ? ['runtime-modern', 'runtime-modern'] : ['CUDA0', 'CUDA0'], reason: scenario);
+          expect(resident.freshCpuAdmissions, [false, false], reason: scenario);
+          // When CUDA is not an eligible QA route, the ordinary Chat must
+          // also retain Vulkan eligibility after strict Live fell back to CPU.
+          cudaQaEligible = false;
+          resident.routes.clear();
+          final vulkanChat = await provider.streamInference(request: request('chat-vulkan'),
+              cancellationToken: CancellationToken()).toList();
+          expect(vulkanChat.last.isError, isFalse, reason: scenario);
+          expect(resident.routes, scenario == 'sharedFailure'
+              ? ['runtime-modern'] : ['Vulkan0'], reason: scenario);
+          cudaQaEligible = true;
+          // Ordinary selected-model preparation must likewise not inherit
+          // an ephemeral Live backend failure. Preserve old shared quarantine.
+          await provider.prepareSelectedModel(AiModel(
+            id: 'phi3_5_mini', runtimeModelId: 'phi3_5_mini',
+            displayName: 'Qwen fixture', fileName: 'model.gguf',
+            downloadUrl: 'https://example.invalid/model.gguf', version: '1.0.0',
+            sizeBytes: 4, description: 'fixture', isDownloaded: true,
+            localPath: model.path, validationStatus: ModelValidationStatus.validatedOk,
+          ));
+          expect(resident.preparedDevices, scenario == 'sharedFailure' ? [] : ['CUDA0'],
+              reason: scenario);
+          expect(cli.calls, 0, reason: scenario);
+        } finally {
+          scope.close();
+          await provider.dispose();
+        }
       }
     } finally { await temp.delete(recursive: true); }
   });
