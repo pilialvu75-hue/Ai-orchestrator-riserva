@@ -646,6 +646,278 @@ void main() {
     );
   });
 
+  testWidgets('owner selects and edits a clarification, then revises before approval',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final provider = _SequenceProvider(<String>[
+      'CLARIFY: Quale comportamento?',
+      'PROPOSAL: Una proposta del modello con dettagli estranei.',
+      'PROPOSAL: Proposta aggiornata per la nuova richiesta.',
+    ]);
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+      sessionId: 'owner-current-task-spec',
+    );
+    final dashboard = WorkshopDashboardController(engine: WorkshopEngine());
+    addTearDown(chat.dispose);
+    addTearDown(dashboard.dispose);
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat, dashboardController: dashboard,
+    )));
+    await tester.pump();
+
+    const original = 'Crea una app per contare i libri.';
+    const clarification = 'Il conteggio aumenta con un pulsante.';
+    const revised = 'Crea una app per contare i libri con un pulsante +.';
+    await tester.enterText(find.byType(TextField), original);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), clarification);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+
+    final spec = find.byKey(const Key('workshop_owner_spec'));
+    expect(tester.widget<TextField>(spec).controller!.text, original);
+    expect(dashboard.state.requestId, isNull);
+    await tester.tap(find.byKey(const Key('workshop_owner_spec_candidates')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(clarification).last);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(spec).controller!.text, clarification);
+    expect(find.text('Sì, procedi'), findsNothing);
+    expect(dashboard.state.requestId, isNull);
+
+    await tester.enterText(spec, List<String>.filled(1801, 'x').join());
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(find.ancestor(of: find.text('Rivedi proposta'), matching: find.byWidgetPredicate((widget) => widget is FilledButton)).first).onPressed, isNull);
+    await tester.enterText(spec, revised);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rivedi proposta'));
+    await tester.pumpAndSettle();
+    expect(dashboard.state.requestId, isNull);
+    expect(provider.requests, hasLength(3));
+    expect(provider.requests.last.prompt, revised);
+    expect(tester.widget<TextField>(spec).controller!.text, revised);
+
+    await tester.tap(find.text('Sì, procedi'));
+    await tester.pumpAndSettle();
+    final request = dashboard.engine.requestOf(dashboard.state.requestId!);
+    expect(request!.instruction, revised);
+    expect(request.context.single, contains('Proposta aggiornata'));
+    expect(request.context.single, isNot(contains('dettagli estranei')));
+    expect(provider.requests, hasLength(3));
+  });
+
+  testWidgets('owner revision reservation preserves retry and unrelated composer',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final provider = _SequenceProvider(<String>[
+      'PROPOSAL: Proposta iniziale.',
+      'PROPOSAL: Proposta realmente aggiornata.',
+    ]);
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+      sessionId: 'owner-revision-reservation',
+    );
+    final dashboard = WorkshopDashboardController(engine: WorkshopEngine());
+    addTearDown(chat.dispose);
+    addTearDown(dashboard.dispose);
+    final firstRevisionSave = Completer<void>();
+    final secondRevisionSave = Completer<void>();
+    final saved = <WorkshopPendingPromptDraft>[];
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat, dashboardController: dashboard,
+      savePendingDraft: (draft) async {
+        saved.add(draft);
+        if (saved.length == 2) await firstRevisionSave.future;
+        if (saved.length == 3) await secondRevisionSave.future;
+      },
+    )));
+    await tester.pump();
+    const original = 'Crea una app per contare i libri.';
+    const revised = 'Crea una app con un contatore e reset.';
+    const newerEdited = 'Crea una app con contatore e pulsante di reset.';
+    const unsent = 'Questo testo del compositore non va cambiato.';
+    await tester.enterText(find.byType(TextField), original);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final spec = find.byKey(const Key('workshop_owner_spec'));
+    final composer = find.byWidgetPredicate((widget) => widget is TextField && widget.decoration?.hintText == 'Scrivi al Cantiere...');
+    await tester.enterText(composer, unsent);
+    await tester.enterText(spec, revised);
+    await tester.pump();
+    await tester.tap(find.text('Rivedi proposta'));
+    await tester.pump();
+    expect(saved, hasLength(2));
+    expect(saved.last.instruction, revised);
+    expect(provider.requests, hasLength(1));
+    expect(dashboard.state.requestId, isNull);
+    expect(tester.widget<TextField>(spec).enabled, isFalse);
+    expect(tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'No')).onPressed, isNull);
+    expect(tester.widget<FilledButton>(find.ancestor(of: find.text('Rivedi proposta'), matching: find.byWidgetPredicate((widget) => widget is FilledButton)).first).onPressed, isNull);
+    firstRevisionSave.completeError(StateError('fixture save refusal'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(spec).controller!.text, revised);
+    expect(tester.widget<TextField>(composer).controller!.text, unsent);
+    expect(find.text('Sì, procedi'), findsNothing);
+    expect(provider.requests, hasLength(1));
+
+    // The independent composer remains editable, but neither pressing Send
+    // nor keyboard submission may discard the required owner-spec retry.
+    final sendButton = find.ancestor(
+      of: find.byIcon(Icons.send),
+      matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+    ).first;
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNull);
+    expect(tester.widget<TextField>(composer).enabled, isTrue);
+    // The disabled button cannot invoke Send. Wait for the real transient
+    // error to expire before exercising the editable composer/keyboard.
+    final error = find.byType(SnackBar);
+    expect(error, findsOneWidget);
+    expect(find.textContaining('fixture save refusal'), findsOneWidget);
+    await tester.pump(tester.widget<SnackBar>(error).duration);
+    await tester.pumpAndSettle();
+    expect(error, findsNothing);
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNull);
+    expect(composer.hitTestable(), findsOneWidget);
+    await tester.tap(composer.hitTestable());
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(saved, hasLength(2));
+    expect(provider.requests, hasLength(1));
+    expect(tester.widget<TextField>(spec).controller!.text, revised);
+    expect(tester.widget<TextField>(composer).controller!.text, unsent);
+
+    await tester.tap(find.text('Rivedi proposta'));
+    await tester.pump();
+    expect(saved, hasLength(3));
+    // Simulate a queued editor change while the deferred persistence is
+    // pending. The snapshot no longer agrees, so dispatch must not happen.
+    tester.widget<TextField>(spec).controller!.text = newerEdited;
+    secondRevisionSave.complete();
+    await tester.pumpAndSettle();
+    expect(provider.requests, hasLength(1));
+    expect(dashboard.state.requestId, isNull);
+    expect(tester.widget<TextField>(spec).controller!.text, newerEdited);
+    expect(tester.widget<TextField>(composer).controller!.text, unsent);
+    expect(find.text('Sì, procedi'), findsNothing);
+
+    await tester.tap(find.text('Rivedi proposta'));
+    await tester.pumpAndSettle();
+    expect(saved.last.instruction, newerEdited);
+    expect(provider.requests, hasLength(2));
+    expect(provider.requests.last.prompt, newerEdited);
+    expect(tester.widget<TextField>(composer).controller!.text, unsent);
+    expect(tester.takeException(), isNull);
+    expect(dashboard.state.requestId, isNull);
+    await tester.tap(find.text('Sì, procedi'));
+    await tester.pumpAndSettle();
+    expect(dashboard.engine.requestOf(dashboard.state.requestId!)!.instruction, newerEdited);
+    expect(provider.requests, hasLength(2));
+  });
+
+  testWidgets('explicit rejection abandons a failed owner revision without losing composer',
+      (tester) async {
+    final provider = _SequenceProvider(<String>[
+      'PROPOSAL: Proposta iniziale.',
+      'PROPOSAL: Proposta dopo una nuova discussione.',
+    ]);
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    final dashboard = WorkshopDashboardController(engine: WorkshopEngine());
+    addTearDown(chat.dispose);
+    addTearDown(dashboard.dispose);
+    var saves = 0;
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat, dashboardController: dashboard,
+      savePendingDraft: (_) async {
+        if (++saves == 2) throw StateError('fixture save refusal');
+      },
+    )));
+    await tester.pump();
+    const original = 'Crea una app per contare i libri.';
+    const unsent = 'Vorrei discuterne ancora.';
+    await tester.enterText(find.byType(TextField), original);
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    final composer = find.byWidgetPredicate((widget) => widget is TextField &&
+        widget.decoration?.hintText == 'Scrivi al Cantiere...');
+    final spec = find.byKey(const Key('workshop_owner_spec'));
+    await tester.enterText(composer, unsent);
+    await tester.enterText(spec, 'Una richiesta modificata.');
+    await tester.pump();
+    await tester.tap(find.text('Rivedi proposta'));
+    await tester.pumpAndSettle();
+    expect(provider.requests, hasLength(1));
+    expect(saves, 2);
+    final error = find.byType(SnackBar);
+    expect(error, findsOneWidget);
+    expect(find.textContaining('fixture save refusal'), findsOneWidget);
+    expect(find.text('No').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('No').hitTestable());
+    await tester.pumpAndSettle();
+    expect(spec, findsNothing);
+    expect(tester.widget<TextField>(composer).controller!.text, unsent);
+    // A floating SnackBar may still cover Send after rejecting. Let the
+    // actual notification expire instead of tapping through its barrier.
+    if (error.evaluate().isNotEmpty) {
+      await tester.pump(tester.widget<SnackBar>(error).duration);
+      await tester.pumpAndSettle();
+    }
+    expect(error, findsNothing);
+    expect(find.byIcon(Icons.send).hitTestable(), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.send).hitTestable());
+    await tester.pumpAndSettle();
+    expect(saves, 3);
+    expect(provider.requests, hasLength(2));
+    expect(provider.requests.last.prompt, unsent);
+    expect(tester.widget<TextField>(spec).controller!.text, original);
+    expect(dashboard.state.requestId, isNull);
+  });
+
+  testWidgets('genuine revised clarification reopens composer with revised authority',
+      (tester) async {
+    final provider = _SequenceProvider(<String>[
+      'PROPOSAL: Proposta iniziale.',
+      'CLARIFY: Quale colore?',
+      'PROPOSAL: Proposta con la precisazione.',
+    ]);
+    final chat = WorkshopChatController(
+      inferenceGateway: WorkshopInferenceGateway(provider: provider),
+    );
+    final dashboard = WorkshopDashboardController(engine: WorkshopEngine());
+    addTearDown(chat.dispose);
+    addTearDown(dashboard.dispose);
+    await tester.pumpWidget(MaterialApp(home: WorkshopDashboardPage(
+      chatController: chat, dashboardController: dashboard,
+    )));
+    await tester.pump();
+    const revised = 'Crea una app per contare i libri con un pulsante.';
+    await tester.enterText(find.byType(TextField), 'Crea una app contatore.');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    final spec = find.byKey(const Key('workshop_owner_spec'));
+    await tester.enterText(spec, revised);
+    await tester.pump();
+    await tester.tap(find.text('Rivedi proposta'));
+    await tester.pumpAndSettle();
+    expect(spec, findsNothing);
+    expect(find.text('Quale colore?'), findsOneWidget);
+    expect(provider.requests, hasLength(2));
+    await tester.enterText(find.byType(TextField), 'Blu.');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(provider.requests, hasLength(3));
+    expect(tester.widget<TextField>(spec).controller!.text, revised);
+    await tester.tap(find.text('Sì, procedi'));
+    await tester.pumpAndSettle();
+    expect(dashboard.engine.requestOf(dashboard.state.requestId!)!.instruction, revised);
+  });
+
   testWidgets('projects drawer delegates explicit project recovery', (tester) async {
     var openProjectsCalls = 0;
     final provider = _CapturingProvider();
@@ -751,6 +1023,7 @@ final class _SequenceProvider implements RuntimeInferenceProvider {
   _SequenceProvider(this.replies);
 
   final List<String> replies;
+  final List<InferenceRequest> requests = <InferenceRequest>[];
   int _index = 0;
 
   @override
@@ -758,6 +1031,7 @@ final class _SequenceProvider implements RuntimeInferenceProvider {
     required InferenceRequest request,
     required CancellationToken cancellationToken,
   }) async* {
+    requests.add(request);
     if (_index >= replies.length) {
       throw StateError('Unexpected extra Workshop chat request.');
     }

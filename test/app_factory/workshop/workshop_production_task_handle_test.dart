@@ -645,6 +645,16 @@ class _StarScreenState extends State<StarScreen> {
         ],
       ),
     );
+    final reviewer = _QueueGateway(
+      role: AppAiRole.reviewer,
+      calls: calls,
+      results: <WorkshopInferenceResult>[
+        _success(_approvedReviewJson), // Complete three-file CREATE review.
+        _success(_validValidationJson),
+        _success(_validValidationJson), // Existing second validation batch.
+        _success(_validValidationJson), // Existing cross-file check.
+      ],
+    );
     final bundle = WorkshopProductionLifecycleBundleFactory.create(
       projectExecutor: executor,
       roleGateways: <AppAiRole, WorkshopInferenceGateway>{
@@ -658,17 +668,7 @@ class _StarScreenState extends State<StarScreen> {
         ),
         AppAiRole.architect: architect,
         AppAiRole.engineer: engineer,
-        AppAiRole.reviewer: _QueueGateway(
-          role: AppAiRole.reviewer,
-          calls: calls,
-          results: <WorkshopInferenceResult>[
-            _success(_approvedReviewJson),
-            _success(_approvedReviewJson),
-            _success(_validValidationJson),
-            _success(_validValidationJson),
-            _success(_validValidationJson),
-          ],
-        ),
+        AppAiRole.reviewer: reviewer,
       },
       libraryReuseService: WorkshopLibraryReuseService(
         client: libraryClient,
@@ -723,6 +723,14 @@ class _StarScreenState extends State<StarScreen> {
       engineer.lastPrompt,
       contains('Add sqflite dependency to pubspec.yaml'),
     );
+    expect(reviewer.prompts, hasLength(4));
+    expect(reviewer.prompts.first, contains('"index":1,"count":1'));
+    expect(reviewer.prompts.first, contains('"paths":["lib/app.dart",'
+        '"lib/certified_storage.dart","pubspec.yaml"]'));
+    expect(reviewer.prompts.skip(1).take(2),
+        everyElement(contains('"validationBatch"')));
+    expect(reviewer.prompts.last, contains('FINAL CROSS-FILE CONSISTENCY CHECK'));
+    expect(reviewer._results, isEmpty);
     expect(
       calls,
       <AppAiRole>[
@@ -731,7 +739,6 @@ class _StarScreenState extends State<StarScreen> {
         AppAiRole.workshopOrchestrator,
         AppAiRole.architect,
         AppAiRole.engineer,
-        AppAiRole.reviewer,
         AppAiRole.reviewer,
         AppAiRole.reviewer,
         AppAiRole.reviewer,
@@ -1321,10 +1328,12 @@ final class _QueueGateway extends WorkshopInferenceGateway {
   final List<WorkshopInferenceResult> _results;
   Map<String, String?>? lastIdentity;
   String? lastPrompt;
+  final List<String> prompts = <String>[];
 
   WorkshopInferenceResult _nextResult(String prompt) {
     calls.add(role);
     lastPrompt = prompt;
+    prompts.add(prompt);
     if (_results.isEmpty) {
       throw StateError('No queued result for ${role.id}.');
     }
