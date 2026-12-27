@@ -614,32 +614,39 @@ void main() {
             preflight:(_){submissions++;}));
       },child:const Text('Open review')),
     ))));
+    debugPrint('COMIC_LOCATION_QA open-review');
     await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
     expect(submissions,0);
     final camera=find.text('Scatta una foto');
     for (var i = 0; i < 2; i++) {
+      debugPrint('COMIC_LOCATION_QA reject-fixture-${i + 1}');
       await tester.ensureVisible(camera);await tester.tap(camera);await tester.pumpAndSettle();
       expect(find.byKey(const Key('comic_angle_0_0')), findsNothing);
       expect(find.byType(Image), findsNothing);
       expect(submissions,0);
     }
+    debugPrint('COMIC_LOCATION_QA valid-camera');
     await tester.ensureVisible(camera);
     // Flutter's codec completes on the real engine, not fake test time.
     await tester.runAsync(() async {
       await tester.tap(camera);
+      debugPrint('COMIC_LOCATION_QA valid-camera-tapped');
       for (var i = 0; i < 100; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         await tester.pump();
         if (find.byKey(const Key('comic_angle_0_0')).evaluate().isNotEmpty) break;
       }
     });
+    debugPrint('COMIC_LOCATION_QA camera-poll-complete');
     await tester.pumpAndSettle();
     expect(captures,3);expect(submissions,0);
     final allowed=find.byKey(const Key('comic_angle_0_0'));
     final full=find.byKey(const Key('comic_angle_1_0'));
+    debugPrint('COMIC_LOCATION_QA verify-slots');
     expect(tester.widget<FilterChip>(full).onSelected,isNull);
     await tester.ensureVisible(allowed);await tester.tap(allowed);await tester.pumpAndSettle();
     final confirm=find.byKey(const Key('comic_confirm_continuity'));
+    debugPrint('COMIC_LOCATION_QA first-confirm');
     await tester.tap(confirm);await tester.pumpAndSettle();
     expect(submissions,1);expect(selected!.angles,[[0],[],[]]);
     expect(selected!.locationPhotos['L1']!.single,png);
@@ -647,16 +654,19 @@ void main() {
     final (width,height)=comicIntrinsicSize(preview);
     expect(width,lessThanOrEqualTo(128));expect(height,lessThanOrEqualTo(128));
     expect(identical(preview,selected!.locationPhotos['L1']!.single),isFalse);
+    debugPrint('COMIC_LOCATION_QA verify-retained-preview');
     // Reopen the accepted draft after an illustration preflight failure.
     await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
     expect(tester.widget<FilterChip>(allowed).selected,isTrue);
     expect(tester.widget<Image>(find.byType(Image)).image,isA<MemoryImage>());
     expect((tester.widget<Image>(find.byType(Image)).image as MemoryImage).bytes,preview);
+    debugPrint('COMIC_LOCATION_QA second-confirm');
     await tester.tap(confirm);await tester.pumpAndSettle();
     expect(captures,3);expect(submissions,2);
     expect(selected!.locationPhotos['L1']!.single,png);
     expect(selected!.angles,[[0],[],[]]);
     expect(tester.takeException(),isNull);
+    debugPrint('COMIC_LOCATION_QA passed');
   });
 
   test('owner continuity review changes visual action without confirming or losing speech', () {
