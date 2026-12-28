@@ -109,7 +109,7 @@ export function fitPhotoStl(source, bed) {
 
 // Sample horizontal chords through opposed surfaces. A grazing cut through
 // a rounded edge has aligned normals and must not trigger wall compensation.
-export function thinPhotoWalls(buffer, nozzle, scale = 1, defects = null) {
+export function thinPhotoWalls(buffer, nozzle, scale = 1, defects = null, maxSamples = 100) {
   const view = new DataView(buffer);
   const count = view.getUint32(80,true);
   if (!count || 84+50*count !== buffer.byteLength || !(nozzle>0 && scale>0) ||
@@ -158,7 +158,7 @@ export function thinPhotoWalls(buffer, nozzle, scale = 1, defects = null) {
         minimum=Math.min(minimum,width);
         if(width<nozzle-1e-6) {
           thin++;
-          if(defects && defects.length<100) { const [j,k]=key.split(",").map(Number); defects.push({axis,lo:a.depth,hi:b.depth,
+          if(defects && defects.length<Math.min(10000,maxSamples)) { const [j,k]=key.split(",").map(Number); defects.push({axis,lo:a.depth,hi:b.depth,
             x:(k+0.5)*step,z:(j+0.5)*step}); }
         }
       }
@@ -169,10 +169,10 @@ export function thinPhotoWalls(buffer, nozzle, scale = 1, defects = null) {
 
 // Preserve the source. Move shared vertices together, only within a small
 // neighbourhood of an opposed pair, and reject changes to the envelope.
-export function reinforcePhotoStl(buffer,nozzle) {
+export function reinforcePhotoStl(buffer,nozzle,maxSamples=100) {
   const defects=[];
-  const before=thinPhotoWalls(buffer,nozzle,1,defects);
-  if(!before.thin || before.thin>100 || nozzle>1) return {before};
+  const before=thinPhotoWalls(buffer,nozzle,1,defects,maxSamples);
+  if(!before.thin || before.thin>defects.length || nozzle>1) return {before};
   // Retry from the original, never accumulate offsets on an edited mesh.
   for (const fraction of [0.35,0.39,0.49,0.60]) {
     const copy=tryReinforcement(buffer,nozzle,defects,fraction);
@@ -190,17 +190,25 @@ function tryReinforcement(buffer,nozzle,defects,fraction) {
   const view=new DataView(copy);
   const count=view.getUint32(80,true);
   const size=fitPhotoStl(buffer,[1000,1000,1000]).size;
+  const nearby=indexWallSamples(defects,nozzle);
+  let work=12000000;
   for(let i=0;i<count;i++) {
     const start=84+50*i;
     const points=[];
     for(let j=0;j<3;j++) {
       const offset=start+12+j*12;
       const p=[0,1,2].map(k=>view.getFloat32(offset+4*k,true));
-      const delta=localWallShift(p,nozzle,defects,fraction);
+      const candidates=nearby(p);
+      work-=candidates.length;
+      if(work<0 && defects.length>100) return null;
+      const delta=localWallShift(p,nozzle,candidates,fraction);
       for(let k=0;k<2;k++) {
         if(!delta[k]) continue;
         p[k]+=delta[k];
-        if(p[k]<0 || p[k]>size[k]) return null;
+        if(p[k]<0 || p[k]>size[k]) {
+          if(defects.length<=100) return null;
+          p[k]=Math.max(0,Math.min(p[k],size[k]));
+        }
         view.setFloat32(offset+k*4,p[k],true);
       }
       points.push(p);
@@ -236,4 +244,19 @@ export function localWallShift(p,nozzle,defects,fraction) {
     }
   }
   return delta;
+}
+
+// A local shift has compact support within four nozzle diameters. Index by
+// height without changing the order used to break ties within each bucket.
+function indexWallSamples(defects,nozzle) {
+  if(defects.length<=100) return ()=>defects;
+  const bands=new Map();
+  const key=z=>Math.floor(z/(4*nozzle));
+  for(const d of defects) {
+    for(let i=key(d.z)-1;i<=key(d.z)+1;i++) {
+      if(!bands.has(i)) bands.set(i,[]);
+      bands.get(i).push(d);
+    }
+  }
+  return p=>bands.get(key(p[2]))||[];
 }

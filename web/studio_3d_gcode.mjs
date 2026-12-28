@@ -32,9 +32,9 @@ export function printReview(input,nozzle) {
   if (!Number.isFinite(nozzle) || nozzle<0.1 || nozzle>1) throw Error('nozzle');
   const {buffer,size,topology}=normalizePrintMesh(input);
   const defects=[];
-  const original=thinPhotoWalls(buffer,nozzle,1,defects);
+  const original=thinPhotoWalls(buffer,nozzle,1,defects,10000);
   if (!original.samples || original.thin>defects.length) throw Error('budget');
-  const {after,copy}=original.thin ? reinforcePhotoStl(buffer,nozzle) : {};
+  const {after,copy}=original.thin ? reinforcePhotoStl(buffer,nozzle,10000) : {};
   // Keep the intended print dimensions separate from the sampling result.
   // Reference: https://docs.meshy.ai/en/api/analyze-printability
   return {
@@ -86,6 +86,9 @@ export function auditPaths(text,review,centre) {
       samples.push(sample);
     }
   }
+  // The maximum accepted bead radius is half a nozzle. Search only the
+  // expanded XY bounds of each extrusion, even on densely sampled shells.
+  for(const row of layers.values()) row.sort((a,b)=>a.x-b.x);
   let x=0,y=0,z=0,e=0,debt=0,top=-1,role='',maxZ=0;
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
   let absolute=false,absoluteE=false,compared=0;
@@ -95,7 +98,9 @@ export function auditPaths(text,review,centre) {
     if(end<0) end=text.length;
     const line=text.slice(offset,end).trim();
     offset=end+1;
-    if(line.startsWith(';Z:')) { top=Math.round(Number(line.slice(3))*1000);role='';continue; }
+    // PrusaSlicer retains the previous role across layers until TYPE changes.
+    // A one-perimeter cylinder may have a single TYPE for the entire object.
+    if(line.startsWith(';Z:')) { top=Math.round(Number(line.slice(3))*1000);continue; }
     if(line.startsWith(';TYPE:')) {role=line.slice(6);continue;}
     if(!line || line.startsWith(';')) continue;
     const cmd=line.split(';',1)[0].trim();
@@ -138,7 +143,16 @@ export function auditPaths(text,review,centre) {
         const flow=deposited*area/length;
         const width=Math.min(nozzle,flow/h+h*(1-Math.PI/4));
         if (width < nozzle*0.25) {x=a;y=b;e=c;continue;}
-        for(const p of points) {
+        let left=0,right=points.length;
+        const low=Math.min(x,a)-nozzle/2,high=Math.max(x,a)+nozzle/2;
+        while(left<right) {
+          const mid=(left+right)>>>1;
+          if(points[mid].x<low) left=mid+1;
+          else right=mid;
+        }
+        for(let i=left;i<points.length && points[i].x<=high;i++) {
+          const p=points[i];
+          if (p.y<Math.min(y,b)-nozzle/2 || p.y>Math.max(y,b)+nozzle/2) continue;
           if(++compared>20000000) throw Error('budget');
           const t=Math.max(0,Math.min(1,((p.x-x)*(a-x)+(p.y-y)*(b-y))/length**2));
           const margin=width/2-Math.hypot(p.x-x-t*(a-x),p.y-y-t*(b-y));

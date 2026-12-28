@@ -86,3 +86,52 @@ test('coverage uses the physical scale and nozzle of the source; a changed Z or 
   assert.throws(()=>auditPaths(settings+path.replace(';Z:1\nG1 Z1',';Z:2\nG1 Z2'),review,[110,110]),/alignment/);
   assert.throws(()=>auditPaths(settings+path,review,[NaN,110]),/profile/);
 });
+function ring(r,R,h) {
+ const N=32,faces=[];
+ const loop=(radius,z)=>Array.from({length:N},(_,i)=>[Math.cos(2*Math.PI*i/N)*radius,Math.sin(2*Math.PI*i/N)*radius,z]);
+ const arrays=[loop(R,0),loop(R,h),loop(r,h),loop(r,0)];
+ arrays.forEach((a,i)=>{
+  const b=arrays[(i+1)%4];
+  for(let k=0;k<N;k++){
+   let l=(k+1)%N;
+   faces.push([a[k],a[l],b[l]],[a[k],b[l],b[k]]);
+  }
+ });
+ return faces.flat().map(p=>'vertex '+p.join(' ')).join('\n');
+}
+
+test('an imported mechanical sleeve with long thin walls keeps its height, bore and entire audit set',()=>{
+  const text=ring(2,2.32,6);
+  const review=printReview(text,0.4);
+  assert.ok(review.before>100);
+  assert.equal(review.before,review.defects.length);
+  assert.equal(review.remaining,0);
+  assert.ok(review.copy);
+  const repaired=printReview(review.copy,0.4);
+  repaired.intended_print.dimensions_mm.forEach((v,i)=>assert.ok(Math.abs(v-review.intended_print.dimensions_mm[i])<1e-6));
+  assert.equal(repaired.before,0);
+  assert.equal(repaired.copy,undefined);
+  assert.equal(repaired.metrics.edgeCheckPassed,true);
+  const view=new DataView(review.copy);
+  const vertices=[];
+  for(let i=0;i<view.getUint32(80,true);i++) {
+    for(let j=0;j<3;j++) {
+      const o=96+i*50+j*12;
+      vertices.push(Math.hypot(view.getFloat32(o,true)-2.32,view.getFloat32(o+4,true)-2.32));
+    }
+  }
+  assert.ok(Math.min(...vertices)>1.75);
+  assert.ok(Math.min(...vertices)<2);
+});
+
+test('excessive sampling is reported instead of declaring partial verification',()=>{
+  assert.throws(()=>printReview(ring(2,2.32,50),0.4),/budget/);
+});
+
+test('PrusaSlicer keeps a single perimeter role over multiple layers of a sleeve',()=>{
+  const inherited=path.replace(';TYPE:External perimeter\n','').replace(';Z:1\nG1 Z1\n;TYPE:Perimeter',';Z:1\nG1 Z1');
+  const result=auditPaths(settings+inherited,review,[110,110]);
+  assert.equal(result.covered,5);
+  assert.equal(result.missing.length,0);
+  assert.throws(()=>auditPaths(settings+inherited.replaceAll(';TYPE:Perimeter',';TYPE:Support material'),review,[110,110]),/alignment/);
+});
