@@ -11,6 +11,7 @@ import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repository.dart';
 import 'package:ai_orchestrator/features/local_ai/domain/repositories/local_ai_repository.dart';
 import 'package:flutter/foundation.dart';
+import 'package:ai_orchestrator/native/runtime/local_runtime_provider_factory.dart';
 
 class RuntimeSelfTestResult {
   const RuntimeSelfTestResult({
@@ -97,6 +98,18 @@ class RuntimeSelfTestService {
     _log('[COMM_TEST_START] session=$selfTestSessionId');
 
     try {
+      // iOS has no qualified local backend (not merely an unverified model).
+      // Refuse before model lookup, diagnostic session reset or inference.
+      // Other platforms still perform their first real verification run.
+      if (_runtimeProvider is IosUnavailableLocalRuntimeProvider) {
+        final validation = await _runtimeProvider.validateRuntime();
+        _log('[COMM_TEST_FAIL] reason=ios_local_runtime_unavailable');
+        return RuntimeSelfTestResult(
+          success: false,
+          summary: 'Runtime validation: FAILED (${validation.status.name})\n'
+              '${validation.message ?? IosUnavailableLocalRuntimeProvider.message}',
+        );
+      }
       final selectedResult = await _localAiRepository.getSelectedModel();
       final selectedModel = selectedResult.fold((_) => null, (model) => model);
       final selectedModelPath = selectedModel?.localPath;

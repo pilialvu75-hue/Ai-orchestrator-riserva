@@ -1,0 +1,487 @@
+name: iOS simulator qualification (unsigned)
+
+# Bounded proof only. No signing, distribution, runtime claims or heavy artifacts.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'lib/native/runtime/local_runtime_provider_factory.dart'
+      - 'lib/core/runtime/inference/cloud_routing_bootstrap.dart'
+      - 'lib/core/runtime/inference/runtime_self_test_service.dart'
+      - 'test/native/runtime/ios_local_runtime_factory_test.dart'
+      - '.github/workflows/ios-simulator-qualification.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ios-simulator-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  simulator-build:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Qualify unsigned simulator in a disposable exact-commit worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="$(pwd -P)"
+          checked_commit="$(git rev-parse HEAD)"
+          assert_original_clean() {
+            test "$(git -C "$original" rev-parse HEAD)" = "$checked_commit" || return 1
+            git -C "$original" diff --exit-code HEAD -- . || return 1
+            test -z "$(git -C "$original" status --porcelain --untracked-files=all)" || return 1
+          }
+          assert_original_clean
+          trap 'status=$?; assert_original_clean || status=1; exit "$status"' EXIT
+          flutter --version --machine | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["frameworkRevision"] == "6a19cca56475dbfba1478ee68d7bd0c2ef891da1", "Unexpected Flutter revision"; print("Flutter framework revision verified")'
+          xcodebuild -version
+          staging="$(mktemp -d "$RUNNER_TEMP/aio-ios-qualification.XXXXXX")"
+          qualification="$staging/checkout"
+          git worktree add --detach "$qualification" "$checked_commit"
+          cd "$qualification"
+          test "$(git rev-parse HEAD)" = "$checked_commit"
+          # The original checkout uses default (non-recursive) submodule checkout.
+          # Preserve its exact pinned initialization state; do not fetch more sources.
+          test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+          git diff --exit-code HEAD -- .
+          if [[ -e ios || -L ios ]]; then
+            test -d ios && test ! -L ios
+          else
+            template="$(mktemp -d "$RUNNER_TEMP/aio-ios-template.XXXXXX")"
+            flutter create --no-pub --platforms ios --org com.aiorchestrator --project-name ai_orchestrator "$template/ai_orchestrator"
+            test -f "$template/ai_orchestrator/ios/Runner.xcodeproj/project.pbxproj"
+            test -f "$template/ai_orchestrator/ios/Runner/Info.plist"
+            cp -R "$template/ai_orchestrator/ios" ios
+          fi
+          test -f ios/Runner.xcodeproj/project.pbxproj
+          plutil -lint ios/Runner/Info.plist
+          git diff --exit-code HEAD -- .
+          assert_original_clean
+          assert_qualification_sources() {
+            test "$(git rev-parse HEAD)" = "$checked_commit"
+            test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+            # Only the iOS projection's exact analyzer migration is allowed.
+            # The url_launcher hash quote change leaves its YAML value intact.
+            python3 - <<'PY'
+          import pathlib
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          changed = set(git("diff", "--name-only", "-z", "HEAD", "--", ".").split(b"\0")) - {b""}
+          allowed = {b"analysis_options.yaml", b"pubspec.lock"}
+          if changed - allowed:
+              raise SystemExit("Unexpected tracked source drift: " + repr(changed - allowed))
+          untracked = set(git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
+          unexpected = {path for path in untracked if not path.startswith(b"ios/")}
+          if unexpected:
+              raise SystemExit("Unexpected untracked source drift: " + repr(unexpected))
+          if git("diff", "--summary", "HEAD", "--", "."):
+              raise SystemExit("Unexpected tracked mode, type, or path change")
+          generated_blobs = {
+              b"analysis_options.yaml": (
+                  b"a0667d095180de6141b5be90968433d7810745b2",
+                  b"c26af78d5cc3e3a2ce4c4f521d66aacdf69a1bc2"),
+          }
+          for path, (baseline_blob, observed_blob) in generated_blobs.items():
+              if path in changed:
+                  name = path.decode("ascii")
+                  if (git("rev-parse", "HEAD:" + name).strip() != baseline_blob or
+                          git("hash-object", "--no-filters", "--", name).strip() != observed_blob):
+                      raise SystemExit("Unexpected generated content drift: " + name)
+          if b"pubspec.lock" in changed:
+              baseline = git("show", "HEAD:pubspec.lock")
+              actual = pathlib.Path("pubspec.lock").read_bytes()
+              quoted = b'      sha256: "e8cc955c97e06df9879140a1fe301f3d493f01b7c62dec7f46834be31d7e9fda"\n'
+              plain = quoted.replace(b'"', b'')
+              # No dependency, version, URL, checksum, or other byte changes.
+              if baseline.count(quoted) != 1 or actual != baseline.replace(quoted, plain, 1):
+                  raise SystemExit("Unexpected dependency lock drift")
+          print("Isolated tracked source guard passed")
+          PY
+            assert_original_clean
+          }
+          # Flutter's pinned project.regeneratePlatformSpecificTooling enables
+          # registrants according to existing host directories. Project only
+          # the iOS host for each command; restore the untouched other hosts
+          # before checking Git. These five directories are host scaffolds,
+          # not shared lib/, assets/, packages/ or a different app entrypoint.
+          # Unexpected recreation (even ignored or a symlink) fails closed;
+          # never overwrite it or weaken the untracked-source guard.
+          run_ios_only() {
+            assert_qualification_sources
+            local hidden="$staging/non-ios-hosts" platform outcome=0
+            test ! -e "$hidden"
+            test ! -L "$hidden"
+            mkdir "$hidden"
+            for platform in android linux macos windows web; do
+              test -d "$platform"
+              test ! -L "$platform"
+              test "$(git cat-file -t "HEAD:$platform")" = tree
+            done
+            for platform in android linux macos windows web; do
+              mv "$platform" "$hidden/$platform"
+            done
+            "$@" || outcome=$?
+            test -d "$hidden"
+            test ! -L "$hidden"
+            for platform in android linux macos windows web; do
+              if [[ -e "$platform" || -L "$platform" ]]; then
+                echo "Unexpected recreation of excluded host: $platform" >&2
+                return 1
+              fi
+              test -d "$hidden/$platform"
+              test ! -L "$hidden/$platform"
+            done
+            for platform in android linux macos windows web; do
+              mv "$hidden/$platform" "$platform"
+            done
+            rmdir "$hidden"
+            assert_qualification_sources
+            return "$outcome"
+          }
+          run_ios_only flutter pub get --enforce-lockfile
+          run_ios_only flutter test test/native/runtime/ios_local_runtime_factory_test.dart
+          run_ios_only flutter build ios --simulator --debug --no-codesign --no-pub --target lib/main.dart
+          test -f build/ios/iphonesimulator/Runner.app/Info.plist
+          test -f build/ios/iphonesimulator/Runner.app/Runner
+          assert_qualification_sources
+          # A new disposable simulator only: never boot or erase a preexisting
+          # device, never download runtimes. No account or network inference.
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import plistlib
+          import re
+          import selectors
+          import subprocess
+          import time
+          import uuid
+
+          def run(*args, timeout=30):
+              return subprocess.check_output(args, timeout=timeout, text=True,
+                                             stderr=subprocess.PIPE).strip()
+
+          def sim(*args, timeout=30):
+              return run("xcrun", "simctl", *args, timeout=timeout)
+
+          def timed_sim(stage, *args, timeout=30):
+              began = time.monotonic()
+              try:
+                  result = sim(*args, timeout=timeout)
+              except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+                  # Fixed stage name and exception class only: never print
+                  # tool stdout/stderr, process command lines or app data.
+                  print(f"SIM_PHASE {stage} outcome={type(error).__name__} seconds={time.monotonic()-began:.1f}", flush=True)
+                  raise
+              print(f"SIM_PHASE {stage} outcome=ok seconds={time.monotonic()-began:.1f}", flush=True)
+              return result
+
+          def eligible(state):
+              return re.fullmatch(r"[RSI][<N+ELlsXWwV-]*", state) is not None
+
+          def read_process_metadata(timeout=10, maximum_bytes=131072, maximum_rows=2048):
+              # Read bounded binary chunks instead of check_output's unbounded
+              # accumulation. On any failure stop/reap only our ps child.
+              deadline = time.monotonic() + timeout
+              child = subprocess.Popen(
+                  ["ps", "-axww", "-o", "pid=", "-o", "state=", "-o", "comm="],
+                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              data = bytearray()
+              rows = 0
+              try:
+                  with selectors.DefaultSelector() as selector:
+                      selector.register(child.stdout, selectors.EVENT_READ)
+                      while True:
+                          remaining = deadline - time.monotonic()
+                          if remaining <= 0 or not selector.select(remaining):
+                              raise TimeoutError("Process metadata deadline")
+                          chunk = os.read(child.stdout.fileno(), min(4096, maximum_bytes-len(data)+1))
+                          if not chunk:
+                              break
+                          rows += chunk.count(b"\n")
+                          if len(data)+len(chunk) > maximum_bytes or rows > maximum_rows:
+                              raise ValueError("Process metadata limit")
+                          data.extend(chunk)
+                  remaining = deadline - time.monotonic()
+                  if remaining <= 0 or child.wait(timeout=remaining) != 0:
+                      raise RuntimeError("Process metadata command failed")
+                  # Strict decoding; even binary garbage cannot replace the
+                  # original simctl launch failure or be reflected in logs.
+                  listing = data.decode("utf-8", errors="strict")
+                  if len(listing.splitlines()) > maximum_rows:
+                      raise ValueError("Process metadata row limit")
+                  return listing
+              finally:
+                  try:
+                      if child.poll() is None:
+                          try:
+                              child.kill()
+                          except ProcessLookupError:
+                              pass
+                      child.wait(timeout=2)
+                  finally:
+                      child.stdout.close()
+
+          def diagnose_launch_timeout(binary):
+              # One bounded host-process metadata observation, restricted in
+              # reporting to exact installed Runner executable path matches.
+              # No argv, environment, logs, screenshots or app data are read.
+              # This is not a launch receipt or a diagnosis of a Dart hang.
+              try:
+                  listing = read_process_metadata()
+                  states = []
+                  for row in listing.splitlines():
+                      fields = row.strip().split(None, 2)
+                      if len(fields) == 3 and fields[0].isdigit() and fields[2] == str(binary):
+                          states.append(eligible(fields[1]))
+                  print(f"SIM_LAUNCH_TIMEOUT exact_runner_matches={len(states)} eligible={sum(states)} "
+                        "receipt=missing diagnosis=unqualified", flush=True)
+              except Exception:
+                  # Diagnostics are best-effort and must never mask the
+                  # original launch TimeoutExpired, including decode failure.
+                  print("SIM_LAUNCH_TIMEOUT process_observation=unavailable receipt=missing diagnosis=unqualified", flush=True)
+
+          CONTAINER_DIAGNOSTIC = r'''
+          import contextlib, hashlib, os, pathlib, plistlib, re, stat, sys
+          UUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+          def inspect(data_path, device, bundle, executable, built):
+              P = pathlib.Path
+              home = P.home().resolve(strict=True)
+              expected = home / "Library/Developer/CoreSimulator/Devices" / device / "data"
+              if (not re.fullmatch(UUID, device) or data_path != str(expected)
+                      or executable != "Runner"
+                      or not re.fullmatch(r"com\.aiorchestrator\.[A-Za-z0-9.-]+", bundle)):
+                  return 11
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              # Retain directory FDs, not paths: every child open is relative
+              # to its verified parent, including during concurrent renames.
+              with contextlib.ExitStack() as stack:
+                  def directory(name, parent=None):
+                      fd = os.open(name, flags, dir_fd=parent)
+                      stack.callback(os.close, fd)
+                      return fd
+                  def absolute_directory(path):
+                      if not path.is_absolute():
+                          raise ValueError("Invalid directory")
+                      fd = directory("/")
+                      for component in path.parts[1:]:
+                          if component in (".", ".."):
+                              raise ValueError("Invalid component")
+                          fd = directory(component, fd)
+                      return fd
+                  def open_regular(parent, name, cap):
+                      fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                   dir_fd=parent)
+                      try:
+                          st = os.fstat(fd)
+                          if not stat.S_ISREG(st.st_mode) or st.st_size > cap:
+                              raise ValueError("Invalid file")
+                          return os.fdopen(fd, "rb")
+                      except BaseException:
+                          os.close(fd)
+                          raise
+                  try:
+                      root = absolute_directory(expected / "Containers/Bundle/Application")
+                  except FileNotFoundError:
+                      return 10
+                  found = []
+                  with os.scandir(root) as entries:
+                      for index, entry in enumerate(entries):
+                          if index >= 64:
+                              return 11
+                          if not re.fullmatch(UUID, entry.name):
+                              continue
+                          app_slot = directory(entry.name, root)
+                          try:
+                              app = directory("Runner.app", app_slot)
+                          except FileNotFoundError:
+                              continue
+                          with open_regular(app, "Info.plist", 65536) as f:
+                              raw = f.read(65537)
+                          if len(raw) > 65536:
+                              return 11
+                          info = plistlib.loads(raw)
+                          if info.get("CFBundleIdentifier") != bundle or info.get("CFBundleExecutable") != executable:
+                              return 11
+                          found.append(app)
+                  if not found:
+                      return 10
+                  if len(found) != 1:
+                      return 12
+                  def digest(parent, name):
+                      sha = hashlib.sha256()
+                      total = 0
+                      with open_regular(parent, name, 134217728) as f:
+                          while True:
+                              chunk = f.read(min(1048576, 134217729-total))
+                              if not chunk:
+                                  return sha.digest()
+                              total += len(chunk)
+                              if total > 134217728:
+                                  raise ValueError("Invalid size")
+                              sha.update(chunk)
+                  source = P(built)
+                  if source.name != executable:
+                      return 11
+                  source_app = absolute_directory(source.parent)
+                  return 14 if digest(found[0], executable) == digest(source_app, executable) else 13
+          try:
+              sys.exit(inspect(*sys.argv[1:]))
+          except Exception:
+              sys.exit(11)
+          '''
+
+          def diagnose_container_timeout(data_path, device, bundle, executable, built):
+              import sys
+              # Hard-bounded independent evidence only; never qualifies a missing
+              # simctl receipt, changes the original timeout or logs raw paths.
+              try:
+                  if not isinstance(data_path, str) or len(data_path) > 1024:
+                      data_path = ""
+                  result = subprocess.run(
+                      [sys.executable, "-c", CONTAINER_DIAGNOSTIC, data_path, device,
+                       bundle, executable, str(built)], stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                  outcome = {10: "absent", 11: "invalid", 12: "multiple", 13: "hash_mismatch",
+                             14: "unique_hash_match"}.get(result.returncode, "unavailable")
+              except Exception:
+                  outcome = "unavailable"
+              print(f"SIM_CONTAINER_TIMEOUT independent_evidence={outcome} receipt=missing diagnosis=unqualified", flush=True)
+
+          def version(value):
+              if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", value):
+                  raise ValueError("Malformed OS version")
+              return tuple(map(int, value.split("."))) + (0,) * (2-value.count("."))
+
+          app = pathlib.Path("build/ios/iphonesimulator/Runner.app").resolve(strict=True)
+          with (app / "Info.plist").open("rb") as stream:
+              plist = plistlib.load(stream)
+          bundle = plist["CFBundleIdentifier"]
+          executable = plist["CFBundleExecutable"]
+          if not re.fullmatch(r"com\.aiorchestrator\.[A-Za-z0-9.-]+", bundle) or executable != "Runner":
+              raise SystemExit("Unexpected simulator bundle identity")
+          if plist.get("CFBundleSupportedPlatforms") != ["iPhoneSimulator"]:
+              raise SystemExit("Not an iPhone simulator bundle")
+          minimum = version(plist["MinimumOSVersion"])
+          runtimes = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
+          devices = json.loads(sim("list", "devices", "-j"))["devices"]
+          existing = {d["udid"].upper() for entries in devices.values() for d in entries}
+          def select_sdk_runtime(runtimes, devices, minimum, sdk):
+              # Qualify the active toolchain against its matching installed SDK
+              # runtime, not the newest runtime from another Xcode toolchain.
+              available = {r["identifier"]: version(r["version"]) for r in runtimes
+                           if r.get("isAvailable") is True and isinstance(r.get("identifier"), str) and
+                           len(r["identifier"]) <= 80 and re.fullmatch(
+                               r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9]{1,3}(?:-[0-9]{1,3}){1,2}", r["identifier"])}
+              choices = []
+              for runtime, entries in devices.items():
+                  if (runtime not in available or available[runtime] != sdk or
+                          available[runtime] < minimum):
+                      continue
+                  for device in entries:
+                      kind = device.get("deviceTypeIdentifier", "")
+                      if device.get("isAvailable") is True and isinstance(kind, str) and len(kind) <= 100 and re.fullmatch(
+                              r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[A-Za-z0-9-]+", kind):
+                          choices.append((runtime, kind))
+              if not choices:
+                  raise SystemExit("No available iPhone simulator matching the active SDK and minimum OS; no download attempted")
+              return sorted(choices)[0]
+
+          sdk = version(run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
+          runtime, kind = select_sdk_runtime(runtimes, devices, minimum, sdk)
+          print("SIM_SELECTION sdk=" + ".".join(map(str, sdk)), flush=True)
+          name = "AIVEXUS-smoke-" + uuid.uuid4().hex
+          device_id = None
+          try:
+              print(f"SIM_SELECTION runtime={runtime} type={kind}", flush=True)
+              created = timed_sim("create", "create", name, kind, runtime, timeout=60)
+              if not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", created):
+                  raise RuntimeError("No verified disposable simulator ID")
+              if created.upper() in existing:
+                  raise RuntimeError("Simulator ID was preexisting; refusing to touch it")
+              # A create receipt alone is not ownership evidence. Bind the new
+              # UUID to our unique name, exact runtime and device type in inventory
+              # before any boot/install or cleanup action.
+              inventory = json.loads(timed_sim("inventory", "list", "devices", "-j"))["devices"]
+              matches = [(r, d) for r, entries in inventory.items() for d in entries
+                         if d.get("udid", "").upper() == created.upper()]
+              if len(matches) != 1:
+                  raise RuntimeError("Disposable simulator not uniquely observed")
+              observed_runtime, observed = matches[0]
+              if (observed_runtime != runtime or observed.get("name") != name or
+                      observed.get("deviceTypeIdentifier") != kind or
+                      observed.get("isAvailable") is not True or observed.get("state") != "Shutdown"):
+                  raise RuntimeError("New simulator ownership/initial state not verified; refusing to touch it")
+              device_id = created
+              timed_sim("boot", "boot", device_id, timeout=60)
+              timed_sim("bootstatus", "bootstatus", device_id, "-b", timeout=180)
+              timed_sim("install", "install", device_id, str(app), timeout=120)
+              try:
+                  installed = pathlib.Path(timed_sim("container", "get_app_container", device_id, bundle, "app")).resolve(strict=True)
+              except subprocess.TimeoutExpired:
+                  diagnose_container_timeout(observed.get("dataPath"), device_id, bundle, executable, app / executable)
+                  raise
+              binary = (installed / executable).resolve(strict=True)
+              if binary.parent != installed:
+                  raise RuntimeError("Installed executable is outside its app container")
+              def digest(path):
+                  with path.open("rb") as stream:
+                      return hashlib.file_digest(stream, "sha256").digest()
+              if digest(binary) != digest(app / executable):
+                  raise RuntimeError("Installed executable differs from built Runner")
+              print("SIM_PHASE installed_executable_hash outcome=ok", flush=True)
+              try:
+                  receipt = timed_sim("launch", "launch", device_id, bundle, timeout=60)
+              except subprocess.TimeoutExpired:
+                  diagnose_launch_timeout(binary)
+                  # Keep the original deadline and fail even if a process is
+                  # observed: the launch receipt was not obtained.
+                  raise
+              match = re.fullmatch(re.escape(bundle) + r": ([1-9][0-9]*)", receipt)
+              if not match:
+                  raise RuntimeError("Unexpected launch receipt")
+              pid = match.group(1)
+              # Positive process observation twice, not just a launch receipt.
+              # Do not read logs, screenshots, app data or send a prompt.
+              def process():
+                  command = run("ps", "-p", pid, "-o", "comm=")
+                  if pathlib.Path(command).resolve() != binary:
+                      raise RuntimeError("Launch PID does not identify installed Runner")
+                  state = run("ps", "-p", pid, "-o", "state=")
+                  # BSD ps primary states: runnable (R), sleeping (S), idle
+                  # (I) are acceptable; stopped, zombie, dead and unknown fail.
+                  if not eligible(state):
+                      raise RuntimeError("Runner is not in an eligible live process state")
+                  started = run("ps", "-p", pid, "-o", "lstart=")
+                  if not started:
+                      raise RuntimeError("Launch PID no longer observable")
+                  return started
+              time.sleep(5)
+              started = process()
+              time.sleep(10)
+              if process() != started:
+                  raise RuntimeError("Runner process changed during smoke observation")
+              print("Unsigned Runner installed and eligible process state observed at 5s and 15s; UI not exercised")
+          finally:
+              if device_id is not None:
+                  try:
+                      timed_sim("shutdown", "shutdown", device_id, timeout=60)
+                  finally:
+                      timed_sim("delete", "delete", device_id, timeout=60)
+          PY
+          assert_qualification_sources
+          echo 'Simulator process smoke completed; no UI interaction, inference request, signing, upload or release.'
