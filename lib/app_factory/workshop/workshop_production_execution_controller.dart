@@ -461,6 +461,7 @@ final class WorkshopProductionExecutionController extends ChangeNotifier {
   Future<WorkshopTaskInferenceResult> _start({
     required bool isOffline,
     required bool isRetry,
+    WorkshopProductionTaskHandle? checkedRetryHandle,
   }) {
     _ensureAvailable();
 
@@ -469,7 +470,16 @@ final class WorkshopProductionExecutionController extends ChangeNotifier {
       return activeRun;
     }
 
-    final handle = _runner.preparedHandle();
+    final currentHandle = _runner.preparedHandle();
+    if (checkedRetryHandle != null &&
+        (currentHandle.plan.id != checkedRetryHandle.plan.id ||
+            currentHandle.plan.effectiveWorkspaceProjectId !=
+                checkedRetryHandle.plan.effectiveWorkspaceProjectId ||
+            currentHandle.taskId != checkedRetryHandle.taskId ||
+            !identical(currentHandle.session, checkedRetryHandle.session))) {
+      throw StateError('Rejected Workshop retry no longer owns the exact task.');
+    }
+    final handle = checkedRetryHandle ?? currentHandle;
     _registerPreparedTask(handle);
 
     final token = CancellationToken();
@@ -519,7 +529,9 @@ final class WorkshopProductionExecutionController extends ChangeNotifier {
     // retaining any independently staged/certified files and the real
     // workspace untouched. This must happen before resetting the result.
     final previous = _state.result;
-    final session = _state.handle?.session;
+    final previousHandle = _state.handle;
+    final session = previousHandle?.session;
+    WorkshopProductionTaskHandle? checkedRetryHandle;
     if (previous != null &&
         !previous.readyForApproval &&
         session?.status == WorkspaceSessionStatus.blocked) {
@@ -531,15 +543,42 @@ final class WorkshopProductionExecutionController extends ChangeNotifier {
           'rejection baseline and affected paths.',
         );
       }
-      session!.prepareRevisionAfterRejectedProposal(
+      final authoritative = _runner.preparedHandle();
+      if (previousHandle == null ||
+          authoritative.plan.id != previousHandle.plan.id ||
+          authoritative.plan.effectiveWorkspaceProjectId !=
+              previousHandle.plan.effectiveWorkspaceProjectId ||
+          authoritative.taskId != previousHandle.taskId ||
+          !identical(authoritative.session, session)) {
+        throw StateError('Rejected Workshop retry no longer owns the exact task.');
+      }
+      final retry = WorkshopTaskInferencePipeline.captureRejectedGateRetry(
+        session: authoritative.session,
+        result: previous,
+      );
+      authoritative.session.prepareRevisionAfterRejectedProposal(
         baselineSnapshot: baseline,
         proposalPaths: proposalPaths,
+      );
+      checkedRetryHandle = WorkshopProductionTaskHandle(
+        plan: authoritative.plan,
+        taskId: authoritative.taskId,
+        session: authoritative.session,
+        rejectedGateRetry: retry,
       );
     }
 
     final isOffline = forceOffline || _state.isOffline;
-    _setState(WorkshopProductionExecutionState(isOffline: isOffline));
-    return _start(isOffline: isOffline, isRetry: true);
+    // The checked retry transitions directly to running below; do not
+    // expose a transient idle state between exact rollback and dispatch.
+    if (checkedRetryHandle == null) {
+      _setState(WorkshopProductionExecutionState(isOffline: isOffline));
+    }
+    return _start(
+      isOffline: isOffline,
+      isRetry: true,
+      checkedRetryHandle: checkedRetryHandle,
+    );
   }
 
   void cancel() {

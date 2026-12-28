@@ -1009,8 +1009,21 @@ void main() {
     handle.session.block('Reviewer rejected generated code');
     expect(handle.session.status, WorkspaceSessionStatus.blocked);
     expect(controller.state.canRetry, isTrue);
+    runner.replacementHandle = _handle(taskId: 'foreign-task');
+    expect(controller.retry, throwsStateError);
+    expect(runner.receivedHandles, hasLength(1));
+    expect(handle.session.status, WorkspaceSessionStatus.blocked);
+    expect(handle.session.workspace.read('lib/app.dart'), 'rejected generated code');
+    runner.replacementHandle = null;
     await controller.retry();
 
+    expect(runner.receivedHandles, hasLength(2));
+    expect(runner.receivedHandles.first.rejectedGateRetry, isNull);
+    expect(runner.receivedHandles.last.rejectedGateRetry, isNotNull);
+    expect(runner.receivedHandles.last.session, same(handle.session));
+    expect(runner.receivedHandles.last.taskId, handle.taskId);
+    expect(runner.receivedHandles.last.plan.id, handle.plan.id);
+    expect(controller.distinctTasksStartedInCurrentProject, 1);
     expect(handle.session.status, WorkspaceSessionStatus.working);
     expect(
       handle.session.workspace.read('lib/reused.dart'),
@@ -1204,16 +1217,21 @@ final class _ImmediateResultRunner
 
   final WorkshopProductionTaskHandle handle;
   final WorkshopTaskInferenceResult result;
+  final receivedHandles = <WorkshopProductionTaskHandle>[];
+  WorkshopProductionTaskHandle? replacementHandle;
 
   @override
-  WorkshopProductionTaskHandle preparedHandle() => handle;
+  WorkshopProductionTaskHandle preparedHandle() => replacementHandle ?? handle;
 
   @override
   Future<WorkshopTaskInferenceResult> runPrepared({
     required WorkshopProductionTaskHandle handle,
     required CancellationToken cancellationToken,
     required bool isOffline,
-  }) async => result;
+  }) async {
+    receivedHandles.add(handle);
+    return result;
+  }
 }
 
 final class _SnapshotReadyRunner
