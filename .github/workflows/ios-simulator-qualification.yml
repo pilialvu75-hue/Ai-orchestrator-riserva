@@ -255,6 +255,113 @@ jobs:
                   # original launch TimeoutExpired, including decode failure.
                   print("SIM_LAUNCH_TIMEOUT process_observation=unavailable receipt=missing diagnosis=unqualified", flush=True)
 
+          CONTAINER_DIAGNOSTIC = r'''
+          import contextlib, hashlib, os, pathlib, plistlib, re, stat, sys
+          UUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+          def inspect(data_path, device, bundle, executable, built):
+              P = pathlib.Path
+              home = P.home().resolve(strict=True)
+              expected = home / "Library/Developer/CoreSimulator/Devices" / device / "data"
+              if (not re.fullmatch(UUID, device) or data_path != str(expected)
+                      or executable != "Runner"
+                      or not re.fullmatch(r"com\.aiorchestrator\.[A-Za-z0-9.-]+", bundle)):
+                  return 11
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              # Retain directory FDs, not paths: every child open is relative
+              # to its verified parent, including during concurrent renames.
+              with contextlib.ExitStack() as stack:
+                  def directory(name, parent=None):
+                      fd = os.open(name, flags, dir_fd=parent)
+                      stack.callback(os.close, fd)
+                      return fd
+                  def absolute_directory(path):
+                      if not path.is_absolute():
+                          raise ValueError("Invalid directory")
+                      fd = directory("/")
+                      for component in path.parts[1:]:
+                          if component in (".", ".."):
+                              raise ValueError("Invalid component")
+                          fd = directory(component, fd)
+                      return fd
+                  def open_regular(parent, name, cap):
+                      fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                   dir_fd=parent)
+                      try:
+                          st = os.fstat(fd)
+                          if not stat.S_ISREG(st.st_mode) or st.st_size > cap:
+                              raise ValueError("Invalid file")
+                          return os.fdopen(fd, "rb")
+                      except BaseException:
+                          os.close(fd)
+                          raise
+                  try:
+                      root = absolute_directory(expected / "Containers/Bundle/Application")
+                  except FileNotFoundError:
+                      return 10
+                  found = []
+                  with os.scandir(root) as entries:
+                      for index, entry in enumerate(entries):
+                          if index >= 64:
+                              return 11
+                          if not re.fullmatch(UUID, entry.name):
+                              continue
+                          app_slot = directory(entry.name, root)
+                          try:
+                              app = directory("Runner.app", app_slot)
+                          except FileNotFoundError:
+                              continue
+                          with open_regular(app, "Info.plist", 65536) as f:
+                              raw = f.read(65537)
+                          if len(raw) > 65536:
+                              return 11
+                          info = plistlib.loads(raw)
+                          if info.get("CFBundleIdentifier") != bundle or info.get("CFBundleExecutable") != executable:
+                              return 11
+                          found.append(app)
+                  if not found:
+                      return 10
+                  if len(found) != 1:
+                      return 12
+                  def digest(parent, name):
+                      sha = hashlib.sha256()
+                      total = 0
+                      with open_regular(parent, name, 134217728) as f:
+                          while True:
+                              chunk = f.read(min(1048576, 134217729-total))
+                              if not chunk:
+                                  return sha.digest()
+                              total += len(chunk)
+                              if total > 134217728:
+                                  raise ValueError("Invalid size")
+                              sha.update(chunk)
+                  source = P(built)
+                  if source.name != executable:
+                      return 11
+                  source_app = absolute_directory(source.parent)
+                  return 14 if digest(found[0], executable) == digest(source_app, executable) else 13
+          try:
+              sys.exit(inspect(*sys.argv[1:]))
+          except Exception:
+              sys.exit(11)
+          '''
+
+          def diagnose_container_timeout(data_path, device, bundle, executable, built):
+              import sys
+              # Hard-bounded independent evidence only; never qualifies a missing
+              # simctl receipt, changes the original timeout or logs raw paths.
+              try:
+                  if not isinstance(data_path, str) or len(data_path) > 1024:
+                      data_path = ""
+                  result = subprocess.run(
+                      [sys.executable, "-c", CONTAINER_DIAGNOSTIC, data_path, device,
+                       bundle, executable, str(built)], stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                  outcome = {10: "absent", 11: "invalid", 12: "multiple", 13: "hash_mismatch",
+                             14: "unique_hash_match"}.get(result.returncode, "unavailable")
+              except Exception:
+                  outcome = "unavailable"
+              print(f"SIM_CONTAINER_TIMEOUT independent_evidence={outcome} receipt=missing diagnosis=unqualified", flush=True)
+
           def version(value):
               if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", value):
                   raise ValueError("Malformed OS version")
@@ -323,7 +430,11 @@ jobs:
               timed_sim("boot", "boot", device_id, timeout=60)
               timed_sim("bootstatus", "bootstatus", device_id, "-b", timeout=180)
               timed_sim("install", "install", device_id, str(app), timeout=120)
-              installed = pathlib.Path(timed_sim("container", "get_app_container", device_id, bundle, "app")).resolve(strict=True)
+              try:
+                  installed = pathlib.Path(timed_sim("container", "get_app_container", device_id, bundle, "app")).resolve(strict=True)
+              except subprocess.TimeoutExpired:
+                  diagnose_container_timeout(observed.get("dataPath"), device_id, bundle, executable, app / executable)
+                  raise
               binary = (installed / executable).resolve(strict=True)
               if binary.parent != installed:
                   raise RuntimeError("Installed executable is outside its app container")
