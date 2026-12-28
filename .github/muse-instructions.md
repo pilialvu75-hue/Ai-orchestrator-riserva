@@ -7,8 +7,8 @@ Make ONLY the minimal, surgical changes explicitly requested in the Issue. Do NO
 ## Strict Prohibitions / Divieti Assoluti
 1. **No collateral edits / Zero modifiche collaterali:** Do NOT modify unrelated files, functions, classes, or configurations.
 2. **Preserve signatures & contracts / Preserva firme e contratti:** Do NOT rename existing functions, variables, routes, or change their input/output parameters unless explicitly asked.
-3. **No speculative fixes / Nessun fix "creativo":** If you discover an unrelated bug or improvement, DO NOT fix it in this PR. Report it in the PR description AND directly to the repository owner in the conversation.
-   (Se scopri un bug o un miglioramento non correlato, NON correggerlo in questa PR. Segnalalo nella descrizione della PR E direttamente al proprietario nella conversazione.)
+3. **No speculative fixes / Nessun fix "creativo":** If you discover an unrelated bug or improvement, DO NOT fix it in this PR. Report it in a dedicated "Segnalazioni fuori scopo" section of the PR description AND with a comment on the originating Issue (or, if you are working in a direct conversation with the repository owner, report it there as well).
+   (Se scopri un bug o un miglioramento non correlato, NON correggerlo in questa PR. Segnalalo in una sezione dedicata "Segnalazioni fuori scopo" nella descrizione della PR E con un commento nell'Issue di partenza — oppure, se stai lavorando in una conversazione diretta con il proprietario, segnalalo anche lì.)
 4. **Ask/Stop on conflict / Fermati in caso di conflitto:** If fixing Task A risks breaking existing behavior (B or C), stop and clearly explain the impact in your PR summary.
 
 ## Safety Rules / Regole di Sicurezza
