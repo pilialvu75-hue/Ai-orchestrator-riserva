@@ -228,6 +228,7 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     AndroidFfiRuntimeProvider._logAi('creating native session...');
     AndroidFfiRuntimeProvider._log('[NATIVE_MODEL_LOAD_BEGIN] path=$resolvedModelPath modelId=$modelId' ' n_ctx=${LlamaNativeDefaults.nCtx} n_threads=${LlamaNativeDefaults.nThreads}' ' gpu_layers=${requestedGpuLayers}');
     int nativeSessionId;
+    AndroidVulkanAdaptiveHandshake? adaptiveHandshake;
     try {
       _setPhase(RuntimePhase.tokenizing);
       AndroidFfiRuntimeProvider._log('[FIRST_FFI_CALL_BEGIN] stage=session_create phase=$_currentFfiPhase');
@@ -242,11 +243,31 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
         modelId: modelId,
         cancellationToken: cancellationToken,
         experiment: flowState.experiment,
+        ordinaryProductionRequest: !isForensicSelfTest && !_inVerificationScope,
       );
       flowState.firstFfiInvocationCompleted = true;
       AndroidFfiRuntimeProvider._log( '[FORENSIC_AFTER_CREATE_SESSION] nativeSessionId=$nativeSessionId', );
       AndroidFfiRuntimeProvider._log( '[FIRST_TOKEN_SESSION_CREATE_END] attemptId=${_currentFirstTokenAttemptId ?? 'unknown'}' ' sessionId=$sessionId nativeSessionId=$nativeSessionId', );
       AndroidFfiRuntimeProvider._log('[FFI_POST_CREATE_SESSION] session=$sessionId native_session=$nativeSessionId');
+      // Acquisition has already tracked this exact adaptive handle. An
+      // immediate inactive/invalid/throwing metric receipt must be classified
+      // by the memory-admission catch below, never as generic session_create.
+      // Keep ordinary full, verification and benchmark handshakes unchanged.
+      if (_nativeSessionSubsystem.isAdaptiveSession(nativeSessionId) &&
+          !cancellationToken.isCancelled) {
+        adaptiveHandshake = await AndroidVulkanAdaptiveHandshake.verify(
+          active: () => bindings.sessionIsActive(nativeSessionId),
+          metrics: () => bindings.sessionMetrics(nativeSessionId),
+          minimumContext: LlamaNativeDefaults.promptTokenSafetyMargin,
+          release: () async {
+            ResourceMonitor.instance.readNative = null;
+            await _nativeSessionSubsystem.shutdownNativeSessionGracefully(
+              bindings, nativeSessionId, reason: 'adaptive_startup_handshake',
+              modelPath: resolvedModelPath,
+            );
+          },
+        );
+      }
     } on AndroidVulkanAdmissionCancelled {
       _classifyFirstTokenTermination(flowState: flowState,
           reason: 'cancelled_before_memory_admission', boundary: 'memory_admission');
@@ -301,7 +322,8 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     }
     AndroidFfiRuntimeProvider._log('[SESSION_CREATE_OK] session=$nativeSessionId path=$resolvedModelPath');
     AndroidFfiRuntimeProvider._log('[FFI_CREATE_SESSION_OK] session=$nativeSessionId path=$resolvedModelPath');
-    final activeAfterCreate = bindings.sessionIsActive(nativeSessionId);
+    final activeAfterCreate = adaptiveHandshake == null
+        ? bindings.sessionIsActive(nativeSessionId) : 1;
     AndroidFfiRuntimeProvider._log('[NATIVE_MODEL_LOAD_RESULT] llb_session_is_active after create: $activeAfterCreate');
     if (nativeSessionId <= 0 || activeAfterCreate != 1) {
       _classifyFirstTokenTermination( flowState: flowState, reason: 'session_create_invalid_or_inactive', boundary: 'session_create', );
@@ -313,16 +335,23 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       AndroidFfiRuntimeProvider._finishWithRuntimeError( controller, stage: 'session_create', message: 'Failed to create runtime session.', details: 'Create failed with code $nativeSessionId: $errMsg', );
       return null;
     }
-    flowState.protectVulkanResident = AndroidVulkanMemoryAdmission.applies(
-          ResourceMonitor.instance.latest, requestedGpuLayers: requestedGpuLayers,
-          backend: gpuBackendName) &&
-        bindings.sessionMetrics(nativeSessionId)['gpu_layers'] != 0;
+    if (adaptiveHandshake != null) {
+      // The exact partial GPU receipt has been checked and remains scoped
+      // even if the latest sample is delayed or temporarily unavailable.
+      flowState.protectVulkanResident = true;
+    } else {
+      flowState.protectVulkanResident = AndroidVulkanMemoryAdmission.applies(
+            ResourceMonitor.instance.latest, requestedGpuLayers: requestedGpuLayers,
+            backend: gpuBackendName) &&
+          bindings.sessionMetrics(nativeSessionId)['gpu_layers'] != 0;
+    }
     flowState.nativeSessionRouteKnown = true;
     AndroidFfiRuntimeProvider._log('[NATIVE_MODEL_LOAD_SUCCESS] path=$resolvedModelPath modelId=$modelId' ' session=$nativeSessionId');
     AndroidFfiRuntimeProvider._log('[NATIVE_CONTEXT_CREATE] path=$resolvedModelPath status=ok');
     AndroidFfiRuntimeProvider._logAi('native session ready');
 
-    final actualContext = bindings.sessionMetrics(nativeSessionId)['context']!;
+    final actualContext = adaptiveHandshake?.context ??
+        bindings.sessionMetrics(nativeSessionId)['context']!;
     if (actualContext <= LlamaNativeDefaults.promptTokenSafetyMargin) {
       throw StateError('Invalid native context capacity.');
     }

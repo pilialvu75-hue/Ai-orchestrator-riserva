@@ -56,6 +56,189 @@ void main() {
     expect(creates, 2);
   });
 
+  test('ordinary low-headroom request selects bounded real GGUF suffix', () async {
+    // Rounded fixture reproduces the observed 1765 MiB free, 390 MiB
+    // threshold. The block layouts are synthetic, not a model measurement.
+    const model = 2382 << 20;
+    final sample = androidRam(1765, thresholdMiB: 390);
+    final blocks = List<int>.filled(32, 64 << 20);
+    var creates = 0;
+    AndroidVulkanPartialPlan? plan;
+    final result = await AndroidVulkanMemoryAdmission.admitCold(
+      sample, modelBytes: model, requestedGpuLayers: 50,
+      backend: 'VULKAN', ordinaryProductionRequest: true,
+      adaptiveBlockBytes: blocks, selectPartial: (value) => plan = value,
+      create: () async { creates++; return 42; },
+    );
+    expect(result, 42);
+    expect(creates, 1);
+    expect(plan?.layers, 4);
+    expect(plan?.weightBytes, 256 << 20);
+    expect(plan?.estimatedAdditionalBytes, (model ~/ 8) + (512 << 20));
+    expect(AndroidVulkanPartialPlan.profile.context, 1536);
+    expect(AndroidVulkanPartialPlan.profile.batch, 64);
+
+    final smaller = AndroidVulkanMemoryAdmission.partialPlan(
+      sample, modelBytes: 1223 << 20, requestedGpuLayers: 50,
+      backend: 'VULKAN', blockBytes: List<int>.filled(24, 40 << 20),
+    );
+    expect(smaller?.layers, 7);
+    expect(smaller?.weightBytes, 280 << 20);
+    expect(AndroidVulkanMemoryAdmission.partialPlan(
+      androidRam(1544, thresholdMiB: 390), modelBytes: model,
+      requestedGpuLayers: 50, backend: 'VULKAN', blockBytes: blocks,
+    )?.layers, 2);
+    expect(AndroidVulkanMemoryAdmission.partialPlan(
+      androidRam(1581, thresholdMiB: 390), modelBytes: 1223 << 20,
+      requestedGpuLayers: 50, backend: 'VULKAN',
+      blockBytes: List<int>.filled(24, 40 << 20),
+    )?.layers, 5);
+  });
+
+  test('partial fallback refuses unknown, stale, pressured, invalid or cancelled evidence', () async {
+    final blocks = List<int>.filled(32, 64 << 20);
+    const model = 2382 << 20;
+    var creates = 0;
+    var plans = 0;
+    Future<int> attempt(ResourceSample? sample, {List<int>? weights,
+      bool cancelled = false}) => AndroidVulkanMemoryAdmission.admitCold(
+      sample, modelBytes: model, requestedGpuLayers: 50, backend: 'VULKAN',
+      ordinaryProductionRequest: true,
+      adaptiveBlockBytes: weights ?? blocks,
+      selectPartial: (_) => plans++,
+      isCancelled: () => cancelled,
+      create: () async { creates++; return 42; },
+    );
+    for (final sample in [
+      null, androidRam(800), androidRam(1765, lowMemory: true),
+      androidRam(1765, thresholdMiB: 0),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 1765 << 20,
+        'thresholdBytes': 390 << 20}),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 1765 << 20,
+        'thresholdBytes': 390 << 20, 'lowMemory': false, 'trimLevel': 20}),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 1765 << 20,
+        'thresholdBytes': 390 << 20, 'lowMemory': false, 'trimLevel': 0},
+        timestamp: DateTime.now().subtract(const Duration(seconds: 10))),
+    ]) {
+      await expectLater(attempt(sample), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    }
+    for (final invalid in <List<int>>[
+      [], [0, 10], [model, 1], [1, 900 << 20],
+    ]) {
+      await expectLater(attempt(androidRam(1765), weights: invalid),
+          throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    }
+    await expectLater(attempt(androidRam(1765), cancelled: true),
+        throwsA(isA<AndroidVulkanAdmissionCancelled>()));
+    expect(creates, 0);
+    expect(plans, 0);
+  });
+
+  test('adaptive geometry is reusable only in compatible ordinary scope', () {
+    bool scope({bool ordinary = true, bool verification = false,
+      bool experiment = false, bool benchmark = false, bool background = false}) =>
+        AndroidVulkanAdaptiveScope.allows(
+          ordinaryProductionRequest: ordinary, verification: verification,
+          experiment: experiment, benchmark: benchmark, backgrounded: background,
+        );
+    expect(scope(), isTrue);
+    expect(AndroidVulkanAdaptiveScope.canReuse(adaptiveSession: true,
+        allowed: scope()), isTrue);
+    for (final denied in [scope(ordinary: false), scope(verification: true),
+      scope(experiment: true), scope(benchmark: true), scope(background: true)]) {
+      expect(denied, isFalse);
+      expect(AndroidVulkanAdaptiveScope.canReuse(adaptiveSession: true,
+          allowed: denied), isFalse);
+      expect(AndroidVulkanAdaptiveScope.canReuse(adaptiveSession: false,
+          allowed: denied), isTrue);
+    }
+  });
+
+  test('adaptive immediate handshake verifies one receipt without release', () async {
+    var activeChecks = 0, metricChecks = 0, releases = 0;
+    final result = await AndroidVulkanAdaptiveHandshake.verify(
+      active: () { activeChecks++; return 1; },
+      metrics: () { metricChecks++; return {'context': 1536, 'gpu_layers': 4}; },
+      minimumContext: 32, release: () async { releases++; },
+    );
+    expect(result.context, 1536);
+    expect(result.gpuLayers, 4);
+    expect(activeChecks, 1);
+    expect(metricChecks, 1);
+    expect(releases, 0);
+  });
+
+  test('adaptive immediate handshake releases before typed refusal, including cleanup failures', () async {
+    for (final failure in ['inactive', 'active_throw', 'metrics_throw',
+      'context_missing', 'context_invalid', 'gpu_missing', 'gpu_zero', 'cleanup_throw']) {
+      var releases = 0;
+      final result = AndroidVulkanAdaptiveHandshake.verify(
+        active: () {
+          if (failure == 'active_throw') throw StateError('active failed');
+          return failure == 'inactive' || failure == 'cleanup_throw' ? 0 : 1;
+        },
+        metrics: () {
+          if (failure == 'metrics_throw') throw StateError('metrics failed');
+          return {
+            if (failure != 'context_missing')
+              'context': failure == 'context_invalid' ? 32 : 1536,
+            if (failure != 'gpu_missing')
+              'gpu_layers': failure == 'gpu_zero' ? 0 : 4,
+          };
+        },
+        minimumContext: 32,
+        release: () async {
+          releases++;
+          if (failure == 'cleanup_throw') throw StateError('cleanup failed');
+        },
+      );
+      await expectLater(result, throwsA(isA<AndroidVulkanMemoryRefusal>()
+          .having((error) => error.reason, 'reason',
+              failure == 'cleanup_throw' ? 'partial_handshake_cleanup_pending' :
+                  'partial_handshake_failed')));
+      expect(releases, 1);
+    }
+  });
+
+  test('diagnostic and verification callers cannot opt into partial via blocks alone', () async {
+    var creates = 0;
+    var plans = 0;
+    for (final ordinary in [false, true]) {
+      final result = AndroidVulkanMemoryAdmission.admitCold(
+        androidRam(1765, thresholdMiB: 390), modelBytes: 2382 << 20,
+        requestedGpuLayers: 50, backend: 'VULKAN',
+        ordinaryProductionRequest: ordinary,
+        adaptiveBlockBytes: List<int>.filled(32, 64 << 20),
+        selectPartial: (_) => plans++,
+        create: () async { creates++; return 42; },
+      );
+      if (!ordinary) {
+        await expectLater(result, throwsA(isA<AndroidVulkanMemoryRefusal>()
+            .having((error) => error.reason, 'reason', 'cold_headroom')));
+        expect(creates, 0);
+        expect(plans, 0);
+      } else {
+        expect(await result, 42);
+        expect(creates, 1);
+        expect(plans, 1);
+      }
+    }
+  });
+
+  test('ordinary high-headroom still chooses full geometry without partial callback', () async {
+    var plans = 0;
+    var creates = 0;
+    expect(await AndroidVulkanMemoryAdmission.admitCold(
+      androidRam(3500), modelBytes: 2382 << 20, requestedGpuLayers: 50,
+      backend: 'VULKAN', ordinaryProductionRequest: true,
+      adaptiveBlockBytes: List<int>.filled(32, 64 << 20),
+      selectPartial: (_) => plans++,
+      create: () async { creates++; return 42; },
+    ), 42);
+    expect(creates, 1);
+    expect(plans, 0);
+  });
+
   test('explicit experiment permits only one healthy fresh cold estimate attempt', () async {
     const model = 2400 << 20;
     var creates = 0;

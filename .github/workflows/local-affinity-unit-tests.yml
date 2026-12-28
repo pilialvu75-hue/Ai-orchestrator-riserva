@@ -41,6 +41,10 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
+      - name: Qualify Windows ZIP extraction for Flutter
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           flutter-version: '3.47.5'
