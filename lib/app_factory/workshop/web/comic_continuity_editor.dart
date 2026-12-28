@@ -30,6 +30,7 @@ class _PanelDraft {
   String location;
   final List<String> props, wardrobe;
   final List<int> angles = [];
+  bool locationPhotoRemoved = false;
 }
 
 /// The story model proposes data; the owner reviews/edits it before the
@@ -58,6 +59,7 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
   final photos = <String,List<Uint8List>>{};
   final thumbnails = <String,List<Uint8List>>{};
   bool picking = false;
+  bool get needsPhotoReview => panels.any((panel) => panel.locationPhotoRemoved);
   String? error;
   String tr(String source) => widget.translate(source);
   bool get offersCamera => widget.capturePhoto != null ||
@@ -189,7 +191,7 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
   }
 
   void _confirm({bool raw = false}) {
-    if (picking) return;
+    if (picking || needsPhotoReview) return;
     try {
       final review = _review(raw: raw);
       widget.preflight(review);
@@ -205,6 +207,34 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
     enabled: !picking, onChanged: (_) => setState(() {}), decoration: InputDecoration(labelText: row.actor == null
       ? row.id : '${row.id} · C${row.actor! + 1} · ${widget.names[row.actor!]}'));
 
+  void _removeLocationPhoto(String location, int index) {
+    final rows = photos[location];
+    if (picking || rows == null || index < 0 || index >= rows.length) return;
+    setState(() {
+      rows.removeAt(index);
+      final previews = thumbnails[location];
+      if (previews != null && index < previews.length) {
+        previews.removeAt(index);
+      }
+      if (rows.isEmpty) {
+        photos.remove(location);
+        thumbnails.remove(location);
+      }
+      // Preserve the actual surviving images and their selection order.
+      // Indices belong to this location only.
+      for (final panel in panels.where((p) => p.location == location)) {
+        if (panel.angles.contains(index)) panel.locationPhotoRemoved = true;
+        final remaining = [
+          for (final angle in panel.angles)
+            if (angle != index) angle > index ? angle - 1 : angle,
+        ];
+        panel.angles
+          ..clear()
+          ..addAll(remaining);
+      }
+    });
+  }
+
   Widget _location(_DescriptorDraft row) {
     final rows = photos[row.id] ?? const <Uint8List>[];
     final enabled = !picking && rows.length < 3 && photoCount < 6;
@@ -218,7 +248,10 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
           icon: const Icon(Icons.photo_library_outlined), label: Text(tr('Aggiungi foto del luogo'))),
         if (rows.isNotEmpty) TextButton(onPressed: picking ? null : () => setState(() {
           photos.remove(row.id); thumbnails.remove(row.id);
-          for (final panel in panels.where((p) => p.location == row.id)) { panel.angles.clear(); }
+          for (final panel in panels.where((p) => p.location == row.id)) {
+            if (panel.angles.isNotEmpty) panel.locationPhotoRemoved = true;
+            panel.angles.clear();
+          }
         }), child: Text(tr('Rimuovi foto del luogo'))),
       ]),
       Wrap(spacing: 8, children: [
@@ -229,6 +262,11 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
                 errorBuilder: (_, __, ___) => Text(tr('Anteprima non disponibile.')))
             else Text(tr('Anteprima non disponibile.')),
             Text('${row.id} · ${tr('Foto')} ${i+1}'),
+            IconButton(
+              key: ValueKey('comic_location_remove_${row.id}_$i'),
+              tooltip: '${tr('Rimuovi')} · ${row.id} ${tr('Foto')} ${i+1}',
+              onPressed: picking ? null : () => _removeLocationPhoto(row.id, i),
+              icon: const Icon(Icons.delete_outline)),
           ]),
       ]),
     ]);
@@ -255,7 +293,9 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
           items:[for(final row in locations) DropdownMenuItem(
             value:row.id,child:Text('${row.id} · ${row.text.text}',overflow:TextOverflow.ellipsis))],
           onChanged:picking?null:(value){if(value!=null)setState(() {
-            if(panel.location!=value) {panel.location=value;panel.angles.clear();}
+            if(panel.location!=value) {
+               panel.location=value;panel.angles.clear();panel.locationPhotoRemoved=false;
+             }
           });}),
         if (props.isNotEmpty) ...[
           Text(tr('Oggetti visibili')),
@@ -283,6 +323,8 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
         TextField(key:ValueKey('comic_transition_$i'),controller:panel.transition,
           maxLength:100,enabled:!picking,decoration:InputDecoration(labelText:tr('Motivo del cambiamento (se cambia lo stato)'))),
         Text('${tr('Foto del luogo facoltative')}: ${panel.angles.length}/$remaining'),
+        if (panel.locationPhotoRemoved)
+          Text(tr('Una foto selezionata è stata rimossa. Controlla le foto rimaste prima di confermare.')),
         if(rows.isNotEmpty)
           Wrap(spacing:6,children:[for(var n=0;n<rows.length;n++) FilterChip(
             key:ValueKey('comic_angle_${i}_$n'),label:Text('${tr('Foto')} ${n+1}'),
@@ -326,9 +368,14 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
     ))),
     actions:[
       TextButton(onPressed:picking?null:()=>Navigator.pop(context),child:Text(tr('Annulla'))),
-      if(widget.initial==null)TextButton(onPressed:picking?null:()=>_confirm(raw:true),
+      if (needsPhotoReview) TextButton(
+        key: const Key('comic_ack_location_removal'),
+        onPressed: picking ? null : () => setState(() {
+          for (final panel in panels) { panel.locationPhotoRemoved = false; }
+        }), child: Text(tr('Confermo le foto del luogo rimaste'))),
+      if(widget.initial==null)TextButton(onPressed:picking||needsPhotoReview?null:()=>_confirm(raw:true),
         child:Text(tr('Genera senza stato né foto (continuità non verificata)'))),
-      FilledButton(key:const Key('comic_confirm_continuity'),onPressed:picking?null:()=>_confirm(),
+      FilledButton(key:const Key('comic_confirm_continuity'),onPressed:picking||needsPhotoReview?null:()=>_confirm(),
         child:Text(tr('Conferma stato e genera'))),
     ],
   );

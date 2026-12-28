@@ -681,6 +681,121 @@ void main() {
     debugPrint('COMIC_LOCATION_QA passed');
   });
 
+  testWidgets('remove one location photo preserves surviving angle order and other places',
+      (tester) async {
+    tester.view.physicalSize=const Size(1200,1000);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final png=base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    final a=Uint8List.fromList(png), b=Uint8List.fromList(png),
+      c=Uint8List.fromList(png), d=Uint8List.fromList(png);
+    final ta=Uint8List.fromList(png), tb=Uint8List.fromList(png),
+      tc=Uint8List.fromList(png), td=Uint8List.fromList(png);
+    const first=ComicPanelState(locationId:'L1',propIds:['P1'],wardrobeIds:['W1'],transition:'');
+    const second=ComicPanelState(locationId:'L1',propIds:['P1'],wardrobeIds:['W1','W2'],transition:'');
+    const last=ComicPanelState(locationId:'L2',propIds:['P1'],wardrobeIds:['W1'],
+      transition:'Move to corridor');
+    const plan=ComicContinuityPlan(
+      locations:[ComicStateDescriptor('L1','Living room'),
+        ComicStateDescriptor('L2','Corridor')],
+      props:[ComicStateDescriptor('P1','Square table')],
+      wardrobe:[ComicStateDescriptor('W1','Blue coat',castIndex:0),
+        ComicStateDescriptor('W2','Red coat',castIndex:1)],panels:[first,second,last]);
+    final scenes=[ComicScene('C1 waits','','',[0]),
+      ComicScene('C1 C2 talk','','',[0,1]),ComicScene('C1 waits','','',[0])];
+    final characters=[ComicCharacter('A',ComicInputMode.photo,'photo_color',png),
+      ComicCharacter('B',ComicInputMode.photo,'photo_color',png)];
+    final initial=ComicContinuityReview(plan:plan,
+      actions:scenes.map((scene)=>scene.scene).toList(),
+      locationPhotos:{'L1':[a,b,c],'L2':[d]},
+      locationThumbnails:{'L1':[ta,tb,tc],'L2':[td]},
+      angles:[[2,0,1],[1,2],[0]]);
+    ComicContinuityReview? selected=initial;
+    var submissions=0;
+    await tester.pumpWidget(MaterialApp(home:Builder(builder:(context)=>Scaffold(
+      body:FilledButton(onPressed:() async {
+        selected=await showDialog<ComicContinuityReview>(context:context,
+          builder:(_)=>ComicContinuityEditor(initial:plan,previousReview:selected,
+            actions:initial.actions,ownerLocation:'Living room',
+            casts:const [[0],[0,1],[0]],names:const ['A','B'],
+            translate:(s)=>s,preflight:(candidate) {
+              comicPanelInputs(characters,scenes,review:candidate);
+              submissions++;
+            }));
+      },child:const Text('Open review')),
+    ))));
+    Future<void> tapKey(String key) async {
+      final finder=find.byKey(Key(key));
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
+    await tapKey('comic_location_remove_L1_1');
+    expect(submissions,0);
+    expect(find.byKey(const Key('comic_location_remove_L1_2')),findsNothing);
+    expect(find.byKey(const Key('comic_location_remove_L2_0')),findsOneWidget);
+    expect(find.text('Una foto selezionata è stata rimossa. Controlla le foto rimaste prima di confermare.'),findsNWidgets(2));
+    final confirm=find.byKey(const Key('comic_confirm_continuity'));
+    expect(tester.widget<FilledButton>(confirm).onPressed,isNull);
+    await tapKey('comic_ack_location_removal');
+    expect(submissions,0);
+    expect(tester.widget<FilledButton>(confirm).onPressed,isNotNull);
+    await tapKey('comic_confirm_continuity');
+    expect(submissions,1);
+    expect(selected!.locationPhotos['L1']!.length,2);
+    expect(selected!.locationPhotos['L1']![0],same(a));
+    expect(selected!.locationPhotos['L1']![1],same(c));
+    expect(selected!.locationThumbnails['L1']![0],same(ta));
+    expect(selected!.locationThumbnails['L1']![1],same(tc));
+    expect(selected!.locationPhotos['L2']!.single,same(d));
+    expect(selected!.locationThumbnails['L2']!.single,same(td));
+    expect(selected!.angles,[[1,0],[1],[0]]);
+    expect(selected!.plan!.props.single.description,'Square table');
+    expect(selected!.plan!.wardrobe.map((row)=>row.description),['Blue coat','Red coat']);
+    expect(selected!.plan!.panels.map((row)=>row.propIds),[['P1'],['P1'],['P1']]);
+    expect(selected!.plan!.panels.map((row)=>row.wardrobeIds),[['W1'],['W1','W2'],['W1']]);
+    final inputs=comicPanelInputs(characters,scenes,review:selected);
+    expect(inputs[0].references[1],same(c));
+    expect(inputs[0].references[2],same(a));
+    expect(inputs[1].references[2],same(c));
+    expect(inputs[2].references[1],same(d));
+    expect(initial.angles,[[2,0,1],[1,2],[0]]);
+    expect(initial.locationPhotos['L1']!.length,3);
+
+    await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
+    await tapKey('comic_location_remove_L1_0');
+    await tapKey('comic_location_remove_L1_0');
+    expect(submissions,1);
+    expect(tester.widget<FilledButton>(confirm).onPressed,isNull);
+    await tapKey('comic_ack_location_removal');
+    expect(submissions,1);
+    await tapKey('comic_confirm_continuity');
+    expect(submissions,2);
+    expect(selected!.locationPhotos.containsKey('L1'),isFalse);
+    expect(selected!.locationThumbnails.containsKey('L1'),isFalse);
+    expect(selected!.angles,[[],[],[0]]);
+    expect(selected!.plan!.panels.map((row)=>row.locationId),['L1','L1','L2']);
+    expect(selected!.plan!.panels.map((row)=>row.propIds),[['P1'],['P1'],['P1']]);
+    expect(selected!.plan!.panels.map((row)=>row.wardrobeIds),[['W1'],['W1','W2'],['W1']]);
+    expect(selected!.locationPhotos['L2']!.single,same(d));
+
+    await tester.tap(find.text('Open review'));await tester.pumpAndSettle();
+    final removeAll=find.text('Rimuovi foto del luogo');
+    await tester.ensureVisible(removeAll);await tester.tap(removeAll);await tester.pumpAndSettle();
+    expect(find.text('Una foto selezionata è stata rimossa. Controlla le foto rimaste prima di confermare.'),findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm).onPressed,isNull);
+    expect(submissions,2);
+    await tapKey('comic_ack_location_removal');
+    await tapKey('comic_confirm_continuity');
+    expect(submissions,3);
+    expect(selected!.locationPhotos,isEmpty);
+    expect(selected!.locationThumbnails,isEmpty);
+    expect(selected!.angles,[[],[],[]]);
+    expect(tester.takeException(),isNull);
+  });
+
   test('one panel retry retains exact approved recipe and owner speech without stale placement', () {
     final cast=Uint8List.fromList([1,2,3]), location=Uint8List.fromList([4,5,6]);
     final canvas={'width':480,'height':320};
