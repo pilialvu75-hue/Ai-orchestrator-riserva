@@ -34,6 +34,18 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test('Live passes selected language through the existing delegate for each turn', () async {
+    var selected = 'fr';
+    final fixture = _Fixture(_FakeAudioStream(), sttLocaleId: () => selected);
+    addTearDown(fixture.dispose);
+    await fixture.turn();
+    selected = 'en';
+    await fixture.turn();
+    expect(fixture.recognizer.locales, ['fr', 'en']);
+    expect(fixture.userTexts, ['Domanda.', 'Domanda.']);
+    expect(fixture.errors, isEmpty);
+  });
+
   test('final result delivered before stream closes is accepted', () async {
     final fixture = _Fixture(_FakeAudioStream());
     fixture.recognizer.closeAfterFinal = true;
@@ -535,7 +547,8 @@ void main() {
 
 final class _Fixture {
   _Fixture(_FakeAudioStream native, {int sampleCount = 2,
-      Duration sttTimeout = const Duration(seconds: 30)}) {
+      Duration sttTimeout = const Duration(seconds: 30),
+      String Function()? sttLocaleId}) {
     engine = IsolatedKokoroVoiceEngine(
       delegate: recognizer,
       assetsProvider: () async => const {
@@ -559,6 +572,7 @@ final class _Fixture {
       runtimeProvider: runtime,
       localAiRepository: _Repository(),
       sttTimeout: sttTimeout,
+      sttLocaleId: sttLocaleId,
     );
   }
   final recognizer = _Recognizer();
@@ -587,6 +601,7 @@ final class _Recognizer implements VoiceEngine {
   bool closeAfterFinal = false;
   bool failStart = false;
   int stopCalls = 0;
+  final locales = <String>[];
   bool emitPartial = false;
   bool emitSilence = false;
   final inputStarted = Completer<void>();
@@ -618,6 +633,7 @@ final class _Recognizer implements VoiceEngine {
     String localeId = 'it-IT',
   }) async {
     _listening = true;
+    locales.add(localeId);
     lastResult = onResult;
     if (failStart) throw StateError('fixture input failed');
     if (!inputStarted.isCompleted) inputStarted.complete();

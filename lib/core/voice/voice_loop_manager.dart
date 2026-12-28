@@ -35,10 +35,12 @@ class VoiceLoopManager with RuntimeEventEmitter {
     required RuntimeInferenceProvider runtimeProvider,
     required LocalAiRepository localAiRepository,
     Duration sttTimeout = const Duration(seconds: 30),
+    String Function()? sttLocaleId,
   })  : _engine = engine,
         _runtimeProvider = runtimeProvider,
         _localAiRepository = localAiRepository,
-        _sttTimeout = sttTimeout;
+        _sttTimeout = sttTimeout,
+        _sttLocaleId = sttLocaleId ?? (() => AppConstants.sttDefaultLocaleId);
 
   static const String _tag = 'VOICE_LOOP';
 
@@ -51,6 +53,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
       "l'utente non lo chieda esplicitamente. Non ripetere la risposta.";
 
   final Duration _sttTimeout;
+  final String Function() _sttLocaleId;
 
   final VoiceEngine _engine;
   final RuntimeInferenceProvider _runtimeProvider;
@@ -137,14 +140,13 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
     notifyPhase(LiveVoicePhase.preparing);
 
-    logEvent(
-      _tag,
-      '[SESSION_START] '
-      'sttLocale=${AppConstants.sttDefaultLocaleId}',
-    );
-
     try {
+      final selectedLocale = _sttLocaleId();
+      final sttLocale = selectedLocale.trim().isEmpty
+          ? AppConstants.sttDefaultLocaleId : selectedLocale;
+      logEvent(_tag, '[SESSION_START] sttLocale=$sttLocale');
       await _runLoop(
+        sttLocale: sttLocale,
         token: cancellation,
         speechStop: speechStop,
         residentSessionScope: residentSessionScope,
@@ -373,6 +375,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
   }
 
   Future<void> _runLoop({
+    required String sttLocale,
     required CancellationToken token,
     required _LiveSpeechStop speechStop,
     required LiveResidentSessionScope? residentSessionScope,
@@ -450,11 +453,11 @@ class VoiceLoopManager with RuntimeEventEmitter {
       notifyPhase(LiveVoicePhase.listening);
       logEvent(
         _tag,
-        '[STT_START] locale=${AppConstants.sttDefaultLocaleId}',
+        '[STT_START] locale=$sttLocale',
       );
       try {
         await _engine.startListening(
-          localeId: AppConstants.sttDefaultLocaleId,
+          localeId: sttLocale,
           onResult: (text, isFinal) {
             if (!acceptingResults || sttCompleter.isCompleted ||
                 _disposed || token.isCancelled || _stopRequested) {
