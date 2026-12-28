@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:ai_orchestrator/core/voice/voice_input_service.dart';
+import 'package:ai_orchestrator/core/voice/stt_language_prompt.dart';
 
 /// Floating mic button that toggles speech-to-text recording.
 ///
@@ -38,6 +39,9 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     with SingleTickerProviderStateMixin {
   bool _listening = false;
   bool _starting = false;
+  bool _startingNotified = false;
+  bool _cancellingStart = false;
+  int _startEpoch = 0;
   Future<void> _pendingFinalStop = Future<void>.value();
   late AnimationController _pulse;
   late Animation<double> _scale;
@@ -59,7 +63,8 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
   void dispose() {
     // A route change must never strand the native recorder open in a hidden
     // chat. The final-result stop is already tracked by _pendingFinalStop.
-    if (_listening && widget.voiceInputService.isListening) {
+    _startEpoch++;
+    if (_starting || (_listening && widget.voiceInputService.isListening)) {
       unawaited(widget.voiceInputService.stopListening().catchError(
         (Object error) => debugPrint('[VOICE_DICTATION_STOP_WARN] $error'),
       ));
@@ -69,8 +74,29 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
   }
 
   Future<void> _toggle() async {
-    if (_starting) return;
+    if (_cancellingStart) return;
+    if (_starting) {
+      _cancellingStart = true;
+      final epoch = ++_startEpoch;
+      final notified = _startingNotified;
+      _startingNotified = false;
+      try {
+        await widget.voiceInputService.stopListening();
+      } finally {
+        if (mounted && epoch == _startEpoch) {
+          _cancellingStart = false;
+          _starting = false;
+          if (notified) {
+            _pulse.stop();
+            setState(() => _listening = false);
+            widget.onRecordingStopped?.call();
+          }
+        }
+      }
+      return;
+    }
     if (_listening) {
+      _startEpoch++;
       try {
         await widget.voiceInputService.stopListening();
       } finally {
@@ -83,32 +109,29 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
       return;
     }
 
-    // A final Sherpa result stops the *UI* immediately, but native mic and
-    // ASR stream teardown is asynchronous. Never start a new dictation while
-    // the previous capture is still alive.
+    // A final Sherpa result stops the UI immediately, but the native
+    // stream teardown is asynchronous. Keep ownership through permission
+    // and initialization as well so leaving/cancelling cannot start late.
     _starting = true;
-    try {
-      await _pendingFinalStop;
-      if (!mounted) return;
-    } finally {
-      _starting = false;
-    }
-    widget.onRecordingStarted?.call();
+    final epoch = ++_startEpoch;
+    bool current() => mounted && epoch == _startEpoch;
     var receivedFinalResult = false;
     try {
+      await _pendingFinalStop;
+      if (!current()) return;
+      _startingNotified = true;
+      widget.onRecordingStarted?.call();
       await widget.voiceInputService.startListening(
         onResult: (text, isFinal) {
-          if (!mounted) return;
+          if (!current()) return;
           widget.onResult(text, isFinal);
           if (isFinal && !receivedFinalResult) {
             receivedFinalResult = true;
+            _startingNotified = false;
             _pulse.stop();
             setState(() => _listening = false);
             widget.onRecordingStopped?.call();
-            // Do not release the Sherpa OnlineStream *inside* its native
-            // onResult callback: recognizer.reset(stream) still runs after
-            // this callback returns. Defer teardown to the next event turn,
-            // before inference can overlap with an invisible live recorder.
+            // The final callback must unwind before native stream reset/free.
             final inputService = widget.voiceInputService;
             _pendingFinalStop = Future<void>.delayed(Duration.zero, () async {
               try {
@@ -120,23 +143,42 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
           }
         },
       );
-      if (!mounted) return;
+      if (!current()) return;
       final started =
           widget.voiceInputService.isListening && !receivedFinalResult;
       if (started) {
         _pulse.repeat(reverse: true);
       } else {
         _pulse.stop();
-        if (!receivedFinalResult) widget.onRecordingStopped?.call();
+        if (!receivedFinalResult && _startingNotified) {
+          _startingNotified = false;
+          widget.onRecordingStopped?.call();
+        }
       }
       setState(() => _listening = started);
-    } catch (_) {
-      if (mounted) {
+    } on SttLanguageConfigurationException catch (error) {
+      if (current()) {
         _pulse.stop();
         setState(() => _listening = false);
-        widget.onRecordingStopped?.call();
+        if (_startingNotified) widget.onRecordingStopped?.call();
+        _startingNotified = false;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(error.message)),
+        );
       }
-      rethrow;
+    } catch (_) {
+      if (current()) {
+        _pulse.stop();
+        setState(() => _listening = false);
+        if (_startingNotified) widget.onRecordingStopped?.call();
+        _startingNotified = false;
+        rethrow;
+      }
+    } finally {
+      if (epoch == _startEpoch) {
+        _starting = false;
+        _startingNotified = false;
+      }
     }
   }
 

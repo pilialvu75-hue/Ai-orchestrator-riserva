@@ -1,5 +1,6 @@
 import 'pcm_validation.dart';
 import 'stt_asset_inspection.dart';
+import 'stt_language_prompt.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:ai_orchestrator/core/voice/kokoro_assets.dart';
@@ -160,6 +161,9 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
 
   String? _sttFailureDetails;
   bool _sttAssetsPresent = false;
+  final _sttPromptCache = NemotronLanguagePromptCache();
+  NemotronLanguagePrompts? _sttLanguagePrompts;
+  final _captureGate = SttCaptureGate();
 
   final VoiceModelPaths _modelPaths;
 
@@ -359,6 +363,7 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
     if (_disposed) return false;
     _sttFailureDetails = null;
     _sttAssetsPresent = false;
+    _sttLanguagePrompts = null;
 
     // ── FIX: on Object cattura sia Exception che Error nativi ──
     try {
@@ -391,6 +396,16 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
       final sttJoinerPath = assets.files[AppConstants.sttJoinerFile]!.path;
       final sttTokensPath = assets.files[AppConstants.sttTokensFile]!.path;
       logEvent(_tag, '[STT_ASSETS_VALIDATED] ${assets.bytes}');
+      final encoderFile = File(sttEncoderPath);
+      final languageQualification = AppConstants.sttModelType == 'nemotron'
+          ? await _sttPromptCache.qualify(encoderFile) : null;
+      if (_disposed) return false;
+      if (AppConstants.sttModelType == 'nemotron') {
+        // Qualification is bound to the exact observed encoder identity.
+        // Confirm it still holds after native creation before exposing hints.
+        logEvent(_tag, '[STT_LANGUAGE_METADATA] '
+            'verified=${languageQualification?.prompts != null}');
+      }
 
       final modelConfig = sherpa_onnx.OnlineModelConfig(
         transducer: sherpa_onnx.OnlineTransducerModelConfig(
@@ -425,13 +440,20 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
 
       final recognizer = sherpa_onnx.OnlineRecognizer(recognizerConfig);
 
-      if (_disposed) {
+      final identityStable = languageQualification == null ||
+          await languageQualification.stillMatches(encoderFile);
+      if (_disposed || !identityStable) {
         try {
           recognizer.free();
         } catch (_) {}
+        if (!identityStable) {
+          _sttFailureDetails = 'Il modello vocale è cambiato durante l’avvio.';
+          logEvent(_tag, '[STT_LANGUAGE_METADATA] identity_changed=true');
+        }
         return false;
       }
 
+      _sttLanguagePrompts = languageQualification?.prompts;
       _recognizer = recognizer;
       logEvent(_tag, '[STT_READY] OnlineRecognizer ready');
       return true;
@@ -445,12 +467,6 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
           : 'Impossibile verificare il pacchetto STT. Consulta la diagnostica.';
       return false;
     }
-  }
-
-  static String _normalizeSttLanguage(String localeId) {
-    final normalized = localeId.trim().replaceAll('_', '-');
-    if (normalized.isEmpty) return AppConstants.sttDefaultLanguage;
-    return normalized;
   }
 
   // ---------------------------------------------------------------------------
@@ -629,25 +645,24 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
     if (_disposed) return;
     if (_isListening) return;
 
-    final recognizer = _recognizer;
-
-    if (recognizer == null) {
-      logEvent(
-        _tag,
-        '[ASR_BLOCKED] recognizer unavailable',
-      );
-      return;
-    }
-
+    final lease = await _captureGate.beginAfterStop();
+    if (lease == null) return;
+    bool stale() => _disposed || !_captureGate.isCurrent(lease);
     try {
+      if (stale() || _isListening) return;
+      final recognizer = _recognizer;
+      if (recognizer == null) {
+        logEvent(_tag, '[ASR_BLOCKED] recognizer unavailable');
+        return;
+      }
       await _closeMicSafely();
       await _closeAsrStreamSafely();
 
-      if (_disposed) return;
+      if (stale()) return;
 
       final hasPermission = await _recorder.hasPermission();
 
-      if (!hasPermission || _disposed) {
+      if (!hasPermission || stale()) {
         logEvent(
           _tag,
           '[ASR_BLOCKED] microphone unavailable',
@@ -655,46 +670,21 @@ class SherpaOnnxVoiceEngine with RuntimeEventEmitter implements VoiceEngine, Voi
         return;
       }
 
-     // final activeStream = recognizer.createStream();
-    //  final language = _normalizeSttLanguage(localeId);
-
-  //    try {
-   //     activeStream.setOption(
-  //        key: 'language',
-   //       value: language,
-//        );
-
- //       logEvent(
-   //       _tag,
-  //        '[ASR_LANGUAGE_SET] '
-   //       'locale=$localeId '
-   //       'language=$language',
-   //     );
-   //   } on Object catch (error) {
-  //      try {
-  //        activeStream.free();
-   //     } catch (_) {}
-
-   //     logEvent(
-   //       _tag,
-   //       '[ASR_LANGUAGE_SET_FAIL] '
-    //      'language=$language '
-    //      'error=$error',
-     //   );
-
-      //  return;
-   //   }
-final activeStream = recognizer.createStream();
-final language = _normalizeSttLanguage(localeId);
-
-logEvent(
-  _tag,
-  '[ASR_LANGUAGE_SET_SKIPPED] '
-  'locale=$localeId '
-  'language=$language '
-  'reason=sherpa_onnx_1.10.2_compatibility_test',
-);
-      if (_disposed) {
+      // Configure the exact new stream before any PCM is submitted. The
+      // pinned 1.13.6 API supports the Nemotron language option. The helper
+      // frees an unowned stream on option failure; after success only the
+      // existing _asrStream lifecycle owns it.
+      final configured = prepareSttLanguageStream<sherpa_onnx.OnlineStream>(
+        localeId: localeId,
+        nemotron: AppConstants.sttModelType == 'nemotron',
+        prompts: _sttLanguagePrompts,
+        create: () => recognizer.createStream(),
+        setLanguage: (stream, language) =>
+            stream.setOption(key: 'language', value: language),
+        free: (stream) => stream.free(),
+      );
+      final activeStream = configured.stream;
+      if (stale()) {
         try {
           activeStream.free();
         } catch (_) {}
@@ -702,6 +692,11 @@ logEvent(
       }
 
       _asrStream = activeStream;
+      logEvent(_tag, configured.applied != null
+          ? '[ASR_LANGUAGE_SET] requested=${configured.requested} '
+              'applied=${configured.applied}'
+          : '[ASR_LANGUAGE_UNSET] requested=${configured.requested} '
+              'reason=${configured.requested == 'auto' ? 'explicit_auto' : 'other_model'}');
 
       logEvent(
         _tag,
@@ -715,7 +710,7 @@ logEvent(
         liveAsrRecordConfig(isAndroid: Platform.isAndroid),
       );
 
-      if (_disposed) {
+      if (stale()) {
         try {
           await _recorder.stop();
         } catch (_) {}
@@ -730,12 +725,13 @@ logEvent(
         _tag,
         '[ASR_STARTED] '
         'sampleRate=$_sampleRate '
-        'language=$language',
+        'requested_language=${configured.requested} '
+        'applied_language=${configured.applied ?? 'unset'}',
       );
 
       _micSubscription = audioStream.listen(
         (Uint8List bytes) {
-          if (_disposed || !_isListening) return;
+          if (stale() || !_isListening) return;
 
           try {
             if (bytes.length < 2) return;
@@ -785,7 +781,7 @@ logEvent(
           }
         },
         onError: (Object error) {
-          if (_disposed) return;
+          if (stale()) return;
 
           logEvent(
             _tag,
@@ -795,7 +791,7 @@ logEvent(
           _isListening = false;
         },
         onDone: () {
-          if (_disposed) return;
+          if (stale()) return;
 
           _isListening = false;
 
@@ -816,17 +812,22 @@ logEvent(
 
       await _closeMicSafely();
       await _closeAsrStreamSafely();
+      // The live/error and dictation UI surfaces must not conceal a failed
+      // explicit language hint by continuing in automatic recognition.
+      if (error is SttLanguageConfigurationException) rethrow;
+    } finally {
+      _captureGate.finish(lease);
     }
   }
 
   @override
   Future<void> stopListening() async {
     if (_disposed && !_isListening) return;
-
     _isListening = false;
-
-    await _closeMicSafely();
-    await _closeAsrStreamSafely();
+    await _captureGate.stop(() async {
+      await _closeMicSafely();
+      await _closeAsrStreamSafely();
+    });
   }
 
   /// Android short-dictation handoff: unload the large native ASR model
@@ -835,29 +836,35 @@ logEvent(
   /// This does not run for continuous Live or change isolated Kokoro TTS.
   @override
   Future<bool> releaseRecognitionMemoryForInference() async {
-    if (_disposed || _isListening || _initializing) return false;
-    await _closeMicSafely();
-    await _closeAsrStreamSafely();
-    if (_disposed || _isListening || _initializing) return false;
+    if (_disposed || _isListening || _initializing ||
+        _captureGate.starting || _captureGate.stopping) return false;
+    var released = false;
+    // Keep ownership through recorder/stream teardown AND native recognizer
+    // release, so a new start cannot acquire a recognizer being freed.
+    await _captureGate.stop(() async {
+      await _closeMicSafely();
+      await _closeAsrStreamSafely();
+      if (_disposed || _isListening || _initializing) return;
 
-    final recognizer = _recognizer;
-    if (recognizer == null) return false;
-    _recognizer = null;
-    _initialized = false;
-    _status = _status.copyWith(
-      initialized: false,
-      offlineAsrAvailable: false,
-    );
-    try {
-      recognizer.free();
-      logEvent(_tag, '[ASR_NATIVE_MEMORY_RELEASED] reason=dictation_inference_handoff');
-      return true;
-    } on Object catch (error) {
-      // A native free may partially complete. Never reuse an uncertain
-      // handle; the next dictation must create a fresh recognizer.
-      logEvent(_tag, '[ASR_NATIVE_MEMORY_RELEASE_WARN] type=' + error.runtimeType.toString());
-      return false;
-    }
+      final recognizer = _recognizer;
+      if (recognizer == null) return;
+      _recognizer = null;
+      _sttLanguagePrompts = null;
+      _initialized = false;
+      _status = _status.copyWith(
+        initialized: false,
+        offlineAsrAvailable: false,
+      );
+      try {
+        recognizer.free();
+        logEvent(_tag, '[ASR_NATIVE_MEMORY_RELEASED] reason=dictation_inference_handoff');
+        released = true;
+      } on Object catch (error) {
+        // Never reuse an uncertain native handle.
+        logEvent(_tag, '[ASR_NATIVE_MEMORY_RELEASE_WARN] type=' + error.runtimeType.toString());
+      }
+    });
+    return released;
   }
 
   Future<void> _closeMicSafely() async {
@@ -1013,8 +1020,10 @@ logEvent(
     _bindingsInitFuture = null;
     _bindingsReady = false;
 
-    await _closeMicSafely();
-    await _closeAsrStreamSafely();
+    await _captureGate.stop(() async {
+      await _closeMicSafely();
+      await _closeAsrStreamSafely();
+    });
 
     try {
       _recognizer?.free();
@@ -1026,6 +1035,7 @@ logEvent(
     }
 
     _recognizer = null;
+    _sttLanguagePrompts = null;
 
     try {
       _tts?.free();

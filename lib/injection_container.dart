@@ -41,6 +41,7 @@ import 'package:ai_orchestrator/core/voice/isolated_kokoro_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/sherpa_onnx_voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_engine.dart';
 import 'package:ai_orchestrator/core/voice/voice_input_service.dart';
+import 'package:ai_orchestrator/core/voice/stt_language_prompt.dart';
 import 'package:ai_orchestrator/core/voice/voice_loop_manager.dart';
 import 'package:ai_orchestrator/core/voice/live_local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/voice/voice_model_downloader.dart';
@@ -445,6 +446,7 @@ Future<void> initDependencies({
     () => VoiceInputService(
       engine: sl<VoiceEngine>(),
       normalizer: sl<VoiceTextNormalizer>(),
+      sttLocaleId: () => configuredSttLocale(sl<LanguageService>().selectedLanguage),
     ),
   );
 
@@ -472,6 +474,7 @@ Future<void> initDependencies({
       runtimeProvider: createLiveLocalRuntimeProvider(sl,
         windowsNative: !kIsWeb && defaultTargetPlatform == TargetPlatform.windows),
       localAiRepository: sl<LocalAiRepository>(),
+      sttLocaleId: () => configuredSttLocale(sl<LanguageService>().selectedLanguage),
     ),
   );
 

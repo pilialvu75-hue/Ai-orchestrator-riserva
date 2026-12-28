@@ -9,9 +9,12 @@ class _MemoryEngine implements VoiceEngine, VoiceRecognitionMemoryReclaimer {
   int initCalls = 0;
   int stopCalls = 0;
   int startCalls = 0;
+  final locales = <String>[];
   int releaseCalls = 0;
   bool listening = false;
   Completer<void>? stopGate;
+  Completer<void>? initGate;
+  VoiceRecognitionResultCallback? lastResult;
   Completer<bool>? releaseGate;
   bool releaseSucceeds = true;
 
@@ -21,6 +24,8 @@ class _MemoryEngine implements VoiceEngine, VoiceRecognitionMemoryReclaimer {
   @override
   Future<VoiceEngineStatus> initialize() async {
     initCalls++;
+    final gate = initGate;
+    if (gate != null) await gate.future;
     return const VoiceEngineStatus(
       engineId: 'fake',
       supportedPlatform: true,
@@ -40,6 +45,8 @@ class _MemoryEngine implements VoiceEngine, VoiceRecognitionMemoryReclaimer {
     String localeId = 'it-IT',
   }) async {
     startCalls++;
+    locales.add(localeId);
+    lastResult = onResult;
     listening = true;
   }
 
@@ -75,6 +82,57 @@ void main() {
 
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('Stop during initialization invalidates late microphone startup and restart works', () async {
+    final engine = _MemoryEngine()..initGate = Completer<void>();
+    final service = VoiceInputService(engine: engine);
+    final received = <String>[];
+    final pending = service.startListening(onResult: (text, _) => received.add(text));
+    await Future<void>.delayed(Duration.zero);
+    expect(engine.initCalls, 1);
+    await service.stopListening();
+    engine.initGate!.complete();
+    await pending;
+    expect(engine.startCalls, 0);
+    expect(engine.listening, isFalse);
+    await service.startListening(onResult: (text, _) => received.add(text));
+    expect(engine.startCalls, 1);
+    final oldCallback = engine.lastResult!;
+    await service.stopListening();
+    oldCallback('Stale result', true);
+    expect(received, isEmpty);
+  });
+
+  test('Stop suppresses a late initialization error from stale request', () async {
+    final engine = _MemoryEngine()..initGate = Completer<void>();
+    final service = VoiceInputService(engine: engine);
+    final pending = service.startListening(onResult: (_, __) {});
+    await Future<void>.delayed(Duration.zero);
+    await service.stopListening();
+    engine.initGate!.completeError(StateError('late initialization error'));
+    await pending;
+    expect(engine.startCalls, 0);
+    engine.initGate = null;
+    await service.startListening(onResult: (_, __) {});
+    expect(engine.startCalls, 1);
+  });
+
+  test('dictation locale follows choice, preserves default and explicit override', () async {
+    final engine = _MemoryEngine();
+    var selected = 'fr';
+    final service = VoiceInputService(engine: engine, sttLocaleId: () => selected);
+    await service.startListening(onResult: (_, __) {});
+    await service.stopListening();
+    selected = 'en';
+    await service.startListening(onResult: (_, __) {});
+    await service.stopListening();
+    await service.startListening(localeId: 'auto', onResult: (_, __) {});
+    await service.stopListening();
+    final defaults = VoiceInputService(engine: engine);
+    await defaults.startListening(onResult: (_, __) {});
+    await defaults.stopListening();
+    expect(engine.locales, ['fr', 'en', 'auto', 'it_IT']);
   });
 
   test('dictation handoff closes mic before native ASR release and reinitializes',

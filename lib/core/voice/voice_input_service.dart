@@ -9,15 +9,20 @@ class VoiceInputService {
   VoiceInputService({
     required VoiceEngine engine,
     VoiceTextNormalizer normalizer = const VoiceTextNormalizer(),
+    String Function()? sttLocaleId,
   })  : _engine = engine,
-        _normalizer = normalizer;
+        _normalizer = normalizer,
+        _sttLocaleId = sttLocaleId ?? (() => AppConstants.sttDefaultLocaleId);
 
   final VoiceEngine _engine;
   final VoiceTextNormalizer _normalizer;
+  final String Function() _sttLocaleId;
 
   VoiceEngineStatus? _lastStatus;
   Future<void>? _stopInFlight;
   Future<bool>? _reclamationInFlight;
+  int _startEpoch = 0;
+  bool _starting = false;
 
   VoiceEngineStatus? get lastStatus => _lastStatus;
 
@@ -57,31 +62,50 @@ class VoiceInputService {
 
   Future<void> startListening({
     required VoiceRecognitionResultCallback onResult,
-    String localeId = AppConstants.sttDefaultLocaleId,
+    String localeId = '',
   }) async {
-    // Never reopen Sherpa while the previous native stream is being closed
-    // or its recognizer is being released for an inference handoff.
-    final reclaiming = _reclamationInFlight;
-    if (reclaiming != null) await reclaiming;
-    final stopping = _stopInFlight;
-    if (stopping != null) await stopping;
-    final ready = await initialize();
-    if (!ready) return;
+    // A Stop during permission/init must invalidate this pending UI request,
+    // before native start owns a microphone stream. Do not start a second
+    // dictation while the old initialization is still unwinding.
+    if (_starting || (_engine.isListening && _stopInFlight == null &&
+        _reclamationInFlight == null)) return;
+    _starting = true;
+    final epoch = ++_startEpoch;
+    bool current() => epoch == _startEpoch;
+    try {
+      final reclaiming = _reclamationInFlight;
+      if (reclaiming != null) await reclaiming;
+      if (!current()) return;
+      final stopping = _stopInFlight;
+      if (stopping != null) await stopping;
+      if (!current() || _engine.isListening) return;
+      final ready = await initialize();
+      if (!ready || !current()) return;
 
-    await _engine.startListening(
-      localeId: localeId,
-      onResult: (text, isFinal) {
-        final normalized = _normalizer.normalizeAsr(text);
-        if (normalized.isNotEmpty) {
-          onResult(normalized, isFinal);
-        }
-      },
-    );
+      final requestedLocale = localeId.trim().isEmpty ? _sttLocaleId() : localeId;
+      await _engine.startListening(
+        localeId: requestedLocale.trim().isEmpty
+            ? AppConstants.sttDefaultLocaleId : requestedLocale,
+        onResult: (text, isFinal) {
+          if (!current()) return;
+          final normalized = _normalizer.normalizeAsr(text);
+          if (normalized.isNotEmpty) {
+            onResult(normalized, isFinal);
+          }
+        },
+      );
+    } on Object {
+      // Only a live UI request may present its startup error.
+      if (current()) rethrow;
+    } finally {
+      _starting = false;
+    }
   }
 
   /// Coalesce Stop from native final callback, Send and route disposal.
   /// Overlapping native stop/free requests can invalidate the same stream.
   Future<void> stopListening() {
+    _startEpoch++;
     final pending = _stopInFlight;
     if (pending != null) return pending;
     late Future<void> work;
