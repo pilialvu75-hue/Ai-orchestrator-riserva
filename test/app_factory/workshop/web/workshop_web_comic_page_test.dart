@@ -1204,6 +1204,73 @@ void main() {
     expect(requests, 0);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('French story rejection is localized before any panel inference',
+      (tester) async {
+    tester.view.physicalSize=const Size(1400,1600);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final language=WorkshopWebLanguage(initialCode:'fr');
+    final portrait=(await tester.runAsync(() => _comicPng(480,320)))!;
+    var storyCalls=0, portraitCalls=0, panelCalls=0;
+    final client=MockClient((request) async {
+      final payload=jsonDecode(request.body) as Map;
+      if(request.url.path=='/api/cantiere/comic/story') {
+        storyCalls++;
+        expect(payload['language'],'fr');
+        expect(payload['panelCount'],3);
+        expect((payload['characters'] as List),hasLength(1));
+        return http.Response(jsonEncode({'error':'comic_story_invalid',
+          'validationStage':'speech','panel':2}),502);
+      }
+      expect(request.url.path,'/api/cantiere/image/edit');
+      if(payload['comicCanvas']!=null) {
+        panelCalls++;
+        fail('No panel generation without validated story and owner review');
+      }
+      portraitCalls++;
+      return http.Response(jsonEncode({'image':base64Encode(portrait)}),200);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(MaterialApp(home:WorkshopWebLanguageScope(
+      language:language,child:WorkshopWebComicPage(client:client))));
+    await tester.pumpAndSettle();
+    Future<void> tapAwait(Finder control,bool Function() done) async {
+      await tester.ensureVisible(control);
+      final ok=await tester.runAsync(() async {
+        await tester.tap(control);
+        for(var i=0;i<200;i++) {
+          await Future<void>.delayed(const Duration(milliseconds:20));
+          await tester.pump();
+          if(done())return true;
+        }
+        return false;
+      });
+      expect(ok,isTrue,reason:'Expected closed-fixture UI receipt');
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('Automatique'));await tester.pumpAndSettle();
+    final create=find.byKey(const Key('comic_create_character'));
+    await tapAwait(create,()=>portraitCalls==1 &&
+      tester.widget<FilledButton>(create).onPressed!=null);
+    final where=find.byKey(const Key('comic_where'));
+    final event=find.byKey(const Key('comic_event'));
+    await tester.ensureVisible(where);await tester.enterText(where,'Piscine');
+    await tester.ensureVisible(event);await tester.enterText(event,'C1 nage.');
+    final generate=find.byKey(const Key('comic_generate_story'));
+    const message='Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Case 2/3: Texte des bulles incohérent.';
+    await tapAwait(generate,()=>storyCalls==1 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.text(message).evaluate().isNotEmpty);
+    expect(find.text(message),findsOneWidget);
+    expect(tester.widget<FilledButton>(generate).onPressed,isNotNull);
+    expect(find.byKey(const Key('comic_confirm_continuity')),findsNothing);
+    expect(find.byKey(const Key('comic_export_png')),findsNothing);
+    expect(storyCalls,1);expect(portraitCalls,1);expect(panelCalls,0);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());language.dispose();
+  });
+
   testWidgets('Comic controls update in FR EN ES without inference',
       (tester) async {
     tester.view.physicalSize = const Size(1400, 900);

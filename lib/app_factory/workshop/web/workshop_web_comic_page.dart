@@ -541,6 +541,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
           'event': _event.text.trim(),
           'version': 2,
           'panelCount': _panelCount,
+          'language': WorkshopWebLanguageScope.maybeOf(context)?.code ?? 'it',
           'characters': _characters.map((c) =>
             {'name': c.name, 'style': c.style, 'mode': c.mode == ComicInputMode.description
               ? 'described' : c.mode.name}).toList(),
@@ -564,12 +565,29 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 'Modello gratuito non disponibile.',
               'invalid_comic_request' =>
                 'Descrizione o parametri non validi.',
-              _ => 'Codice: ${data['error']}',
+              _ => 'Verifica il servizio.',
             };
+            if (data['error'] == 'comic_story_invalid') {
+              final detail = switch (data['validationStage']) {
+                'json' => 'JSON non valido.',
+                'panel_count' => 'Numero di vignette non valido.',
+                'panel_fields' => 'Campi della vignetta non validi.',
+                'cast' => 'Riferimenti dei personaggi non validi.',
+                'speech' => 'Testo delle nuvolette non coerente.',
+                'continuity' => 'Continuità della scena non valida.',
+                _ => '',
+              };
+              final panel = data['panel'];
+              if (detail.isNotEmpty) {
+                final location = panel is int && panel >= 1 && panel <= _panelCount
+                    ? ' ${_tr('Vignetta')} $panel/$_panelCount:' : '';
+                reason = '${_tr(reason)}$location ${_tr(detail)}';
+              }
+            }
           }
         } catch (_) { /* No private input or provider output is logged. */ }
-        throw StateError('Storyboard non generato (HTTP '
-          '${response.statusCode}). ${reason.isEmpty ? 'Verifica il servizio.' : reason}');
+        throw StateError('${_tr('Storyboard non generato')} (HTTP '
+          '${response.statusCode}). ${reason.isEmpty ? _tr('Verifica il servizio.') : _tr(reason)}');
       }
       final json = jsonDecode(response.body);
       if (json is! Map || json['version'] != 2) {

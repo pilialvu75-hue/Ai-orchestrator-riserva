@@ -114,6 +114,8 @@ test('invalid input, overlong fields and arbitrary styles fail before using AI',
   const ai = { run: () => assert.fail('Unexpected inference') };
   for (const invalid of [
     { ...input, version: 1 },
+    { ...input, language: 'unknown' },
+    { ...input, language: { code:'fr' } },
     { ...input, version: undefined },
     { ...input, characters: [] },
     { ...input, event: 'a'.repeat(601) },
@@ -187,7 +189,7 @@ test('three-person story rejects scene/reference mismatch before returning any p
       }) } }] };
     } }, request);
     assert.equal(response.status, 502);
-    assert.deepEqual(await response.json(), { error: 'comic_story_invalid' });
+    assert.deepEqual(await response.json(), { error: 'comic_story_invalid', validationStage:'cast', panel:2 });
     assert.equal(calls, 1);
   }
 });
@@ -275,7 +277,7 @@ test('unexplained location, prop or returning wardrobe changes are rejected',asy
   ]) {
     const response=await stateStory(stableContinuity,[first,middle,last]);
     assert.equal(response.status,502);
-    assert.deepEqual(await response.json(),{error:'comic_story_invalid'});
+    assert.deepEqual(await response.json(),{error:'comic_story_invalid', validationStage:'continuity'});
   }
   const returning=[
     first,panel('C2 waits',[1],state('L1',['P1','P2'],[])),
@@ -336,7 +338,7 @@ test('wrong, blank or inconsistent speech suggestions fail before any panel outp
     const response=await planComicStory({run:async()=>({choices:[{finish_reason:'stop',
       message:{content:JSON.stringify({panels})}}]})},request);
     assert.equal(response.status,502);
-    assert.deepEqual(await response.json(),{error:'comic_story_invalid'});
+    assert.deepEqual(await response.json(),{error:'comic_story_invalid', validationStage:'speech', panel:1});
   }
 });
 
@@ -368,4 +370,45 @@ test('speech and continuity coexist without additional calls or weakening either
   assert.equal((await run([{...rows[0],speeches:[{speakerIndex:1,text:'Hello'}]},...rows.slice(1)])).status,502);
   assert.equal((await run([rows[0],{...rows[1],state:{...rows[1].state,locationId:'L2'}},rows[2]])).status,502);
   assert.equal(calls,3);
+});
+
+
+test('French one-cast three-panel request keeps language and exact valid storyboard', async () => {
+  const request = {version:2, where:'Piscine', event:'On nage puis on se repose.', panelCount:3,
+    language:'fr', characters:[{name:'Personnage test',mode:'automatic',style:'chibi'}]};
+  const panels = ['C1 entre dans la piscine','C1 nage','C1 se repose'].map(scene=>({
+    scene, castIndices:[0], caption:'À la piscine', dialogue:'Bonjour !',
+  }));
+  for (const [language, name] of [['fr','French'],['it','Italian'],['en','English'],['es','Spanish']]) {
+    let calls=0;
+    const response=await planComicStory({run:async(_,params)=>{
+      calls++;
+      assert.match(params.messages[0].content,new RegExp('speech balloons in '+name));
+      assert.match(params.messages[0].content,/omit speeches entirely \(not an empty array\)/);
+      assert.equal(JSON.parse(params.messages[1].content).language,language);
+      return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({panels})}}]};
+    }},{...request,language});
+    assert.equal(response.status,200);
+    assert.deepEqual((await response.json()).panels,panels);
+    assert.equal(calls,1);
+  }
+  const invalidCases=[
+    ['this is not json','json',undefined],
+    [JSON.stringify({panels:panels.slice(0,2)}),'panel_count',undefined],
+    [JSON.stringify({panels:[panels[0],{...panels[1],scene:''},panels[2]]}),'panel_fields',2],
+    [JSON.stringify({panels:[panels[0],{...panels[1],castIndices:[1]},panels[2]]}),'cast',2],
+    [JSON.stringify({panels:[panels[0],{...panels[1],speeches:[]},panels[2]]}),'speech',2],
+    [JSON.stringify({panels:[panels[0],{...panels[1],state:{locationId:'L1'}},panels[2]]}),'continuity',undefined],
+  ];
+  for(const [text,validationStage,panel] of invalidCases) {
+    let calls=0;
+    const response=await planComicStory({run:async()=>{
+      calls++;
+      return {choices:[{finish_reason:'stop',message:{content:text}}]};
+    }},request);
+    assert.equal(response.status,502);
+    assert.deepEqual(await response.json(),{error:'comic_story_invalid',validationStage,
+      ...(panel==null?{}:{panel})});
+    assert.equal(calls,1);
+  }
 });
