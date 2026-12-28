@@ -309,6 +309,21 @@ class AivexusStlPreview extends HTMLElement {
           <a data-thin hidden download="originale-senza-rinforzo.stl">Scarica originale senza rinforzo</a>
           <ul data-fdm-report aria-live="polite"></ul>
         </details>
+        <details data-path-check>
+          <summary>${language==='fr'?'STL et vérification du G-code FDM':'STL e verifica del G-code FDM'}</summary>
+          <p>${language==='fr'?'Choisissez le STL avant renfort, à la taille et dans l’orientation prévues. Le renfort est local et conserve le fichier source.':'Scegli lo STL prima del rinforzo, nelle dimensioni e nell’orientamento di stampa. Il rinforzo è locale e conserva il file sorgente.'}</p>
+          <label>${language==='fr'?'Modèle actif':'Modello attivo'} <select data-source-variant><option value="">${language==='fr'?'STL externe':'STL esterno'}</option></select></label>
+          <label>STL (15 MB) <input data-input-mesh type="file" accept=".stl"></label>
+          <label>${language==='fr'?'Buse':'Ugello'} (mm) <input data-check-nozzle type="number" step="any" min="0.1" max="1" value="0.4" required></label>
+          <p data-path-result></p>
+          <a data-path-copy hidden download="studio-3d-fdm.stl">${language==='fr'?'Télécharger le STL renforcé':'Scarica STL rinforzato'}</a>
+          <p>${language==='fr'?'Après découpage, ajoutez le G-code texte PrusaSlicer 2.x du même objet. Un seul objet non pivoté, couches constantes, extrusion absolue. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta. Indica il centro XY in mm.'}</p>
+          <label>X <input data-centre type="number" value="110" step="any" required></label>
+          <label>Y <input data-centre type="number" value="110" step="any" required></label>
+          <label>G-code (160 MB) <input type="file" data-input-path accept=".gcode,.gco"></label>
+          <p data-path-status role="status"></p>
+          <p>${language==='fr'?'Estimation sur cinq points par section fine détectée avec le diamètre de buse, hors supports. Vérifiez le placement et les trajectoires dans le trancheur. Aucune commande exécutée.':'Stima su cinque punti per sezione sottile rilevata rispetto al diametro ugello, supporti esclusi. Controlla posizione e percorsi nello slicer. Nessun comando viene eseguito.'}</p>
+        </details>
         <p id="controls">Trascina per ruotare, usa Maiusc per spostare la vista.
           Usa la rotella o i tasti + e − per lo zoom.</p>
       </section>
@@ -338,6 +353,121 @@ class AivexusStlPreview extends HTMLElement {
     const projectId = this.getAttribute('project-id');
     const requests = new AbortController();
     this.requests = requests;
+    // Each selection owns one worker. Changing the mesh also clears the old
+    // slice, so a report from another scale cannot be mistaken for this one.
+    const auditPanel=root.querySelector('[data-path-check]');
+    const auditStl=auditPanel.querySelector('[data-input-mesh]');
+    const auditCode=auditPanel.querySelector('[data-input-path]');
+    const auditResult=auditPanel.querySelector('[data-path-status]');
+    const auditLink=auditPanel.querySelector('[data-path-copy]');
+    const auditSource=auditPanel.querySelector('[data-source-variant]');
+    const auditHint=auditPanel.querySelector('[data-path-result]');
+    const sources=new Map();
+    const local=(it,fr)=>language==='fr'?fr:it;
+    let activeWorker;
+    function resetAudit() {
+      activeWorker?.terminate();
+      activeWorker=null;
+      if(auditLink.hasAttribute('href')) URL.revokeObjectURL(auditLink.href);
+      auditLink.hidden=true;
+      auditLink.removeAttribute('href');
+      auditResult.textContent='';
+      auditHint.textContent='';
+    }
+    function clearAuditSources() {
+      resetAudit();
+      auditStl.value='';
+      auditCode.value='';
+      sources.clear();
+      auditSource.options.length=1;
+    }
+    function addAuditSource(id,label,mesh) {
+      if(sources.has(id)) return;
+      sources.set(id,new Blob([mesh],{type:'model/stl'}));
+      const option=document.createElement('option');
+      option.value=id;
+      option.textContent=label;
+      auditSource.append(option);
+      if(sources.size===1) auditSource.value=id;
+    }
+    function runAudit() {
+      resetAudit();
+      const stl=sources.get(auditSource.value) || auditStl.files[0];
+      const gcode=auditCode.files[0];
+      if(!stl) {
+        auditResult.textContent=local('Scegli lo STL prima del rinforzo.','Choisissez le STL avant renfort.');
+        return;
+      }
+      const nozzle=auditPanel.querySelector('[data-check-nozzle]').valueAsNumber;
+      const centre=[...auditPanel.querySelectorAll('[data-centre]')].map(e=>e.valueAsNumber);
+      const failure=code=>{
+        if(code==='alignment') return local('Quote o centratura diverse: controlla posizione, scala e orientamento.','Dimensions ou centrage différents : vérifiez la position, les dimensions et l’orientation.');
+        if(code==='topology' || code==='faces') return local('Mesh aperta o incoerente. Correggi lo STL nello slicer.','Maillage ouvert ou incohérent. Corrigez le STL dans le trancheur.');
+        if(code==='budget') return local('Troppi dettagli per il controllo locale. Dividi il modello.','Trop de détails. Divisez le modèle.');
+        if(code==='size') return local('File troppo grande o vuoto.','Fichier trop grand ou vide.');
+        if(code==='nozzle') return local('Verifica il diametro ugello.','Vérifiez le diamètre de buse.');
+        return local('Controllo non disponibile. Verifica STL e profilo PrusaSlicer a strati costanti.','Contrôle indisponible. Vérifiez le STL et le profil PrusaSlicer à couches constantes.');
+      };
+      auditResult.textContent=local('Analisi locale in corso…','Analyse locale en cours…');
+      try {
+        const worker=new Worker(new URL('./studio_3d_gcode.mjs',import.meta.url),{type:'module'});
+        activeWorker=worker;
+        const stop=()=>{worker.terminate();activeWorker=null;};
+        worker.onerror=()=>{
+          if(worker!==activeWorker) return;
+          auditResult.textContent=failure('worker');
+          stop();
+        };
+        worker.onmessage=({data})=>{
+          if(worker!==activeWorker) return;
+          if(data.error) {auditResult.textContent=failure(data.error);stop();return;}
+          if(data.summary) {
+            const {before,remaining,intended_print}=data.summary;
+            auditHint.textContent=intended_print.dimensions_mm.map(v=>v.toFixed(2)).join(' × ')+
+              ' mm · '+local('Sezioni sottili stimate: ','Sections fines estimées : ')+before+' → '+remaining+'. '+
+              local('Minimo orizzontale stimato: ','Minimum horizontal estimé : ')+data.summary.minimum.toFixed(3)+' mm. ';
+            if(remaining) auditHint.textContent+=local('Rinforzo locale incompleto. Mantieni lo STL originale e rivedi le pareti.','Renfort local incomplet. Gardez le STL original et revoyez les parois.');
+            if(data.copy) {
+              auditLink.href=URL.createObjectURL(new Blob([data.copy],{type:'model/stl'}));
+              auditLink.hidden=false;
+            }
+            if(!before || !gcode) {
+              auditResult.textContent=!before
+                ?local('Nessuna sezione critica campionata.','Aucune section critique échantillonnée.')
+                :local('Affetta lo STL e carica il G-code per controllare i percorsi.','Découpez le STL et chargez le G-code pour vérifier les trajectoires.');
+              stop();
+            } else auditResult.textContent=local('Verifica delle estrusioni…','Contrôle des extrusions…');
+          } else if(data.paths) {
+            const {covered,total,missing}=data.paths;
+            auditResult.textContent=local('Copertura stimata: ','Couverture estimée : ')+covered+'/'+total+
+              (missing.length ? local('. Rivedi nello slicer le quote Z (mm): ','. Revoyez dans le trancheur les hauteurs Z (mm) : ')+
+                [...new Set(missing.map(p=>p.z.toFixed(2)))].join(', ') : '.');
+            stop();
+          }
+        };
+        worker.postMessage({stl,gcode,nozzle,centre});
+      } catch {
+        resetAudit();
+        auditResult.textContent=failure('worker');
+      }
+    }
+    requests.signal.addEventListener('abort',resetAudit,{once:true});
+    auditStl.addEventListener('change',()=>{
+      auditSource.value='';
+      auditCode.value='';
+      runAudit();
+    });
+    auditSource.addEventListener('change',()=>{
+      auditStl.value='';
+      auditCode.value='';
+      runAudit();
+    });
+    auditCode.addEventListener('change',runAudit);
+    auditPanel.querySelectorAll('input[type=number]').forEach(field=>{
+      field.addEventListener('input',resetAudit);
+      field.addEventListener('change',runAudit);
+    });
+
     let loadNumber = 0;
     const links = root.querySelectorAll('a[data-file]');
     const profileDownload = root.querySelector('[data-profile-download]');
@@ -395,6 +525,7 @@ class AivexusStlPreview extends HTMLElement {
     }
     function updatePrintReport() {
       clearFit();
+      clearAuditSources();
       printReport.replaceChildren();
       // Every profile edit invalidates the previous reinforced artifact.
       // Keep the exact original photo STL downloadable even if validation
@@ -422,7 +553,9 @@ class AivexusStlPreview extends HTMLElement {
           line(t('Analisi geometrica non disponibile per questo STL. Il file originale resta disponibile.'));
           return;
         }
+        auditPanel.querySelector('[data-check-nozzle]').value=String(nozzleMm);
         function preparePrint(mesh,label) {
+          addAuditSource(String(sources.size+1),label,mesh);
           const fr = language === 'fr';
           let result;
           try { result = reinforcePhotoStl(mesh,nozzleMm); }
@@ -523,6 +656,7 @@ class AivexusStlPreview extends HTMLElement {
       useRevision.hidden = true;
       printPanel.hidden = true;
       printParameters = null;
+      clearAuditSources();
       for (const link of links) link.hidden = true;
       return ++loadNumber;
     };

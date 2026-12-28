@@ -30,6 +30,8 @@ on:
       - 'web/studio_3d_preview.mjs'
       - 'web/studio_3d_preview_element.mjs'
       - 'web/studio_3d_fdm.mjs'
+      - 'web/studio_3d_gcode.mjs'
+      - 'test/airlab/web_studio_3d_gcode.mjs'
       - 'web/studio_3d_photo.mjs'
 
   workflow_dispatch:
@@ -67,6 +69,7 @@ jobs:
           openscad --version
           export AIVEXUS_WEB_CHROMIUM="$(command -v google-chrome)"
           test -x "$AIVEXUS_WEB_CHROMIUM"
+          node --test test/airlab/web_studio_3d_gcode.mjs
           node --test test/airlab/web_studio_3d_open_box.mjs
 
       - name: Validate description protocol and declarative CAD STL
