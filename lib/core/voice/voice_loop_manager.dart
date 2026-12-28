@@ -663,6 +663,13 @@ class VoiceLoopManager with RuntimeEventEmitter {
     Stream<dynamic>
         inferenceStream;
 
+    // The FFI provider cancels its request token when the stream subscription
+    // closes, including after a successful EOS. That token must not own the
+    // remaining Live turn (queued speech, playback drain, and next-turn gate).
+    // Only an explicit Live stop flows from the turn into inference.
+    final inferenceCancellation = CancellationToken();
+    void cancelInference() => inferenceCancellation.cancel();
+    token.onCancel(cancelInference);
     try {
       notifyPhase(LiveVoicePhase.thinking);
       logEvent(
@@ -676,9 +683,16 @@ class VoiceLoopManager with RuntimeEventEmitter {
               .streamInference(
         request: request,
         cancellationToken:
-            token,
+            inferenceCancellation,
       );
     } catch (error) {
+      token.removeOnCancel(cancelInference);
+      // A provider may have partially started resources before throwing.
+      try {
+        cancelInference();
+      } catch (_) {
+        logEvent(_tag, '[LIVE_INFERENCE_CANCEL_WARN]');
+      }
       if (!token.isCancelled &&
           !_stopRequested) {
         final message =
@@ -716,6 +730,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
     final pendingPlayback = <Future<void>>[];
     bool playbackFailed = false;
     var playbackFinalized = false;
+    var streamExited = false;
 
     Future<void> queueSpeech(String text) async {
       if (pendingPlayback.length >= 2) {
@@ -801,8 +816,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
     final speechSequence = _engine is LiveSpeechSequenceEngine
         ? _engine as LiveSpeechSequenceEngine
         : null;
-    speechSequence?.beginLiveSpeechSequence();
-    var speechSequenceOpen = speechSequence != null;
+    var speechSequenceOpen = false;
 
     Future<void> closeSpeechSequence(bool completed) async {
       if (!speechSequenceOpen) return;
@@ -821,6 +835,8 @@ class VoiceLoopManager with RuntimeEventEmitter {
     }
 
     try {
+    speechSequence?.beginLiveSpeechSequence();
+    speechSequenceOpen = speechSequence != null;
     await for (
       final response in inferenceStream
     ) {
@@ -922,6 +938,14 @@ class VoiceLoopManager with RuntimeEventEmitter {
       if (playbackFailed) break;
     }
 
+    streamExited = true;
+    // A normal provider subscription teardown is not a user interruption.
+    // Log only lifecycle evidence, never transcript or token content.
+    logEvent(_tag, '[LIVE_INFERENCE_STREAM_EXIT] '
+        'terminal_success=${inferenceCompleted && !inferenceFailed} '
+        'turn_cancelled=${token.isCancelled} '
+        'request_cancelled=${inferenceCancellation.isCancelled}');
+
     // A provider stream ending without a successful terminal response is
     // not a completed answer, even when it emitted text before closing.
     if (!inferenceCompleted && !inferenceFailed && !playbackFailed &&
@@ -992,6 +1016,17 @@ class VoiceLoopManager with RuntimeEventEmitter {
       playbackFinalized = true;
     }
     } finally {
+      token.removeOnCancel(cancelInference);
+      // If the speech sequence could not begin, the provider stream may
+      // never have been listened to. Do not rely on subscription teardown
+      // in that case; cancel only the child and preserve the original error.
+      if (!streamExited && !inferenceCancellation.isCancelled) {
+        try {
+          cancelInference();
+        } catch (_) {
+          logEvent(_tag, '[LIVE_INFERENCE_CANCEL_WARN]');
+        }
+      }
       if (!playbackFinalized || _disposed || token.isCancelled || _stopRequested) {
         // Invalidate queued callbacks for every VoiceEngine, not just
         // engines supporting a shared Live PCM sequence. Stop active speech
