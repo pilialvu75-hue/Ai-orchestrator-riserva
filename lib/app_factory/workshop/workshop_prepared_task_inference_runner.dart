@@ -27,6 +27,7 @@ final class WorkshopPreparedTaskInferenceRunner {
   Future<WorkshopTaskInferenceResult> run({
     required String taskId,
     WorkshopPreflightInferenceResult? preflight,
+    WorkshopRejectedGateRetry? rejectedGateRetry,
     bool isOffline = false,
     CancellationToken? cancellationToken,
     void Function(WorkshopStage stage)? onStage,
@@ -36,6 +37,7 @@ final class WorkshopPreparedTaskInferenceRunner {
     return _pipeline.run(
       session: session,
       preflight: preflight,
+      rejectedGateRetry: rejectedGateRetry,
       isOffline: isOffline,
       cancellationToken: cancellationToken,
       onStage: onStage,
@@ -48,6 +50,7 @@ final class WorkshopPreparedTaskInferenceRunner {
     required String taskId,
     required WorkshopResumeContext resumeContext,
     WorkshopPreflightInferenceResult? preflight,
+    WorkshopRejectedGateRetry? rejectedGateRetry,
     bool isOffline = false,
     CancellationToken? cancellationToken,
     void Function(WorkshopStage stage)? onStage,
@@ -65,6 +68,7 @@ final class WorkshopPreparedTaskInferenceRunner {
       session: session,
       resumeContext: resumeContext,
       preflight: preflight,
+      rejectedGateRetry: rejectedGateRetry,
       isOffline: isOffline,
       cancellationToken: cancellationToken,
       onStage: onStage,

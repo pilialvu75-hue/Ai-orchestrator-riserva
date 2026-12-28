@@ -20,11 +20,13 @@ final class WorkshopProductionTaskHandle {
     required this.plan,
     required this.taskId,
     required this.session,
+    this.rejectedGateRetry,
   });
 
   final WorkshopProjectPlan plan;
   final String taskId;
   final WorkspaceSession session;
+  final WorkshopRejectedGateRetry? rejectedGateRetry;
 }
 
 /// Thin coordinator that turns the production bundle into explicit UI steps.
@@ -156,6 +158,15 @@ final class WorkshopProductionTaskCoordinator {
     bool isOffline = false,
     CancellationToken? cancellationToken,
   }) async {
+    final retry = handle.rejectedGateRetry;
+    if (retry != null) {
+      final authoritativeSession =
+          _bundle.projectExecutor.sessionForTask(handle.taskId);
+      if (!identical(authoritativeSession, handle.session)) {
+        throw StateError('Rejected Workshop retry no longer owns the prepared task.');
+      }
+      retry.requireRestoredSession(handle.session);
+    }
     final remoteLibraryEvidence =
         await _stageCertifiedLibraryReuseIfAvailable(
           handle: handle,
@@ -182,6 +193,7 @@ final class WorkshopProductionTaskCoordinator {
     return _bundle.taskLifecycle.runPrepared(
       taskId: handle.taskId,
       preflight: preflight,
+      rejectedGateRetry: handle.rejectedGateRetry,
       isOffline: isOffline,
       cancellationToken: cancellationToken,
       onStage: _bundle.dashboardController.reportOperationalStage,
@@ -218,6 +230,7 @@ final class WorkshopProductionTaskCoordinator {
         'WorkspaceSession for task "${handle.taskId}".',
       );
     }
+    handle.rejectedGateRetry?.requireRestoredSession(handle.session);
 
     final remoteLibraryEvidence =
         await _stageCertifiedLibraryReuseIfAvailable(
@@ -246,6 +259,7 @@ final class WorkshopProductionTaskCoordinator {
       taskId: handle.taskId,
       resumeContext: resumeContext,
       preflight: preflight,
+      rejectedGateRetry: handle.rejectedGateRetry,
       isOffline: isOffline,
       cancellationToken: cancellationToken,
       onStage: _bundle.dashboardController.reportOperationalStage,
