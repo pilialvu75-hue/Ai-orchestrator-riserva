@@ -44,6 +44,11 @@ const _labels = <String, List<String>>{
   'failed': ['Collaudo non riuscito dichiarato: correggi il problema prima di riprovare.', 'Échec de validation déclaré : corrigez le problème avant de réessayer.', 'Failed test reported: fix the issue before retrying.', 'Prueba fallida declarada: corrige el problema antes de reintentar.'],
   'tools': ['Strumenti da coinvolgere (richieste manuali, non esecuzione)', 'Outils à solliciter (demandes manuelles, pas d’exécution)', 'Tools to involve (manual requests, not execution)', 'Herramientas a usar (solicitudes manuales, no ejecución)'],
   'toolBrief': ['Cosa chiedere allo strumento per questo passaggio?', 'Que demander à l’outil pour cette étape ?', 'What should the tool help with for this step?', '¿Qué pedir a la herramienta para este paso?'],
+  'toolPrepare': ['Prepara richiesta dai requisiti', 'Préparer la demande à partir des exigences', 'Prepare request from requirements', 'Preparar solicitud desde los requisitos'],
+  'toolPrepareLong': ['I requisiti superano il limite della richiesta. Scrivi una sintesi verificata manualmente; nessun testo è stato tagliato.', 'Les exigences dépassent la limite de la demande. Rédigez une synthèse vérifiée manuellement ; aucun texte n’a été tronqué.', 'The requirements exceed the request limit. Write a manually reviewed summary; no text was truncated.', 'Los requisitos superan el límite de la solicitud. Escribe un resumen revisado manualmente; no se ha recortado texto.'],
+  'toolStep': ['Passaggio attuale', 'Étape actuelle', 'Current step', 'Paso actual'],
+  'toolDraftPending': ['Salva oppure scarta la richiesta non salvata prima di registrare il passaggio, per non associarla a quello successivo.', 'Enregistrez ou écartez la demande non enregistrée avant de valider l’étape, afin de ne pas l’associer à la suivante.', 'Save or discard the unsaved request before recording the step, so it is not attached to the next step.', 'Guarda o descarta la solicitud sin guardar antes de registrar el paso, para no asociarla al siguiente.'],
+  'toolDiscard': ['Scarta bozza richiesta', 'Écarter le brouillon de demande', 'Discard request draft', 'Descartar borrador de solicitud'],
   'toolSave': ['Registra richiesta locale', 'Enregistrer la demande locale', 'Record local request', 'Registrar solicitud local'],
   'toolEvidence': ['Registra risultato ottenuto manualmente', 'Enregistrer le résultat obtenu manuellement', 'Record manually obtained result', 'Registrar resultado obtenido manualmente'],
   'webResearch': ['Ricerca Web', 'Recherche Web', 'Web research', 'Búsqueda Web'],
@@ -79,6 +84,28 @@ const _labels = <String, List<String>>{
   'sampleStep2': ['Raggruppa gli oggetti per uso e scegli solo contenitori che entrano senza ostacoli.', 'Regroupez les objets par usage et choisissez uniquement les contenants qui tiennent sans obstacle.', 'Group items by use and choose only containers that fit without obstruction.', 'Agrupa los objetos por uso y elige solo recipientes que caben sin obstáculos.'],
   'sampleStep3': ['Disponi ed etichetta i contenitori senza modificare lo spazio; verifica la stabilità.', 'Disposez et étiquetez les contenants sans modifier l’espace ; vérifiez la stabilité.', 'Arrange and label the containers without modifying the space; check stability.', 'Coloca y etiqueta los recipientes sin modificar el espacio; comprueba la estabilidad.'],
 };
+
+/// Prepare only an editable local draft from the presently saved owner
+/// specification and the exact current step. This does not save, send or
+/// execute anything, and never truncates requirements or copies prior evidence.
+String? prepareGuidedToolBrief(
+  WorkshopWebGuidedProject project,
+  GuidedToolCapability capability,
+  String Function(String) label,
+) {
+  if (project.ownerReportedPass || project.allStepsRecorded ||
+      project.tools.length >= WorkshopWebGuidedProject.maxTools ||
+      (capability != GuidedToolCapability.appBuilder &&
+       capability != GuidedToolCapability.cad)) return null;
+  final brief = <String>[
+    '${label('goal')}: ${project.goal}',
+    '${label('constraints')}: ${project.constraints}',
+    '${label('materials')}: ${project.materials}',
+    '${label('toolStep')}: ${project.steps[project.evidence.length]}',
+    '${label('acceptance')}: ${project.acceptance}',
+  ].join('\n');
+  return brief.length <= WorkshopWebGuidedProject.maxEvidence ? brief : null;
+}
 
 /// Verify one explicit handoff against the latest scoped archive. A live
 /// navigation/scope fence must remain valid before and after the single read.
@@ -338,7 +365,12 @@ class _WorkshopWebGuidedProjectPageState extends State<WorkshopWebGuidedProjectP
     }
   }
 
-  List<Widget> _activeWidgets(WorkshopWebGuidedProject project) => [
+  List<Widget> _activeWidgets(WorkshopWebGuidedProject project) {
+    final supportsPreparation = _capability == GuidedToolCapability.appBuilder ||
+        _capability == GuidedToolCapability.cad;
+    final prepared = supportsPreparation
+        ? prepareGuidedToolBrief(project,_capability,t) : null;
+    return [
     _bubble(project.goal,owner:true), _bubble('${t('constraints')}: ${project.constraints}'),
     _bubble('${t('materials')}: ${project.materials}'),
     _bubble('${t('acceptance')}: ${project.acceptance}'),
@@ -349,8 +381,11 @@ class _WorkshopWebGuidedProjectPageState extends State<WorkshopWebGuidedProjectP
     if (!project.ownerReportedPass && !project.allStepsRecorded) ...[
       _bubble('${project.evidence.length+1}. ${project.steps[project.evidence.length]}'),
       _field('evidence',_evidence,2000),
-      _button('record','record',_valid(_evidence,2000) ? () => _change(
-        () => widget.storage.recordGuidedStep(project,_evidence.text),clearEvidence:true) : null),
+      if (_toolBrief.text.isNotEmpty) _bubble(t('toolDraftPending')),
+      _button('record','record',_valid(_evidence,2000) && _toolBrief.text.isEmpty ? () {
+        if (_toolBrief.text.isNotEmpty || _active!=project) return;
+        _change(()=>widget.storage.recordGuidedStep(project,_evidence.text),clearEvidence:true);
+      } : null),
     ],
     if (project.allStepsRecorded) ...[
       _bubble(t('trial')),
@@ -394,7 +429,18 @@ class _WorkshopWebGuidedProjectPageState extends State<WorkshopWebGuidedProjectP
         items:[for(final capability in GuidedToolCapability.values)
           DropdownMenuItem(value:capability,child:Text(t(capability.name)))],
         onChanged:_busy?null:(value){if(value!=null)setState(()=>_capability=value);}),
+      if (supportsPreparation && _toolBrief.text.isEmpty) ...[
+        if (prepared==null) _bubble(t('toolPrepareLong'))
+        else _button('tool_prepare','toolPrepare',() {
+          if (_busy || _active!=project || _toolBrief.text.isNotEmpty) return;
+          setState(()=>_toolBrief.text=prepared);
+        }),
+      ],
       _field('tool_brief',_toolBrief,2000,label:'toolBrief'),
+      if (_toolBrief.text.isNotEmpty)
+        OutlinedButton(key:const Key('guided_tool_discard'),onPressed:_busy?null:() {
+          setState(()=>_toolBrief.clear());
+        },child:Text(t('toolDiscard'))),
       _button('tool_save','toolSave',_valid(_toolBrief,2000)?()=>_change(
         ()=>widget.storage.requestGuidedTool(project,_capability,_toolBrief.text),clearTool:true):null),
     ],
@@ -415,7 +461,8 @@ class _WorkshopWebGuidedProjectPageState extends State<WorkshopWebGuidedProjectP
               int.tryParse(_tutorialSeconds.text.trim())),clearTutorial:true):null),
     ],
     OutlinedButton(onPressed:_busy?null:_load,child:Text(t('saved'))),
-  ];
+    ];
+  }
 
   @override
   Widget build(BuildContext context) => SafeArea(

@@ -75,6 +75,37 @@ void main() {
     expect(jsonDecode(prefs.getString('workshop.web.projects.v1')!)['futureField'],{'untouched':['fixture',42]});
   });
 
+  test('prepared tool brief preserves bounded current owner requirements',(){
+    final project=WorkshopWebGuidedProject.create(
+      id:'cellar-pure', goal:'Private wine cellar',
+      constraints:'Local household use; no account or purchases',
+      materials:'ASUS and existing application workshop',
+      acceptance:'Incoming and outgoing bottles update inventory correctly',
+      steps:['Create inventory app','Test stock reconciliation'],
+    );
+    String label(String key)=>key;
+    final brief=prepareGuidedToolBrief(project,GuidedToolCapability.appBuilder,label);
+    expect(brief,[
+      'goal: Private wine cellar',
+      'constraints: Local household use; no account or purchases',
+      'materials: ASUS and existing application workshop',
+      'toolStep: Create inventory app',
+      'acceptance: Incoming and outgoing bottles update inventory correctly',
+    ].join('\n'));
+    expect(prepareGuidedToolBrief(project,GuidedToolCapability.cad,label),brief);
+    expect(prepareGuidedToolBrief(project,GuidedToolCapability.external,label),isNull);
+    final next=project.recordStep('Private evidence never copied');
+    final nextBrief=prepareGuidedToolBrief(next,GuidedToolCapability.appBuilder,label)!;
+    expect(nextBrief,contains('Test stock reconciliation'));
+    expect(nextBrief,isNot(contains('Create inventory app')));
+    expect(nextBrief,isNot(contains('Private evidence never copied')));
+    expect(prepareGuidedToolBrief(next.recordStep('Tested'),GuidedToolCapability.appBuilder,label),isNull);
+    final long=WorkshopWebGuidedProject.create(
+      id:'cellar-long',goal:List.filled(2001,'a').join(),
+      constraints:'bounded',materials:'existing',acceptance:'works',steps:['first']);
+    expect(prepareGuidedToolBrief(long,GuidedToolCapability.appBuilder,label),isNull);
+  });
+
   test('tutorial validation rejects nonpublic or malformed sources',(){
     for(final value in ['https://youtube.com.evil.example/watch?v=aaaaaaaaaaa',
       'https://user@www.youtube.com/watch?v=aaaaaaaaaaa','http://youtu.be/aaaaaaaaaaa',
@@ -323,6 +354,99 @@ void main() {
     navigation=Object(); // Home's existing explicit project open consumes epoch
     secondRead.complete([row]);expect(await second,isNull);
     expect((await storage.loadGuidedProjects()).single.toJson(),row.toJson());
+  });
+
+  testWidgets('wine cellar requirements reach existing editable app chooser and cannot leak into next step', (tester) async {
+    tester.view.physicalSize=const Size(1000,1600);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final owner=await WorkshopWebProjectStorage.open();
+    final initial=await owner.createGuidedProject(WorkshopWebGuidedProject.create(
+      id:'cellar-ui',goal:'Private wine cellar with bottle inventory',
+      constraints:'No account and no purchases',materials:'ASUS and existing app workshop',
+      acceptance:'Stock matches incoming and outgoing bottles',
+      steps:['Prepare inventory application','Check stock reconciliation'],
+    ));
+    final provider=_Provider();
+    final controller=WorkshopChatController(inferenceGateway:WorkshopInferenceGateway(provider:provider));
+    addTearDown(controller.dispose);
+    final language=WorkshopWebLanguage();
+    final preference=WorkshopWebModelPreference();
+    addTearDown(language.dispose);addTearDown(preference.dispose);
+    Widget home()=>WorkshopWebApp(checkpointStore:Future.value(InMemoryWorkshopCheckpointStore()),
+      cloudHealth:Future.value(const WorkshopWebCloudBrokerHealth(capabilities:<WorkshopWebCloudCapability>{})),
+      chatController:controller,projectStorage:owner,language:language,modelPreference:preference);
+    Future<Finder> locate(String key) async {
+      final target=find.byKey(Key(key));
+      if(target.hitTestable().evaluate().isEmpty){
+        final root=find.byKey(const Key('guided_project_page'));
+        if(root.evaluate().isNotEmpty){
+          final scroll=find.descendant(of:root,matching:find.byType(Scrollable)).first;
+          tester.state<ScrollableState>(scroll).position.jumpTo(0);await tester.pumpAndSettle();
+          if(target.evaluate().isEmpty) await tester.scrollUntilVisible(target,180,scrollable:scroll,maxScrolls:50);
+        }
+        await tester.ensureVisible(target);await tester.pumpAndSettle();
+      }
+      expect(target.hitTestable(),findsOneWidget);return target;
+    }
+    Future<void> tap(String key) async {await tester.tap(await locate(key));await tester.pumpAndSettle();}
+    Future<void> enter(String key,String text) async {await tester.enterText(await locate(key),text);await tester.pumpAndSettle();}
+    Future<void> openConstructor() async {
+      await tester.tap(find.byType(DrawerButton));await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('web_drawer_constructor')));await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(home());await tester.pumpAndSettle();
+    await openConstructor();await tap('web_constructor_guided');await tap('guided_saved_${initial.id}');
+    await tap('guided_tool_capability');
+    await tester.tap(find.text('Cantiere applicazioni').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(tester.widget<DropdownButton<GuidedToolCapability>>(
+      await locate('guided_tool_capability')).value,GuidedToolCapability.appBuilder);
+    await enter('guided_tool_brief','Unsaved manual request');
+    expect(find.byKey(const Key('guided_tool_prepare')),findsNothing);
+    await enter('guided_evidence','Owner marked preparation manually');
+    expect(tester.widget<FilledButton>(await locate('guided_record')).onPressed,isNull);
+    expect((await owner.loadGuidedProjects()).single.toJson(),initial.toJson());
+    await tap('guided_tool_discard');
+    expect(tester.widget<FilledButton>(await locate('guided_record')).onPressed,isNotNull);
+    await tap('guided_tool_prepare');
+    final prepared=tester.widget<TextField>(await locate('guided_tool_brief')).controller!.text;
+    for(final value in [initial.goal,initial.constraints,initial.materials,initial.acceptance,initial.steps.first]){
+      expect(prepared,contains(value));
+    }
+    expect(prepared,isNot(contains(initial.steps.last)));
+    expect(find.byKey(const Key('guided_tool_prepare')),findsNothing);
+    expect(tester.widget<FilledButton>(await locate('guided_record')).onPressed,isNull);
+    expect((await owner.loadGuidedProjects()).single.toJson(),initial.toJson());
+    expect(await owner.loadAll(),isEmpty);expect(provider.calls,0);
+    final edited='$prepared\nAdd manual bottle count.';
+    await enter('guided_tool_brief',edited);await tap('guided_tool_save');
+    final recorded=(await owner.loadGuidedProjects()).single;
+    expect(recorded.tools.single.brief,edited);
+    expect(recorded.tools.single.step,0);
+    expect(recorded.tools.single.ownerEvidence,isNull);
+    expect(await owner.loadAll(),isEmpty);expect(provider.calls,0);
+    await tap('guided_tool_open_0');
+    expect(tester.widget<ChoiceChip>(find.byKey(const Key('web_project_type_software'))).selected,isTrue);
+    expect(tester.widget<TextField>(await locate('web_project_goal')).controller!.text,edited);
+    expect(await owner.loadAll(),isEmpty);expect(provider.calls,0);
+    await openConstructor();
+    await tap('guided_tool_evidence_0');await enter('guided_tool_note','Editable draft opened; no app generated');
+    await tap('guided_tool_confirm');
+    await enter('guided_evidence','Owner inspected draft requirements');await tap('guided_record');
+    final next=(await owner.loadGuidedProjects()).single;
+    expect(next.evidence.single,'Owner inspected draft requirements');
+    expect(next.tools.single.step,0);
+    expect(next.tools.single.ownerEvidence,'Editable draft opened; no app generated');
+    expect(next.ownerReportedPass,isFalse);
+    await tap('guided_tool_prepare');
+    final nextBrief=tester.widget<TextField>(await locate('guided_tool_brief')).controller!.text;
+    expect(nextBrief,contains(initial.steps.last));
+    expect(nextBrief,isNot(contains(initial.steps.first)));
+    expect(nextBrief,isNot(contains(next.tools.single.ownerEvidence!)));
+    expect((await owner.loadGuidedProjects()).single.toJson(),next.toJson());
+    expect(await owner.loadAll(),isEmpty);expect(provider.calls,0);
   });
 
   testWidgets('explicit guided tool opens actual editable CAD/App chooser; stale and switched account do not route', (tester) async {
