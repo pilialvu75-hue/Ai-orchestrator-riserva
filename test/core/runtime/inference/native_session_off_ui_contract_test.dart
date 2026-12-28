@@ -64,6 +64,60 @@ void main() {
       );
     });
 
+    test('adaptive partial creation is selected inside the same production gate', () {
+      final source = readSource(sessionSubsystemPath);
+      final read = source.indexOf('WindowsGgufBlockSizes.readDetailed(before.canonicalPath)');
+      final resample = source.indexOf('admissionSample = await resources.sampleAfterPending()', read);
+      final gate = source.indexOf('int created = await AndroidVulkanMemoryAdmission.admitCold(', resample);
+      final select = source.indexOf('selectPartial: (plan)', gate);
+      final create = source.indexOf('return createNativeSessionOffUi(', select);
+      final failed = source.indexOf('if (adaptivePartial && created <= 0)', create);
+      final fallback = source.indexOf('if (created <= 0 && desiredGpuLayers > 0', failed);
+      expect(read, greaterThanOrEqualTo(0));
+      expect(resample, greaterThan(read));
+      expect(gate, greaterThan(resample));
+      expect(select, greaterThan(gate));
+      expect(create, greaterThan(select));
+      expect(failed, greaterThan(create));
+      expect(fallback, greaterThan(failed));
+      expect(source.substring(create, failed), contains('nGpuLayers: selectedGpuLayers'));
+      expect(source.substring(create, failed), contains('requireVulkan: experiment != null || adaptivePartial'));
+      expect(source.substring(failed, fallback), contains("AndroidVulkanMemoryRefusal('partial_create_failed'"));
+      final startup = readSource(startupPath);
+      expect(startup, contains('ordinaryProductionRequest: !isForensicSelfTest && !_inVerificationScope'));
+      expect(source, contains('final allowAdaptive = AndroidVulkanAdaptiveScope.allows('));
+      expect(source, contains("'adaptive_geometry_scope_change'"));
+      expect(source, contains('_adaptiveSessions[created] = adaptiveIdentity'));
+      expect(source, contains("'adaptive_model_identity_changed_during_load'"));
+      expect(source, contains('_adaptiveSessions.remove(sessionId)'));
+      expect(source, contains('before.matches(after)'));
+      expect(source, contains("AndroidVulkanMemoryRefusal('partial_runtime_failed'"));
+      expect(startup, contains('flowState.protectVulkanResident = AndroidVulkanMemoryAdmission.applies('));
+      expect(startup, contains("bindings.sessionMetrics(nativeSessionId)['gpu_layers'] != 0"));
+    });
+
+    test('adaptive startup handshake uses exact handle and typed memory-admission boundary', () {
+      final startup = readSource(startupPath);
+      final acquire = startup.indexOf('nativeSessionId = await _ensureNativeSession(');
+      final check = startup.indexOf('_nativeSessionSubsystem.isAdaptiveSession(nativeSessionId)', acquire);
+      final verify = startup.indexOf('AndroidVulkanAdaptiveHandshake.verify(', check);
+      final safeRelease = startup.indexOf("reason: 'adaptive_startup_handshake'", verify);
+      final typed = startup.indexOf('on AndroidVulkanMemoryRefusal catch (refusal)', safeRelease);
+      final stage = startup.indexOf("stage: 'memory_admission'", typed);
+      final ordinary = startup.indexOf('final activeAfterCreate = adaptiveHandshake == null', stage);
+      expect(acquire, greaterThanOrEqualTo(0));
+      expect(check, greaterThan(acquire));
+      expect(verify, greaterThan(check));
+      expect(safeRelease, greaterThan(verify));
+      expect(typed, greaterThan(safeRelease));
+      expect(stage, greaterThan(typed));
+      expect(ordinary, greaterThan(stage));
+      expect(startup, contains('final actualContext = adaptiveHandshake?.context ??'));
+      expect(startup, contains('flowState.protectVulkanResident = true;'));
+      final source = readSource(sessionSubsystemPath);
+      expect(source, contains('bool isAdaptiveSession(int sessionId) => _adaptiveSessions.containsKey(sessionId)'));
+    });
+
     test('production startup awaits real session completion without fake load timeout', () {
       final source = readSource(startupPath);
 

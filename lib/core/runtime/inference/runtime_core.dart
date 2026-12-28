@@ -8,6 +8,7 @@ library runtime_core;
 import 'package:ai_orchestrator/core/runtime/inference/android/native_generation_budget.dart';
 import 'dart:async';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/native/runtime/windows/windows_gguf_block_sizes.dart';
 import 'dart:collection';
 import 'dart:ffi';
 import 'dart:io';
@@ -741,6 +742,7 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
     String? modelId,
     CancellationToken? cancellationToken,
     AndroidVulkanExperimentPermit? experiment,
+    bool ordinaryProductionRequest = false,
   }) =>
       _nativeSessionSubsystem.ensureNativeSession(
         bindings,
@@ -748,6 +750,7 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
         modelId: modelId,
         cancellationToken: cancellationToken,
         experiment: experiment,
+        ordinaryProductionRequest: ordinaryProductionRequest,
       );
 
   void _setPhase(RuntimePhase phase) {

@@ -1,6 +1,30 @@
 part of '../../runtime_core.dart';
 
 
+/// Best-effort path identity around bounded off-isolate GGUF inspection.
+class _AdaptiveModelIdentity {
+  const _AdaptiveModelIdentity(this.canonicalPath, this.stat);
+  final String canonicalPath;
+  final FileStat stat;
+
+  static Future<_AdaptiveModelIdentity?> observe(String path) async {
+    try {
+      final canonical = await File(path).resolveSymbolicLinks();
+      final stat = await File(canonical).stat();
+      if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
+      if (canonical != await File(path).resolveSymbolicLinks()) return null;
+      return _AdaptiveModelIdentity(canonical, stat);
+    } on Object {
+      return null;
+    }
+  }
+
+  bool matches(_AdaptiveModelIdentity? other) => other != null &&
+      canonicalPath == other.canonicalPath && stat.type == other.stat.type &&
+      stat.size == other.stat.size && stat.modified == other.stat.modified &&
+      stat.changed == other.stat.changed;
+}
+
 class _AndroidFfiNativeSessionSubsystem {
   _AndroidFfiNativeSessionSubsystem(this._owner);
 
@@ -9,6 +33,11 @@ class _AndroidFfiNativeSessionSubsystem {
   static const int _sessionActiveState = 1;
   static const int _sessionInactiveState = 0;
   final Map<int, String> _pendingShutdowns = {};
+  // Exact native handle provenance: warm normal chat can reuse partial
+  // geometry, but diagnostics, verification and benchmarks must not.
+  final Map<int, _AdaptiveModelIdentity?> _adaptiveSessions = {};
+
+  bool isAdaptiveSession(int sessionId) => _adaptiveSessions.containsKey(sessionId);
 
 
   Future<int> ensureNativeSession(
@@ -17,7 +46,10 @@ class _AndroidFfiNativeSessionSubsystem {
     String? modelId,
     CancellationToken? cancellationToken,
     AndroidVulkanExperimentPermit? experiment,
+    bool ordinaryProductionRequest = false,
   }) async {
+    var adaptivePath = false;
+    int? adaptiveHandle;
     try {
       final isolateHash = AndroidFfiRuntimeProvider._currentThreadId();
       final cacheSizeBeforeLookup = _owner._nativeSessionsByModel.length;
@@ -41,8 +73,16 @@ class _AndroidFfiNativeSessionSubsystem {
       }
       // Retry incomplete shutdowns before either reuse or new allocation.
       for (final entry in _pendingShutdowns.entries.toList()) {
-        await shutdownNativeSessionGracefully(bindings, entry.key,
-            reason: 'retry_pending_shutdown', modelPath: entry.value);
+        try {
+          await shutdownNativeSessionGracefully(bindings, entry.key,
+              reason: 'retry_pending_shutdown', modelPath: entry.value);
+        } on Object {
+          if (_adaptiveSessions.containsKey(entry.key)) {
+            throw const AndroidVulkanMemoryRefusal('partial_cleanup_pending',
+                'Sessione Vulkan parziale precedente non chiusa in sicurezza.');
+          }
+          rethrow;
+        }
       }
       final resources = ResourceMonitor.instance;
       final sample = await resources.sample();
@@ -54,6 +94,31 @@ class _AndroidFfiNativeSessionSubsystem {
       var existingSessionId = _owner._nativeSessionsByModel[modelPath];
       if (experiment != null && existingSessionId != null) {
         throw StateError('Esperimento Vulkan richiede un modello non residente.');
+      }
+      final allowAdaptive = AndroidVulkanAdaptiveScope.allows(
+        ordinaryProductionRequest: ordinaryProductionRequest,
+        verification: _owner._inVerificationScope,
+        experiment: experiment != null,
+        benchmark: _owner.benchmarkGpuLayersOverride != null,
+        backgrounded: _owner._appBackgrounded,
+      );
+      if (existingSessionId != null && _adaptiveSessions.containsKey(existingSessionId)) {
+        adaptivePath = true;
+        adaptiveHandle = existingSessionId;
+        final compatible = AndroidVulkanAdaptiveScope.canReuse(
+            adaptiveSession: true, allowed: allowAdaptive);
+        final currentIdentity = compatible
+            ? await _AdaptiveModelIdentity.observe(modelPath) : null;
+        final identityMatches = _adaptiveSessions[existingSessionId]?.matches(currentIdentity) == true;
+        if (!compatible || !identityMatches) {
+          resources.readNative = null;
+          await shutdownNativeSessionGracefully(bindings, existingSessionId,
+              reason: compatible ? 'adaptive_model_identity_change' :
+                  'adaptive_geometry_scope_change', modelPath: modelPath);
+          existingSessionId = null;
+          adaptiveHandle = null;
+          adaptivePath = false;
+        }
       }
       if (scopedVulkan(sample) && existingSessionId != null &&
           bindings.sessionIsActive(existingSessionId) == 1 &&
@@ -78,7 +143,7 @@ class _AndroidFfiNativeSessionSubsystem {
         }
         throw StateError('Memoria insufficiente: attendi prima di avviare il modello locale.');
       }
-      final profile = ResourceProfile.select(
+      var profile = ResourceProfile.select(
         sample,
         phi: modelId == 'phi3_5_mini' ||
             modelPath.toLowerCase().contains('phi-3.5'),
@@ -97,6 +162,8 @@ class _AndroidFfiNativeSessionSubsystem {
           throw StateError('Previous local session has not stopped safely.');
         }
         existingSessionId = null;
+        adaptiveHandle = null;
+        adaptivePath = false;
       }
       if (existingSessionId != null &&
           bindings.sessionIsActive(existingSessionId) == 1) {
@@ -150,11 +217,18 @@ class _AndroidFfiNativeSessionSubsystem {
           ' pointer_address=$stalePointerAddress session_active=$staleActiveState'
           ' isolateHash=$isolateHash',
         );
-        releaseNativeSessionByModelPath(
-          bindings,
-          modelPath,
-          reason: 'inactive_existing_session',
-        );
+        if (_adaptiveSessions.containsKey(existingSessionId)) {
+          await shutdownNativeSessionGracefully(bindings, existingSessionId,
+              reason: 'inactive_adaptive_session', modelPath: modelPath);
+          adaptiveHandle = null;
+          adaptivePath = false;
+        } else {
+          releaseNativeSessionByModelPath(
+            bindings,
+            modelPath,
+            reason: 'inactive_existing_session',
+          );
+        }
       } else {
         _log(
           '[NATIVE_SESSION_CACHE_MISS] modelId=${modelId ?? 'unknown'} model_path=$modelPath'
@@ -175,24 +249,67 @@ class _AndroidFfiNativeSessionSubsystem {
       resources.readNative = null;
       // Eviction may have restored RAM. Do not decide cold admission from
       // the sample taken before eviction, and do not infer weight usage from RSS.
-      final admissionSample = scopedVulkan(sample)
+      var admissionSample = scopedVulkan(sample)
           ? await resources.sampleAfterPending() : sample;
       final modelBytes = scopedVulkan(admissionSample)
           ? File(modelPath).lengthSync() : 0;
-      _log('[RESOURCE_PROFILE] reason=${profile.reason} '
-          'n_ctx=${profile.context} n_batch=${profile.batch} n_ubatch=${profile.microBatch}');
-      _log('[GPU_INIT] path=$modelPath requested_gpu_layers=$desiredGpuLayers');
-      _log(
-        '[LOCAL_EXECUTION_CONFIG] mode=${desiredGpuLayers > 0 ? 'vulkan' : 'cpu_baseline'} '
-        'gpu_layers=$desiredGpuLayers n_ctx=${profile.context} '
-        'n_batch=${profile.batch}',
-      );
+      var selectedGpuLayers = desiredGpuLayers;
+      var adaptivePartial = false;
+      List<int>? adaptiveBlockBytes;
+      _AdaptiveModelIdentity? adaptiveIdentity;
+      // Only a real ordinary request may choose adaptive partial geometry.
+      // Keep experiments, warmup and explicit benchmark profiles independent.
+      final mayAdapt = allowAdaptive && cancellationToken != null &&
+          AndroidVulkanMemoryAdmission.coldRefusal(admissionSample,
+              modelBytes: modelBytes, requestedGpuLayers: desiredGpuLayers,
+              backend: backend)?.reason == 'cold_headroom' &&
+          AndroidVulkanMemoryAdmission.freshForegroundRefusal(admissionSample) == null;
+      if (mayAdapt && cancellationToken?.isCancelled != true) {
+        final before = await _AdaptiveModelIdentity.observe(modelPath);
+        final layout = before == null ? null :
+            await WindowsGgufBlockSizes.readDetailed(before.canonicalPath);
+        // Reading metadata may take time and RAM can change during that wait.
+        admissionSample = await resources.sampleAfterPending();
+        final after = await _AdaptiveModelIdentity.observe(modelPath);
+        // Check canonical path, timestamps and size. This detects ordinary
+        // replacement during the parse; it is not an OS descriptor lease.
+        final identityStable = before != null && before.matches(after);
+        _log('[RESOURCE_ADAPTIVE_VULKAN] layout=${layout?.reason ?? 'identity_unknown'} '
+            'identity_stable=$identityStable '
+            'available_bytes=${admissionSample?.availableBytes ?? -1}');
+        if (!identityStable) {
+          throw const AndroidVulkanMemoryRefusal('partial_identity_changed',
+              'Il file modello è cambiato durante la preparazione Vulkan.');
+        }
+        if (layout?.layout?.modelBytes == modelBytes &&
+            !_owner._appBackgrounded) {
+          adaptiveBlockBytes = layout!.layout!.blockBytes;
+          adaptiveIdentity = after;
+        }
+      }
       int created = await AndroidVulkanMemoryAdmission.admitCold(
         admissionSample, modelBytes: modelBytes,
         requestedGpuLayers: desiredGpuLayers, backend: backend,
         isCancelled: () => cancellationToken?.isCancelled == true,
         experiment: experiment, modelId: modelId, modelPath: modelPath,
+        ordinaryProductionRequest: allowAdaptive,
+        adaptiveBlockBytes: adaptiveBlockBytes,
+        selectPartial: (plan) {
+          adaptivePartial = true;
+          adaptivePath = true;
+          selectedGpuLayers = plan.layers;
+          profile = AndroidVulkanPartialPlan.profile;
+          _log('[RESOURCE_ADAPTIVE_VULKAN] action=partial '
+              'requested_layers=$desiredGpuLayers selected_layers=$selectedGpuLayers '
+              'weight_bytes=${plan.weightBytes} '
+              'estimated_additional_bytes=${plan.estimatedAdditionalBytes}');
+        },
         create: () {
+          _log('[RESOURCE_PROFILE] reason=${profile.reason} '
+              'n_ctx=${profile.context} n_batch=${profile.batch} n_ubatch=${profile.microBatch}');
+          _log('[GPU_INIT] path=$modelPath requested_gpu_layers=$desiredGpuLayers');
+          _log('[LOCAL_EXECUTION_CONFIG] mode=${selectedGpuLayers > 0 ? 'vulkan' : 'cpu_baseline'} '
+              'gpu_layers=$selectedGpuLayers n_ctx=${profile.context} n_batch=${profile.batch}');
           _log('[FFI_CREATE_SESSION] entering off-ui createSession path=$modelPath');
           _log(
             '[FORENSIC_BEFORE_LLB_CREATE_SESSION] modelId=${modelId ?? 'unknown'} model_path=$modelPath'
@@ -205,14 +322,53 @@ class _AndroidFfiNativeSessionSubsystem {
           );
           return createNativeSessionOffUi(
             modelPath,
-            nGpuLayers: desiredGpuLayers,
-            requireVulkan: experiment != null,
+            nGpuLayers: selectedGpuLayers,
+            requireVulkan: experiment != null || adaptivePartial,
             nCtx: profile.context,
             nBatch: profile.batch,
             nMicroBatch: profile.microBatch,
-          );
+          ).catchError((Object error, StackTrace stackTrace) {
+            if (adaptivePartial) {
+              _log('[RESOURCE_ADAPTIVE_VULKAN] action=create_failed');
+              throw const AndroidVulkanMemoryRefusal('partial_create_failed',
+                  'Impossibile inizializzare Vulkan parziale.');
+            }
+            Error.throwWithStackTrace(error, stackTrace);
+          });
         },
       );
+      if (adaptivePartial && created <= 0) {
+        // A failed bounded GPU attempt is not evidence that a different
+        // engine fits the same memory budget. Do not silently retry CPU/cloud.
+        throw const AndroidVulkanMemoryRefusal('partial_create_failed',
+            'Impossibile inizializzare Vulkan parziale. '
+            'Riprova o scegli un modello più leggero.');
+      }
+      if (adaptivePartial && created > 0) {
+        // Strict native creation verifies a real GPU weight buffer; retain
+        // the exact handle before validating reported layers and cleaning up.
+        _owner._nativeSessionId = created;
+        _owner._nativeSessionsByModel[modelPath] = created;
+        _adaptiveSessions[created] = adaptiveIdentity;
+        adaptiveHandle = created;
+        final loadedIdentity = await _AdaptiveModelIdentity.observe(modelPath);
+        if (adaptiveIdentity?.matches(loadedIdentity) != true) {
+          await shutdownNativeSessionGracefully(bindings, created,
+              reason: 'adaptive_model_identity_changed_during_load', modelPath: modelPath);
+          throw const AndroidVulkanMemoryRefusal('partial_identity_changed',
+              'Il file modello è cambiato durante il caricamento Vulkan.');
+        }
+        final actualLayers = bindings.sessionMetrics(created)['gpu_layers'] ?? -1;
+        if (actualLayers <= 0 || actualLayers > selectedGpuLayers) {
+          await shutdownNativeSessionGracefully(bindings, created,
+              reason: 'adaptive_vulkan_offload_unverified', modelPath: modelPath);
+          throw const AndroidVulkanMemoryRefusal('partial_offload_unverified',
+              'Offload Vulkan parziale non verificabile.');
+        }
+        _log('[RESOURCE_ADAPTIVE_VULKAN] action=loaded '
+            'selected_layers=$selectedGpuLayers actual_layers=$actualLayers '
+            'actual_context=${bindings.sessionMetrics(created)['context']}');
+      }
       if (experiment != null && created > 0) {
         // Track the exact allocation before any later startup failure.
         experiment.nativeSessionId = created;
@@ -223,7 +379,7 @@ class _AndroidFfiNativeSessionSubsystem {
         }
       }
       _log(
-        '[NATIVE_SESSION_LOAD_OFF_UI_END] modelId=${modelId ?? 'unknown'} model_path=$modelPath session=$created gpu_layers=$desiredGpuLayers',
+        '[NATIVE_SESSION_LOAD_OFF_UI_END] modelId=${modelId ?? 'unknown'} model_path=$modelPath session=$created gpu_layers=$selectedGpuLayers',
       );
       final createdPointerHex = '0x${created.toUnsigned(64).toRadixString(16)}';
       final createdPointerAddress =
@@ -238,7 +394,7 @@ class _AndroidFfiNativeSessionSubsystem {
         ' session_cache_size=${_owner._nativeSessionsByModel.length}',
       );
       _log(
-          '[FFI_CREATE_SESSION_RETURN] returned_session_id=$created path=$modelPath gpu_layers=$desiredGpuLayers');
+          '[FFI_CREATE_SESSION_RETURN] returned_session_id=$created path=$modelPath gpu_layers=$selectedGpuLayers');
 
       if (created <= 0 && desiredGpuLayers > 0 && experiment == null) {
         if (scopedVulkan(admissionSample) && cancellationToken?.isCancelled == true) {
@@ -337,6 +493,24 @@ class _AndroidFfiNativeSessionSubsystem {
       _log(
         '[AI_RUNTIME_MONITOR] FORENSIC_EXCEPTION - File: android_ffi_runtime_provider.dart | Line: 2006 | Function: _ensureNativeSession() | BEFORE rethrow after exception: $e \n $stackTrace',
       );
+      if (adaptivePath && e is! AndroidVulkanMemoryRefusal &&
+          e is! AndroidVulkanAdmissionCancelled) {
+        // Never translate a metrics/cleanup failure after partial allocation
+        // into a generic provider error which might start another engine.
+        final handle = adaptiveHandle;
+        if (handle != null && _adaptiveSessions.containsKey(handle)) {
+          ResourceMonitor.instance.readNative = null;
+          try {
+            await shutdownNativeSessionGracefully(bindings, handle,
+                reason: 'adaptive_runtime_error', modelPath: modelPath);
+          } on Object {
+            // Graceful shutdown records pending ownership before releasing.
+            _log('[RESOURCE_ADAPTIVE_VULKAN] action=cleanup_pending');
+          }
+        }
+        throw const AndroidVulkanMemoryRefusal('partial_runtime_failed',
+            'Sessione Vulkan parziale non verificabile o non chiusa in sicurezza.');
+      }
       rethrow;
     }
   }
@@ -398,15 +572,28 @@ class _AndroidFfiNativeSessionSubsystem {
       'max_active=${_owner._maxActiveNativeSessions} phase=shutdown_begin',
     );
 
-    await shutdownNativeSessionGracefully(
-      bindings,
-      evictedSessionId,
-      reason: 'lru_model_switch',
-      modelPath: evictedModelPath,
-    );
+    final evictedWasAdaptive = _adaptiveSessions.containsKey(evictedSessionId);
+    try {
+      await shutdownNativeSessionGracefully(
+        bindings,
+        evictedSessionId,
+        reason: 'lru_model_switch',
+        modelPath: evictedModelPath,
+      );
+    } on Object {
+      if (evictedWasAdaptive) {
+        throw const AndroidVulkanMemoryRefusal('partial_cleanup_pending',
+            'Sessione Vulkan parziale precedente non chiusa in sicurezza.');
+      }
+      rethrow;
+    }
 
     final cachedAfterShutdown = _owner._nativeSessionsByModel[evictedModelPath];
     if (cachedAfterShutdown == evictedSessionId) {
+      if (evictedWasAdaptive) {
+        throw const AndroidVulkanMemoryRefusal('partial_cleanup_pending',
+            'Sessione Vulkan parziale precedente non chiusa in sicurezza.');
+      }
       _log(
         '[SESSION_EVICT_BLOCKED] strategy=lru path=$evictedModelPath '
         'session=$evictedSessionId reason=shutdown_incomplete',
@@ -463,6 +650,7 @@ class _AndroidFfiNativeSessionSubsystem {
         throw StateError('Previous local session has not stopped safely.');
       }
       _pendingShutdowns.remove(sessionId);
+      _adaptiveSessions.remove(sessionId);
       if (cachedSessionId == sessionId) {
         _owner._nativeSessionsByModel.remove(effectiveModelPath);
       }

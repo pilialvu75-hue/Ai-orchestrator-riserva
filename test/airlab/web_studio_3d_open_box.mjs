@@ -1,4 +1,4 @@
-import { reinforcePhotoStl, thinPhotoWalls, fitPhotoStl, inspectPhotoStlTopology } from '../../web/studio_3d_fdm.mjs';
+import { localWallShift, reinforcePhotoStl, thinPhotoWalls, fitPhotoStl, inspectPhotoStlTopology } from '../../web/studio_3d_fdm.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -1557,4 +1557,14 @@ test('photo sampling is independent of canvas scaling, mirrors after averaging a
   assert.deepEqual(reversed.data.slice(0,4),normal.data.slice(-4));
   assert.deepEqual(reversed.data.slice(-4),normal.data.slice(0,4));
   assert.equal(data[0],100);
+});
+
+test('local repair keeps the outward direction of the same layer on a sloping tip',()=>{
+  const current={axis:1,lo:1.28,hi:1.46,x:1.7,z:2.3};
+  const below={axis:1,lo:1.10,hi:1.34,x:1.5,z:2.1};
+  const point=[1.446,1.326,2.326];
+  const shift=localWallShift(point,0.4,[below,current],0.39);
+  assert.ok(shift[1]<0 && shift[1]>=-0.4*0.39);
+  assert.deepEqual(shift,localWallShift(point,0.4,[current,below],0.39));
+  assert.deepEqual(localWallShift([10,1,2],0.4,[current],0.39),[0,0,0]);
 });
