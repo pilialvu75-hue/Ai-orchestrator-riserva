@@ -858,6 +858,29 @@ jobs:
                       "Plugin registration/import identity mismatch")
               return set(registrations)
           
+          def diagnose_plugin_symbols(source, expected, symbols, definitions):
+              # Diagnostic only. Generated registrar identifiers are bounded code
+              # metadata; never print raw symbol tables, paths, output, or credentials.
+              imports = re.findall(
+                  r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                  source, re.MULTILINE)
+              require(0 < len(imports) <= 64, "Unexpected diagnostic registration count")
+              prefix = "_OBJC_CLASS_$_"
+              trimmed = {symbol.strip() for symbol in symbols}
+              for module, cls in imports:
+                  if cls not in expected or len(module) > 80 or len(cls) > 80:
+                      print("IOS_DEVICE_PLUGIN_SYMBOL identity=unavailable", flush=True)
+                      continue
+                  direct = prefix + cls
+                  # A narrowly enumerated Swift runtime spelling is only an evidence
+                  # probe. It does not satisfy the existing required direct-symbol gate.
+                  swift = prefix + "_TtC" + str(len(module)) + module + str(len(cls)) + cls
+                  print(f"IOS_DEVICE_PLUGIN_SYMBOL module={module} class={cls} "
+                        f"direct_ref={int(direct in symbols)} direct_def={int(direct in definitions)} "
+                        f"direct_trimmed_ref={int(direct in trimmed)} "
+                        f"swift_candidate_ref={int(swift in symbols)} "
+                        f"swift_candidate_def={int(swift in definitions)}", flush=True)
+          
           def qualify_plugins(source, images, tool=None):
               tool = tool or command
               expected = registered_classes(source)
@@ -869,7 +892,14 @@ jobs:
               prefix = "_OBJC_CLASS_$_"
               require(prefix + "GeneratedPluginRegistrant" in definitions,
                       "Generated registrant is not defined in linked device code")
-              require({prefix + cls for cls in expected}.issubset(symbols),
+              direct_refs = {prefix + cls for cls in expected}
+              if not direct_refs.issubset(symbols):
+                  try:
+                      diagnose_plugin_symbols(source, expected, symbols, definitions)
+                  except Exception:
+                      # Evidence collection must never replace or relax the real gate.
+                      print("IOS_DEVICE_PLUGIN_SYMBOL observation=unavailable", flush=True)
+              require(direct_refs.issubset(symbols),
                       "Generated registration class reference is missing in linked device code")
               return len(expected)
           
