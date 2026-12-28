@@ -345,18 +345,49 @@ export function revolutionProfile(front) {
 }
 
 
+// Average on an integer grid. Canvas scaling depends on the GPU and browser.
+export function samplePhotoPixels({data,width,height},mirror=false) {
+  const ratio=Math.min(1,640/Math.max(width,height));
+  const w=Math.max(1,Math.round(width*ratio));
+  const h=Math.max(1,Math.round(height*ratio));
+  const pixels=new Uint8ClampedArray(w*h*4);
+  for(let y=0;y<h;y++) {
+    const top=Math.floor(y*height/h), bottom=Math.floor((y+1)*height/h);
+    for(let x=0;x<w;x++) {
+      const left=Math.floor(x*width/w), right=Math.floor((x+1)*width/w);
+      const offset=4*(y*w+(mirror ? w-1-x : x));
+      let r=0,g=0,b=0,a=0;
+      for(let j=top;j<bottom;j++) {
+        for(let i=4*(j*width+left);i<4*(j*width+right);i+=4) {
+          const alpha=data[i+3];
+          r+=data[i]*alpha;
+          g+=data[i+1]*alpha;
+          b+=data[i+2]*alpha;
+          a+=alpha;
+        }
+      }
+      if(a) {
+        pixels[offset]=Math.round(r/a);
+        pixels[offset+1]=Math.round(g/a);
+        pixels[offset+2]=Math.round(b/a);
+        pixels[offset+3]=Math.round(a/((right-left)*(bottom-top)));
+      }
+    }
+  }
+  return {data:pixels,width:w,height:h};
+}
+
 async function readPhotoMask(blob, mirror = false) {
   if (blob.size > 8388608 || !/^image\/(jpeg|png|webp)$/.test(blob.type)) throw new RangeError('Foto non valida.');
   const bitmap = await createImageBitmap(blob);
   try {
     if (bitmap.width*bitmap.height > 24000000) throw new RangeError('Foto troppo grande.');
-    const ratio = Math.min(1,640/Math.max(bitmap.width,bitmap.height));
     const canvas = document.createElement('canvas');
-    const w = canvas.width = Math.round(bitmap.width*ratio), h = canvas.height = Math.round(bitmap.height*ratio);
-    const ctx = canvas.getContext('2d');
-    if (mirror) { ctx.translate(w,0); ctx.scale(-1,1); }
-    ctx.drawImage(bitmap,0,0,w,h);
-    return photoMask(ctx.getImageData(0,0,w,h));
+    canvas.width=bitmap.width;
+    canvas.height=bitmap.height;
+    const ctx = canvas.getContext('2d',{willReadFrequently:true,colorSpace:'srgb'});
+    ctx.drawImage(bitmap,0,0);
+    return photoMask(samplePhotoPixels(ctx.getImageData(0,0,bitmap.width,bitmap.height),mirror));
   } finally { bitmap.close(); }
 }
 

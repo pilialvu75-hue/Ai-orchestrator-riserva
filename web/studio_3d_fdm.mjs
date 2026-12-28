@@ -174,7 +174,7 @@ export function reinforcePhotoStl(buffer,nozzle) {
   const before=thinPhotoWalls(buffer,nozzle,1,defects);
   if(!before.thin || before.thin>100 || nozzle>1) return {before};
   // Retry from the original, never accumulate offsets on an edited mesh.
-  for (const fraction of [0.35,0.39,0.49]) {
+  for (const fraction of [0.35,0.39,0.49,0.60]) {
     const copy=tryReinforcement(buffer,nozzle,defects,fraction);
     if (!copy) continue;
     const after=thinPhotoWalls(copy,nozzle);
