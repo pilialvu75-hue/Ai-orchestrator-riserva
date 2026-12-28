@@ -13,11 +13,11 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image_picker/image_picker.dart';
 
-Future<Uint8List> _comicPng(int width, int height) async {
+Future<Uint8List> _comicPng(int width, int height, {ui.Color color = const ui.Color(0xff336699)}) async {
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
   canvas.drawRect(ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
-      ui.Paint()..color = const ui.Color(0xff336699));
+      ui.Paint()..color = color);
   final picture = recorder.endRecording();
   final image = await picture.toImage(width, height);
   try {
@@ -679,6 +679,200 @@ void main() {
     expect(selected!.angles,[[0],[],[]]);
     expect(tester.takeException(),isNull);
     debugPrint('COMIC_LOCATION_QA passed');
+  });
+
+  test('one panel retry retains exact approved recipe and owner speech without stale placement', () {
+    final cast=Uint8List.fromList([1,2,3]), location=Uint8List.fromList([4,5,6]);
+    final canvas={'width':480,'height':320};
+    final recipe=ComicPanelRecipe('Exact approved state and scene', [cast,location],canvas);
+    final originalPayload=comicImagePayload([cast,location],recipe.prompt,canvas:canvas);
+    expect(comicImagePayload(recipe.references,recipe.prompt,canvas:recipe.canvas),originalPayload);
+    expect(() => recipe.references.add(cast),throwsUnsupportedError);
+    expect(() => recipe.references.first[0]=9,throwsUnsupportedError);
+    expect(() => recipe.canvas['width']=256,throwsUnsupportedError);
+    final scene=ComicScene('C1 talks','Caption','Model words',[0],
+      speeches:const [ComicSpeechSuggestion(0,'Model words')]).withReviewedAction('C1 plays',recipe:recipe);
+    final other=ComicScene('C2 waits','Other','Other words',[1]);
+    final old=Uint8List.fromList([7]),replacement=Uint8List.fromList([8]);
+    scene.image=old;other.image=old;
+    scene.bubbles=const [ComicSpeechBubble(speakerIndex:0,text:'Owner edited words',
+      corner:ComicBubbleCorner.topLeft,tip:Offset(.35,.50))];
+    expect(scene.recipe,same(recipe));
+    scene.replaceIllustration(replacement);
+    expect(scene.image,same(replacement));
+    expect(other.image,same(old));
+    expect(scene.bubbles,isEmpty);
+    expect(scene.dialogueForReview,'Owner edited words');
+    expect(scene.speechForReview.single.speakerIndex,0);
+    expect(scene.speeches.single.text,'Model words');
+    expect(comicImagePayload(scene.recipe!.references,scene.recipe!.prompt,
+      canvas:scene.recipe!.canvas),originalPayload);
+    scene.replaceIllustration(old); // another retry before repositioning
+    expect(scene.dialogueForReview,'Owner edited words');
+    expect(scene.bubbles,isEmpty);
+  });
+
+  testWidgets('one panel retry uses one explicitly confirmed identical image request and retains other panels',
+      (tester) async {
+    tester.view.physicalSize=const Size(1400,1600);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final pictures=(await tester.runAsync(() async => [
+      await _comicPng(480,320,color:const ui.Color(0xff111111)),
+      await _comicPng(480,320,color:const ui.Color(0xff113399)),
+      await _comicPng(480,320,color:const ui.Color(0xff226633)),
+      await _comicPng(480,320,color:const ui.Color(0xff335511)),
+      await _comicPng(480,320,color:const ui.Color(0xff993333)),
+    ]))!;
+    var storyCalls=0,portraitCalls=0;
+    final panelBodies=<String>[];
+    final client=MockClient((request) async {
+      if(request.url.path=='/api/cantiere/comic/story') {
+        storyCalls++;
+        return http.Response(jsonEncode({'version':2,
+          'continuity':{'locations':[{'id':'L1','description':'Living room'}],
+            'props':[{'id':'P1','description':'Square table'}],'wardrobe':[]},
+          'panels':[for(var i=0;i<3;i++) {
+            'scene':'C1 sits at table', 'caption':'Caption ${i+1}',
+            'dialogue':'Model words ${i+1}', 'castIndices':[0],
+            'speeches':[{'speakerIndex':0,'text':'Model words ${i+1}'}],
+            'state':{'locationId':'L1','propIds':['P1'],'wardrobeIds':[],
+              'transition':''},
+          }]}),200);
+      }
+      expect(request.url.path,'/api/cantiere/image/edit');
+      final payload=jsonDecode(request.body) as Map;
+      if(payload['comicCanvas']==null) {
+        portraitCalls++;
+        return http.Response(jsonEncode({'image':base64Encode(pictures[0])}),200);
+      }
+      panelBodies.add(request.body);
+      if(panelBodies.length==4) return http.Response('{"error":"fixture_failure"}',503);
+      final index=panelBodies.length<=3?panelBodies.length:4;
+      return http.Response(jsonEncode({'image':base64Encode(pictures[index]),
+        'comicCanvas':payload['comicCanvas']}),200);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(MaterialApp(home:WorkshopWebComicPage(client:client)));
+    await tester.pumpAndSettle();
+
+    // All real codec/blob and MockClient async work must complete outside
+    // fake time, on both VM and Chrome. No product timeout change.
+    Future<void> tapAwait(Finder control,bool Function() done,
+        {bool complete=true}) async {
+      await tester.ensureVisible(control);
+      final ok=await tester.runAsync(() async {
+        await tester.tap(control);
+        for(var i=0;i<200;i++) {
+          await Future<void>.delayed(const Duration(milliseconds:20));
+          await tester.pump();
+          if(done())return true;
+        }
+        return false;
+      });
+      expect(ok,isTrue,reason:'Expected closed-fixture UI receipt');
+      if(complete) {
+        expect(find.byType(LinearProgressIndicator),findsNothing);
+        await tester.pumpAndSettle();
+      }
+    }
+    await tester.tap(find.text('Automatico'));
+    await tester.pumpAndSettle();
+    final create=find.byKey(const Key('comic_create_character'));
+    await tapAwait(create,()=>portraitCalls==1 &&
+      tester.widget<FilledButton>(create).onPressed!=null);
+    expect(portraitCalls,1);
+    expect(storyCalls,0);
+    final where=find.byKey(const Key('comic_where'));
+    final event=find.byKey(const Key('comic_event'));
+    await tester.ensureVisible(where);await tester.enterText(where,'Living room');
+    await tester.ensureVisible(event);await tester.enterText(event,'C1 plays cards.');
+    final generate=find.byKey(const Key('comic_generate_story'));
+    final confirmState=find.byKey(const Key('comic_confirm_continuity'));
+    // The pending story keeps _busy and its indeterminate progress animation
+    // alive while the owner dialog is open, so do not pumpAndSettle here.
+    await tapAwait(generate,()=>storyCalls==1&&confirmState.hitTestable().evaluate().isNotEmpty,
+      complete:false);
+    expect(confirmState.hitTestable(),findsOneWidget);
+    expect(panelBodies,isEmpty);
+    await tapAwait(confirmState,()=>panelBodies.length==3 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.text('Fumetto pronto. Puoi scaricarlo.').evaluate().isNotEmpty);
+    expect(storyCalls,1);
+    expect(panelBodies,hasLength(3));
+
+    Finder retry(int index)=>find.byKey(Key('comic_regenerate_panel_$index'));
+    Finder card(int index)=>find.ancestor(of:retry(index),matching:find.byType(Card));
+    Uint8List panelImage(int index) {
+      final image=tester.widget<Image>(find.descendant(of:card(index),matching:find.byType(Image)));
+      return (image.image as MemoryImage).bytes;
+    }
+    Finder overlay(int index)=>find.descendant(of:card(index),matching:
+      find.byWidgetPredicate((widget)=>widget is CustomPaint && widget.painter is ComicSpeechOverlay));
+    await tester.ensureVisible(retry(0));
+    expect(panelImage(0),pictures[1]);
+    expect(panelImage(1),pictures[2]);
+    expect(panelImage(2),pictures[3]);
+
+    final edit=find.byKey(const Key('comic_speech_edit_0'));
+    await tester.ensureVisible(edit);await tester.tap(edit);await tester.pumpAndSettle();
+    final words=find.byKey(const Key('comic_speech_text_0'));
+    await tester.ensureVisible(words);await tester.enterText(words,'Owner edited words');
+    await tester.pumpAndSettle();
+    final actualPanel=find.byKey(const Key('comic_speech_panel'));
+    await tester.ensureVisible(actualPanel);
+    final rect=tester.getRect(actualPanel);
+    await tester.tapAt(rect.topLeft+Offset(rect.width*.35,rect.height*.50));
+    await tester.pumpAndSettle();
+    final confirmSpeech=find.byKey(const Key('comic_confirm_speech'));
+    expect(tester.widget<FilledButton>(confirmSpeech).onPressed,isNotNull);
+    await tester.tap(confirmSpeech);await tester.pumpAndSettle();
+    expect(overlay(0),findsOneWidget);
+    final oldBubble=(tester.widget<CustomPaint>(overlay(0)).painter as ComicSpeechOverlay).bubbles.single;
+    expect(oldBubble.text,'Owner edited words');
+    expect(oldBubble.speakerIndex,0);
+    expect(find.text('Model words 1'),findsNothing);
+
+    Future<void> openRetry() async {
+      await tester.ensureVisible(retry(0));await tester.tap(retry(0));
+      await tester.pumpAndSettle();
+    }
+    await openRetry();
+    await tester.tap(find.byKey(const Key('comic_regenerate_cancel')));
+    await tester.pumpAndSettle();
+    expect(panelBodies,hasLength(3));
+    expect(overlay(0),findsOneWidget);
+    expect(panelImage(0),pictures[1]);
+
+    final confirmRetry=find.byKey(const Key('comic_regenerate_confirm'));
+    await openRetry();
+    await tapAwait(confirmRetry,()=>panelBodies.length==4 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.textContaining('fixture_failure').evaluate().isNotEmpty);
+    expect(panelBodies[3],panelBodies[0]);
+    expect(storyCalls,1);expect(portraitCalls,1);
+    expect(panelImage(0),pictures[1]);
+    expect(panelImage(1),pictures[2]);expect(panelImage(2),pictures[3]);
+    expect(overlay(0),findsOneWidget);
+    final failedBubble=(tester.widget<CustomPaint>(overlay(0)).painter as ComicSpeechOverlay).bubbles.single;
+    expect(failedBubble,same(oldBubble));
+    expect(failedBubble.text,'Owner edited words');
+
+    await openRetry();
+    await tapAwait(confirmRetry,()=>panelBodies.length==5 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.text('Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.').evaluate().isNotEmpty);
+    expect(panelBodies[4],panelBodies[0]);
+    expect(storyCalls,1);expect(portraitCalls,1);
+    expect(panelImage(0),pictures[4]);
+    expect(panelImage(1),pictures[2]);expect(panelImage(2),pictures[3]);
+    expect(overlay(0),findsNothing);
+    expect(find.text('Owner edited words'),findsOneWidget);
+    await tester.ensureVisible(edit);await tester.tap(edit);await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(words).controller!.text,'Owner edited words');
+    expect(tester.widget<FilledButton>(confirmSpeech).onPressed,isNull);
+    expect(tester.takeException(),isNull);
   });
 
   test('owner continuity review changes visual action without confirming or losing speech', () {

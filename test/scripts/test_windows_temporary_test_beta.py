@@ -60,6 +60,23 @@ class TemporaryTestBetaTest(unittest.TestCase):
                         self.build.index("Build AIVEXUS Windows"))
         self.assertIn(gate, self.workflow.split("  build:", 1)[0])
 
+    def test_workshop_receipt_embeds_exact_validated_host_commit(self):
+        # The installed Cantiere reads a compile-time commit identity.
+        # Bind it to the same validated main output as the checkout and
+        # release receipt, not a mutable branch name or an unset default.
+        source = self.build.split("Validate reviewed main and explicit owner acceptance", 1)[1].split(
+            "Checkout authorized source and native submodules", 1)[0]
+        self.assertIn("$env:EXPECTED_MAIN_SHA -cne $mainSha", source)
+        self.assertIn("$env:GITHUB_SHA -cne $mainSha", source)
+        self.assertIn('"main_sha=$mainSha" | Out-File -FilePath $env:GITHUB_OUTPUT', source)
+        self.assertIn("ref: ${{ steps.source.outputs.main_sha }}", self.build)
+        compiler = self.build.split("Build AIVEXUS Windows with Computer Use, CUDA and ChatGPT local test menu", 1)[1].split(
+            "Package ChatGPT Desktop local MCP adapter", 1)[0]
+        self.assertIn("flutter build windows --release", compiler)
+        self.assertEqual(self.workflow.count("AI_ORCHESTRATOR_COMMIT_SHA"), 1)
+        self.assertIn("--dart-define=AI_ORCHESTRATOR_COMMIT_SHA=${{ steps.source.outputs.main_sha }}", compiler)
+        self.assertIn("source_sha = '${{ steps.source.outputs.main_sha }}'", self.build)
+
     def test_exact_hashes_and_attested_source(self):
         self.assertIn("subject-path: dist/*", self.attest)
         for option in ("--source-ref refs/heads/main", '--source-digest "$SOURCE_SHA"',
