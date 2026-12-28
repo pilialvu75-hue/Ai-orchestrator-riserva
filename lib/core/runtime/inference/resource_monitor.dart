@@ -174,6 +174,69 @@ class AndroidVulkanExperimentPermit {
   }
 }
 
+/// Budgeted, temporary partial GPU geometry. This is a conservative planning
+/// estimate for mmap-backed host weights, never a proof of successful
+/// allocation or a measured VRAM value on shared-memory Android devices.
+class AndroidVulkanPartialPlan {
+  const AndroidVulkanPartialPlan(this.layers, this.weightBytes,
+      this.estimatedAdditionalBytes);
+  final int layers, weightBytes, estimatedAdditionalBytes;
+  static const profile = ResourceProfile(1536, 64, 16, 'vulkan_partial_headroom');
+}
+
+/// Scope and cache-provenance rules are shared by production and behavioral
+/// tests. Ordinary is explicit; unknown callers remain outside adaptation.
+class AndroidVulkanAdaptiveScope {
+  static bool allows({
+    required bool ordinaryProductionRequest,
+    required bool verification,
+    required bool experiment,
+    required bool benchmark,
+    required bool backgrounded,
+  }) => ordinaryProductionRequest && !verification && !experiment &&
+      !benchmark && !backgrounded;
+
+  static bool canReuse({required bool adaptiveSession, required bool allowed}) =>
+      !adaptiveSession || allowed;
+}
+
+/// Immediately after adaptive acquisition, confirm the exact native handle
+/// still reports an active context and real GPU layers. Only this narrow
+/// handshake is translated into a memory-admission refusal: later generation
+/// errors retain their ordinary classification.
+class AndroidVulkanAdaptiveHandshake {
+  const AndroidVulkanAdaptiveHandshake._(this.context, this.gpuLayers);
+  final int context, gpuLayers;
+
+  static Future<AndroidVulkanAdaptiveHandshake> verify({
+    required int Function() active,
+    required Map<String, int> Function() metrics,
+    required int minimumContext,
+    required Future<void> Function() release,
+  }) async {
+    try {
+      if (active() != 1) throw StateError('Inactive adaptive native handle.');
+      final reading = metrics();
+      final context = reading['context'];
+      final gpuLayers = reading['gpu_layers'];
+      if (context == null || context <= minimumContext ||
+          gpuLayers == null || gpuLayers <= 0) {
+        throw StateError('Adaptive native metrics incomplete.');
+      }
+      return AndroidVulkanAdaptiveHandshake._(context, gpuLayers);
+    } on Object {
+      try {
+        await release();
+      } on Object {
+        throw const AndroidVulkanMemoryRefusal('partial_handshake_cleanup_pending',
+            'Sessione Vulkan parziale non chiusa in sicurezza.');
+      }
+      throw const AndroidVulkanMemoryRefusal('partial_handshake_failed',
+          'Sessione Vulkan parziale non verificabile prima della risposta.');
+    }
+  }
+}
+
 class AndroidVulkanMemoryAdmission {
   static const maxDeviceBytes = 8 * 1024 * 1024 * 1024;
   static const headroomBytes = 512 * 1024 * 1024;
@@ -245,6 +308,58 @@ class AndroidVulkanMemoryAdmission {
     return null;
   }
 
+  /// Preserve the original full admission rule; a healthy ordinary foreground
+  /// request that cannot afford it may instead choose a bounded suffix of real
+  /// GGUF transformer blocks. mmap host pages are reclaimable, not guaranteed
+  /// resident RAM. Reserve the existing OS floor + 512 MiB, another 256 MiB
+  /// for reduced-context compute/KV (increasing with file size), and twice
+  /// the selected weight bytes for upload/staging. The workspace margin is
+  /// an estimate, not model-specific KV/driver allocation evidence.
+  /// Never infer block sizes from model names or parameters.
+  static AndroidVulkanPartialPlan? partialPlan(ResourceSample? sample, {
+    required int modelBytes, required int requestedGpuLayers,
+    required String backend, required List<int> blockBytes,
+  }) {
+    if (!applies(sample, requestedGpuLayers: requestedGpuLayers,
+          backend: backend) ||
+        coldRefusal(sample, modelBytes: modelBytes,
+            requestedGpuLayers: requestedGpuLayers, backend: backend)?.reason
+          != 'cold_headroom' ||
+        freshForegroundRefusal(sample) != null ||
+        blockBytes.length < 2 || blockBytes.length > 512) {
+      return null;
+    }
+    var blockTotal = 0;
+    for (final bytes in blockBytes) {
+      if (bytes <= 0 || bytes > modelBytes - blockTotal) return null;
+      blockTotal += bytes;
+    }
+    const minimumWorkspaceBytes = 256 * 1024 * 1024;
+    final scaledWorkspaceBytes = modelBytes ~/ 8 +
+        (modelBytes % 8 == 0 ? 0 : 1);
+    final workspaceBytes = scaledWorkspaceBytes > minimumWorkspaceBytes
+        ? scaledWorkspaceBytes : minimumWorkspaceBytes;
+    final reading = sample!;
+    final remaining = reading.availableBytes! -
+        reading.thresholdBytes! - headroomBytes - workspaceBytes;
+    if (remaining <= 0) return null;
+    final weightBudget = remaining ~/ 2;
+    var selected = 0;
+    var weightBytes = 0;
+    // llama.cpp assigns the final transformer blocks first. Leave at least
+    // one CPU block and exclude output/embedding offload.
+    for (var i = blockBytes.length - 1;
+         i > 0 && selected < 10 && selected < requestedGpuLayers; i--) {
+      final next = blockBytes[i];
+      if (next > weightBudget - weightBytes) break;
+      weightBytes += next;
+      selected++;
+    }
+    if (selected == 0) return null;
+    return AndroidVulkanPartialPlan(selected, weightBytes,
+        workspaceBytes + 2 * weightBytes);
+  }
+
   static AndroidVulkanMemoryRefusal? residentRefusal(ResourceSample? sample) {
     if (!_validSample(sample)) return _unknown();
     final reading = sample!;
@@ -263,7 +378,14 @@ class AndroidVulkanMemoryAdmission {
   /// background experiment cannot establish foreground normal operation.
   /// BACKGROUND/MODERATE/COMPLETE (40/60/80) are background trim signals.
   /// Only an explicit zero and current, complete normal reading qualify.
-  static AndroidVulkanMemoryRefusal? experimentResidentRefusal(ResourceSample? sample) {
+  static AndroidVulkanMemoryRefusal? experimentResidentRefusal(ResourceSample? sample) =>
+      freshForegroundRefusal(sample, experiment: true);
+
+  /// Require current complete evidence for conservative reduced geometry too;
+  /// this is a telemetry predicate, not an experiment permit.
+  static AndroidVulkanMemoryRefusal? freshForegroundRefusal(ResourceSample? sample, {
+    bool experiment = false,
+  }) {
     if (sample == null || !_validSample(sample) || sample.windowsSample ||
         !sample.androidPressureEvidenceKnown) return _unknown();
     final age = DateTime.now().difference(sample.timestamp);
@@ -271,8 +393,10 @@ class AndroidVulkanMemoryAdmission {
     final ordinary = residentRefusal(sample);
     if (ordinary != null) return ordinary;
     if (sample.trimLevel != 0) {
-      return const AndroidVulkanMemoryRefusal('experiment_trim',
-          'Esperimento Vulkan sospeso: segnale di memoria o app in background.');
+      return AndroidVulkanMemoryRefusal(experiment ? 'experiment_trim' : 'adaptive_trim',
+          experiment
+              ? 'Esperimento Vulkan sospeso: segnale di memoria o app in background.'
+              : 'Vulkan sospeso: segnale di memoria o app in background.');
     }
     return null;
   }
@@ -292,6 +416,9 @@ class AndroidVulkanMemoryAdmission {
     AndroidVulkanExperimentPermit? experiment,
     String? modelId,
     String? modelPath,
+    bool ordinaryProductionRequest = false,
+    List<int>? adaptiveBlockBytes,
+    void Function(AndroidVulkanPartialPlan)? selectPartial,
   }) async {
     final scoped = applies(sample, requestedGpuLayers: requestedGpuLayers,
         backend: backend);
@@ -314,7 +441,18 @@ class AndroidVulkanMemoryAdmission {
       if (refusal != null && refusal.reason != 'cold_headroom') throw refusal;
       return create();
     }
-    if (refusal != null) throw refusal;
+    if (refusal != null) {
+      final partial = !ordinaryProductionRequest ||
+          adaptiveBlockBytes == null || selectPartial == null
+          ? null : partialPlan(sample, modelBytes: modelBytes,
+              requestedGpuLayers: requestedGpuLayers, backend: backend,
+              blockBytes: adaptiveBlockBytes);
+      if (partial == null) throw refusal;
+      if (isCancelled?.call() == true) {
+        throw const AndroidVulkanAdmissionCancelled();
+      }
+      selectPartial!(partial);
+    }
     return create();
   }
 

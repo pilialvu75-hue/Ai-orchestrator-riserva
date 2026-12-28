@@ -1709,6 +1709,50 @@ void main() {
       }
     });
 
+    test('adaptive handshake refusal remains local in Hybrid even when cleanup fails', () async {
+      for (final cleanupFails in [false, true]) {
+        var localCalls = 0, cloudCalls = 0, releases = 0;
+        final service = buildService(
+          mode: AiRuntimeMode.hybrid,
+          selectedModel: validModel,
+          localRuntimeProvider: FakeLocalRuntimeProvider(
+            streamBuilder: (_, __) async* {
+              localCalls++;
+              try {
+                await AndroidVulkanAdaptiveHandshake.verify(
+                  active: () => 0,
+                  metrics: () => throw StateError('must not inspect inactive handle'),
+                  minimumContext: 32,
+                  release: () async {
+                    releases++;
+                    if (cleanupFails) throw StateError('shutdown pending');
+                  },
+                );
+                fail('inactive adaptive handle passed startup');
+              } on AndroidVulkanMemoryRefusal catch (refusal) {
+                // Same stage serialization as Android FFI generation startup.
+                yield InferenceResponse.error(
+                    'AI_RUNTIME_ERROR|stage=memory_admission|message=${refusal.message}');
+              }
+            },
+          ),
+          cloudRuntimeProvider: buildCloudProvider(sendQuery: (_, __) async {
+            cloudCalls++;
+            return AiResponse(text: 'Must not send', model: 'gpt-4o',
+                tokensUsed: 1, timestamp: DateTime.now().millisecondsSinceEpoch);
+          }),
+        );
+        final output = await service.stream(const InferenceRequest(
+            sessionId: 'adaptive-inactive-hybrid-fixture', prompt: 'hello')).toList();
+        expect(localCalls, 1);
+        expect(cloudCalls, 0);
+        expect(releases, 1);
+        expect(output.where((chunk) => chunk.isFinal), hasLength(1));
+        expect(output.last.isError, isTrue);
+        expect(output.last.errorMessage, contains('stage=memory_admission'));
+      }
+    });
+
     test('hybrid mode does not auto-spend when Cloud policy blocks it',
         () async {
       var cloudCalls = 0;
