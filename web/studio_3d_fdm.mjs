@@ -196,14 +196,7 @@ function tryReinforcement(buffer,nozzle,defects,fraction) {
     for(let j=0;j<3;j++) {
       const offset=start+12+j*12;
       const p=[0,1,2].map(k=>view.getFloat32(offset+4*k,true));
-      const delta=[0,0,0];
-      for(const {axis,lo,hi,x,z} of defects) {
-        const d=p[axis]-(lo+hi)/2;
-        const r=Math.hypot(p[1-axis]-x,p[2]-z,d)/(4*nozzle);
-        if(r>=1) continue;
-        const shift=Math.sign(d)*nozzle*fraction*(1-r*r)**2;
-        if(Math.abs(shift)>Math.abs(delta[axis])) delta[axis]=shift;
-      }
+      const delta=localWallShift(p,nozzle,defects,fraction);
       for(let k=0;k<2;k++) {
         if(!delta[k]) continue;
         p[k]+=delta[k];
@@ -223,4 +216,24 @@ function tryReinforcement(buffer,nozzle,defects,fraction) {
   }
   const finalSize=fitPhotoStl(copy,[1000,1000,1000]).size;
   return finalSize.every((n,i)=>n===size[i]) ? copy : null;
+}
+
+export function localWallShift(p,nozzle,defects,fraction) {
+  const delta=[0,0,0];
+  const closest=[Infinity,Infinity];
+  for(const {axis,lo,hi,x,z} of defects) {
+    const d=p[axis]-(lo+hi)/2;
+    const r=Math.hypot(p[1-axis]-x,p[2]-z,d)/(4*nozzle);
+    if(r>=1) continue;
+    const shift=Math.sign(d)*nozzle*fraction*(1-r*r)**2;
+    // Neighbouring tips may have opposite outward directions. Prefer
+    // samples on this layer: a stronger offset from a different layer
+    // can push a vertex across the centre of its own thin section.
+    const distance=Math.hypot(p[1-axis]-x,3*(p[2]-z));
+    if(distance<closest[axis]) {
+      closest[axis]=distance;
+      delta[axis]=shift;
+    }
+  }
+  return delta;
 }
