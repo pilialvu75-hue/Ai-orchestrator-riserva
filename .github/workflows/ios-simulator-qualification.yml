@@ -486,8 +486,175 @@ jobs:
           assert_qualification_sources
           echo 'Simulator process smoke completed; no UI interaction, inference request, signing, upload or release.'
 
-          # Separate, unsigned physical-device build only after simulator
-          # qualification. Reuse the same isolated source/lockfile guards.
+  physical-device-build:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Verify identical simulator and physical setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          
+          def split_once(text, marker):
+              if text.count(marker) != 1:
+                  raise RuntimeError("Unexpected iOS job parity marker")
+              return text.split(marker, 1)
+          
+          def verify_parity(text):
+              _, jobs = split_once(text, "\n  simulator-build:\n")
+              simulator, physical = split_once(jobs, "\n  physical-device-build:\n")
+              sim_step = "      - name: Qualify unsigned simulator in a disposable exact-commit worktree\n"
+              physical_step = "      - name: Qualify physical device compile in a disposable exact-commit worktree\n"
+              parity_step = "      - name: Verify identical simulator and physical setup\n"
+              shared_end = "          run_ios_only flutter test test/native/runtime/ios_local_runtime_factory_test.dart\n"
+              sim_setup, sim_body = split_once(simulator, sim_step)
+              physical_setup, _ = split_once(physical, parity_step)
+              _, physical_body = split_once(physical, physical_step)
+              sim_shared, _ = split_once(sim_body, shared_end)
+              physical_shared, _ = split_once(physical_body, shared_end)
+              if sim_setup != physical_setup or sim_shared != physical_shared:
+                  raise RuntimeError("Simulator/physical setup drift")
+              print("iOS job setup and isolated source/lockfile guard parity verified")
+          
+          verify_parity(pathlib.Path(".github/workflows/ios-simulator-qualification.yml").read_text())
+          PY
+      - name: Qualify physical device compile in a disposable exact-commit worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="$(pwd -P)"
+          checked_commit="$(git rev-parse HEAD)"
+          assert_original_clean() {
+            test "$(git -C "$original" rev-parse HEAD)" = "$checked_commit" || return 1
+            git -C "$original" diff --exit-code HEAD -- . || return 1
+            test -z "$(git -C "$original" status --porcelain --untracked-files=all)" || return 1
+          }
+          assert_original_clean
+          trap 'status=$?; assert_original_clean || status=1; exit "$status"' EXIT
+          flutter --version --machine | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["frameworkRevision"] == "6a19cca56475dbfba1478ee68d7bd0c2ef891da1", "Unexpected Flutter revision"; print("Flutter framework revision verified")'
+          xcodebuild -version
+          staging="$(mktemp -d "$RUNNER_TEMP/aio-ios-qualification.XXXXXX")"
+          qualification="$staging/checkout"
+          git worktree add --detach "$qualification" "$checked_commit"
+          cd "$qualification"
+          test "$(git rev-parse HEAD)" = "$checked_commit"
+          # The original checkout uses default (non-recursive) submodule checkout.
+          # Preserve its exact pinned initialization state; do not fetch more sources.
+          test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+          git diff --exit-code HEAD -- .
+          if [[ -e ios || -L ios ]]; then
+            test -d ios && test ! -L ios
+          else
+            template="$(mktemp -d "$RUNNER_TEMP/aio-ios-template.XXXXXX")"
+            flutter create --no-pub --platforms ios --org com.aiorchestrator --project-name ai_orchestrator "$template/ai_orchestrator"
+            test -f "$template/ai_orchestrator/ios/Runner.xcodeproj/project.pbxproj"
+            test -f "$template/ai_orchestrator/ios/Runner/Info.plist"
+            cp -R "$template/ai_orchestrator/ios" ios
+          fi
+          test -f ios/Runner.xcodeproj/project.pbxproj
+          plutil -lint ios/Runner/Info.plist
+          git diff --exit-code HEAD -- .
+          assert_original_clean
+          assert_qualification_sources() {
+            test "$(git rev-parse HEAD)" = "$checked_commit"
+            test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+            # Only the iOS projection's exact analyzer migration is allowed.
+            # The url_launcher hash quote change leaves its YAML value intact.
+            python3 - <<'PY'
+          import pathlib
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          changed = set(git("diff", "--name-only", "-z", "HEAD", "--", ".").split(b"\0")) - {b""}
+          allowed = {b"analysis_options.yaml", b"pubspec.lock"}
+          if changed - allowed:
+              raise SystemExit("Unexpected tracked source drift: " + repr(changed - allowed))
+          untracked = set(git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
+          unexpected = {path for path in untracked if not path.startswith(b"ios/")}
+          if unexpected:
+              raise SystemExit("Unexpected untracked source drift: " + repr(unexpected))
+          if git("diff", "--summary", "HEAD", "--", "."):
+              raise SystemExit("Unexpected tracked mode, type, or path change")
+          generated_blobs = {
+              b"analysis_options.yaml": (
+                  b"a0667d095180de6141b5be90968433d7810745b2",
+                  b"c26af78d5cc3e3a2ce4c4f521d66aacdf69a1bc2"),
+          }
+          for path, (baseline_blob, observed_blob) in generated_blobs.items():
+              if path in changed:
+                  name = path.decode("ascii")
+                  if (git("rev-parse", "HEAD:" + name).strip() != baseline_blob or
+                          git("hash-object", "--no-filters", "--", name).strip() != observed_blob):
+                      raise SystemExit("Unexpected generated content drift: " + name)
+          if b"pubspec.lock" in changed:
+              baseline = git("show", "HEAD:pubspec.lock")
+              actual = pathlib.Path("pubspec.lock").read_bytes()
+              quoted = b'      sha256: "e8cc955c97e06df9879140a1fe301f3d493f01b7c62dec7f46834be31d7e9fda"\n'
+              plain = quoted.replace(b'"', b'')
+              # No dependency, version, URL, checksum, or other byte changes.
+              if baseline.count(quoted) != 1 or actual != baseline.replace(quoted, plain, 1):
+                  raise SystemExit("Unexpected dependency lock drift")
+          print("Isolated tracked source guard passed")
+          PY
+            assert_original_clean
+          }
+          # Flutter's pinned project.regeneratePlatformSpecificTooling enables
+          # registrants according to existing host directories. Project only
+          # the iOS host for each command; restore the untouched other hosts
+          # before checking Git. These five directories are host scaffolds,
+          # not shared lib/, assets/, packages/ or a different app entrypoint.
+          # Unexpected recreation (even ignored or a symlink) fails closed;
+          # never overwrite it or weaken the untracked-source guard.
+          run_ios_only() {
+            assert_qualification_sources
+            local hidden="$staging/non-ios-hosts" platform outcome=0
+            test ! -e "$hidden"
+            test ! -L "$hidden"
+            mkdir "$hidden"
+            for platform in android linux macos windows web; do
+              test -d "$platform"
+              test ! -L "$platform"
+              test "$(git cat-file -t "HEAD:$platform")" = tree
+            done
+            for platform in android linux macos windows web; do
+              mv "$platform" "$hidden/$platform"
+            done
+            "$@" || outcome=$?
+            test -d "$hidden"
+            test ! -L "$hidden"
+            for platform in android linux macos windows web; do
+              if [[ -e "$platform" || -L "$platform" ]]; then
+                echo "Unexpected recreation of excluded host: $platform" >&2
+                return 1
+              fi
+              test -d "$hidden/$platform"
+              test ! -L "$hidden/$platform"
+            done
+            for platform in android linux macos windows web; do
+              mv "$hidden/$platform" "$platform"
+            done
+            rmdir "$hidden"
+            assert_qualification_sources
+            return "$outcome"
+          }
+          run_ios_only flutter pub get --enforce-lockfile
+          run_ios_only flutter test test/native/runtime/ios_local_runtime_factory_test.dart
+
+          # Independent physical-device build; simulator remains a separate
+          # mandatory job. Reuse the exact shared source/lockfile guards.
           run_ios_only flutter build ios --debug --no-codesign --no-pub --target lib/main.dart
           assert_qualification_sources
           AIVEXUS_IOS_QUALIFICATION_ROOT="$qualification" python3 - <<'PY'
