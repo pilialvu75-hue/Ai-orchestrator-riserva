@@ -12,7 +12,7 @@ import { runEncryptedStudioCadJob } from '../../scripts/web/run_encrypted_studio
 import { decodeRunnerBase64, decodeWebAppResult, encodeRunnerBase64, encodeWebAppJob,
   importWebAppAuthorizationKey, runnerPayloadSha256 } from '../../scripts/web/web_application_runner_packet.mjs';
 
-import { mountStudioPhotoMeasurement, classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
+import { samplePhotoPixels, mountStudioPhotoMeasurement, classifyPhotoSet, localPhotoScale, photoDimensions, revolutionProfile, combinePhotoMasks, museumTitle, resolveCatalogTitle, catalogViews, photoMask, projectPhotoInfo, detectPhotoCavity, detectPhotoSilhouette, estimatePhotoDimension, extrudePhotoProfile, isRectangularPhotoSilhouette, nextPhotoView, reconstructPhotoVolume, tracePhotoProfile } from '../../web/studio_3d_photo.mjs';
 import { checkOpenBoxFdm } from '../../web/studio_3d_fdm.mjs';
 
 const box = { width: 80, depth: 60, height: 30, wall: 2, floor: 3 };
@@ -1429,4 +1429,20 @@ test('local reinforcement thickens a waist without changing the source or boundi
   assert.ok(inspectPhotoStlTopology(result.copy).edgeCheckPassed);
   assert.deepEqual(source,original);
   assert.deepEqual(fitPhotoStl(result.copy,[8,8,8]).size,fitPhotoStl(source,[8,8,8]).size);
+});
+
+test('photo sampling is independent of canvas scaling, mirrors after averaging and preserves alpha',()=>{
+  const data = new Uint8ClampedArray(1281*4);
+  data.set([100,50,0,255,0,80,40,255]);
+  data.set([255,0,0,0,20,40,60,255,20,40,60,255],1278*4);
+  const input={width:1281,height:1,data};
+  const normal=samplePhotoPixels(input);
+  const reversed=samplePhotoPixels(input,true);
+  assert.equal(normal.width,640);
+  assert.equal(normal.height,1);
+  assert.deepEqual([...normal.data.slice(0,4)],[50,65,20,255]);
+  assert.deepEqual([...normal.data.slice(-4)],[20,40,60,170]);
+  assert.deepEqual(reversed.data.slice(0,4),normal.data.slice(-4));
+  assert.deepEqual(reversed.data.slice(-4),normal.data.slice(0,4));
+  assert.equal(data[0],100);
 });
