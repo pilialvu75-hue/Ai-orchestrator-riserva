@@ -36,8 +36,10 @@ approved App Store identity. The workflow retains no binary artifact.
 
 After the unsigned build and source guard, a bounded process smoke selects a
 compatible available iPhone device type from installed runtimes using
-`simctl list ... -j` and creates a fresh disposable simulator (not an existing
-device). Its receipt must be confirmed by inventory against a unique name,
+`simctl list ... -j`. It selects only the runtime matching the active Xcode
+`iphonesimulator` SDK version, while still requiring the bundle's minimum
+OS version, then creates a fresh disposable simulator (not an existing
+device). No fallback to a newer/different runtime or runtime download. Its receipt must be confirmed by inventory against a unique name,
 runtime, device type and new UUID in Shutdown state before any device action. It checks the built plist and exact executable installed, boots,
 launches by bundle ID, and verifies the returned PID identifies the installed
 Runner with the same start time and eligible runnable/sleeping/idle state at 5
@@ -53,6 +55,16 @@ AIVEXUS Pet job 151940789403 successfully launched on a different, existing
 simulator; its install and launch together took about 127 seconds after
 boot completion, with no separate launch duration. Neither result identifies
 an AI Orchestrator bootstrap hang or a runner/launch-service cause.
+Job 161386715365 then built (223.8s), booted and installed Runner with an
+exact executable hash, yet launch again timed out (60.1s) and the one
+post-timeout observation found zero exact Runner processes. Its toolchain
+was Xcode 16.4 (iOS SDK 18.5), while the previous newest-runtime selector
+chose iOS 26.2. The exact runner image listing includes both 18.5 and 26.2.
+Matching the active SDK removes that test-variable mismatch; it does not
+prove the mismatch caused the timeout or qualify newer iOS runtimes.
+Sources:
+https://developer.apple.com/documentation/xcode-release-notes/xcode-16_4-release-notes
+https://github.com/actions/runner-images/blob/macos-15-arm64/20261215.0602/images/macos/macos-15-arm64-Readme.md
 Keep the same deadline and fail without receipt; report bounded phase timings
 and, only on launch timeout, make one process metadata observation for the
 exact installed Runner executable. Binary output is bounded to 128 KiB and

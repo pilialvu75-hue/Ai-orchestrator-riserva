@@ -273,23 +273,30 @@ jobs:
           runtimes = json.loads(sim("list", "runtimes", "-j"))["runtimes"]
           devices = json.loads(sim("list", "devices", "-j"))["devices"]
           existing = {d["udid"].upper() for entries in devices.values() for d in entries}
-          available = {r["identifier"]: version(r["version"]) for r in runtimes
-                       if r.get("isAvailable") is True and isinstance(r.get("identifier"), str) and
-                       len(r["identifier"]) <= 80 and re.fullmatch(
-                           r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9]{1,3}(?:-[0-9]{1,3}){1,2}", r["identifier"])}
-          choices = []
-          for runtime, entries in devices.items():
-              if runtime not in available or available[runtime] < minimum:
-                  continue
-              for device in entries:
-                  kind = device.get("deviceTypeIdentifier", "")
-                  if device.get("isAvailable") is True and isinstance(kind, str) and len(kind) <= 100 and re.fullmatch(
-                          r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[A-Za-z0-9-]+", kind):
-                      choices.append((available[runtime], runtime, kind))
-          if not choices:
-              raise SystemExit("No installed compatible available iPhone simulator; no download attempted")
-          _, runtime, kind = sorted(choices, key=lambda item: (
-              tuple(-v for v in item[0]), item[1], item[2]))[0]
+          def select_sdk_runtime(runtimes, devices, minimum, sdk):
+              # Qualify the active toolchain against its matching installed SDK
+              # runtime, not the newest runtime from another Xcode toolchain.
+              available = {r["identifier"]: version(r["version"]) for r in runtimes
+                           if r.get("isAvailable") is True and isinstance(r.get("identifier"), str) and
+                           len(r["identifier"]) <= 80 and re.fullmatch(
+                               r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9]{1,3}(?:-[0-9]{1,3}){1,2}", r["identifier"])}
+              choices = []
+              for runtime, entries in devices.items():
+                  if (runtime not in available or available[runtime] != sdk or
+                          available[runtime] < minimum):
+                      continue
+                  for device in entries:
+                      kind = device.get("deviceTypeIdentifier", "")
+                      if device.get("isAvailable") is True and isinstance(kind, str) and len(kind) <= 100 and re.fullmatch(
+                              r"com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[A-Za-z0-9-]+", kind):
+                          choices.append((runtime, kind))
+              if not choices:
+                  raise SystemExit("No available iPhone simulator matching the active SDK and minimum OS; no download attempted")
+              return sorted(choices)[0]
+
+          sdk = version(run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
+          runtime, kind = select_sdk_runtime(runtimes, devices, minimum, sdk)
+          print("SIM_SELECTION sdk=" + ".".join(map(str, sdk)), flush=True)
           name = "AIVEXUS-smoke-" + uuid.uuid4().hex
           device_id = None
           try:

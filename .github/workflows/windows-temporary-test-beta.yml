@@ -254,6 +254,7 @@ jobs:
           --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
           --dart-define=AIVEXUS_WINDOWS_CUDA_QA=true
           --dart-define=AIVEXUS_LOCAL_TEST_BRIDGE=true
+          --dart-define=AI_ORCHESTRATOR_COMMIT_SHA=${{ steps.source.outputs.main_sha }}
 
       - name: Package ChatGPT Desktop local MCP adapter in application
         shell: pwsh
