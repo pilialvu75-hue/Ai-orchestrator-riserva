@@ -33,6 +33,21 @@ Map<String, Object> comicImagePayload(
   if (canvas != null) 'comicCanvas': canvas,
 };
 
+class ComicPanelSizeError extends StateError {
+  ComicPanelSizeError(this.requested, this.received)
+      : super('Dimensioni della vignetta non valide. Ricrea il fumetto.');
+  final (int, int) requested, received;
+}
+
+String comicPanelFailureMessage(Object error, int index, int count,
+    String Function(String) translate) {
+  final reason = error is FormatException ? 'Immagine IA non valida.' :
+      error.toString().replaceFirst('Bad state: ', '');
+  final dimensions = error is ComicPanelSizeError
+    ? ' (${error.requested.$1}×${error.requested.$2} → ${error.received.$1}×${error.received.$2})' : '';
+  return '${translate('Vignetta')} $index/$count: ${translate(reason)}$dimensions';
+}
+
 /// A canvas echo confirms protocol compatibility, not the pixels returned.
 Future<Uint8List> decodeComicPanelResponse(
     Map<dynamic, dynamic> data, Map<String, int> canvas) async {
@@ -61,11 +76,11 @@ Future<Uint8List> decodeComicPanelResponse(
   }
   // Reject large or different intrinsic dimensions before native/Web decoding.
   if (intrinsic != (width, height)) {
-    throw StateError('Dimensioni della vignetta non valide. Ricrea il fumetto.');
+    throw ComicPanelSizeError((width!, height!), intrinsic);
   }
   ui.Codec? codec;
   ui.Image? decoded;
-  var matches = false;
+  late final (int, int) decodedSize;
   try {
     // Decode the actual frame using the same codec as preview/export (also Web).
     codec = await ui.instantiateImageCodec(image);
@@ -73,16 +88,15 @@ Future<Uint8List> decodeComicPanelResponse(
       throw const FormatException('Expected a single comic panel');
     }
     decoded = (await codec.getNextFrame()).image;
-    matches = decoded.width == canvas['width'] &&
-        decoded.height == canvas['height'];
+    decodedSize = (decoded.width, decoded.height);
   } catch (_) {
     throw StateError('Immagine IA non valida.');
   } finally {
     decoded?.dispose();
     codec?.dispose();
   }
-  if (!matches) {
-    throw StateError('Dimensioni della vignetta non valide. Ricrea il fumetto.');
+  if (decodedSize != (width, height)) {
+    throw ComicPanelSizeError((width!, height!), decodedSize);
   }
   return image;
 }
@@ -683,9 +697,14 @@ class _ComicState extends State<WorkshopWebComicPage> {
     for (var i = 0; i < inputs.length; i++) {
       if (!mounted) return;
       final scene = _scenes[i];
-      final image = await _renderPanelRecipe(scene.recipe!);
-      if (!mounted || !_scenes.contains(scene)) return;
-      setState(() => scene.replaceIllustration(image));
+      try {
+        final image = await _renderPanelRecipe(scene.recipe!);
+        if (!mounted || !_scenes.contains(scene)) return;
+        setState(() => scene.replaceIllustration(image));
+      } catch (error) {
+        if (!mounted || !_scenes.contains(scene)) return;
+        throw StateError(comicPanelFailureMessage(error, i + 1, inputs.length, _tr));
+      }
     }
     if (mounted) setState(() => _notice = 'Fumetto pronto. Puoi scaricarlo.');
   }
@@ -728,7 +747,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       });
     } catch (error) {
       if (mounted && _scenes.contains(scene)) setState(() =>
-        _error = error.toString().replaceFirst('Bad state: ', ''));
+        _error = comicPanelFailureMessage(error, _scenes.indexOf(scene) + 1, _scenes.length, _tr));
     } finally { if (mounted) setState(() => _busy = false); }
   }
 

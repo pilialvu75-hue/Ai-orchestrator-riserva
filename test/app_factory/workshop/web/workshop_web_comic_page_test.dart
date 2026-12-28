@@ -45,8 +45,19 @@ void main() {
     expect(await decodeComicPanelResponse(response(good), canvas), good);
     // A valid but wrong-size image cannot pass using the request echo alone.
     await expectLater(decodeComicPanelResponse(response(wrong), canvas),
-      throwsA(isA<StateError>().having((e) => e.message, 'message',
-          'Dimensioni della vignetta non valide. Ricrea il fumetto.')));
+      throwsA(isA<ComicPanelSizeError>()
+        .having((e) => e.message, 'message',
+          'Dimensioni della vignetta non valide. Ricrea il fumetto.')
+        .having((e) => e.requested, 'requested', (480, 320))
+        .having((e) => e.received, 'received', (320, 480))));
+    expect(comicPanelFailureMessage(
+      ComicPanelSizeError((480, 320), (320, 480)), 2, 6, (value) => value),
+      'Vignetta 2/6: Dimensioni della vignetta non valide. Ricrea il fumetto. (480×320 → 320×480)');
+    expect(comicPanelFailureMessage(StateError('fixture_failure'), 2, 6,
+      (value) => value == 'Vignetta' ? 'Case' : value),
+      'Case 2/6: fixture_failure');
+    expect(comicPanelFailureMessage(const FormatException('private payload'),
+      2, 6, (value) => value), 'Vignetta 2/6: Immagine IA non valida.');
     // PNG signature and dimensions alone cannot certify pixel data.
     final truncated = Uint8List.fromList(good.take(33).toList());
     expect(comicCanvasFromPng(truncated), canvas);
@@ -827,7 +838,10 @@ void main() {
     expect(scene.bubbles,isEmpty);
   });
 
-  testWidgets('one panel retry uses one explicitly confirmed identical image request and retains other panels',
+  for (final initialFailure in [false, true]) {
+  testWidgets(initialFailure
+      ? 'French initial comic generation stops on failed second panel and retains the first'
+      : 'one panel retry uses one explicitly confirmed identical image request and retains other panels',
       (tester) async {
     tester.view.physicalSize=const Size(1400,1600);
     tester.view.devicePixelRatio=1;
@@ -839,6 +853,7 @@ void main() {
       await _comicPng(480,320,color:const ui.Color(0xff226633)),
       await _comicPng(480,320,color:const ui.Color(0xff335511)),
       await _comicPng(480,320,color:const ui.Color(0xff993333)),
+      await _comicPng(320,480,color:const ui.Color(0xff993333)),
     ]))!;
     var storyCalls=0,portraitCalls=0;
     final panelBodies=<String>[];
@@ -864,12 +879,15 @@ void main() {
       }
       panelBodies.add(request.body);
       if(panelBodies.length==4) return http.Response('{"error":"fixture_failure"}',503);
-      final index=panelBodies.length<=3?panelBodies.length:4;
+      final index=initialFailure && panelBodies.length==2 ? 5 :
+          panelBodies.length<=3?panelBodies.length:panelBodies.length==5?5:4;
       return http.Response(jsonEncode({'image':base64Encode(pictures[index]),
         'comicCanvas':payload['comicCanvas']}),200);
     });
     addTearDown(client.close);
-    await tester.pumpWidget(MaterialApp(home:WorkshopWebComicPage(client:client)));
+    final language = WorkshopWebLanguage(initialCode: initialFailure ? 'fr' : 'it');
+    await tester.pumpWidget(MaterialApp(home: WorkshopWebLanguageScope(
+      language: language, child: WorkshopWebComicPage(client:client))));
     await tester.pumpAndSettle();
 
     // All real codec/blob and MockClient async work must complete outside
@@ -892,7 +910,7 @@ void main() {
         await tester.pumpAndSettle();
       }
     }
-    await tester.tap(find.text('Automatico'));
+    await tester.tap(find.text(initialFailure ? 'Automatique' : 'Automatico'));
     await tester.pumpAndSettle();
     final create=find.byKey(const Key('comic_create_character'));
     await tapAwait(create,()=>portraitCalls==1 &&
@@ -901,8 +919,8 @@ void main() {
     expect(storyCalls,0);
     final where=find.byKey(const Key('comic_where'));
     final event=find.byKey(const Key('comic_event'));
-    await tester.ensureVisible(where);await tester.enterText(where,'Living room');
-    await tester.ensureVisible(event);await tester.enterText(event,'C1 plays cards.');
+    await tester.ensureVisible(where);await tester.enterText(where,initialFailure ? 'Salon' : 'Living room');
+    await tester.ensureVisible(event);await tester.enterText(event,initialFailure ? 'C1 joue aux cartes.' : 'C1 plays cards.');
     final generate=find.byKey(const Key('comic_generate_story'));
     final confirmState=find.byKey(const Key('comic_confirm_continuity'));
     // The pending story keeps _busy and its indeterminate progress animation
@@ -911,6 +929,29 @@ void main() {
       complete:false);
     expect(confirmState.hitTestable(),findsOneWidget);
     expect(panelBodies,isEmpty);
+    if (initialFailure) {
+      const failure = 'Case 2/3: Dimensions de la case invalides. Recréez la BD. (480×320 → 320×480)';
+      await tapAwait(confirmState,()=>panelBodies.length==2 &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+        find.text(failure).evaluate().isNotEmpty);
+      expect(storyCalls,1);expect(portraitCalls,1);
+      expect(panelBodies,hasLength(2));
+      expect(find.text(failure),findsOneWidget);
+      expect(find.text('Image non générée'),findsNWidgets(2));
+      final retryFirst=find.byKey(const Key('comic_regenerate_panel_0'));
+      final firstCard=find.ancestor(of:retryFirst,matching:find.byType(Card));
+      final firstImage=tester.widget<Image>(find.descendant(of:firstCard,matching:find.byType(Image)));
+      expect((firstImage.image as MemoryImage).bytes,pictures[1]);
+      expect(tester.widget<OutlinedButton>(retryFirst).onPressed,isNotNull);
+      expect(tester.widget<OutlinedButton>(find.byKey(const Key('comic_regenerate_panel_1'))).onPressed,isNotNull);
+      expect(tester.widget<FilledButton>(generate).onPressed,isNotNull);
+      expect(tester.widget<FilledButton>(find.byKey(const Key('comic_export_png'))).onPressed,isNull);
+      expect(find.byType(LinearProgressIndicator),findsNothing);
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      language.dispose();
+      return;
+    }
     await tapAwait(confirmState,()=>panelBodies.length==3 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
       find.text('Fumetto pronto. Puoi scaricarlo.').evaluate().isNotEmpty);
@@ -965,6 +1006,7 @@ void main() {
     await tapAwait(confirmRetry,()=>panelBodies.length==4 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
       find.textContaining('fixture_failure').evaluate().isNotEmpty);
+    expect(find.textContaining('Vignetta 1/3: Servizio immagini non disponibile (HTTP 503) (fixture_failure).'),findsOneWidget);
     expect(panelBodies[3],panelBodies[0]);
     expect(storyCalls,1);expect(portraitCalls,1);
     expect(panelImage(0),pictures[1]);
@@ -977,8 +1019,17 @@ void main() {
     await openRetry();
     await tapAwait(confirmRetry,()=>panelBodies.length==5 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-      find.text('Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.').evaluate().isNotEmpty);
+      find.textContaining('Vignetta 1/3: Dimensioni della vignetta non valide. Ricrea il fumetto. (480×320 → 320×480)').evaluate().isNotEmpty);
     expect(panelBodies[4],panelBodies[0]);
+    expect(panelImage(0),pictures[1]);
+    expect(panelImage(1),pictures[2]);expect(panelImage(2),pictures[3]);
+    expect(overlay(0),findsOneWidget);
+
+    await openRetry();
+    await tapAwait(confirmRetry,()=>panelBodies.length==6 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.text('Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.').evaluate().isNotEmpty);
+    expect(panelBodies[5],panelBodies[0]);
     expect(storyCalls,1);expect(portraitCalls,1);
     expect(panelImage(0),pictures[4]);
     expect(panelImage(1),pictures[2]);expect(panelImage(2),pictures[3]);
@@ -988,7 +1039,10 @@ void main() {
     expect(tester.widget<TextField>(words).controller!.text,'Owner edited words');
     expect(tester.widget<FilledButton>(confirmSpeech).onPressed,isNull);
     expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    language.dispose();
   });
+  }
 
   test('owner continuity review changes visual action without confirming or losing speech', () {
     final original=ComicScene('C1 and C3 talk','Caption','Hello',[0,2],
