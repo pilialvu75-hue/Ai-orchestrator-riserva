@@ -94,6 +94,7 @@ function providerFailureMetadata(error, upstreamStatus) {
     413: 'image_provider_input_rejected',
     415: 'image_provider_input_rejected',
     422: 'image_provider_input_rejected',
+    429: 'image_provider_busy',
     504: 'image_provider_timeout',
   })[status] ?? 'image_provider_unavailable';
   return { reason, code, providerStatus: status ?? null };

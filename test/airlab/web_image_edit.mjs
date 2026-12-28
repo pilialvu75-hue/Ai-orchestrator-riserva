@@ -160,7 +160,11 @@ test('raw Workers AI responses preserve HTTP status and structured codes without
     [new Response('<html>' + privateMarker, { status: 502 }),
       503, 'image_provider_unavailable', null, 502],
     [new Response(privateMarker.repeat(2_000), { status: 429 }),
-      503, 'image_provider_unavailable', null, 429],
+      503, 'image_provider_busy', null, 429],
+    [Response.json({ internalCode: 3036, description: privateMarker }, { status: 429 }),
+      503, 'image_provider_free_quota_exhausted', 3036, 429],
+    [Response.json({ description: privateMarker }, { status: 429 }),
+      503, 'image_provider_busy', null, 429],
     [new Response(privateMarker.repeat(200_000)),
       502, 'invalid_image_result', null, null],
   ];
