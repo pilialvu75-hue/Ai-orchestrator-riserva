@@ -226,19 +226,50 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
   );
 }
 
+/// Session-only exact owner-confirmed image request. Normalized references are
+/// shared across recipes; originals are not copied or re-uploaded by retry.
+class ComicPanelRecipe {
+  ComicPanelRecipe(String prompt, List<Uint8List> references, Map<String,int> canvas)
+    : prompt = prompt,
+      references = List<Uint8List>.unmodifiable(
+        references.map((bytes) => bytes.asUnmodifiableView())),
+      canvas = Map<String,int>.unmodifiable(canvas);
+  final String prompt;
+  final List<Uint8List> references;
+  final Map<String,int> canvas;
+}
+
 class ComicScene {
   ComicScene(this.scene, this.caption, this.dialogue, this.castIndices,
-      {this.speeches = const []});
+      {this.speeches = const [], this.recipe});
   final List<int> castIndices;
   final String scene, caption, dialogue;
   final List<ComicSpeechSuggestion> speeches;
+  final ComicPanelRecipe? recipe;
   List<ComicSpeechBubble> bubbles = const [];
+  List<ComicSpeechSuggestion>? _retainedSpeech;
   Uint8List? image;
+
+  List<ComicSpeechSuggestion> get speechForReview => _retainedSpeech ?? speeches;
+  String get dialogueForReview => _retainedSpeech == null ? dialogue :
+      _retainedSpeech!.map((speech) => speech.text).join('\n');
+
+  /// A different illustration invalidates visual tip positions, not the
+  /// previously confirmed speaker identities and edited words.
+  void replaceIllustration(Uint8List replacement) {
+    if (bubbles.isNotEmpty) {
+      _retainedSpeech = List<ComicSpeechSuggestion>.unmodifiable(bubbles.map(
+        (bubble) => ComicSpeechSuggestion(bubble.speakerIndex, bubble.text)));
+    }
+    image = replacement;
+    bubbles = const [];
+  }
 
   // Owner-reviewed visual action alone cannot alter the proposed dialogue
   // or speaker identities. The actual balloons still need visual approval.
-  ComicScene withReviewedAction(String action) =>
-    ComicScene(action, caption, dialogue, castIndices, speeches: speeches);
+  ComicScene withReviewedAction(String action, {ComicPanelRecipe? recipe}) =>
+    ComicScene(action, caption, dialogue, castIndices,
+      speeches: speeches, recipe: recipe);
 }
 
 /// Validate the whole storyboard before any individual panel request.
@@ -646,17 +677,59 @@ class _ComicState extends State<WorkshopWebComicPage> {
       _pendingStory = null;
       _notice = null;
       _scenes.addAll([for (var i = 0; i < pending.scenes.length; i++)
-        pending.scenes[i].withReviewedAction(review.actions[i])]);
+        pending.scenes[i].withReviewedAction(review.actions[i],
+          recipe: ComicPanelRecipe(inputs[i].prompt, prepared[i], canvas))]);
     });
     for (var i = 0; i < inputs.length; i++) {
       if (!mounted) return;
-      final input = inputs[i];
-      final image = await _editWithReferences(prepared[i], input.prompt,
-        canvas: canvas, referencesPrepared: true);
-      if (!mounted) return;
-      setState(() => _scenes[i].image = image);
+      final scene = _scenes[i];
+      final image = await _renderPanelRecipe(scene.recipe!);
+      if (!mounted || !_scenes.contains(scene)) return;
+      setState(() => scene.replaceIllustration(image));
     }
     if (mounted) setState(() => _notice = 'Fumetto pronto. Puoi scaricarlo.');
+  }
+
+  Future<Uint8List> _renderPanelRecipe(ComicPanelRecipe recipe) =>
+      _editWithReferences(recipe.references, recipe.prompt,
+        canvas: recipe.canvas, referencesPrepared: true);
+
+  Future<void> _regeneratePanel(ComicScene scene) async {
+    final recipe = scene.recipe;
+    if (_busy || recipe == null || !_scenes.contains(scene)) return;
+    final title = _tr('Rigenera questa vignetta');
+    final content = _tr('Solo questa vignetta: una nuova richiesta immagini con gli stessi riferimenti e lo stesso stato. Le altre vignette restano uguali. Le nuvolette dovranno essere riposizionate.');
+    final cancel = _tr('Annulla');
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(content),
+        actions: [
+          TextButton(key: const Key('comic_regenerate_cancel'),
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(cancel)),
+          FilledButton(key: const Key('comic_regenerate_confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(title)),
+        ],
+      ),
+    );
+    if (!mounted || approved != true || _busy ||
+        !_scenes.contains(scene) || !identical(scene.recipe, recipe)) return;
+    setState(() { _busy = true; _error = null; _notice = null; });
+    try {
+      final image = await _renderPanelRecipe(recipe);
+      if (!mounted || !_scenes.contains(scene) ||
+          !identical(scene.recipe, recipe)) return;
+      setState(() {
+        scene.replaceIllustration(image);
+        _notice = 'Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.';
+      });
+    } catch (error) {
+      if (mounted && _scenes.contains(scene)) setState(() =>
+        _error = error.toString().replaceFirst('Bad state: ', ''));
+    } finally { if (mounted) setState(() => _busy = false); }
   }
 
   Size _panelSize(ComicScene scene) {
@@ -677,7 +750,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       builder: (context) => ComicSpeechEditor(
         image: scene.image!, source: size,
         speakers: {for (final i in scene.castIndices) i: _characters[i].name},
-        suggestions: scene.speeches, dialogue: scene.dialogue,
+        suggestions: scene.speechForReview, dialogue: scene.dialogueForReview,
         previous: scene.bubbles,
         translate: language?.text ?? ((String source) => source)),
     );
@@ -717,7 +790,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final confirmed = _scenes.map((scene) => _hasConfirmedBubbles(scene, panelSize)).toList();
       for (var i = 0; i < _scenes.length; i++) {
         final text = (i + 1).toString() + '. ' + _scenes[i].caption +
-          (confirmed[i] ? '' : '\n' + _scenes[i].dialogue);
+          (confirmed[i] ? '' : '\n' + _scenes[i].dialogueForReview);
         final painter = TextPainter(
           text: TextSpan(text: text, style: const TextStyle(
             color: Color(0xFF242424), fontSize: 24)),
@@ -944,11 +1017,15 @@ class _ComicState extends State<WorkshopWebComicPage> {
                       Text(_scenes[i].caption),
                       if (_scenes[i].image == null ||
                           !_hasConfirmedBubbles(_scenes[i], _panelSize(_scenes[i])))
-                        Text(_scenes[i].dialogue),
+                        Text(_scenes[i].dialogueForReview),
                       if (_scenes[i].image != null)
                         OutlinedButton(key: Key('comic_speech_edit_$i'),
                           onPressed: _busy ? null : () => _editSpeech(_scenes[i]),
                           child: Text(_tr('Modifica nuvolette'))),
+                      if (_scenes[i].recipe != null)
+                        OutlinedButton(key: Key('comic_regenerate_panel_$i'),
+                          onPressed: _busy ? null : () => _regeneratePanel(_scenes[i]),
+                          child: Text(_tr('Rigenera questa vignetta'))),
                     ],
                   ),
                 )),
