@@ -485,3 +485,276 @@ jobs:
           PY
           assert_qualification_sources
           echo 'Simulator process smoke completed; no UI interaction, inference request, signing, upload or release.'
+
+          # Separate, unsigned physical-device build only after simulator
+          # qualification. Reuse the same isolated source/lockfile guards.
+          run_ios_only flutter build ios --debug --no-codesign --no-pub --target lib/main.dart
+          assert_qualification_sources
+          AIVEXUS_IOS_QUALIFICATION_ROOT="$qualification" python3 - <<'PY'
+          import contextlib
+          import os
+          import pathlib
+          import plistlib
+          import re
+          import selectors
+          import stat
+          import subprocess
+          import tempfile
+          import time
+          
+          def require(condition, message):
+              if not condition:
+                  raise RuntimeError(message)
+          
+          def command(*args, limit=16777216):
+              # Bound bytes while streaming, not after unbounded spool or allocation.
+              # Report no tool stdout/stderr, paths or symbol inventories.
+              deadline = time.monotonic() + 30
+              child = subprocess.Popen(args, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              data = bytearray()
+              try:
+                  with selectors.DefaultSelector() as selector:
+                      selector.register(child.stdout, selectors.EVENT_READ)
+                      while True:
+                          left = deadline - time.monotonic()
+                          require(left > 0 and selector.select(left),
+                                  "Device build metadata timeout")
+                          chunk = os.read(child.stdout.fileno(), min(65536, limit-len(data)+1))
+                          if not chunk:
+                              break
+                          require(len(data)+len(chunk) <= limit, "Device build metadata limit")
+                          data.extend(chunk)
+                  left = deadline - time.monotonic()
+                  require(left > 0, "Device build metadata timeout")
+                  try:
+                      status = child.wait(timeout=left)
+                  except subprocess.TimeoutExpired:
+                      raise RuntimeError("Device build metadata timeout") from None
+                  require(status == 0, "Device build metadata tool failed")
+                  return data.decode("utf-8", errors="strict")
+              finally:
+                  try:
+                      if child.poll() is None:
+                          try:
+                              child.kill()
+                          except ProcessLookupError:
+                              pass
+                          try:
+                              child.wait(timeout=2)
+                          except subprocess.TimeoutExpired:
+                              raise RuntimeError("Device metadata child did not stop") from None
+                  finally:
+                      child.stdout.close()
+          
+          def checked_path(root, relative, *, directory=False, optional=False):
+              # Root is canonical and tied to the already verified disposable worktree.
+              # Reject every intermediate symlink, not only the final leaf.
+              relative = pathlib.Path(relative)
+              require(not relative.is_absolute() and relative.parts and
+                      ".." not in relative.parts and root.resolve(strict=True) == root,
+                      "Unexpected qualification path")
+              path = root
+              for index, name in enumerate(relative.parts):
+                  path /= name
+                  final = index == len(relative.parts)-1
+                  try:
+                      st = path.lstat()
+                  except FileNotFoundError:
+                      if final and optional:
+                          return None
+                      raise RuntimeError("Qualification path missing") from None
+                  expected = stat.S_ISDIR if (directory or not final) else stat.S_ISREG
+                  require(expected(st.st_mode), "Unexpected qualification path type")
+              require(path.resolve(strict=True) == path and path.is_relative_to(root),
+                      "Qualification path escapes worktree")
+              return path
+          
+          @contextlib.contextmanager
+          def opened_regular(root, relative):
+              # Retain parent directory descriptors throughout the read.
+              checked_path(root, relative)
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              parts = pathlib.Path(relative).parts
+              with contextlib.ExitStack() as stack:
+                  parent = os.open(root, flags)
+                  stack.callback(os.close, parent)
+                  for part in parts[:-1]:
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                               dir_fd=parent)
+                  with os.fdopen(fd, "rb") as file:
+                      require(stat.S_ISREG(os.fstat(file.fileno()).st_mode),
+                              "Unexpected qualification file type")
+                      yield file
+          
+          def bounded_regular(root, relative, cap):
+              with opened_regular(root, relative) as file:
+                  st = os.fstat(file.fileno())
+                  require(st.st_size <= cap, "Unexpected qualification file size")
+                  data = file.read(cap+1)
+              require(len(data) <= cap, "Qualification file limit")
+              return data
+          
+          def identity(st):
+              # Identity and both metadata times detect in-place or name replacement.
+              require(stat.S_ISREG(st.st_mode), "Unexpected device image type")
+              return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+                      stat.S_IMODE(st.st_mode))
+          
+          def snapshot_image(root, relative, source, staging, cap=536870912):
+              before = identity(os.fstat(source.fileno()))
+              require(0 < before[2] <= cap, "Device image exceeds snapshot size limit")
+              # Staging is a private 0700 newly created directory outside the worktree.
+              # O_EXCL/no-follow, fixed basename, read-only after bounded streaming.
+              destination = staging / pathlib.Path(relative).name
+              fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+              total = 0
+              source.seek(0)
+              with os.fdopen(fd, "wb") as target:
+                  while True:
+                      chunk = source.read(min(1048576, cap+1-total))
+                      if not chunk:
+                          break
+                      total += len(chunk)
+                      require(total <= cap, "Device image exceeds snapshot size limit")
+                      target.write(chunk)
+                  target.flush()
+                  os.fchmod(target.fileno(), 0o400)
+              require(total == before[2] and identity(os.fstat(source.fileno())) == before,
+                      "Device image changed during copy")
+              entry = (relative, source, before, destination, identity(destination.lstat()))
+              verify_snapshot(root, entry)
+              return entry
+          
+          def verify_snapshot(root, entry):
+              relative, source, before, destination, snapshot_identity = entry
+              require(identity(os.fstat(source.fileno())) == before,
+                      "Retained device image changed")
+              with opened_regular(root, relative) as current:
+                  require(identity(os.fstat(current.fileno())) == before,
+                          "Device image path identity changed")
+              require(identity(destination.lstat()) == snapshot_identity and
+                      snapshot_identity[2] == before[2] and snapshot_identity[5] == 0o400,
+                      "Private device image snapshot changed")
+          
+          def checked_tool(root, entries, tool, *args, **kwargs):
+              # External tools must inspect only private snapshots, never reopen the
+              # mutable source image by name. Check all source and copy identities
+              # before/after each invocation.
+              for entry in entries:
+                  verify_snapshot(root, entry)
+              result = tool(*args, **kwargs)
+              for entry in entries:
+                  verify_snapshot(root, entry)
+              return result
+          
+          def version(value):
+              require(isinstance(value, str) and
+                      re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}", value) is not None,
+                      "Invalid device OS version")
+              return tuple(map(int, value.split("."))) + (0,) * (2-value.count("."))
+          
+          def require_device_image(image, minimum, tool=None):
+              tool = tool or command
+              require(image.is_file() and not image.is_symlink(),
+                      "Missing or unexpected device Mach-O")
+              arch = tool("xcrun", "lipo", "-archs", str(image), limit=1024).split()
+              require(arch == ["arm64"], "Device Mach-O is not exclusively arm64")
+              build = tool("xcrun", "vtool", "-show-build", str(image), limit=16384)
+              platforms = re.findall(r"^\s*platform\s+(\S+)\s*$", build, re.MULTILINE)
+              minimums = re.findall(r"^\s*minos\s+(\S+)\s*$", build, re.MULTILINE)
+              require(platforms == ["IOS"] and len(minimums) == 1,
+                      "Mach-O does not have one physical iOS build platform")
+              require(version(minimums[0]) <= minimum,
+                      "Embedded device image requires a newer OS than app metadata")
+          
+          def registered_classes(source):
+              registrations = re.findall(
+                  r'^\s*\[([A-Za-z_][A-Za-z0-9_]*) registerWithRegistrar:'
+                  r'\[registry registrarForPlugin:@"\1"\]\];\s*$',
+                  source, re.MULTILINE)
+              imports = re.findall(
+                  r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                  source, re.MULTILINE)
+              require(0 < len(registrations) <= 64 and
+                      len(set(registrations)) == len(registrations) and
+                      len(imports) == len(registrations),
+                      "Unexpected generated method-channel registration shape")
+              required = {"sqflite_darwin", "flutter_secure_storage_darwin",
+                          "image_picker_ios", "url_launcher_ios",
+                          "permission_handler_apple", "record_darwin"}
+              require(required.issubset({name for name, _ in imports}),
+                      "Required method-channel plugin registration missing")
+              require({cls for _, cls in imports} == set(registrations),
+                      "Plugin registration/import identity mismatch")
+              return set(registrations)
+          
+          def qualify_plugins(source, images, tool=None):
+              tool = tool or command
+              expected = registered_classes(source)
+              symbols = set()
+              definitions = set()
+              for image in images:
+                  symbols.update(tool("xcrun", "nm", "-j", str(image)).splitlines())
+                  definitions.update(tool("xcrun", "nm", "-U", "-j", str(image)).splitlines())
+              prefix = "_OBJC_CLASS_$_"
+              require(prefix + "GeneratedPluginRegistrant" in definitions,
+                      "Generated registrant is not defined in linked device code")
+              require({prefix + cls for cls in expected}.issubset(symbols),
+                      "Generated registration class reference is missing in linked device code")
+              return len(expected)
+          
+          root = pathlib.Path.cwd().resolve(strict=True)
+          expected = pathlib.Path(os.environ["AIVEXUS_IOS_QUALIFICATION_ROOT"]).resolve(strict=True)
+          require(root == expected and root.is_dir(), "Not the verified disposable worktree")
+          app_relative = pathlib.Path("build/ios/iphoneos/Runner.app")
+          checked_path(root, app_relative, directory=True)
+          plist = plistlib.loads(bounded_regular(root, app_relative / "Info.plist", 131072))
+          require(plist.get("CFBundleSupportedPlatforms") == ["iPhoneOS"] and
+                  plist.get("DTPlatformName") == "iphoneos",
+                  "Built app does not target physical iOS")
+          require(plist.get("CFBundleExecutable") == "Runner",
+                  "Unexpected device bundle executable")
+          require(re.fullmatch(r"com\.aiorchestrator\.[A-Za-z0-9.-]+",
+                               plist.get("CFBundleIdentifier", "")) is not None,
+                  "Unexpected device bundle identity")
+          minimum = version(plist.get("MinimumOSVersion"))
+          sdk = version(command("xcrun", "--sdk", "iphoneos", "--show-sdk-version",
+                                limit=1024).strip())
+          require((15, 0, 0) <= minimum <= sdk,
+                  "Unexpected physical-device deployment target")
+          relative_images = [app_relative / "Runner"]
+          checked_path(root, relative_images[0])
+          # Xcode debug builds can place linked app code in Runner.debug.dylib
+          # while the executable is only a loader stub.
+          debug_relative = app_relative / "Runner.debug.dylib"
+          if checked_path(root, debug_relative, optional=True) is not None:
+              relative_images.append(debug_relative)
+          data = bounded_regular(root, "ios/Runner/GeneratedPluginRegistrant.m", 131072)
+          with tempfile.TemporaryDirectory(prefix="aio-ios-device-images-") as directory, contextlib.ExitStack() as retained:
+              staging = pathlib.Path(directory).resolve(strict=True)
+              metadata = staging.lstat()
+              require(stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == os.getuid() and
+                      stat.S_IMODE(metadata.st_mode) == 0o700,
+                      "Device snapshot directory is not private")
+              entries = []
+              for relative in relative_images:
+                  source = retained.enter_context(opened_regular(root, relative))
+                  entries.append(snapshot_image(root, relative, source, staging))
+              images = [entry[3] for entry in entries]
+              def image_tool(*args, **kwargs):
+                  return checked_tool(root, entries, command, *args, **kwargs)
+              for image in images:
+                  require_device_image(image, minimum, image_tool)
+              count = qualify_plugins(data.decode("utf-8", errors="strict"), images, image_tool)
+              for entry in entries:
+                  verify_snapshot(root, entry)
+          print("IOS_DEVICE_BUILD arch=arm64 platform=iPhoneOS minimum=" +
+                ".".join(map(str, minimum)) + " sdk=" + ".".join(map(str, sdk)) +
+                f" method_channel_symbol_refs_with_registrant_definition={count} no_codesign_requested=true signing_state=unverified installed=false",
+                flush=True)
+          PY
+          assert_qualification_sources
+          echo 'ARM64 device compile/link metadata qualified with no-codesign requested; signing state unverified; no installation, plugin runtime test, artifact upload or release.'
