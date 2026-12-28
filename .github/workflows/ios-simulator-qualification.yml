@@ -881,9 +881,180 @@ jobs:
                         f"swift_candidate_ref={int(swift in symbols)} "
                         f"swift_candidate_def={int(swift in definitions)}", flush=True)
           
-          def qualify_plugins(source, images, tool=None):
+          def evidenced_swift_symbol(module, cls):
+              # These four exact module/class pairs had Swift candidate references in
+              # actual job 161826086273; three were defined in app-linked code. No
+              # heuristic or generic Swift spelling is accepted for other registrations.
+              allowed = {
+                  ("flutter_secure_storage_darwin", "FlutterSecureStorageDarwinPlugin"),
+                  ("shared_preferences_foundation", "SharedPreferencesPlugin"),
+                  ("url_launcher_ios", "URLLauncherPlugin"),
+                  ("posthog_flutter", "PosthogFlutterPlugin"),
+              }
+              if (module, cls) not in allowed:
+                  return None
+              return "_OBJC_CLASS_$__TtC" + str(len(module)) + module + str(len(cls)) + cls
+          
+          def observed_external_pair(module, cls):
+              # Actual job 161826086273 observed these required references without a
+              # definition in the app images. They need a separately verified strong
+              # load command and definition in the corresponding embedded image.
+              return (module, cls) in {
+                  ("posthog_flutter", "PosthogFlutterPlugin"),
+                  ("record_darwin", "RecordPlugin"),
+              }
+          
+          def load_command_blocks(output):
+              # A complete otool -l listing numbers load commands from zero in order.
+              # Reject malformed, duplicate or omitted command boundaries.
+              markers = list(re.finditer(r"^Load command ([0-9]+)[ \t]*$", output, re.MULTILINE))
+              require(0 < len(markers) <= 8192 and
+                      len(re.findall(r"^Load command\b", output, re.MULTILINE)) == len(markers) and
+                      [int(m.group(1)) for m in markers] == list(range(len(markers))),
+                      "Malformed or duplicate load command ordinal")
+              return [output[m.end():markers[i+1].start() if i+1 < len(markers) else len(output)]
+                      for i, m in enumerate(markers)]
+          
+          def load_command_type(block):
+              rows = re.findall(r"^[ \t]*cmd[ \t]+([^\r\n]+?)[ \t]*$", block, re.MULTILINE)
+              require(len(rows) == 1 and re.fullmatch(r"LC_[A-Z0-9_]+", rows[0]) is not None,
+                      "Malformed or duplicate load command type")
+              return rows[0]
+          
+          def load_command_path(block, field):
+              # Paths may contain spaces. Parse the field and its numeric offset exactly;
+              # reject duplicate/malformed fields rather than omit a competing dylib.
+              require(field in {"name", "path"}, "Unexpected load command field")
+              rows = re.findall(r"^[ \t]*" + field + r"(?=[ \t]|$)[^\r\n]*$",
+                                block, re.MULTILINE)
+              require(len(rows) == 1, "Missing or duplicate load command path")
+              value = re.fullmatch(r"[ \t]*" + field +
+                                   r"[ \t]+(.+?)[ \t]+\(offset[ \t]+([0-9]+)\)[ \t]*",
+                                   rows[0])
+              require(value is not None, "Malformed load command path")
+              path = value.group(1)
+              require(0 < len(path) <= 1024 and path == path.strip() and
+                      all(ord(ch) >= 32 and ord(ch) != 127 for ch in path) and
+                      0 < int(value.group(2)) <= 4096,
+                      "Invalid load command path or offset")
+              return path
+          
+          def strong_framework_dependency_count(output, module):
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unqualified external plugin module")
+              target = f"@rpath/{module}.framework/{module}"
+              count = 0
+              # Darwin nm -m reports the library ordinal's short name, not full path.
+              # Parse all recognized dylib commands (including names with spaces) so no
+              # competing shortened name can be hidden by malformed or duplicate fields.
+              dylib_commands = {"LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_LAZY_LOAD_DYLIB",
+                                "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB"}
+              for block in load_command_blocks(output):
+                  command_type = load_command_type(block)
+                  if command_type not in dylib_commands:
+                      continue
+                  name = load_command_path(block, "name")
+                  if module not in name:
+                      continue
+                  require(command_type == "LC_LOAD_DYLIB" and name == target,
+                          "Ambiguous or non-strong external framework load")
+                  count += 1
+                  require(count == 1, "Duplicate strong external framework load")
+              return count
+          
+          def exact_undefined_origin(output, symbol, module):
+              # Apple cctools nm -m prints an ordinal's shortened library name as
+              # "(from NAME)" only for two-level undefined symbols. Do not accept
+              # weak, flat lookup, bad ordinal, another module, or multiple rows.
+              pattern = re.compile(r"(?<!\S)" + re.escape(symbol) + r"(?!\S)")
+              rows = [line for line in output.splitlines() if pattern.search(line)]
+              if not rows:
+                  return 0
+              expected = re.compile(r"^\s*(?:0{8,16}\s+)?\(undefined\)\s+external\s+" +
+                                    re.escape(symbol) + r"\s+\(from " +
+                                    re.escape(module) + r"\)\s*$")
+              require(len(rows) == 1 and expected.fullmatch(rows[0]) is not None,
+                      "Missing or ambiguous exact two-level plugin import origin")
+              return 1
+          
+          def exact_app_framework_rpaths(output):
+              valid = {"@executable_path/Frameworks", "@loader_path/Frameworks"}
+              paths = []
+              for block in load_command_blocks(output):
+                  if load_command_type(block) != "LC_RPATH":
+                      continue
+                  value = load_command_path(block, "path")
+                  require(value in valid, "Unqualified or ambiguous app framework RPATH")
+                  paths.append(value)
+              require(len(paths) == len(set(paths)), "Duplicate app framework RPATH")
+              # Both allowed spellings resolve to the *same* shallow app Frameworks
+              # directory because the only allowed loaders are Runner/debug dylib.
+              return len(paths)
+          
+          def require_framework_install_identity(output, module):
+              target = f"@rpath/{module}.framework/{module}"
+              ids = []
+              for block in load_command_blocks(output):
+                  if load_command_type(block) == "LC_ID_DYLIB":
+                      ids.append(load_command_path(block, "name"))
+              require(ids == [target], "Embedded framework install identity mismatch")
+          
+          def qualify_external_definition(root, app_relative, module, cls, symbol, app_images,
+                                          retained, entries, staging, minimum, tool):
+              require(observed_external_pair(module, cls), "Unqualified external plugin class")
+              prefix = "_OBJC_CLASS_$_"
+              allowed = {prefix + cls, evidenced_swift_symbol(module, cls)}
+              require(symbol is not None and symbol in allowed,
+                      "Unqualified external plugin symbol")
+              require(0 < len(app_images) <= 2 and
+                      [image.name for image in app_images] in
+                      (["Runner"], ["Runner", "Runner.debug.dylib"]),
+                      "Unexpected plugin loading image chain")
+              imports = []
+              commands = {}
+              for image in app_images:
+                  commands[image] = tool("xcrun", "otool", "-l", str(image), limit=1048576)
+                  undefined = tool("xcrun", "nm", "-m", "-u", str(image))
+                  if exact_undefined_origin(undefined, symbol, module):
+                      imports.append(image)
+              require(len(imports) == 1, "Missing or duplicate exact plugin import image")
+              loader = imports[0]
+              # The strong load must belong to the same image containing the exact
+              # two-level undefined class import, never an unrelated app image.
+              require(strong_framework_dependency_count(commands[loader], module) == 1,
+                      "Missing or duplicate same-image strong external framework load")
+              for image in app_images:
+                  if image != loader:
+                      require(strong_framework_dependency_count(commands[image], module) == 0,
+                              "Ambiguous external framework load across images")
+              # Require the importing image's own exact RPATH. Do not infer a Runner
+              # -> debug dylib load or inherited runpath stack from the mere file name.
+              require(exact_app_framework_rpaths(commands[loader]) > 0,
+                      "Missing exact app Frameworks RPATH on importing image")
+              if loader != app_images[0]:
+                  exact_app_framework_rpaths(commands[app_images[0]])
+              relative = app_relative / "Frameworks" / (module + ".framework") / module
+              # Exact embedded binary only. Rooted open and private read-only snapshot
+              # are the same bounded identity-guarded operations used for Runner.
+              source = retained.enter_context(opened_regular(root, relative))
+              entry = snapshot_image(root, relative, source, staging)
+              entries.append(entry)
+              image = entry[3]
+              require_device_image(image, minimum, tool)
+              require_framework_install_identity(
+                  tool("xcrun", "otool", "-l", str(image), limit=1048576), module)
+              definitions = set(tool("xcrun", "nm", "-g", "-U", "-j", str(image)).splitlines())
+              require(symbol in definitions, "External framework global class definition missing")
+              print(f"IOS_DEVICE_PLUGIN_EXTERNAL module={module} class={cls} "
+                    "twolevel_import=1 same_image_strong_load=1 exact_app_rpath=1 "
+                    "arm64_ios=1 exact_global_definition=1", flush=True)
+          
+          def qualify_plugins(source, images, tool=None, external=None):
               tool = tool or command
               expected = registered_classes(source)
+              imports = re.findall(
+                  r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                  source, re.MULTILINE)
               symbols = set()
               definitions = set()
               for image in images:
@@ -892,16 +1063,34 @@ jobs:
               prefix = "_OBJC_CLASS_$_"
               require(prefix + "GeneratedPluginRegistrant" in definitions,
                       "Generated registrant is not defined in linked device code")
-              direct_refs = {prefix + cls for cls in expected}
-              if not direct_refs.issubset(symbols):
+              direct_count = swift_count = external_count = 0
+              try:
+                  for module, cls in imports:
+                      direct = prefix + cls
+                      swift = evidenced_swift_symbol(module, cls)
+                      candidates = {direct} if swift is None else {direct, swift}
+                      matches = candidates & symbols
+                      require(len(matches) == 1, "Missing or ambiguous evidenced registration class reference")
+                      symbol = next(iter(matches))
+                      if symbol not in definitions:
+                          require(external is not None and observed_external_pair(module, cls),
+                                  "Registration class reference lacks an evidenced definition")
+                          external(module, cls, symbol)
+                          external_count += 1
+                      if symbol == direct:
+                          direct_count += 1
+                      else:
+                          swift_count += 1
+              except Exception:
                   try:
                       diagnose_plugin_symbols(source, expected, symbols, definitions)
                   except Exception:
                       # Evidence collection must never replace or relax the real gate.
                       print("IOS_DEVICE_PLUGIN_SYMBOL observation=unavailable", flush=True)
-              require(direct_refs.issubset(symbols),
-                      "Generated registration class reference is missing in linked device code")
-              return len(expected)
+                  raise
+              require(direct_count + swift_count == len(expected),
+                      "Registration verification count mismatch")
+              return len(expected), direct_count, swift_count, external_count
           
           root = pathlib.Path.cwd().resolve(strict=True)
           expected = pathlib.Path(os.environ["AIVEXUS_IOS_QUALIFICATION_ROOT"]).resolve(strict=True)
@@ -945,12 +1134,18 @@ jobs:
                   return checked_tool(root, entries, command, *args, **kwargs)
               for image in images:
                   require_device_image(image, minimum, image_tool)
-              count = qualify_plugins(data.decode("utf-8", errors="strict"), images, image_tool)
+              def external_definition(module, cls, symbol):
+                  qualify_external_definition(root, app_relative, module, cls, symbol, images,
+                                              retained, entries, staging, minimum, image_tool)
+              count, direct_count, swift_count, external_count = qualify_plugins(
+                  data.decode("utf-8", errors="strict"), images, image_tool, external_definition)
               for entry in entries:
                   verify_snapshot(root, entry)
           print("IOS_DEVICE_BUILD arch=arm64 platform=iPhoneOS minimum=" +
                 ".".join(map(str, minimum)) + " sdk=" + ".".join(map(str, sdk)) +
-                f" method_channel_symbol_refs_with_registrant_definition={count} no_codesign_requested=true signing_state=unverified installed=false",
+                f" method_channel_symbol_refs_and_defs={count} direct={direct_count} swift={swift_count}"
+                f" verified_embedded_defs={external_count} registrant_definition=true"
+                " no_codesign_requested=true signing_state=unverified installed=false",
                 flush=True)
           PY
           assert_qualification_sources

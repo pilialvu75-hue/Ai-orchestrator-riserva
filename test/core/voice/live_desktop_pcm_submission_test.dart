@@ -180,6 +180,8 @@ void main() {
     final firstTurn = fixture.turn();
     await fixture.runtime.partialDelivered.future.timeout(const Duration(seconds: 2));
     await fixture.loop.stopLiveSession();
+    expect(fixture.runtime.lastToken!.isCancelled, isTrue,
+        reason: 'explicit owner Stop still reaches the local runtime');
     fixture.runtime.releasePartial.complete();
     await firstTurn.timeout(const Duration(seconds: 2));
     expect(fixture.errors, isEmpty);
@@ -194,6 +196,93 @@ void main() {
     expect(fixture.errors, isEmpty);
     expect(fixture.assistantTexts, ['Risposta.']);
     expect(native.successfulPushes, 1);
+  });
+
+  test('provider subscription teardown after EOS must not cancel pending Live TTS', () async {
+    final native = _FakeAudioStream();
+    final generationStarted = Completer<void>();
+    final releaseGeneration = Completer<void>();
+    final fixture = _Fixture(native, beforeGeneration: () async {
+      if (!generationStarted.isCompleted) generationStarted.complete();
+      await releaseGeneration.future;
+    });
+    fixture.runtime.cancelRequestOnClose = true;
+    addTearDown(fixture.dispose);
+    final firstTurn = fixture.turn();
+    try {
+      await fixture.runtime.requestCancelled.future.timeout(const Duration(seconds: 2));
+      await generationStarted.future.timeout(const Duration(seconds: 2));
+      expect(fixture.runtime.lastToken!.isCancelled, isTrue);
+      expect(fixture.loop.isSessionActive, isTrue);
+      expect(native.successfulPushes, 0);
+    } finally {
+      releaseGeneration.complete();
+    }
+    await firstTurn.timeout(const Duration(seconds: 5));
+    expect(fixture.assistantTexts, ['Risposta.']);
+    expect(native.successfulPushes, 1);
+    expect(fixture.phases, contains(LiveVoicePhase.playing));
+    expect(fixture.errors, isEmpty);
+    expect(fixture.loop.isSessionActive, isFalse);
+
+    // Every new turn owns a fresh inference token and speech sequence.
+    await fixture.turn();
+    expect(fixture.assistantTexts, ['Risposta.', 'Risposta.']);
+    expect(native.successfulPushes, 2);
+    expect(fixture.errors, isEmpty);
+  });
+
+  test('explicit Stop after provider EOS still cancels held voice output', () async {
+    final native = _FakeAudioStream();
+    final generationStarted = Completer<void>();
+    final releaseGeneration = Completer<void>();
+    final fixture = _Fixture(native, beforeGeneration: () async {
+      if (!generationStarted.isCompleted) generationStarted.complete();
+      await releaseGeneration.future;
+    });
+    fixture.runtime.cancelRequestOnClose = true;
+    addTearDown(fixture.dispose);
+    final firstTurn = fixture.turn();
+    try {
+      await fixture.runtime.requestCancelled.future.timeout(const Duration(seconds: 2));
+      await generationStarted.future.timeout(const Duration(seconds: 2));
+      await fixture.assistantSaved.future.timeout(const Duration(seconds: 2));
+      await fixture.loop.stopLiveSession();
+    } finally {
+      releaseGeneration.complete();
+    }
+    await firstTurn.timeout(const Duration(seconds: 5));
+    expect(fixture.assistantTexts, ['Risposta.']);
+    expect(native.successfulPushes, 0);
+    expect(fixture.errors, isEmpty);
+    expect(fixture.loop.isSessionActive, isFalse);
+  });
+
+  test('provider-cancelled EOF without successful terminal is still an error', () async {
+    final native = _FakeAudioStream();
+    final fixture = _Fixture(native);
+    fixture.runtime.cancelRequestOnClose = true;
+    fixture.runtime.emitIncomplete = true;
+    addTearDown(fixture.dispose);
+    await fixture.turn().timeout(const Duration(seconds: 2));
+    expect(fixture.runtime.lastToken!.isCancelled, isTrue);
+    expect(fixture.errors, ['Risposta Live interrotta prima del completamento. Riprova.']);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(native.successfulPushes, 0);
+  });
+
+  test('provider failure followed by subscription cancellation remains visible', () async {
+    final native = _FakeAudioStream();
+    final fixture = _Fixture(native);
+    fixture.runtime.cancelRequestOnClose = true;
+    fixture.runtime.emitIncomplete = true;
+    fixture.runtime.emitFailedTerminal = true;
+    addTearDown(fixture.dispose);
+    await fixture.turn().timeout(const Duration(seconds: 2));
+    expect(fixture.runtime.lastToken!.isCancelled, isTrue);
+    expect(fixture.errors, ['Voice inference error']);
+    expect(fixture.assistantTexts, isEmpty);
+    expect(native.successfulPushes, 0);
   });
 
   test('unsuccessful terminal state is rejected even without the error flag', () async {
@@ -548,7 +637,8 @@ void main() {
 final class _Fixture {
   _Fixture(_FakeAudioStream native, {int sampleCount = 2,
       Duration sttTimeout = const Duration(seconds: 30),
-      String Function()? sttLocaleId}) {
+      String Function()? sttLocaleId,
+      Future<void> Function()? beforeGeneration}) {
     engine = IsolatedKokoroVoiceEngine(
       delegate: recognizer,
       assetsProvider: () async => const {
@@ -560,12 +650,15 @@ final class _Fixture {
       audioSink: AudioStreamTtsAudioSink(
         playerFactory: () => AudioStreamPlayer(audioStream: native),
       ),
-      generationRunner: (_) async => KokoroTtsGeneratedAudio(
-        samples: Float32List(sampleCount)
-          ..[0] = 0.2
-          ..[sampleCount - 1] = -0.2,
-        sampleRate: 24000,
-      ),
+      generationRunner: (_) async {
+        if (beforeGeneration != null) await beforeGeneration();
+        return KokoroTtsGeneratedAudio(
+          samples: Float32List(sampleCount)
+            ..[0] = 0.2
+            ..[sampleCount - 1] = -0.2,
+          sampleRate: 24000,
+        );
+      },
     );
     loop = VoiceLoopManager(
       engine: engine,
@@ -582,13 +675,19 @@ final class _Fixture {
   final errors = <String>[];
   final assistantTexts = <String>[];
   final userTexts = <String>[];
+  final phases = <LiveVoicePhase>[];
+  final assistantSaved = Completer<void>();
 
   Future<void> turn() => loop.startLiveSession(
     modelPath: '/fixture/model.gguf',
     modelId: 'fixture-local',
     onError: errors.add,
+    onPhase: phases.add,
     onUserTranscript: (text) async { userTexts.add(text); },
-    onAssistantTranscript: (text) async { assistantTexts.add(text); },
+    onAssistantTranscript: (text) async {
+      assistantTexts.add(text);
+      if (!assistantSaved.isCompleted) assistantSaved.complete();
+    },
   );
   Future<void> dispose() async {
     await loop.dispose();
@@ -712,13 +811,46 @@ final class _Runtime implements LocalRuntimeProvider {
   final partialDelivered = Completer<void>();
   final releasePartial = Completer<void>();
   final terminalDelivered = Completer<void>();
+  bool cancelRequestOnClose = false;
+  final requestCancelled = Completer<void>();
+  CancellationToken? lastToken;
 
   @override
   TokenStream streamInference({
     required InferenceRequest request,
     required CancellationToken cancellationToken,
-  }) async* {
+  }) {
     expect(request.isOffline, isTrue);
+    lastToken = cancellationToken;
+    if (cancelRequestOnClose) {
+      // Mirror Android FFI StreamController.onCancel on normal EOS/close.
+      late StreamController<InferenceResponse> controller;
+      controller = StreamController<InferenceResponse>(
+        onListen: () {
+          controller.add(InferenceResponse.token(
+              text: emitIncomplete ? 'Incompleta' : 'Risposta.'));
+          if (!emitIncomplete) {
+            controller.add(InferenceResponse.finalChunk(
+                text: terminalText, tokensGenerated: 1));
+          } else if (emitFailedTerminal) {
+            controller.add(const InferenceResponse(
+              text: 'Incompleta', timestamp: 0, isFinal: true,
+              terminalState: InferenceTerminalState.failed,
+            ));
+          }
+          unawaited(controller.close());
+        },
+        onCancel: () {
+          cancellationToken.cancel();
+          if (!requestCancelled.isCompleted) requestCancelled.complete();
+        },
+      );
+      return controller.stream;
+    }
+    return _ordinaryStream(cancellationToken);
+  }
+
+  TokenStream _ordinaryStream(CancellationToken cancellationToken) async* {
     if (emitIncomplete) {
       // No punctuation: the unfinished reply is buffered until a valid
       // terminal marker, and must never be flushed on error or cancellation.
