@@ -991,6 +991,93 @@ jobs:
               # directory because the only allowed loaders are Runner/debug dylib.
               return len(paths)
           
+          def rpath_category(value):
+              # Fixed categories only: unknown relative/absolute paths are redacted.
+              known = {
+                  "@executable_path/Frameworks": "executable_frameworks",
+                  "@loader_path/Frameworks": "loader_frameworks",
+                  "@executable_path/Frameworks/": "executable_frameworks_trailing_slash",
+                  "@loader_path/Frameworks/": "loader_frameworks_trailing_slash",
+                  "@executable_path": "executable_root",
+                  "@executable_path/": "executable_root_trailing_slash",
+                  "@loader_path": "loader_root",
+                  "@loader_path/": "loader_root_trailing_slash",
+                  "/usr/lib/swift": "system_swift",
+                  "/usr/lib/swift/": "system_swift_trailing_slash",
+                  "/System/Library/Frameworks": "system_frameworks",
+                  "/System/Library/Frameworks/": "system_frameworks_trailing_slash",
+              }
+              if value in known:
+                  return known[value]
+              if value.startswith("/"):
+                  return "other_absolute_redacted"
+              anchor = None
+              for name in ("executable", "loader"):
+                  if value.startswith("@" + name + "_path/"):
+                      anchor = name
+                      break
+              if anchor:
+                  return (anchor + "_parent_traversal_redacted" if ".." in value.split("/")
+                          else anchor + "_other_relative_redacted")
+              if value.startswith("@rpath"):
+                  return "nested_rpath_redacted"
+              return "other_relative_redacted"
+          
+          def probe_app_root_alternate(root, app_relative, module):
+              # Diagnostic-only exact alternate at the shallow app/loader root. No
+              # alternate path is used for qualification and no binary data is read.
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unexpected alternate diagnostic module")
+              checked_path(root, app_relative, directory=True)
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              with contextlib.ExitStack() as stack:
+                  parent = os.open(root, flags)
+                  stack.callback(os.close, parent)
+                  for part in app_relative.parts:
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  framework = module + ".framework"
+                  try:
+                      candidate = os.stat(framework, dir_fd=parent, follow_symlinks=False)
+                  except FileNotFoundError:
+                      return "framework_directory_absent"
+                  if not stat.S_ISDIR(candidate.st_mode):
+                      return "unsafe_type_or_path"
+                  child = os.open(framework, flags, dir_fd=parent)
+                  stack.callback(os.close, child)
+                  try:
+                      binary = os.stat(module, dir_fd=child, follow_symlinks=False)
+                  except FileNotFoundError:
+                      return "binary_absent"
+                  return "binary_present" if stat.S_ISREG(binary.st_mode) else "unsafe_type_or_path"
+          
+          def diagnose_rpath_failure(output, module, cls, role, root, app_relative):
+              # Already validated exact two-level origin/same-image strong load before
+              # reaching this diagnostic. Never emit raw paths or metadata tool output.
+              require(observed_external_pair(module, cls) and
+                      role in {"importing_runner", "importing_debug", "runner_context"},
+                      "Unexpected RPATH diagnostic context")
+              paths = []
+              for block in load_command_blocks(output):
+                  if load_command_type(block) == "LC_RPATH":
+                      paths.append(load_command_path(block, "path"))
+              alternate = "not_applicable"
+              if any(value in {"@executable_path", "@loader_path",
+                               "@executable_path/", "@loader_path/"} for value in paths):
+                  try:
+                      alternate = probe_app_root_alternate(root, app_relative, module)
+                  except Exception:
+                      alternate = "unavailable"
+              print(f"IOS_DEVICE_PLUGIN_RPATH_SUMMARY module={module} class={cls} role={role} "
+                    f"origin={'context_only' if role == 'runner_context' else 'twolevel_same_image_verified'} "
+                    f"count={len(paths)} app_root_alternate={alternate}", flush=True)
+              if len(paths) > 16:
+                  print("IOS_DEVICE_PLUGIN_RPATH observation=limit", flush=True)
+                  return
+              for position, value in enumerate(paths):
+                  print(f"IOS_DEVICE_PLUGIN_RPATH module={module} class={cls} role={role} "
+                        f"position={position} category={rpath_category(value)}", flush=True)
+          
           def require_framework_install_identity(output, module):
               target = f"@rpath/{module}.framework/{module}"
               ids = []
@@ -999,8 +1086,7 @@ jobs:
                       ids.append(load_command_path(block, "name"))
               require(ids == [target], "Embedded framework install identity mismatch")
           
-          def qualify_external_definition(root, app_relative, module, cls, symbol, app_images,
-                                          retained, entries, staging, minimum, tool):
+          def exact_external_import_context(module, cls, symbol, app_images, tool):
               require(observed_external_pair(module, cls), "Unqualified external plugin class")
               prefix = "_OBJC_CLASS_$_"
               allowed = {prefix + cls, evidenced_swift_symbol(module, cls)}
@@ -1027,24 +1113,98 @@ jobs:
                   if image != loader:
                       require(strong_framework_dependency_count(commands[image], module) == 0,
                               "Ambiguous external framework load across images")
-              # Require the importing image's own exact RPATH. Do not infer a Runner
-              # -> debug dylib load or inherited runpath stack from the mere file name.
-              require(exact_app_framework_rpaths(commands[loader]) > 0,
-                      "Missing exact app Frameworks RPATH on importing image")
-              if loader != app_images[0]:
-                  exact_app_framework_rpaths(commands[app_images[0]])
+              return loader, commands
+          
+          def verify_embedded_definition(root, app_relative, module, symbol, retained,
+                                         entries, staging, minimum, tool, progress=None):
               relative = app_relative / "Frameworks" / (module + ".framework") / module
               # Exact embedded binary only. Rooted open and private read-only snapshot
               # are the same bounded identity-guarded operations used for Runner.
-              source = retained.enter_context(opened_regular(root, relative))
-              entry = snapshot_image(root, relative, source, staging)
-              entries.append(entry)
+              existing = [entry for entry in entries if entry[0] == relative]
+              require(len(existing) <= 1, "Duplicate embedded framework snapshot")
+              if existing:
+                  entry = existing[0]
+                  verify_snapshot(root, entry)
+              else:
+                  source = retained.enter_context(opened_regular(root, relative))
+                  entry = snapshot_image(root, relative, source, staging)
+                  entries.append(entry)
               image = entry[3]
+              if progress is not None:
+                  progress.add("snapshot")
               require_device_image(image, minimum, tool)
+              if progress is not None:
+                  progress.add("arm64_ios_minos")
               require_framework_install_identity(
                   tool("xcrun", "otool", "-l", str(image), limit=1048576), module)
+              if progress is not None:
+                  progress.add("install_identity")
               definitions = set(tool("xcrun", "nm", "-g", "-U", "-j", str(image)).splitlines())
               require(symbol in definitions, "External framework global class definition missing")
+              verify_snapshot(root, entry)
+              if progress is not None:
+                  progress.add("global_definition")
+          
+          def diagnose_external_after_rpath_failure(root, app_relative, module, cls, symbol,
+                                                   app_images, retained, entries, staging,
+                                                   minimum, tool, registered_pairs):
+              # At most the two previously observed unresolved pairs, and only if
+              # registered in the current generated source. No success is returned to
+              # the qualification gate; independent static checks are evidence only.
+              expected = [
+                  ("posthog_flutter", "PosthogFlutterPlugin",
+                   evidenced_swift_symbol("posthog_flutter", "PosthogFlutterPlugin")),
+                  ("record_darwin", "RecordPlugin", "_OBJC_CLASS_$_RecordPlugin"),
+              ]
+              for candidate_module, candidate_cls, candidate_symbol in expected:
+                  if (candidate_module, candidate_cls) == (module, cls):
+                      candidate_symbol = symbol
+                  elif (candidate_module, candidate_cls) not in registered_pairs:
+                      continue
+                  progress = set()
+                  try:
+                      loader, commands = exact_external_import_context(
+                          candidate_module, candidate_cls, candidate_symbol, app_images, tool)
+                      role = "importing_runner" if loader == app_images[0] else "importing_debug"
+                      diagnose_rpath_failure(commands[loader], candidate_module, candidate_cls,
+                                             role, root, app_relative)
+                      if loader != app_images[0]:
+                          diagnose_rpath_failure(commands[app_images[0]], candidate_module,
+                                                 candidate_cls, "runner_context", root, app_relative)
+                      verify_embedded_definition(root, app_relative, candidate_module,
+                                                 candidate_symbol, retained, entries, staging,
+                                                 minimum, tool, progress=progress)
+                  except Exception:
+                      # One candidate's failure doesn't suppress evidence for the other.
+                      pass
+                  print(f"IOS_DEVICE_PLUGIN_EMBEDDED module={candidate_module} class={candidate_cls} "
+                        f"snapshot={int('snapshot' in progress)} "
+                        f"arm64_ios_minos={int('arm64_ios_minos' in progress)} "
+                        f"install_identity={int('install_identity' in progress)} "
+                        f"global_definition={int('global_definition' in progress)} "
+                        "diagnostic_only=1 rpath_gate_failed=1", flush=True)
+          
+          def qualify_external_definition(root, app_relative, module, cls, symbol, app_images,
+                                          retained, entries, staging, minimum, tool,
+                                          registered_pairs=()):
+              loader, commands = exact_external_import_context(module, cls, symbol, app_images, tool)
+              # Require the importing image's own exact RPATH. No inherited assumption.
+              try:
+                  require(exact_app_framework_rpaths(commands[loader]) > 0,
+                          "Missing exact app Frameworks RPATH on importing image")
+                  if loader != app_images[0]:
+                      exact_app_framework_rpaths(commands[app_images[0]])
+              except Exception:
+                  try:
+                      diagnose_external_after_rpath_failure(
+                          root, app_relative, module, cls, symbol, app_images, retained,
+                          entries, staging, minimum, tool, registered_pairs)
+                  except Exception:
+                      # Evidence collection must never replace or relax the real gate.
+                      print("IOS_DEVICE_PLUGIN_RPATH observation=unavailable", flush=True)
+                  raise
+              verify_embedded_definition(root, app_relative, module, symbol, retained,
+                                         entries, staging, minimum, tool)
               print(f"IOS_DEVICE_PLUGIN_EXTERNAL module={module} class={cls} "
                     "twolevel_import=1 same_image_strong_load=1 exact_app_rpath=1 "
                     "arm64_ios=1 exact_global_definition=1", flush=True)
@@ -1135,8 +1295,12 @@ jobs:
               for image in images:
                   require_device_image(image, minimum, image_tool)
               def external_definition(module, cls, symbol):
+                  registered_pairs = set(re.findall(
+                      r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                      data.decode("utf-8", errors="strict"), re.MULTILINE))
                   qualify_external_definition(root, app_relative, module, cls, symbol, images,
-                                              retained, entries, staging, minimum, image_tool)
+                                              retained, entries, staging, minimum, image_tool,
+                                              registered_pairs=registered_pairs)
               count, direct_count, swift_count, external_count = qualify_plugins(
                   data.decode("utf-8", errors="strict"), images, image_tool, external_definition)
               for entry in entries:
