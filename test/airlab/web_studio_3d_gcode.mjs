@@ -196,3 +196,16 @@ test('coverage repair adds material only in an intersecting layer and never crea
   assert.deepEqual(slice(111.5,111.5).reinforced,['0.600']);
   assert.throws(()=>sliceFdm(input,.4,[110,110],Array(501).fill({x:110,y:110,z:.1})),/budget/);
 });
+
+test('fine slicing absorbs the final 0.04 mm, verifies the final bead and rejects a forged top',async()=>{
+  const {normalizePrintMesh}=await import('../../web/studio_3d_gcode.mjs');
+  const {sliceFdm}=await import('../../web/studio_3d_slice.mjs');
+  const mesh=normalizePrintMesh(box()).buffer;
+  const review=printReview(mesh,.4);
+  const {code,count}=sliceFdm(mesh,.4,[110,110],[],true);
+  assert.equal(count,6);
+  assert.match(code,/;Z:1\.000/);
+  assert.doesNotMatch(code,/;Z:1\.120/);
+  assert.equal(auditPaths(code,review,[110,110]).layer,.16);
+  assert.throws(()=>auditPaths(code.replace('final_layer = 1.000','final_layer = 1.100'),review,[110,110]),/profile/);
+});

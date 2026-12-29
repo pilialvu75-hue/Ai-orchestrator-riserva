@@ -325,9 +325,9 @@ class AivexusStlPreview extends HTMLElement {
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
           <button type="button" data-local-cancel hidden>${language==='fr'?'Annuler le calcul':'Annulla calcolo'}</button>
-          <button type="button" data-local-slice>${language==='fr'?'Renforcer, découper et vérifier':'Rinforza, genera e verifica G-code'}</button>
-          <p>${language==='fr'?'Simulation locale FDM · plateau 220 × 220 mm · hauteur 350 mm · PLA 1,75 mm · remplissage plein, sans supports ni chauffe. Ne pas envoyer à une imprimante.':'Simulazione locale FDM · piano 220 × 220 mm · altezza 350 mm · PLA 1,75 mm · riempimento pieno, senza supporti né riscaldamento. Non inviare alla stampante.'}</p>
-          <a data-local-download hidden download="aivexus-preview.gcode.txt">${language==='fr'?'Télécharger la simulation':'Scarica G-code per simulazione'}</a>
+          <button type="button" data-local-slice>${language==='fr'?'Renforcer, dÃ©couper et vÃ©rifier':'Rinforza, genera e verifica G-code'}</button>
+          <p>${language==='fr'?'Simulation locale FDM Â· plateau 220 Ã— 220 mm Â· hauteur 350 mm Â· PLA 1,75 mm Â· remplissage plein, sans supports ni chauffe. Ne pas envoyer Ã  une imprimante.':'Simulazione locale FDM Â· piano 220 Ã— 220 mm Â· altezza 350 mm Â· PLA 1,75 mm Â· riempimento pieno, senza supporti nÃ© riscaldamento. Non inviare alla stampante.'}</p>
+          <a data-local-download hidden download="aivexus-preview.gcode.txt">${language==='fr'?'TÃ©lÃ©charger la simulation':'Scarica G-code per simulazione'}</a>
           <label>G-code (160 MB) <input type="file" data-input-path accept=".gcode,.gco"></label>
           <p data-path-status role="status"></p>
           <p>${language==='fr'?'Estimation sur cinq points par section fine dÃ©tectÃ©e avec le diamÃ¨tre de buse, hors supports. VÃ©rifiez le placement et les trajectoires dans le trancheur. Aucune commande exÃ©cutÃ©e.':'Stima su cinque punti per sezione sottile rilevata rispetto al diametro ugello, supporti esclusi. Controlla posizione e percorsi nello slicer. Nessun comando viene eseguito.'}</p>
@@ -420,8 +420,8 @@ class AivexusStlPreview extends HTMLElement {
       const centre=[...auditPanel.querySelectorAll('[data-centre]')].map(e=>e.valueAsNumber);
       const failure=code=>{
         if(code==='thin') return local('Pareti insufficienti dopo il rinforzo. Modifica lo spessore.','Parois insuffisantes apr\u00e8s renfort. Modifiez la paroi.');
-        if(code==='bed') return local('Verifica ugello (0,2–1 mm), centro e volume 220 × 220 × 350 mm.','Vérifiez la buse (0,2–1 mm), le centre et le volume 220 × 220 × 350 mm.');
-        if(code==='section') return local('Sezione non risolta. Rivedi le pareti o cambia orientamento.','Section non résolue. Revoyez les parois ou changez d’orientation.');
+        if(code==='bed') return local('Verifica ugello (0,2Â–1 mm), centro e volume 220 Ã— 220 Ã— 350 mm.','VÃ©rifiez la buse (0,2Â–1 mm), le centre et le volume 220 Ã— 220 Ã— 350 mm.');
+        if(code==='section') return local('Sezione non risolta. Rivedi le pareti o cambia orientamento.','Section non rÃ©solue. Revoyez les parois ou changez dÂ’orientation.');
         if(code==='wall') return local('Parete minima: dal diametro ugello fino a 1 mm.','Paroi minimale : du diamÃ¨tre de buse Ã  1 mm.');
         if(code==='alignment') return local('Quote o centratura diverse: controlla posizione, scala e orientamento.','Dimensions ou centrage diffÃ©rents : vÃ©rifiez la position, les dimensions et lâ€™orientation.');
         if(code==='topology' || code==='faces') return local('Mesh aperta o incoerente. Correggi lo STL nello slicer.','Maillage ouvert ou incohÃ©rent. Corrigez le STL dans le trancheur.');
@@ -456,18 +456,18 @@ class AivexusStlPreview extends HTMLElement {
             }
             if(data.code) {
               const {covered,total,missing}=data.paths;
-              auditResult.textContent=data.count+local(' strati · ',' couches · ')+data.segments+
-                local(' estrusioni. ',' extrusions. ')+(total?local('Copertura stimata: ','Couverture estimée : ')+covered+'/'+total+'. ':
-                  local('Nessuna sezione critica campionata.','Aucune section critique échantillonnée.'));
+              auditResult.textContent=data.paths.layer.toFixed(3)+local(' mm nominali. ',' mm nominal. ')+data.count+local(' strati Â· ',' couches Â· ')+data.segments+
+                local(' estrusioni. ',' extrusions. ')+(total?local('Copertura stimata: ','Couverture estimÃ©e : ')+covered+'/'+total+'. ':
+                  local('Nessuna sezione critica campionata.','Aucune section critique Ã©chantillonnÃ©e.'));
               if(data.reinforced.length) {
                 auditResult.textContent+=local('Rinforzo aggiuntivo nei soli percorsi a Z (mm): ','Renfort des trajectoires uniquement aux hauteurs Z (mm) : ')+
                   data.reinforced.slice(0,20).join(', ')+'. ';
               }
               if(data.unresolved.length) {
-                auditResult.textContent+=local('Contorni persi a Z (mm): ','Contours perdus à Z (mm) : ')+data.unresolved.slice(0,20).join(', ');
+                auditResult.textContent+=local('Contorni persi a Z (mm): ','Contours perdus Ã  Z (mm) : ')+data.unresolved.slice(0,20).join(', ')+'. ';
               }
               if(missing.length) {
-                auditResult.textContent+=local('Copertura incompleta. Quote Z: ','Couverture incomplète. Hauteurs Z : ')+
+                auditResult.textContent+=local('Copertura incompleta. Quote Z: ','Couverture incomplÃ¨te. Hauteurs Z : ')+
                   [...new Set(missing.map(p=>p.z.toFixed(2)))].slice(0,30).join(', ');
               } else {
                 if(data.unresolved.length) {stop();return;}

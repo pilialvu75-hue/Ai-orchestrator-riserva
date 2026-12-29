@@ -126,24 +126,32 @@ function patchSection(paths,points,radius,size) {
   return out.length===paths.length && positive(out)===positive(paths)?out:paths;
 }
 
-export function sliceFdm(mesh,nozzle,centre,gaps=[]) {
+export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false) {
   const {faces,bounds}=readStudioStl(mesh,true);
   const size=bounds.map(([lo,hi])=>hi-lo);
   if(nozzle<0.2 || nozzle>1 || !Number.isFinite(nozzle) || centre.length!==2 ||
      centre.some((c,i)=>!Number.isFinite(c)||c<size[i]/2 || c+size[i]/2>220) ||
      size[2]>350) throw Error('bed');
-  const h=Math.floor(Math.min(0.2,nozzle/2)*1000)/1000;
-  const count=Math.ceil(size[2]/h-1e-6);
-  if(count*h>350) throw Error('bed');
+  // The second pass uses 80% of the nominal height, with the same nozzle.
+  // Never leave an unprintably short cap if the preceding layer can absorb it.
+  const nominal=Math.floor(Math.min(.2,nozzle/2)*1000)/1000;
+  const h=fine?Math.floor(nominal*800)/1000:nominal;
+  const full=Math.floor(size[2]/h+1e-6);
+  const rest=size[2]-full*h;
+  const combine=fine && full>0 && rest>.00001 && rest+h<=nominal+.00001;
+  const count=full+(rest>.00001 && !combine?1:0);
+  if((combine?size[2]:count*h)>350) throw Error('bed');
   if(!count || faces.length>300000) throw Error('budget');
   const bins=Array.from({length:count},()=>[]);
   // The final partial section can contain a tip above the nominal midpoint.
-  const phase=i=>Math.min(.5,(size[2]/h-i)/2);
+  const plane=i=>combine && i===count-1?size[2]:(i+1)*h;
+  const middle=i=>((i===0?0:plane(i-1))+Math.min(size[2],plane(i)))/2;
+  const layerAt=z=>Math.min(count-1,Math.max(0,Math.floor(z/h)));
   let budget=2500000;
   for(const face of faces) {
-    const heights=face.map(p=>(p[2]-bounds[2][0])/h);
-    for(let i=Math.max(0,Math.floor(Math.min(...heights)));i<count && i+phase(i)<Math.max(...heights);i++) {
-      if(i+phase(i)<Math.min(...heights)) continue;
+    const heights=face.map(p=>p[2]-bounds[2][0]);
+    for(let i=layerAt(Math.min(...heights));i<count && middle(i)<Math.max(...heights);i++) {
+      if(middle(i)<Math.min(...heights)) continue;
       if(--budget<0) throw Error('budget');
       bins[i].push(face);
     }
@@ -153,12 +161,12 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[]) {
   const patches=new Map();
   if(gaps.length>500) throw Error('budget');
   for(const p of gaps) {
-    const layer=Math.ceil(p.z/h-1e-7)-1;
+    const layer=Math.max(0,Math.min(count-1,Math.ceil(p.z/h-1e-7)-1));
     if(!patches.has(layer)) patches.set(layer,[]);
     patches.get(layer).push({X:1000*(p.x-origin[0]),Y:1000*(p.y-origin[1])});
   }
   const lines=['; AIVEXUS FDM preview v1','; Simulation only - no machine startup or shutdown','G21','G90','M83'];
-  let last,width,segments=0;
+  let last,width,segments=0,thickness=h;
   const unresolved=[],reinforced=[];
   function move(p,deposit) {
     if(lines.length>1500000) throw Error('budget');
@@ -166,7 +174,7 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[]) {
     let cmd='G1 X'+x.toFixed(4)+' Y'+y.toFixed(4);
     if(deposit) {
       const length=Math.hypot(p.X-last.X,p.Y-last.Y)/1000;
-      const volume=length*h*(width-h*(1-Math.PI/4));
+      const volume=length*thickness*(width-thickness*(1-Math.PI/4));
       cmd+=' E'+(volume/(Math.PI*.875**2)).toFixed(7)+' F1200';
       segments++;
     } else cmd+=' F3600';
@@ -174,8 +182,9 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[]) {
     last=p;
   }
   for(const [i,active] of bins.entries()) {
-    const z=((i+1)*h).toFixed(3);
-    const section=contours(active,bounds[2][0]+(i+phase(i))*h);
+    thickness=combine && i===count-1?h+rest:h;
+    const z=plane(i).toFixed(3);
+    const section=contours(active,bounds[2][0]+middle(i));
     const polygons=patches.has(i)?reinforceSection(section,patches.get(i),pitch,size):section;
     if(polygons!==section) reinforced.push(z);
     // If erosion eliminates a closed feature, retry with a narrower bead.
@@ -206,5 +215,6 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[]) {
   lines.push('; use_volumetric_e = 0','; filament_diameter = 1.75','; extrusion_multiplier = 1',
     '; use_relative_e_distances = 1','; z_offset = 0','; nozzle_diameter = '+nozzle,
     '; first_layer_height = '+h,'; layer_height = '+h);
+  if(combine) lines.push('; aivexus_final_layer = '+size[2].toFixed(3));
   return {unresolved,reinforced,code:lines.join('\n'),segments,count};
 }
