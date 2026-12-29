@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_local_model_menu.dart';
+import 'package:ai_orchestrator/features/chat/presentation/widgets/android_vulkan_experiment_dialog.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/features/local_ai/domain/entities/ai_model.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_state.dart';
 
@@ -22,7 +24,8 @@ const _ready = AiModel(
 );
 
 Widget _harness(ValueNotifier<ModelDownloadState> modelState,
-        ValueChanged<String> onSelected) =>
+        ValueChanged<String> onSelected, {bool automatic = true,
+        VulkanExperimentRunner? boundedRunner}) =>
     MaterialApp(
       localizationsDelegates: const [AppLocalizations.delegate],
       supportedLocales: const [Locale('en')],
@@ -31,14 +34,19 @@ Widget _harness(ValueNotifier<ModelDownloadState> modelState,
         body: Center(
           child: ValueListenableBuilder<ModelDownloadState>(
             valueListenable: modelState,
-            builder: (_, state, __) => ChatLocalModelMenu(
+            builder: (context, state, __) => ChatLocalModelMenu(
               state: state,
-              automatic: true,
+              automatic: automatic,
               automaticValue: '__automatic_local__',
               displayName: null,
               surfaceColor: Colors.white,
               compact: true,
               onSelected: onSelected,
+              onBoundedVulkanProbe: boundedRunner == null ? null : () {
+                showDialog<void>(context: context,
+                  builder: (_) => AndroidVulkanExperimentDialog.bounded(
+                    modelLabel: _ready.displayName, runBoundedProbe: boundedRunner));
+              },
               child: const Text('Model menu'),
             ),
           ),
@@ -97,6 +105,65 @@ void main() {
     expect(chosen, ['ready']);
     await tester.pumpWidget(const SizedBox());
     modelState.dispose();
+  });
+
+  testWidgets('validated manual model menu opens bounded consent without changing selection',
+      (tester) async {
+    final state = ValueNotifier<ModelDownloadState>(const ModelsLoaded(
+      models: [_ready], selectedModelId: 'ready'));
+    final chosen = <String>[];
+    var calls = 0;
+    await tester.pumpWidget(_harness(state, chosen.add, automatic: false,
+      boundedRunner: (prompt, token) async* {
+        calls++;
+        expect(prompt, 'Short probe');
+        yield InferenceResponse.finalChunk(text: 'Probe done', tokensGenerated: 2);
+      }));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chat-local-model-selector')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('chat-local-bounded-vulkan-probe')));
+    await tester.pumpAndSettle();
+    expect(chosen, isEmpty);
+    expect(calls, 0);
+    expect(find.byKey(const ValueKey('android-vulkan-experiment-confirm')), findsNothing);
+    expect(find.textContaining('La stima di memoria resta obbligatoria'), findsOneWidget);
+    final confirm = find.byKey(const ValueKey('android-vulkan-probe-confirm'));
+    await tester.tap(confirm);
+    await tester.pump();
+    expect(calls, 0);
+    await tester.enterText(find.byType(TextField), 'Short probe');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(chosen, isEmpty);
+    expect(find.text('Probe done'), findsOneWidget);
+    expect(confirm, findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    state.dispose();
+  });
+
+  testWidgets('probe is absent in AUTO or without the selected validated model', (tester) async {
+    final state = ValueNotifier<ModelDownloadState>(const ModelsLoaded(
+      models: [_ready], selectedModelId: 'ready'));
+    final VulkanExperimentRunner runner = (prompt, token) async* {
+      throw StateError('Unexpected probe');
+    };
+    await tester.pumpWidget(_harness(state, (_) {}, boundedRunner: runner));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chat-local-model-selector')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-local-bounded-vulkan-probe')), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    state.value = const ModelsLoaded(models: [_ready], selectedModelId: 'missing');
+    await tester.pumpWidget(_harness(state, (_) {}, automatic: false, boundedRunner: runner));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chat-local-model-selector')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-local-bounded-vulkan-probe')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    state.dispose();
   });
 
   testWidgets('catalogue failure is not misrepresented as no installed model',

@@ -1820,8 +1820,9 @@ class _ChatBodyState
     }
   }
 
-  void _openAndroidVulkanExperiment() {
+  void _openAndroidVulkanExperiment({bool boundedOnly = false}) {
     if (!mounted || kIsWeb || defaultTargetPlatform != TargetPlatform.android ||
+        context.read<OrchestratorStateEngine>().state is ChatSending ||
         _runtimeSettingsService.runtimeMode != AiRuntimeMode.local ||
         _runtimeSettingsService.localModelSelectionMode != LocalModelSelectionMode.manual) {
       return;
@@ -1838,24 +1839,30 @@ class _ChatBodyState
       if (path == null || path.trim().isEmpty) return;
       final id = model.effectiveRuntimeModelId;
       final experimentSession = 'android-vulkan-experiment-${const Uuid().v4()}';
+      final VulkanExperimentRunner runBounded = (prompt, token) =>
+          di.sl<InferenceService>().androidVulkanExperiment(
+            sessionId: experimentSession, modelId: id, modelPath: path,
+            prompt: prompt, callerToken: token, boundedPartialProbe: true);
       showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => AndroidVulkanExperimentDialog(
-          modelLabel: model.displayName,
-          run: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
-            sessionId: experimentSession, modelId: id, modelPath: path,
-            prompt: prompt, callerToken: token),
-          runBoundedProbe: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
-            sessionId: experimentSession, modelId: id, modelPath: path,
-            prompt: prompt, callerToken: token, boundedPartialProbe: true),
-        ),
+        builder: (_) => boundedOnly
+            ? AndroidVulkanExperimentDialog.bounded(
+                modelLabel: model.displayName, runBoundedProbe: runBounded)
+            : AndroidVulkanExperimentDialog(
+                modelLabel: model.displayName,
+                run: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
+                  sessionId: experimentSession, modelId: id, modelPath: path,
+                  prompt: prompt, callerToken: token),
+                runBoundedProbe: runBounded,
+              ),
       );
       return;
     }
   }
 
-  Widget _buildLocalModelSelector(Color surfaceColor, {required bool compact}) {
+  Widget _buildLocalModelSelector(Color surfaceColor, {required bool compact,
+    required bool allowBoundedProbe}) {
     final l10n = context.l10n;
     final automatic = _runtimeSettingsService.localModelSelectionMode ==
         LocalModelSelectionMode.automatic;
@@ -1890,6 +1897,9 @@ class _ChatBodyState
           surfaceColor: surfaceColor,
           compact: compact,
           onSelected: (value) => unawaited(_setLocalModelSelection(value)),
+          onBoundedVulkanProbe: allowBoundedProbe && !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.android && !automatic
+              ? () => _openAndroidVulkanExperiment(boundedOnly: true) : null,
           child: compact
               ? ChatCompactRuntimeSelectorLabel(
                   label: chipLabel,
@@ -2670,7 +2680,8 @@ class _ChatBodyState
             ),
             modelOrProviderSelector: switch (mode) {
               AiRuntimeMode.local => _buildLocalModelSelector(
-                  surfaceColor, compact: compactRuntimeToolbar),
+                  surfaceColor, compact: compactRuntimeToolbar,
+                  allowBoundedProbe: !isLoading),
               AiRuntimeMode.cloud => _buildCloudProviderSelector(
                   surfaceColor, compact: compactRuntimeToolbar),
               _ => null,

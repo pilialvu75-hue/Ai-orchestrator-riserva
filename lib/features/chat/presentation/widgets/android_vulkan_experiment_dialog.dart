@@ -11,9 +11,12 @@ typedef VulkanExperimentRunner = Stream<InferenceResponse> Function(
 /// No automatic re-send or fallback, and no global setting change.
 class AndroidVulkanExperimentDialog extends StatefulWidget {
   const AndroidVulkanExperimentDialog({super.key, required this.modelLabel,
-    required this.run, this.runBoundedProbe});
+    required VulkanExperimentRunner run, this.runBoundedProbe}) : run = run;
+  const AndroidVulkanExperimentDialog.bounded({super.key, required this.modelLabel,
+    required VulkanExperimentRunner runBoundedProbe}) : run = null,
+      runBoundedProbe = runBoundedProbe;
   final String modelLabel;
-  final VulkanExperimentRunner run;
+  final VulkanExperimentRunner? run;
   final VulkanExperimentRunner? runBoundedProbe;
 
   @override
@@ -82,9 +85,12 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
       content: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Un solo tentativo locale. La stima prudenziale del peso del '
+          if (widget.run != null) const Text('Un solo tentativo locale. La stima prudenziale del peso del '
               'modello può essere superata; le protezioni sulla pressione RAM restano. '
               'L’app potrebbe chiudersi. Non si riprova automaticamente su CPU sola, Cloud o un altro modello. Vulkan usa comunque memoria condivisa e buffer CPU. '
+              'La risposta non viene salvata nella chat. Annulla può attendere la fine del caricamento nativo.'),
+          if (widget.run == null) const Text('Un solo tentativo locale. Anche con le protezioni attive, '
+              'l’app potrebbe chiudersi. Nessun ripiego automatico su CPU sola, Cloud o altri modelli. '
               'La risposta non viene salvata nella chat. Annulla può attendere la fine del caricamento nativo.'),
           if (widget.runBoundedProbe != null) ...[
             const SizedBox(height: 8),
@@ -104,7 +110,7 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
           FilledButton(key: const ValueKey('android-vulkan-probe-confirm'),
             onPressed: () => _start(boundedProbe: true),
             child: const Text('Accetto il rischio e provo (adattativa)')),
-        if (!_started) FilledButton(
+        if (!_started && widget.run != null) FilledButton(
           key: const ValueKey('android-vulkan-experiment-confirm'),
           onPressed: () => _start(), child: Text(widget.runBoundedProbe == null
               ? 'Accetto il rischio e provo' : 'Prova completa (rischio maggiore)')),
