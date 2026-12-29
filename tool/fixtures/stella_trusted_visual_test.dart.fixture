@@ -1,46 +1,50 @@
-import 'package:cantiere_first_app/main.dart' as generated;
+// Portable trusted QA-only entrypoint: generated packages can have arbitrary
+// names. The isolated test workspace keeps lib/main.dart and product sources
+// untouched; retain its approved source manifest and artifact hash separately.
+// ignore: avoid_relative_lib_imports
+import '../lib/main.dart' as generated;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'stella_visual_gate.dart';
 
 void main() {
-  testWidgets('guarded emitted Stella matches the independent pixel contract',
+  testWidgets('actual emitted entry point satisfies the Stella pixel contract',
       (tester) async {
     tester.view.physicalSize = const Size(320, 480);
     tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    // Untouched generated source; missing main is a compile failure.
+    // Reject unsupported required-argument entry points explicitly rather
+    // than instantiating a guessed product widget or substituting a fixture.
+    final Function entrypoint = generated.main;
     try {
-      // Verify the actual generated entry point wires this app, then wrap the
-      // same root for independent pixel observation.
-      generated.main();
-      await tester.pumpAndSettle();
-      expect(find.byType(generated.StellaApp), findsOneWidget);
-      final boundaryKey = GlobalKey();
-      // This widget is imported from the applied project's actual lib/main.dart.
-      // The scripted Engineer does not create or modify this trusted test.
-      await tester.pumpWidget(RepaintBoundary(
-        key: boundaryKey,
-        child: const generated.StellaApp(),
-      ));
-      await tester.pumpAndSettle();
-      const colors = <Color>[
-        Colors.red, Colors.green, Colors.blue, Colors.yellow, Colors.red,
-      ];
-      for (var index = 0; index < colors.length; index++) {
-        final shot = await captureStellaVisual(tester, boundaryKey);
-        expect(shot.blackCorners, isTrue, reason: 'Black background required');
-        expect(shot.fivePointSilhouette, isTrue, reason: 'Not a five-point star');
-        expect(shot.approximateWidthRatio, closeTo(0.6, 0.045));
-        expect(shot.centerColor.toARGB32(), colors[index].toARGB32());
-        if (index + 1 < colors.length) {
-          await tester.tapAt(const Offset(160, 240));
-          await tester.pumpAndSettle();
-        }
-      }
-    } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
+      await Function.apply(entrypoint, const <dynamic>[]);
+    } on NoSuchMethodError {
+      fail('Generated lib/main.dart main() invocation failed or requires arguments.');
     }
-  });
+    Future<void> settle() async {
+      await tester.pumpAndSettle(
+        const Duration(milliseconds: 100),
+        EnginePhase.sendSemanticsUpdate,
+        const Duration(seconds: 10),
+      );
+      expect(tester.takeException(), isNull,
+          reason: 'Actual generated app raised a Flutter error');
+    }
+
+    await settle();
+    const colors = <Color>[
+      Colors.red, Colors.green, Colors.blue, Colors.yellow, Colors.red,
+    ];
+    for (var index = 0; index < colors.length; index++) {
+      expectStellaState(await captureStellaView(tester), colors[index]);
+      if (index + 1 < colors.length) {
+        await tester.tapAt(const Offset(160, 240));
+        await settle();
+      }
+    }
+  }, timeout: const Timeout(Duration(seconds: 45)));
 }

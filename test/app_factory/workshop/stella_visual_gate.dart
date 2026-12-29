@@ -24,6 +24,40 @@ Future<RenderedStellaVisual> captureStellaVisual(
   return visual!;
 }
 
+/// Capture the already-mounted application from its actual Flutter View.
+/// QA only: no widget class name or generated wrapper is required.
+Future<RenderedStellaVisual> captureStellaView(WidgetTester tester) async {
+  final view = tester.binding.renderViews.singleWhere(
+    (candidate) => candidate.flutterView.viewId == tester.view.viewId,
+  );
+  final layer = view.debugLayer;
+  if (layer is! OffsetLayer || view.size.isEmpty) {
+    throw StateError('Stella entry point did not paint a capturable Flutter View.');
+  }
+  final visual = await tester.runAsync(() async {
+    final image = await layer.toImage(Offset.zero & view.size, pixelRatio: 1.0);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bytes == null) throw StateError('Rendered Stella image is unavailable.');
+      return RenderedStellaVisual(image.width, image.height, bytes);
+    } finally {
+      image.dispose();
+    }
+  });
+  if (visual == null) throw StateError('Stella capture did not complete.');
+  return visual;
+}
+
+/// Independent owner acceptance for every rendered state, not just first.
+void expectStellaState(RenderedStellaVisual shot, Color expected) {
+  expect(shot.width, 320, reason: 'Unexpected view width');
+  expect(shot.height, 480, reason: 'Unexpected view height');
+  expect(shot.blackCorners, isTrue, reason: 'Black background required');
+  expect(shot.fivePointSilhouette, isTrue, reason: 'Not a five-point star');
+  expect(shot.approximateWidthRatio, closeTo(0.6, 0.045));
+  expect(shot.centerColor.toARGB32(), expected.toARGB32());
+}
+
 class RenderedStellaVisual {
   const RenderedStellaVisual(this.width, this.height, this.bytes);
   final int width;
