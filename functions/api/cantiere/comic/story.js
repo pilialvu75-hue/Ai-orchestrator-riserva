@@ -84,21 +84,30 @@ function readContinuity(raw, panels, castSize) {
   let prior = null;
   for (const panel of panels) {
     const state = panel.state;
-    const transition = typeof state?.transition === 'string' ? state.transition.trim() : null;
+    if (!state || typeof state !== 'object' || Array.isArray(state)) return null;
+    // A provider can omit syntactic empties. Only restore an empty list when
+    // its explicitly declared dictionary contains no possible entry.
+    // Never infer a location, prop identity, outfit, or reason for a change.
+    const propIds = !Object.hasOwn(state, 'propIds') && props.length === 0
+      ? [] : state.propIds;
+    const wardrobeIds = !Object.hasOwn(state, 'wardrobeIds') && wardrobe.length === 0
+      ? [] : state.wardrobeIds;
+    const transition = !Object.hasOwn(state, 'transition') ? '' :
+      typeof state.transition === 'string' ? state.transition.trim() : null;
     if (!state || !locations.some(row => row.id === state.locationId) ||
-        !includes(props, state.propIds) || !includes(wardrobe, state.wardrobeIds) ||
+        !includes(props, propIds) || !includes(wardrobe, wardrobeIds) ||
         transition === null || transition.length > 100 ||
         /\bC[0-9]+\b/i.test(transition)) return null;
     const outfits = new Map();
-    for (const id of state.wardrobeIds) {
+    for (const id of wardrobeIds) {
       const row = wardrobe.find(item => item.id === id);
       if (!panel.castIndices.includes(row.castIndex) ||
           outfits.has(row.castIndex)) return null;
       outfits.set(row.castIndex, id);
     }
     let change = prior !== null && (prior.locationId !== state.locationId ||
-      prior.propIds.length !== state.propIds.length ||
-      prior.propIds.some(id => !state.propIds.includes(id)));
+      prior.propIds.length !== propIds.length ||
+      prior.propIds.some(id => !propIds.includes(id)));
     for (const index of panel.castIndices) {
       const current = outfits.get(index) ?? null;
       if (lastClothes.has(index) && lastClothes.get(index) !== current) change = true;
@@ -107,8 +116,8 @@ function readContinuity(raw, panels, castSize) {
     // A changed visible set can be a framing change, not necessarily a change
     // of prop identity. The owner sees the reason before any illustration.
     if ((!prior && transition) || (change && !transition)) return null;
-    panel.state = {locationId:state.locationId,propIds:state.propIds,
-      wardrobeIds:state.wardrobeIds,transition};
+    panel.state = {locationId:state.locationId,propIds,
+      wardrobeIds,transition};
     prior = panel.state;
   }
   return { continuity: {locations, props, wardrobe} };
@@ -210,6 +219,7 @@ export async function planComicStory(ai, input) {
     'scene is a visual prompt of at most 320 characters describing actions and framing (include persistent setting only when no continuity is returned). Refer to each visible person by their distinct canonical uppercase C labels from cast, not name alone. The set of C labels in scene must exactly equal castIndices (C1 maps to index 0); never mention off-panel labels in scene. Keep normal names in captions and dialogue.',
     'caption is a brief caption. dialogue can be an empty string. Optionally add speeches, at most two objects containing speakerIndex (an actual visible castIndices value) and text (spoken words only, no name prefix). For speeches the dialogue string must exactly equal their text joined by a newline, at most 160 characters total. If no reliable speaker, omit speeches and keep plain dialogue. Do not invent visual placement.',
     'Add continuity: locations (1–4, L1,L2..., description max 80), props (0–6, P1,P2..., description max 50), wardrobe (0–8, W1,W2..., castIndex and description max 50). Define every stable descriptor once. Never infer wardrobe from unseen photos; leave wardrobe empty if the owner did not describe it. Each panel has state with locationId, propIds (only visible props), wardrobeIds (only visible cast, max one per actor), transition (empty at first; required reason, max 100, when location, visible props or a returning actor outfit changes). Use the same ID for the same object; describe actual shape/material and card vs paper consistently. Do not silently relocate or replace an object. Keep action scene concise to fit shared state and visual prompt; scene describes action/framing only, never redefines a stable descriptor. No C labels in descriptors or transition. If unsure, omit continuity and state entirely for owner review.',
+    'For a single event at one location, prefer exactly one L1, keep its ID in every state, and reuse each described object ID across panels. Do not silently interpret a brief or unusual location label as a different named location. If the owner location is underspecified, preserve the label for owner review rather than inventing a named place. Every structured panel must explicitly include locationId, propIds, wardrobeIds and transition; always use [] for a declared empty dictionary and an empty string for no change. Never describe a transition merely because the camera angle changed unless the visible prop set changes. Use transition only for a real state change or explicitly justified framing change. Before returning, check all panel IDs and transitions against the declared dictionaries.',
     'Schema-only examples, not story content: one panel object is {"scene":"C1 [action and framing]","caption":"","dialogue":"","castIndices":[0]}; the top-level panels array MUST contain every required panel. For structured continuity, one valid shape is {"locations":[{"id":"L1","description":"[location]"}],"props":[],"wardrobe":[]} with panel state {"locationId":"L1","propIds":[],"wardrobeIds":[],"transition":""}. Replace all example values with actual story data. For plain non-empty dialogue, omit speeches entirely (not an empty array). Optional structured state must be complete and consistent for every panel or omit both continuity and all panel state fields.',
     'Do not copy copyrighted existing characters or stories.',
   ].join(' ');

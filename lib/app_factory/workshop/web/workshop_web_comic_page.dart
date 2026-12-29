@@ -609,6 +609,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
                 final location = panel is int && panel >= 1 && panel <= _panelCount
                     ? ' ${_tr('Vignetta')} $panel/$_panelCount:' : '';
                 reason = '${_tr(reason)}$location ${_tr(detail)}';
+                if (data['validationStage'] == 'continuity') {
+                  reason += ' ${_tr('I personaggi e il testo sono conservati. Se il luogo è poco chiaro, precisalo e premi nuovamente Crea fumetto.')}';
+                }
               }
             }
           }
