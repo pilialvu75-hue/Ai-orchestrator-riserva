@@ -118,6 +118,14 @@ class NemotronLanguagePrompts {
       for (final key in keys) {
         final id = decoded[key];
         if (id is! int || id < 0 || id > 1000000) return null;
+        // The published Nemotron 3.5 encoder includes two redundant compact
+        // legacy aliases. Never expose them as selectable locales; accept only
+        // the exact spellings with matching authoritative canonical entries.
+        final legacyCanonical = const {'enGB': 'en-GB', 'esES': 'es-ES'}[key];
+        if (legacyCanonical != null) {
+          if (decoded[legacyCanonical] != id) return null;
+          continue;
+        }
         final locale = normalize(key);
         if (!RegExp(r'^(auto|[a-z]{2,3}(-[a-z0-9]{2,8})*)$').hasMatch(locale) ||
             languages.containsKey(locale)) return null;
