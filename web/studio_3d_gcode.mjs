@@ -76,9 +76,20 @@ export function auditPaths(text,review,centre) {
   const {dimensions_mm:size,nozzle_mm}=review.intended_print;
   if ((!review.defects.length && !text.startsWith('; AIVEXUS FDM preview v1\n')) || Math.abs(nozzle-nozzle_mm)>1e-6 || centre.length!==2 ||
       centre.some(n=>!Number.isFinite(n))) throw Error('profile');
+  // The local fine profile absorbs a short tip in the preceding layer.
+  // Verify the exact top, bead height and printer limits before using it.
+  const final=text.startsWith('; AIVEXUS FDM preview v1\n')
+    ?Number(text.slice(-256).match(/^; aivexus_final_layer = ([0-9.]+)$/m)?.[1]??0):0;
+  const regular=Math.floor(size[2]/layer+1e-6);
+  const end=regular*layer;
+  const lastHeight=final-(end-layer);
+  if(final!==0 && (!Number.isFinite(final) || first!==layer || regular<1 ||
+      Math.abs(final-size[2])>.00051 || lastHeight<=layer ||
+      lastHeight>Math.min(.2,nozzle/2)+.00051)) throw Error('profile');
   const layers=new Map(), samples=[];
   for (const d of review.defects) {
-    const z=Math.round(1000*(first+Math.ceil((d.z-first)/layer-1e-7)*layer));
+    const top=first+Math.max(0,Math.ceil((d.z-first)/layer-1e-7))*layer;
+    const z=Math.round(1000*(final && top>=end-1e-7?final:top));
     if (!layers.has(z)) layers.set(z,[]);
     const row=layers.get(z);
     for(let i=0;i<5;i++) {
@@ -146,7 +157,8 @@ export function auditPaths(text,review,centre) {
       const points=layers.get(top);
       if(points) {
         const length=Math.hypot(a-x,b-y);
-        const h=top===Math.round(first*1000)?first:layer;
+        const h=final && top===Math.round(final*1000)?lastHeight:
+          top===Math.round(first*1000)?first:layer;
         const flow=deposited*area/length;
         const width=Math.min(nozzle,flow/h+h*(1-Math.PI/4));
         if (width < nozzle*0.25) {x=a;y=b;e=c;continue;}
@@ -169,7 +181,7 @@ export function auditPaths(text,review,centre) {
     }
     x=a;y=b;e=c;
   }
-  if(Math.abs(maxZ-size[2])>2*layer+.001 ||
+  if((final && Math.abs(maxZ-final)>.00051) || Math.abs(maxZ-size[2])>2*layer+.001 ||
       [[minX,maxX],[minY,maxY]].some(([lo,hi],i)=>
         Math.abs((lo+hi)/2-centre[i])>nozzle || Math.abs(hi-lo-size[i])>nozzle*3))
     throw Error('alignment');
@@ -183,12 +195,14 @@ export async function automaticSlice(input,nozzle,wall,centre) {
   const {sliceFdm}=await import('./studio_3d_slice.mjs');
   const original=printReview(input,nozzle,wall);
   let best;
-  for(const shift of [0,.49,.60]) {
+  for(const shift of [0,'fine',.49,.60]) {
+    const fine=shift==='fine';
+    if(fine && (!best || nozzle<.25 || !original.before)) continue;
     try {
-      const current=shift===0?original:printReview(input,nozzle,wall,shift);
+      const current=shift===0||fine?original:printReview(input,nozzle,wall,shift);
       if(current.remaining) throw Error('thin');
       const mesh=normalizePrintMesh(current.copy||input).buffer;
-      const {code,count,segments,unresolved,reinforced}=sliceFdm(mesh,nozzle,centre,best?.paths.missing);
+      const {code,count,segments,unresolved,reinforced}=sliceFdm(mesh,nozzle,centre,fine?[]:best?.paths.missing,fine);
       const paths=auditPaths(code,original,centre);
       if(!best || unresolved.length+paths.missing.length<best.unresolved.length+best.paths.missing.length) {
         const {copy,defects,...summary}=current;
@@ -197,7 +211,7 @@ export async function automaticSlice(input,nozzle,wall,centre) {
       if((!paths.missing.length && !unresolved.length) || !original.before) break;
     } catch(error) {
       if(!best && (error.message==='budget'||error.message==='bed'||!original.before)) throw error;
-      if(best && error.message!=='thin') break;
+      if(best && !fine && error.message!=='thin') break;
       if(!best && shift===.60) throw error;
     }
   }
