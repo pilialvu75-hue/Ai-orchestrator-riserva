@@ -1271,6 +1271,76 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());language.dispose();
   });
 
+  testWidgets('French last malformed portrait does not enter cast; explicit retry retains three',
+      (tester) async {
+    tester.view.physicalSize=const Size(1400,1600);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final language=WorkshopWebLanguage(initialCode:'fr');
+    final portrait=(await tester.runAsync(() => _comicPng(480,320)))!;
+    // This exact truncated PNG previously passed the signature-only check.
+    final broken=Uint8List.fromList(portrait.take(8).toList());
+    var portraitCalls=0, storyCalls=0;
+    final client=MockClient((request) async {
+      if(request.url.path=='/api/cantiere/comic/story') {
+        storyCalls++;
+        fail('Character retry must not start story inference');
+      }
+      expect(request.url.path,'/api/cantiere/image/edit');
+      final payload=jsonDecode(request.body) as Map;
+      expect(payload['comicCanvas'],isNull);
+      portraitCalls++;
+      return http.Response(jsonEncode({'image':base64Encode(
+        portraitCalls==4?broken:portrait)}),200);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(MaterialApp(home:WorkshopWebLanguageScope(
+      language:language,child:WorkshopWebComicPage(client:client))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Créer de zéro'));await tester.pumpAndSettle();
+    Finder field(String label)=>find.byWidgetPredicate((widget)=>
+      widget is TextField && widget.decoration?.labelText==label);
+    final name=field('Nom (facultatif)');
+    final description=field('Apparence du personnage');
+    final create=find.byKey(const Key('comic_create_character'));
+    Finder cast(String name)=>find.descendant(of:find.byType(ListTile),matching:find.text(name));
+    Future<void> tapAwait(int calls) async {
+      await tester.ensureVisible(create);
+      final ok=await tester.runAsync(() async {
+        await tester.tap(create);
+        for(var i=0;i<200;i++) {
+          await Future<void>.delayed(const Duration(milliseconds:20));
+          await tester.pump();
+          if(portraitCalls==calls &&
+             find.byType(LinearProgressIndicator).evaluate().isEmpty)return true;
+        }
+        return false;
+      });
+      expect(ok,isTrue,reason:'Expected closed-fixture character receipt');
+      await tester.pumpAndSettle();
+    }
+    for(var i=1;i<=4;i++) {
+      await tester.ensureVisible(name);await tester.enterText(name,'Acteur $i');
+      await tester.ensureVisible(description);await tester.enterText(description,'Portrait original');
+      await tapAwait(i);
+    }
+    for(var i=1;i<=3;i++)expect(cast('Acteur $i'),findsOneWidget);
+    expect(cast('Acteur 4'),findsNothing);
+    expect(find.text('Image IA invalide.'),findsOneWidget);
+    expect(tester.widget<TextField>(name).controller!.text,'Acteur 4');
+    expect(tester.widget<TextField>(description).controller!.text,'Portrait original');
+    expect(tester.widget<FilledButton>(create).onPressed,isNotNull);
+    expect(portraitCalls,4);expect(storyCalls,0);
+    await tapAwait(5);
+    for(var i=1;i<=4;i++)expect(cast('Acteur $i'),findsOneWidget);
+    expect(find.text('Image IA invalide.'),findsNothing);
+    expect(tester.widget<FilledButton>(create).onPressed,isNull);
+    expect(portraitCalls,5);expect(storyCalls,0);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());language.dispose();
+  });
+
   testWidgets('Comic controls update in FR EN ES without inference',
       (tester) async {
     tester.view.physicalSize = const Size(1400, 900);

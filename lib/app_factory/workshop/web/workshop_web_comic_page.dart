@@ -101,6 +101,35 @@ Future<Uint8List> decodeComicPanelResponse(
   return image;
 }
 
+/// Character portraits eventually become panel references. Reject invalid
+/// bytes at the character boundary, before they can poison the saved cast.
+Future<Uint8List> decodeComicPortraitResponse(Map<dynamic, dynamic> data) async {
+  final encoded = data['image'];
+  if (encoded is! String || encoded.isEmpty || encoded.length > 4000000) {
+    throw StateError('Immagine IA non valida.');
+  }
+  ui.Codec? codec;
+  ui.Image? decoded;
+  try {
+    final image = base64Decode(encoded);
+    final intrinsic = comicReferenceSize(image);
+    codec = await ui.instantiateImageCodec(image);
+    if (codec.frameCount != 1) {
+      throw const FormatException('Expected a single comic portrait');
+    }
+    decoded = (await codec.getNextFrame()).image;
+    if ((decoded.width, decoded.height) != intrinsic) {
+      throw const FormatException('Inconsistent comic portrait dimensions');
+    }
+    return image;
+  } catch (_) {
+    throw StateError('Immagine IA non valida.');
+  } finally {
+    decoded?.dispose();
+    codec?.dispose();
+  }
+}
+
 /// Keep the full panel, centered in its existing export cell, without distortion.
 Rect comicImageDestination(Size source, Rect box) =>
     Alignment.center.inscribe(
@@ -461,9 +490,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       if (canvas != null) {
         return await decodeComicPanelResponse(data, canvas);
       }
-      final image = base64Decode(data['image'] as String);
-      ImageStudioEngine.extension(image);
-      return image;
+      return await decodeComicPortraitResponse(data);
     } finally {
       if (widget.client == null) client.close();
     }
