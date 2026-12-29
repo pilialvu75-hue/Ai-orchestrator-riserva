@@ -35,6 +35,7 @@ String? publicLogProjection(String line) {
     'LOCAL_EXECUTION_CONFIG',
     'RESOURCE_SAMPLE',
     'INFERENCE_TIMING',
+    'NATIVE_PREFILL_TIMING',
     'LOCAL_MODEL_USED',
     'RESOURCE_PROFILE',
     'RESOURCE_GUARD',
@@ -822,6 +823,41 @@ String? publicLogProjection(String line) {
       'reported_tokens': int.parse(m[6]!),
       'text_chunks': int.parse(m[7]!),
       'outcome': m[8]!,
+    });
+  }
+  // Numeric-only receipt from the first observed native token. Do not export
+  // raw prompt text, model identifiers or session handles.
+  if (event == 'NATIVE_PREFILL_TIMING') {
+    final m = RegExp(
+      r'^first_token_ms=(\d{1,12}) '
+      r'prompt_tokens=(-1|\d{1,9}) reused_tokens=(-1|\d{1,9}) '
+      r'prefilled_tokens=(-1|\d{1,9}) prefill_ms=(-1|\d{1,9}) '
+      r'decode_calls=(-1|\d{1,9}) gpu_layers=(-1|\d{1,9}) '
+      r'n_ctx=(-1|\d{1,9}) n_batch=(-1|\d{1,9}) n_ubatch=(-1|\d{1,9})$',
+    ).firstMatch(rest);
+    if (m == null || m.end != rest.length) return null;
+    final values = <int>[for (var i = 1; i <= 10; i++) int.parse(m[i]!)];
+    final total = values[1], reused = values[2], prefilled = values[3],
+        capacity = values[7];
+    // Match the source receipt's consistency rule; accepting arbitrary
+    // counter combinations would mislead the physical comparison.
+    final expected = capacity > 0 && prefilled >= 0 &&
+        prefilled <= capacity && reused >= 0 && reused <= capacity - prefilled
+        ? reused + prefilled : -1;
+    if (total != expected) return null;
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'first_token_ms': values[0],
+      'prompt_tokens': total,
+      'reused_tokens': reused,
+      'prefilled_tokens': prefilled,
+      'prefill_ms': values[4],
+      'decode_calls': values[5],
+      'gpu_layers': values[6],
+      'n_ctx': capacity,
+      'n_batch': values[8],
+      'n_ubatch': values[9],
     });
   }
   if (event == 'RESOURCE_SAMPLE') {

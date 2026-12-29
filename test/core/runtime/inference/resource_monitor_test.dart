@@ -899,6 +899,32 @@ void main() {
     expect(aggressive.reason, 'phi_gpu_conservative');
   });
 
+  test('native prefill receipt distinguishes measured cold, warm and unknown',
+      () {
+    const geometry = {'context': 1536, 'batch': 64, 'micro_batch': 16,
+      'gpu_layers': 7, 'decode_calls': 12, 'prefill_ms': 1000};
+    final cold = nativePrefillTelemetry({
+      ...geometry, 'reused_tokens': 0, 'prefilled_tokens': 128});
+    expect(cold, contains('prompt_tokens=128 reused_tokens=0 prefilled_tokens=128'));
+    expect(cold, contains('prefill_ms=1000 decode_calls=12 gpu_layers=7'));
+    expect(cold, contains('n_ctx=1536 n_batch=64 n_ubatch=16'));
+    final warm = nativePrefillTelemetry({
+      ...geometry, 'reused_tokens': 96, 'prefilled_tokens': 32});
+    expect(warm, contains('prompt_tokens=128 reused_tokens=96 prefilled_tokens=32'));
+    final unknown = nativePrefillTelemetry({'reused_tokens': 0, 'prefill_ms': -1});
+    expect(unknown, contains('prompt_tokens=-1 reused_tokens=0 prefilled_tokens=-1'));
+    expect(unknown, contains('prefill_ms=-1'));
+    final inconsistent = nativePrefillTelemetry({
+      ...geometry, 'reused_tokens': 1536, 'prefilled_tokens': 1});
+    expect(inconsistent, contains('prompt_tokens=-1'));
+    final overflow = nativePrefillTelemetry({
+      ...geometry, 'reused_tokens': 0x7fffffffffffffff, 'prefilled_tokens': 1});
+    expect(overflow, contains('prompt_tokens=-1 reused_tokens=-1 prefilled_tokens=1'));
+    final negative = nativePrefillTelemetry({
+      ...geometry, 'reused_tokens': -2, 'prefilled_tokens': 32});
+    expect(negative, contains('prompt_tokens=-1 reused_tokens=-1 prefilled_tokens=32'));
+  });
+
   test('logging and listener errors cannot prevent remaining RAM guards',
       () async {
     var guarded = false;

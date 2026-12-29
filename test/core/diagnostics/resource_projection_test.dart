@@ -29,6 +29,32 @@ void main() {
     expect(publicLogProjection('$line response=private'), isNull);
   });
 
+  test('native prefill export only accepts coherent numeric receipts', () {
+    const p = '[2026-09-20T14:45:17.000] [NATIVE_PREFILL_TIMING] ';
+    const cold = 'first_token_ms=1200 prompt_tokens=128 reused_tokens=0 '
+      'prefilled_tokens=128 prefill_ms=1000 decode_calls=3 gpu_layers=7 '
+      'n_ctx=1536 n_batch=64 n_ubatch=16';
+    final data = jsonDecode(publicLogProjection('$p$cold')!);
+    expect(data['first_token_ms'], 1200);
+    expect(data['prompt_tokens'], 128);
+    expect(data['reused_tokens'], 0);
+    expect(data['prefilled_tokens'], 128);
+    expect(data['gpu_layers'], 7);
+    expect(data['n_ubatch'], 16);
+    final warm = cold.replaceFirst('reused_tokens=0 prefilled_tokens=128',
+      'reused_tokens=96 prefilled_tokens=32');
+    expect(jsonDecode(publicLogProjection('$p$warm')!)['reused_tokens'], 96);
+    final unknown = cold.replaceFirst(
+      'prompt_tokens=128 reused_tokens=0 prefilled_tokens=128',
+      'prompt_tokens=-1 reused_tokens=-1 prefilled_tokens=128');
+    expect(jsonDecode(publicLogProjection('$p$unknown')!)['prompt_tokens'], -1);
+    expect(publicLogProjection('$p$cold prompt=private'), isNull);
+    expect(publicLogProjection('${p}session=private $cold'), isNull);
+    expect(publicLogProjection('$p${cold.replaceFirst('prompt_tokens=128', 'prompt_tokens=129')}'), isNull);
+    expect(publicLogProjection('$p${cold.replaceFirst('reused_tokens=0', 'reused_tokens=-2')}'), isNull);
+    expect(publicLogProjection('$p${cold.replaceFirst('reused_tokens=0', 'reused_tokens=9223372036854775807')}'), isNull);
+  });
+
   const prefix = '[2026-09-20T14:45:17.000] [RESOURCE_SAMPLE] ';
   const payload =
       'available_bytes=123 rss_bytes=456 native_heap_bytes=-1 '
