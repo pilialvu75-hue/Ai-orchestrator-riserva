@@ -169,12 +169,13 @@ export function thinPhotoWalls(buffer, nozzle, scale = 1, defects = null, maxSam
 
 // Preserve the source. Move shared vertices together, only within a small
 // neighbourhood of an opposed pair, and reject changes to the envelope.
-export function reinforcePhotoStl(buffer,nozzle,maxSamples=100) {
+export function reinforcePhotoStl(buffer,nozzle,maxSamples=100,minShift=0) {
   const defects=[];
   const before=thinPhotoWalls(buffer,nozzle,1,defects,maxSamples);
   if(!before.thin || before.thin>defects.length || nozzle>1) return {before};
   // Retry from the original, never accumulate offsets on an edited mesh.
   for (const fraction of [0.35,0.39,0.49,0.60]) {
+    if(fraction<minShift) continue;
     const copy=tryReinforcement(buffer,nozzle,defects,fraction);
     if (!copy) continue;
     const after=thinPhotoWalls(copy,nozzle);
