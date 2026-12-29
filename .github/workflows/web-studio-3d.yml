@@ -31,6 +31,8 @@ on:
       - 'web/studio_3d_preview_element.mjs'
       - 'web/studio_3d_fdm.mjs'
       - 'web/studio_3d_gcode.mjs'
+      - 'web/studio_3d_slice.mjs'
+      - 'web/studio_3d_clipper.mjs'
       - 'test/airlab/web_studio_3d_gcode.mjs'
       - 'web/studio_3d_photo.mjs'
 

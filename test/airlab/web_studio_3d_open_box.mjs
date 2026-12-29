@@ -185,6 +185,87 @@ test('renders the real STL and redraws the mesh after keyboard rotation and zoom
 
 const chromium = process.env.AIVEXUS_WEB_CHROMIUM;
 
+test('Chromium slices an imported STL in the local FDM worker',
+  { skip: !chromium, timeout: 45000 }, async () => {
+    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
+      'studio_3d_fdm.mjs','studio_3d_gcode.mjs','studio_3d_slice.mjs','studio_3d_clipper.mjs', 'studio_3d_photo.mjs'];
+    const assets = new Map(await Promise.all(names.map(async name =>
+      [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
+    assets.set('index.html','<!doctype html><button id="slice">STL</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
+    assets.set('fixture.mjs', `
+      import './studio_3d_preview_element.mjs';
+      const notify=globalThis.fetch.bind(globalThis);
+      window.onerror=(message)=>notify('/problem?'+encodeURIComponent(message));
+      const NativeWorker=Worker;
+      globalThis.Worker=class extends NativeWorker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('error',e=>notify('/problem?'+encodeURIComponent(e.message)));
+          this.addEventListener('message',e=>{if(e.data.error) notify('/problem?'+e.data.error);});
+        }
+      };
+      globalThis.fetch=async()=>({ok:true,json:async()=>({revisions:[],activeJob:null})});
+      const viewer=document.createElement('aivexus-stl-preview');
+      viewer.setAttribute('project-id','web-project:1795000000000000');
+      document.body.append(viewer);
+      const root=viewer.shadowRoot;
+      document.querySelector('#slice').onclick=()=>{
+        root.querySelector('[data-path-check]').open=true;
+        const pick=new DataTransfer();
+        pick.items.add(new File([${JSON.stringify(box())}],'box.stl'));
+        root.querySelector('[data-input-mesh]').files=pick.files;
+        const link=root.querySelector('[data-local-download]');
+        new MutationObserver(()=>{
+          if(!link.hidden && link.href.startsWith('blob:')) {
+            notify('/success');
+          }
+        }).observe(link,{attributes:true});
+        root.querySelector('[data-local-slice]').click();
+      };
+      document.querySelector('#slice').click();
+    `);
+    function box() {
+  const vertices=[[0,0,0],[4,0,0],[4,2,0],[0,2,0],[0,0,1],[4,0,1],[4,2,1],[0,2,1]];
+  const faces=[[0,3,2],[0,2,1],[4,5,6],[4,6,7],[0,1,5],[0,5,4],
+    [1,2,6],[1,6,5],[3,7,6],[3,6,2],[0,4,7],[0,7,3]];
+  return faces.flatMap(face=>face.map(n=>'vertex '+vertices[n].join(' '))).join('\n');
+}
+    // A real module worker needs its own HTTP requests. The in-memory CDP
+    // verifier intercepts only the page, so serve this fixed fixture on loopback.
+    const {createServer}=await import('node:http');
+    const {spawn}=await import('node:child_process');
+    const {mkdtemp,rm}=await import('node:fs/promises');
+    const {tmpdir}=await import('node:os');
+    const {join}=await import('node:path');
+    const dir=await mkdtemp(join(tmpdir(),'studio3d-worker-'));
+    let finish;
+    const complete=new Promise(resolve=>{finish=resolve;});
+    const server=createServer((req,res)=>{
+      const key=req.url.slice(1);
+      if(key.startsWith('problem')) console.error(decodeURIComponent(key));
+      if(key.startsWith('problem')) finish(false);
+      if(key==='success') finish(true);
+      res.setHeader('Content-Type',key==='index.html'?'text/html':'text/javascript');
+      res.writeHead(assets.has(key)||key==='success'?200:404);
+      res.end(assets.get(key)||'');
+    });
+    let child,timer;
+    try {
+      await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+      child=spawn(chromium,['--headless','--disable-gpu','--no-first-run','--disable-background-networking',
+        '--user-data-dir='+dir,'http://127.0.0.1:'+server.address().port+'/index.html'],{stdio:'ignore',windowsHide:true});
+      child.once('error',()=>finish(false));
+      child.once('exit',()=>finish(false));
+      timer=setTimeout(()=>finish(false),25000);
+      assert.equal(await complete,true,'worker did not produce the local G-code preview');
+    } finally {
+      clearTimeout(timer);
+      child?.kill();
+      server.closeAllConnections();
+      server.close();
+      await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+    }
+  });
 test('Chromium turns a photo into a downloadable STL preview',
   { skip: !chromium, timeout: 45000 }, async () => {
     const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
