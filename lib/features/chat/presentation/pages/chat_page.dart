@@ -1846,6 +1846,9 @@ class _ChatBodyState
           run: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
             sessionId: experimentSession, modelId: id, modelPath: path,
             prompt: prompt, callerToken: token),
+          runBoundedProbe: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
+            sessionId: experimentSession, modelId: id, modelPath: path,
+            prompt: prompt, callerToken: token, boundedPartialProbe: true),
         ),
       );
       return;

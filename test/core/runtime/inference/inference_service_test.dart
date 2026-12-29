@@ -117,11 +117,13 @@ void main() {
           throw StateError('Cloud must not run');
         }),
       );
-      Future<List<InferenceResponse>> trial({String? id, CancellationToken? token}) =>
+      Future<List<InferenceResponse>> trial({String? id, CancellationToken? token,
+          bool boundedProbe = false}) =>
           service.androidVulkanExperiment(sessionId: 'owner-synthetic-experiment',
             modelId: id ?? validModel.effectiveRuntimeModelId,
             modelPath: validModel.localPath!, prompt: 'A short question',
-            callerToken: token ?? CancellationToken()).toList();
+            callerToken: token ?? CancellationToken(),
+            boundedPartialProbe: boundedProbe).toList();
       final response = await trial();
       expect(response.single.isError, isTrue);
       expect(fake.calls, 1);
@@ -133,6 +135,16 @@ void main() {
       expect(fake.seen!.routeDirective, InferenceRouteDirective.localOnly);
       expect(fake.permit!.matches('owner-synthetic-experiment',
           validModel.effectiveRuntimeModelId, validModel.localPath), isTrue);
+      expect(fake.permit!.boundedPartialProbe, isFalse);
+      expect(manager.activeSession, isNull);
+      final probe = await trial(boundedProbe: true);
+      expect(probe.single.isError, isTrue);
+      expect(fake.calls, 2);
+      expect(fake.permit!.boundedPartialProbe, isTrue);
+      expect(fake.seen!.maxTokens, 96);
+      expect(fake.seen!.isOffline, isTrue);
+      expect(fake.seen!.allowWebSearchTool, isFalse);
+      expect(fake.seen!.allowCloudProviderFailover, isFalse);
       expect(manager.activeSession, isNull);
       await trial(id: 'different-model');
       mode = AiRuntimeMode.hybrid;
@@ -142,8 +154,8 @@ void main() {
       await trial();
       selection = LocalModelSelectionMode.manual;
       final cancelled = CancellationToken()..cancel();
-      await trial(token: cancelled);
-      expect(fake.calls, 1);
+      await trial(token: cancelled, boundedProbe: true);
+      expect(fake.calls, 2);
       expect(cloudCalls, 0);
       expect(manager.activeSession, isNull);
     } finally {

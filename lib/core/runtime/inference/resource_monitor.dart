@@ -149,9 +149,31 @@ class AndroidVulkanAdmissionCancelled implements Exception {
 /// Exact-token, in-process one-time consent. Never persisted or serialized.
 class AndroidVulkanExperimentPermit {
   AndroidVulkanExperimentPermit({required this.sessionId, required this.modelId,
-      required this.modelPath, required this.issuedAt});
+      required this.modelPath, required this.issuedAt,
+      this.boundedPartialProbe = false});
   final String sessionId, modelId, modelPath;
   final DateTime issuedAt;
+  final bool boundedPartialProbe;
+  int? requestedGpuLayers, selectedGpuLayers, actualGpuLayers, minimumAvailableBytes,
+      maximumBatteryTemperatureDeciC;
+  int sampledReadings = 0;
+
+  /// Diagnostic aggregate of observed samples; never represents an OS peak.
+  void observeProbeSample(ResourceSample? sample) {
+    if (!boundedPartialProbe || sample == null) return;
+    sampledReadings++;
+    final available = sample.availableBytes;
+    final temperature = sample.batteryTemperatureDeciC;
+    if (available != null &&
+        (minimumAvailableBytes == null || available < minimumAvailableBytes!)) {
+      minimumAvailableBytes = available;
+    }
+    if (temperature != null && (maximumBatteryTemperatureDeciC == null ||
+        temperature > maximumBatteryTemperatureDeciC!)) {
+      maximumBatteryTemperatureDeciC = temperature;
+    }
+  }
+
   bool _claimed = false;
   int? nativeSessionId;
   static final _permits = Expando<AndroidVulkanExperimentPermit>();
@@ -316,15 +338,44 @@ class AndroidVulkanMemoryAdmission {
   /// the selected weight bytes for upload/staging. The workspace margin is
   /// an estimate, not model-specific KV/driver allocation evidence.
   /// Never infer block sizes from model names or parameters.
+  static const ordinaryPartialMaxLayers = 10;
+  static const explicitPartialProbeMaxLayers = 14;
+
   static AndroidVulkanPartialPlan? partialPlan(ResourceSample? sample, {
     required int modelBytes, required int requestedGpuLayers,
     required String backend, required List<int> blockBytes,
+  }) => _partialPlan(sample, modelBytes: modelBytes,
+      requestedGpuLayers: requestedGpuLayers, backend: backend,
+      blockBytes: blockBytes, maxLayers: ordinaryPartialMaxLayers);
+
+  /// Planning only: never authorizes or performs a native allocation.
+  /// A separately authorized cold probe can compare bounded geometry using
+  /// the identical production estimate and all of its telemetry predicates.
+  /// The original aggressive request must remain the admission scope.
+  static AndroidVulkanPartialPlan? planExplicitPartialProbe(ResourceSample? sample, {
+    required int modelBytes, required int requestedGpuLayers,
+    required String backend, required List<int> blockBytes,
+    required int maxLayers,
   }) {
+    if (maxLayers < 1 || maxLayers > explicitPartialProbeMaxLayers) return null;
+    return _partialPlan(sample, modelBytes: modelBytes,
+        requestedGpuLayers: requestedGpuLayers, backend: backend,
+        blockBytes: blockBytes, maxLayers: maxLayers,
+        requireColdHeadroomRefusal: false);
+  }
+
+  static AndroidVulkanPartialPlan? _partialPlan(ResourceSample? sample, {
+    required int modelBytes, required int requestedGpuLayers,
+    required String backend, required List<int> blockBytes,
+    required int maxLayers,
+    bool requireColdHeadroomRefusal = true,
+  }) {
+    final refusal = coldRefusal(sample, modelBytes: modelBytes,
+        requestedGpuLayers: requestedGpuLayers, backend: backend);
     if (!applies(sample, requestedGpuLayers: requestedGpuLayers,
           backend: backend) ||
-        coldRefusal(sample, modelBytes: modelBytes,
-            requestedGpuLayers: requestedGpuLayers, backend: backend)?.reason
-          != 'cold_headroom' ||
+        (requireColdHeadroomRefusal ? refusal?.reason != 'cold_headroom' :
+          refusal != null && refusal.reason != 'cold_headroom') ||
         freshForegroundRefusal(sample) != null ||
         blockBytes.length < 2 || blockBytes.length > 512) {
       return null;
@@ -349,7 +400,7 @@ class AndroidVulkanMemoryAdmission {
     // llama.cpp assigns the final transformer blocks first. Leave at least
     // one CPU block and exclude output/embedding offload.
     for (var i = blockBytes.length - 1;
-         i > 0 && selected < 10 && selected < requestedGpuLayers; i--) {
+         i > 0 && selected < maxLayers && selected < requestedGpuLayers; i--) {
       final next = blockBytes[i];
       if (next > weightBudget - weightBytes) break;
       weightBytes += next;
@@ -380,6 +431,19 @@ class AndroidVulkanMemoryAdmission {
   /// Only an explicit zero and current, complete normal reading qualify.
   static AndroidVulkanMemoryRefusal? experimentResidentRefusal(ResourceSample? sample) =>
       freshForegroundRefusal(sample, experiment: true);
+
+  /// The higher-layer bounded probe also requires a readable cool battery.
+  /// This is a conservative proxy, not a measured SoC junction temperature.
+  static AndroidVulkanMemoryRefusal? boundedProbeResidentRefusal(ResourceSample? sample) {
+    final refusal = experimentResidentRefusal(sample);
+    if (refusal != null) return refusal;
+    final temperature = sample?.batteryTemperatureDeciC;
+    if (temperature == null || temperature >= 450) {
+      return const AndroidVulkanMemoryRefusal('probe_temperature',
+          'Prova Vulkan adattativa sospesa: temperatura batteria non verificabile o troppo elevata.');
+    }
+    return null;
+  }
 
   /// Require current complete evidence for conservative reduced geometry too;
   /// this is a telemetry predicate, not an experiment permit.
@@ -435,8 +499,27 @@ class AndroidVulkanMemoryAdmission {
         throw const AndroidVulkanMemoryRefusal('experiment_refused',
             'Esperimento Vulkan non autorizzato o non disponibile.');
       }
-      final currentRefusal = experimentResidentRefusal(sample);
+      experiment.observeProbeSample(sample);
+      final currentRefusal = experiment.boundedPartialProbe
+          ? boundedProbeResidentRefusal(sample) : experimentResidentRefusal(sample);
       if (currentRefusal != null) throw currentRefusal;
+      if (experiment.boundedPartialProbe) {
+        final plan = adaptiveBlockBytes == null || selectPartial == null ? null :
+            planExplicitPartialProbe(sample, modelBytes: modelBytes,
+                requestedGpuLayers: requestedGpuLayers, backend: backend,
+                blockBytes: adaptiveBlockBytes, maxLayers: explicitPartialProbeMaxLayers);
+        if (plan == null) {
+          throw const AndroidVulkanMemoryRefusal('probe_budget_unavailable',
+              'Nessuna geometria Vulkan adattativa verificabile per questa prova.');
+        }
+        if (isCancelled?.call() == true) {
+          throw const AndroidVulkanAdmissionCancelled();
+        }
+        experiment.requestedGpuLayers = requestedGpuLayers;
+        experiment.selectedGpuLayers = plan.layers;
+        selectPartial!(plan);
+        return create();
+      }
       // Only the file-size proxy is optional; the OS reserve stays mandatory.
       if (refusal != null && refusal.reason != 'cold_headroom') throw refusal;
       return create();
@@ -461,8 +544,10 @@ class AndroidVulkanMemoryAdmission {
   static Future<void> ensureResident(ResourceSample? sample, {
     required Future<void> Function() release,
     bool experiment = false,
+    bool boundedPartialProbe = false,
   }) async {
-    final refusal = experiment ? experimentResidentRefusal(sample) : residentRefusal(sample);
+    final refusal = boundedPartialProbe ? boundedProbeResidentRefusal(sample) :
+        experiment ? experimentResidentRefusal(sample) : residentRefusal(sample);
     if (refusal == null) return;
     await release();
     throw refusal;
@@ -619,10 +704,17 @@ class ResourceMonitor extends ChangeNotifier {
     required bool Function() enabled,
     required void Function(AndroidVulkanMemoryRefusal) onRefusal,
     bool experiment = false,
+    bool boundedPartialProbe = false,
+    void Function(ResourceSample?)? observe,
   }) {
     void onSample() {
       if (!enabled()) return;
-      final refusal = experiment
+      try { observe?.call(latest); } on Object {
+        // Diagnostic callbacks must not bypass the admission watcher.
+      }
+      final refusal = boundedPartialProbe
+          ? AndroidVulkanMemoryAdmission.boundedProbeResidentRefusal(latest)
+          : experiment
           ? AndroidVulkanMemoryAdmission.experimentResidentRefusal(latest)
           : AndroidVulkanMemoryAdmission.residentRefusal(latest);
       if (refusal != null) onRefusal(refusal);

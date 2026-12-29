@@ -31,4 +31,28 @@ void main() {
     expect(confirm, findsNothing);
     expect(find.text('Chiudi'), findsOneWidget);
   });
+
+  testWidgets('confirmed bounded probe cannot silently enter the raw experiment', (tester) async {
+    var rawCalls = 0, probeCalls = 0;
+    await tester.pumpWidget(MaterialApp(home: AndroidVulkanExperimentDialog(
+      modelLabel: 'Fixture model',
+      run: (prompt, token) async* {
+        rawCalls++;
+        yield InferenceResponse.error('Unexpected raw path');
+      },
+      runBoundedProbe: (prompt, token) async* {
+        probeCalls++;
+        yield InferenceResponse.finalChunk(text: 'Probe done', tokensGenerated: 2);
+      },
+    )));
+    final confirm = find.byKey(const ValueKey('android-vulkan-probe-confirm'));
+    await tester.enterText(find.byType(TextField), 'Same fixed question');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(probeCalls, 1);
+    expect(rawCalls, 0);
+    expect(find.text('Probe done'), findsOneWidget);
+    expect(confirm, findsNothing);
+    expect(find.byKey(const ValueKey('android-vulkan-experiment-confirm')), findsNothing);
+  });
 }

@@ -77,6 +77,7 @@ class InferenceService {
     required String modelPath,
     required String prompt,
     required CancellationToken callerToken,
+    bool boundedPartialProbe = false,
   }) async* {
     final provider = _runtimeProvider;
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
@@ -137,7 +138,8 @@ class InferenceService {
       }
       waitTimer.cancel();
       final permit = AndroidVulkanExperimentPermit(sessionId: sessionId,
-          modelId: modelId, modelPath: modelPath, issuedAt: issuedAt);
+          modelId: modelId, modelPath: modelPath, issuedAt: issuedAt,
+          boundedPartialProbe: boundedPartialProbe);
       AndroidVulkanExperimentPermit.bind(session.cancellationToken, permit);
       yield* provider.streamInference(
         request: InferenceRequest(sessionId: sessionId, prompt: prompt.trim(),

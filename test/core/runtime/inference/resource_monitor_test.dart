@@ -95,6 +95,127 @@ void main() {
     )?.layers, 5);
   });
 
+  test('explicit partial probe shares exact budget, without changing ordinary cap', () {
+    const model = 2382 << 20;
+    final blocks = List<int>.filled(32, 64 << 20);
+    AndroidVulkanPartialPlan? plan(int availableMiB, {int cap = 14}) =>
+        AndroidVulkanMemoryAdmission.planExplicitPartialProbe(
+          androidRam(availableMiB, thresholdMiB: 390),
+          modelBytes: model, requestedGpuLayers: 50, backend: 'VULKAN',
+          blockBytes: blocks, maxLayers: cap);
+    for (final (available, layers) in [(1765, 4), (2100, 7),
+      (2480, 10), (2991, 13), (2992, 14), (3200, 14), (2100, 7)]) {
+      final result = plan(available);
+      expect(result?.layers, layers);
+      expect(result?.weightBytes, layers * (64 << 20));
+      expect(result?.estimatedAdditionalBytes,
+          (model ~/ 8) + (2 * layers * (64 << 20)));
+    }
+    expect(plan(3200, cap: 7)?.layers, 7);
+    expect(plan(3200, cap: 0), isNull);
+    expect(plan(3200, cap: 15), isNull);
+    expect(AndroidVulkanMemoryAdmission.partialPlan(
+      androidRam(3200, thresholdMiB: 390), modelBytes: model,
+      requestedGpuLayers: 50, backend: 'VULKAN', blockBytes: blocks,
+    )?.layers, 10);
+    // A one-shot explicit benchmark can still compare bounded geometry when
+    // the original full estimate fits. Ordinary full admission is unchanged.
+    expect(plan(3284)?.layers, 14);
+  });
+
+  test('explicit partial probe refuses the same unsafe or incomplete evidence', () {
+    const model = 2382 << 20;
+    final blocks = List<int>.filled(32, 64 << 20);
+    AndroidVulkanPartialPlan? plan(ResourceSample? sample,
+        {String backend = 'VULKAN', int requestedLayers = 50,
+        List<int>? weights}) =>
+        AndroidVulkanMemoryAdmission.planExplicitPartialProbe(sample,
+          modelBytes: model, requestedGpuLayers: requestedLayers,
+          backend: backend, blockBytes: weights ?? blocks, maxLayers: 14);
+    for (final sample in [
+      null, androidRam(800), androidRam(3200, lowMemory: true),
+      androidRam(3200, thresholdMiB: 0),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 3200 << 20,
+        'thresholdBytes': 390 << 20}),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 3200 << 20,
+        'thresholdBytes': 390 << 20, 'lowMemory': false, 'trimLevel': 20}),
+      ResourceSample({'totalBytes': 7 << 30, 'availableBytes': 3200 << 20,
+        'thresholdBytes': 390 << 20, 'lowMemory': false, 'trimLevel': 0},
+        timestamp: DateTime.now().subtract(const Duration(seconds: 10))),
+    ]) {
+      expect(plan(sample), isNull);
+    }
+    final fresh = androidRam(3200, thresholdMiB: 390);
+    expect(plan(fresh, backend: 'CPU'), isNull);
+    expect(plan(fresh, requestedLayers: 14), isNull);
+    expect(plan(fresh, weights: [model, 1]), isNull);
+    // The true suffix plan must leave a CPU block and no assumed extra layer.
+    expect(plan(fresh, weights: List<int>.filled(3, 64 << 20))?.layers, 2);
+  });
+
+  test('bounded probe enforces exact budget and one-use consent even when full estimate fits', () async {
+    const model = 2382 << 20;
+    final blocks = List<int>.filled(32, 64 << 20);
+    ResourceSample reading(int available, {int? temperature = 350,
+        bool lowMemory = false}) => ResourceSample({
+      'totalBytes': 7168 << 20, 'availableBytes': available << 20,
+      'thresholdBytes': 390 << 20, 'lowMemory': lowMemory, 'trimLevel': 0,
+      if (temperature != null) 'batteryTempDeciC': temperature,
+    });
+    AndroidVulkanExperimentPermit permit() => AndroidVulkanExperimentPermit(
+      sessionId: 'owner-probe', modelId: 'model', modelPath: '/file.gguf',
+      issuedAt: DateTime.now(), boundedPartialProbe: true);
+    var creates = 0, selections = 0;
+    AndroidVulkanPartialPlan? selected;
+    Future<int> attempt(ResourceSample? sample,
+        AndroidVulkanExperimentPermit authorization, {List<int>? weights,
+        bool cancelled = false}) => AndroidVulkanMemoryAdmission.admitCold(
+      sample, modelBytes: model, requestedGpuLayers: 50, backend: 'VULKAN',
+      experiment: authorization, modelId: 'model', modelPath: '/file.gguf',
+      adaptiveBlockBytes: weights,
+      selectPartial: (plan) { selected = plan; selections++; },
+      isCancelled: () => cancelled, create: () async { creates++; return 42; },
+    );
+    final accepted = permit();
+    expect(await attempt(reading(2992), accepted, weights: blocks), 42);
+    expect(selected?.layers, 14);
+    expect(accepted.requestedGpuLayers, 50);
+    expect(accepted.selectedGpuLayers, 14);
+    expect(accepted.minimumAvailableBytes, 2992 << 20);
+    expect(accepted.maximumBatteryTemperatureDeciC, 350);
+    accepted.observeProbeSample(reading(2100, temperature: 400));
+    expect(accepted.minimumAvailableBytes, 2100 << 20);
+    expect(accepted.maximumBatteryTemperatureDeciC, 400);
+    expect(accepted.sampledReadings, 2);
+    await expectLater(attempt(reading(3500), accepted, weights: blocks),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    expect(await attempt(reading(3500), permit(), weights: blocks), 42);
+    expect(selected?.layers, 14);
+    // Missing metadata must not become the permissive full-file experiment,
+    // even if the full estimate would fit.
+    await expectLater(attempt(reading(3500), permit()),
+        throwsA(isA<AndroidVulkanMemoryRefusal>().having((e) => e.reason,
+            'reason', 'probe_budget_unavailable')));
+    for (final sample in [
+      null, reading(800), reading(3500, lowMemory: true),
+      reading(3500, temperature: null), reading(3500, temperature: 450),
+    ]) {
+      await expectLater(attempt(sample, permit(), weights: blocks),
+          throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    }
+    await expectLater(attempt(reading(3500), permit(), weights: blocks,
+        cancelled: true), throwsA(isA<AndroidVulkanAdmissionCancelled>()));
+    expect(creates, 2);
+    expect(selections, 2);
+    var releases = 0;
+    await expectLater(AndroidVulkanMemoryAdmission.ensureResident(
+      reading(3500, temperature: 450), boundedPartialProbe: true,
+      release: () async { releases++; },
+    ), throwsA(isA<AndroidVulkanMemoryRefusal>().having((e) => e.reason,
+        'reason', 'probe_temperature')));
+    expect(releases, 1);
+  });
+
   test('partial fallback refuses unknown, stale, pressured, invalid or cancelled evidence', () async {
     final blocks = List<int>.filled(32, 64 << 20);
     const model = 2382 << 20;
