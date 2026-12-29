@@ -1207,4 +1207,36 @@ void main() {
     expect(calls, 2);
     monitor.dispose();
   });
+
+  test('native prefill timeout uses observed cumulative counters only', () {
+    const metrics = <String, int>{
+      'decode_calls': 12, 'gpu_layers': 10, 'context': 1536,
+      'batch': 64, 'micro_batch': 16,
+      // Native worker counters may still hold the previous generation.
+      'reused_tokens': 100, 'prefilled_tokens': 200, 'prefill_ms': 80,
+    };
+    expect(nativePrefillTimeoutTelemetry(
+      waitMs: 90001, promptTokens: 785, decodeBaseline: 4, metrics: metrics,
+    ), 'wait_ms=90001 prompt_tokens=785 decode_baseline=4 decode_current=12 '
+        'gpu_layers=10 n_ctx=1536 n_batch=64 n_ubatch=16');
+    expect(nativePrefillTimeoutTelemetry(
+      waitMs: -2, promptTokens: 1537, decodeBaseline: 20,
+      metrics: {...metrics, 'gpu_layers': -2, 'batch': 0, 'micro_batch': 0x7fffffffffffffff},
+    ), 'wait_ms=-1 prompt_tokens=-1 decode_baseline=20 decode_current=-1 '
+        'gpu_layers=-1 n_ctx=1536 n_batch=-1 n_ubatch=-1');
+    expect(nativePrefillTimeoutTelemetry(
+      waitMs: 90001, promptTokens: 785, decodeBaseline: 0,
+      metrics: {...metrics, 'batch': 2048, 'micro_batch': 4096},
+    ), 'wait_ms=90001 prompt_tokens=785 decode_baseline=0 decode_current=12 '
+        'gpu_layers=10 n_ctx=1536 n_batch=-1 n_ubatch=-1');
+    expect(nativePrefillTimeoutTelemetry(
+      waitMs: 90001, promptTokens: 785, decodeBaseline: 0,
+      metrics: {...metrics, 'batch': 64, 'micro_batch': 128},
+    ), 'wait_ms=90001 prompt_tokens=785 decode_baseline=0 decode_current=12 '
+        'gpu_layers=10 n_ctx=1536 n_batch=64 n_ubatch=-1');
+    expect(nativePrefillTimeoutTelemetry(
+      waitMs: 90001, promptTokens: 785, decodeBaseline: -1, metrics: {},
+    ), 'wait_ms=90001 prompt_tokens=785 decode_baseline=-1 decode_current=-1 '
+        'gpu_layers=-1 n_ctx=-1 n_batch=-1 n_ubatch=-1');
+  });
 }

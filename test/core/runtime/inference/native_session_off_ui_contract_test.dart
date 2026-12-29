@@ -326,6 +326,30 @@ void main() {
       expect(startup.substring(reserve, start), contains('safetyMargin: LlamaNativeDefaults.promptTokenSafetyMargin'));
     });
 
+    test('first-token timeout receipt reuses one existing watchdog snapshot', () {
+      final source = readSource(
+        'lib/core/runtime/inference/android/streaming/'
+        'android_ffi_runtime_provider_polling.part.dart',
+      );
+      final start = source.indexOf('final firstTokenWaitElapsed =');
+      expect(start, greaterThanOrEqualTo(0));
+      final end = source.indexOf('// WATCHDOG 3:', start);
+      expect(end, greaterThan(start));
+      final watchdog = source.substring(start, end);
+      expect(RegExp(r'bindings.sessionMetrics\(').allMatches(watchdog).length, 1);
+      expect(RegExp(r'\[NATIVE_PREFILL_TIMEOUT\]').allMatches(source).length, 1);
+      final extension = watchdog.indexOf('continue;');
+      final receipt = watchdog.indexOf('[NATIVE_PREFILL_TIMEOUT]');
+      final cancellation = watchdog.indexOf('await _handleFirstTokenWatchdogTimeout(');
+      expect(extension, greaterThanOrEqualTo(0));
+      expect(receipt, greaterThan(extension));
+      expect(cancellation, greaterThan(receipt));
+      expect(watchdog.substring(receipt, cancellation), contains('metrics: watchdogMetrics'));
+      expect(watchdog.substring(receipt, cancellation), contains('promptTokens: startup.promptTokens'));
+      expect(watchdog.substring(receipt, cancellation), contains('on Object'));
+      expect(watchdog.substring(cancellation), contains('break;'));
+    });
+
     test('runtime core exposes asynchronous session acquisition only', () {
       final source = readSource(runtimeCorePath);
 

@@ -588,6 +588,39 @@ String nativePrefillTelemetry(Map<String, int> metrics) {
       'n_ubatch=${value('micro_batch')}';
 }
 
+/// Numeric watchdog receipt from the existing snapshot, without additional FFI.
+/// Decode counters are cumulative on a handle; they are not token counts.
+/// The baseline is observed after generation startup, not before prefill.
+String nativePrefillTimeoutTelemetry({
+  required int waitMs,
+  required int promptTokens,
+  required int decodeBaseline,
+  required Map<String, int> metrics,
+}) {
+  int value(int? metric) =>
+      metric != null && metric >= 0 && metric <= 999999999 ? metric : -1;
+  int positive(int? metric) {
+    final checked = value(metric);
+    return checked > 0 ? checked : -1;
+  }
+  final context = positive(metrics['context']);
+  final prompt = positive(promptTokens);
+  final safePrompt = context > 0 && prompt > context ? -1 : prompt;
+  final batch = positive(metrics['batch']);
+  final safeBatch = context > 0 && batch > context ? -1 : batch;
+  final micro = positive(metrics['micro_batch']);
+  final safeMicro = (batch > 0 && micro > batch) ||
+      (context > 0 && micro > context) ? -1 : micro;
+  final baseline = value(decodeBaseline);
+  final current = value(metrics['decode_calls']);
+  final safeCurrent = baseline >= 0 && current >= 0 && current < baseline
+      ? -1 : current;
+  return 'wait_ms=${value(waitMs)} prompt_tokens=$safePrompt '
+      'decode_baseline=$baseline decode_current=$safeCurrent '
+      'gpu_layers=${value(metrics['gpu_layers'])} n_ctx=$context '
+      'n_batch=$safeBatch n_ubatch=$safeMicro';
+}
+
 int minResourceGenerationLimit(int context) => (context ~/ 2).clamp(1, 2048);
 
 class ResourceProfile {

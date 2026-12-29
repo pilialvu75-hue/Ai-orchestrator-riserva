@@ -29,6 +29,7 @@ class _GenerationStartupState {
     required this.dartThreadId,
     required this.firstTokenDeadline,
     required this.maxTokens,
+    required this.promptTokens,
     required this.nativeSessionId,
     required this.prompt,
     required this.promptNativePtr,
@@ -45,6 +46,7 @@ class _GenerationStartupState {
   final int dartThreadId;
   final Duration firstTokenDeadline;
   final int maxTokens;
+  final int promptTokens;
   final int nativeSessionId;
   final String prompt;
   final Pointer<Utf8> promptNativePtr;
@@ -745,6 +747,6 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     AndroidFfiRuntimeProvider._log(
       '[GPU_EXIT] backend=$gpuBackendName status=ready elapsed_ms=${startupWatch.elapsed.inMilliseconds}',
     );
-    return _GenerationStartupState( controller: controller, cancellationToken: cancellationToken, bindings: bindings, sessionId: sessionId, modelId: modelId, modelPath: resolvedModelPath, isForensicSelfTest: isForensicSelfTest, dartThreadId: dartThreadId, firstTokenDeadline: firstTokenDeadline, maxTokens: maxTokens, nativeSessionId: nativeSessionId, prompt: prompt, promptNativePtr: promptNativePtr, freePromptNativePtr: freePromptNativePtr, );
+    return _GenerationStartupState( controller: controller, cancellationToken: cancellationToken, bindings: bindings, sessionId: sessionId, modelId: modelId, modelPath: resolvedModelPath, isForensicSelfTest: isForensicSelfTest, dartThreadId: dartThreadId, firstTokenDeadline: firstTokenDeadline, maxTokens: maxTokens, promptTokens: tokenBudget.promptTokens, nativeSessionId: nativeSessionId, prompt: prompt, promptNativePtr: promptNativePtr, freePromptNativePtr: freePromptNativePtr, );
   }
 }

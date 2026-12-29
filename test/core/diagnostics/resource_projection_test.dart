@@ -101,4 +101,35 @@ void main() {
       isNull,
     );
   });
+
+  test('prefill timeout export is strictly numeric and rejects stale progress', () {
+    const p = '[2026-09-20T14:45:17.000] [NATIVE_PREFILL_TIMEOUT] ';
+    const receipt = 'wait_ms=90001 prompt_tokens=785 decode_baseline=4 '
+      'decode_current=12 gpu_layers=10 n_ctx=1536 n_batch=64 n_ubatch=16';
+    final data = jsonDecode(publicLogProjection('$p$receipt')!);
+    expect(data['wait_ms'], 90001);
+    expect(data['prompt_tokens'], 785);
+    expect(data['decode_baseline'], 4);
+    expect(data['decode_current'], 12);
+    expect(data['n_ctx'], 1536);
+    expect(data.containsKey('prefilled_tokens'), isFalse);
+    expect(data.containsKey('prefill_ms'), isFalse);
+    expect(data.containsKey('session'), isFalse);
+    const unknown = 'wait_ms=90001 prompt_tokens=785 decode_baseline=-1 '
+      'decode_current=-1 gpu_layers=-1 n_ctx=-1 n_batch=-1 n_ubatch=-1';
+    expect(jsonDecode(publicLogProjection('$p$unknown')!)['decode_current'], -1);
+    for (final invalid in [
+      '$receipt prompt=private', '$receipt session=private',
+      '$receipt decode_current=13',
+      receipt.replaceFirst('decode_current=12', 'decode_current=3'),
+      receipt.replaceFirst('prompt_tokens=785', 'prompt_tokens=1537'),
+      receipt.replaceFirst('decode_current=12', 'decode_current=-2'),
+      receipt.replaceFirst('decode_current=12', 'decode_current=9223372036854775807'),
+      receipt.replaceFirst('n_batch=64', 'n_batch=0'),
+      receipt.replaceFirst('n_batch=64', 'n_batch=2048'),
+      receipt.replaceFirst('n_ubatch=16', 'n_ubatch=128'),
+    ]) {
+      expect(publicLogProjection('$p$invalid'), isNull);
+    }
+  });
 }
