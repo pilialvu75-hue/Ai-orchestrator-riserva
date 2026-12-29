@@ -186,3 +186,13 @@ test('local slice reinforces a hollow STL, preserves the bore and audits the out
     if(m) assert.ok(Math.hypot(+m[1]-110,+m[2]-110)>1.7);
   }
 });
+
+test('coverage repair adds material only in an intersecting layer and never creates islands',async()=>{
+  const {sliceFdm}=await import('../../web/studio_3d_slice.mjs');
+  const {normalizePrintMesh}=await import('../../web/studio_3d_gcode.mjs');
+  const input=normalizePrintMesh(ring(2,2.52,4)).buffer;
+  const slice=(x,y)=>sliceFdm(input,.4,[110,110],[{x,y,z:.5}]);
+  assert.deepEqual(slice(110,110).reinforced,[]);
+  assert.deepEqual(slice(111.5,111.5).reinforced,['0.600']);
+  assert.throws(()=>sliceFdm(input,.4,[110,110],Array(501).fill({x:110,y:110,z:.1})),/budget/);
+});

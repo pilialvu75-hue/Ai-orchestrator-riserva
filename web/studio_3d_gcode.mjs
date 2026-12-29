@@ -188,11 +188,11 @@ export async function automaticSlice(input,nozzle,wall,centre) {
       const current=shift===0?original:printReview(input,nozzle,wall,shift);
       if(current.remaining) throw Error('thin');
       const mesh=normalizePrintMesh(current.copy||input).buffer;
-      const {code,count,segments,unresolved}=sliceFdm(mesh,nozzle,centre);
+      const {code,count,segments,unresolved,reinforced}=sliceFdm(mesh,nozzle,centre,best?.paths.missing);
       const paths=auditPaths(code,original,centre);
       if(!best || unresolved.length+paths.missing.length<best.unresolved.length+best.paths.missing.length) {
         const {copy,defects,...summary}=current;
-        best={summary,copy,paths,count,segments,code,unresolved};
+        best={summary,copy,paths,count,segments,code,unresolved,reinforced};
       }
       if((!paths.missing.length && !unresolved.length) || !original.before) break;
     } catch(error) {

@@ -80,7 +80,53 @@ function fill(paths,pitch,swap,move) {
   }
 }
 
-export function sliceFdm(mesh,nozzle,centre) {
+// Restrict a retry to previously missed wall samples on this layer. A
+// circular patch must overlap existing material, and may not merge islands,
+// close a hole or extend the XY envelope. No isolated dots in empty space.
+function reinforceSection(paths,points,pitch,size) {
+  // The five tests across one wall can all miss. Try a single bead at
+  // their midpoint before growing several overlapping regions.
+  const groups=[];
+  for(const p of points) {
+    const group=groups.find(g=>Math.hypot(p.X-g[0].X,p.Y-g[0].Y)<pitch*.45);
+    if(group) group.push(p);
+    else groups.push([p]);
+  }
+  const midpoints=groups.map(g=>({
+    X:g.reduce((sum,p)=>sum+p.X,0)/g.length,
+    Y:g.reduce((sum,p)=>sum+p.Y,0)/g.length
+  }));
+  for(const factor of [.66,.55,.45,.36,.33]) {
+    const result=patchSection(paths,midpoints,pitch*factor,size);
+    if(result!==paths) return result;
+  }
+  return paths;
+}
+
+function patchSection(paths,points,radius,size) {
+  const circles=[];
+  if(paths.reduce((n,ring)=>n+ring.length,0)*points.length>100000) throw Error('budget');
+  for(const point of points) {
+    const ring=Array.from({length:24},(_,j)=>{
+      const angle=Math.PI*j/12;
+      return {X:Math.round(point.X+radius*Math.cos(angle)),Y:Math.round(point.Y+radius*Math.sin(angle))};
+    });
+    if(ring.some(p=>p.X<0||p.Y<0||p.X>size[0]*1000||p.Y>size[1]*1000)) continue;
+    if(![point,...ring].some(p=>paths.reduce((inside,path)=>inside!==!!Clipper.Clipper.PointInPolygon(p,path),false))) continue;
+    circles.push(ring);
+  }
+  if(!circles.length) return paths;
+  const clip=new Clipper.Clipper();
+  clip.AddPaths(paths,Clipper.PolyType.ptSubject,true);
+  clip.AddPaths(circles,Clipper.PolyType.ptClip,true);
+  const out=[];
+  const rule=Clipper.PolyFillType.pftNonZero;
+  if(!clip.Execute(Clipper.ClipType.ctUnion,out,rule,rule)) throw Error('section');
+  const positive=rings=>rings.filter(p=>Clipper.Clipper.Orientation(p)).length;
+  return out.length===paths.length && positive(out)===positive(paths)?out:paths;
+}
+
+export function sliceFdm(mesh,nozzle,centre,gaps=[]) {
   const {faces,bounds}=readStudioStl(mesh,true);
   const size=bounds.map(([lo,hi])=>hi-lo);
   if(nozzle<0.2 || nozzle>1 || !Number.isFinite(nozzle) || centre.length!==2 ||
@@ -104,9 +150,16 @@ export function sliceFdm(mesh,nozzle,centre) {
   }
   const pitch=Math.round(nozzle*1000);
   const origin=centre.map((v,i)=>v-size[i]/2-bounds[i][0]);
+  const patches=new Map();
+  if(gaps.length>500) throw Error('budget');
+  for(const p of gaps) {
+    const layer=Math.ceil(p.z/h-1e-7)-1;
+    if(!patches.has(layer)) patches.set(layer,[]);
+    patches.get(layer).push({X:1000*(p.x-origin[0]),Y:1000*(p.y-origin[1])});
+  }
   const lines=['; AIVEXUS FDM preview v1','; Simulation only - no machine startup or shutdown','G21','G90','M83'];
   let last,width,segments=0;
-  const unresolved=[];
+  const unresolved=[],reinforced=[];
   function move(p,deposit) {
     if(lines.length>1500000) throw Error('budget');
     const x=p.X/1000+origin[0],y=p.Y/1000+origin[1];
@@ -122,7 +175,9 @@ export function sliceFdm(mesh,nozzle,centre) {
   }
   for(const [i,active] of bins.entries()) {
     const z=((i+1)*h).toFixed(3);
-    const polygons=contours(active,bounds[2][0]+(i+phase(i))*h);
+    const section=contours(active,bounds[2][0]+(i+phase(i))*h);
+    const polygons=patches.has(i)?reinforceSection(section,patches.get(i),pitch,size):section;
+    if(polygons!==section) reinforced.push(z);
     // If erosion eliminates a closed feature, retry with a narrower bead.
     // Never consider a missing hole or island a successful repair.
     const survives=(poly)=>shells.some(s=>{
@@ -151,5 +206,5 @@ export function sliceFdm(mesh,nozzle,centre) {
   lines.push('; use_volumetric_e = 0','; filament_diameter = 1.75','; extrusion_multiplier = 1',
     '; use_relative_e_distances = 1','; z_offset = 0','; nozzle_diameter = '+nozzle,
     '; first_layer_height = '+h,'; layer_height = '+h);
-  return {unresolved,code:lines.join('\n'),segments,count};
+  return {unresolved,reinforced,code:lines.join('\n'),segments,count};
 }

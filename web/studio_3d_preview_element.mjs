@@ -324,6 +324,7 @@ class AivexusStlPreview extends HTMLElement {
           <p>${language==='fr'?'AprÃ¨s dÃ©coupage, ajoutez le G-code texte PrusaSlicer 2.x du mÃªme objet. Un seul objet non pivotÃ©, couches constantes, extrusion absolue ou relative. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta o relativa. Indica il centro XY in mm.'}</p>
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
+          <button type="button" data-local-cancel hidden>${language==='fr'?'Annuler le calcul':'Annulla calcolo'}</button>
           <button type="button" data-local-slice>${language==='fr'?'Renforcer, découper et vérifier':'Rinforza, genera e verifica G-code'}</button>
           <p>${language==='fr'?'Simulation locale FDM · plateau 220 × 220 mm · hauteur 350 mm · PLA 1,75 mm · remplissage plein, sans supports ni chauffe. Ne pas envoyer à une imprimante.':'Simulazione locale FDM · piano 220 × 220 mm · altezza 350 mm · PLA 1,75 mm · riempimento pieno, senza supporti né riscaldamento. Non inviare alla stampante.'}</p>
           <a data-local-download hidden download="aivexus-preview.gcode.txt">${language==='fr'?'Télécharger la simulation':'Scarica G-code per simulazione'}</a>
@@ -372,11 +373,13 @@ class AivexusStlPreview extends HTMLElement {
     const simulation=auditPanel.querySelector('[data-local-download]');
     const sources=new Map();
     const local=(it,fr)=>language==='fr'?fr:it;
+    const cancelSlice=auditPanel.querySelector('[data-local-cancel]');
     let activeWorker;
     function resetAudit() {
       if(simulation.href) URL.revokeObjectURL(simulation.href);
       simulation.hidden=true;
       simulation.removeAttribute('href');
+      cancelSlice.hidden=true;
       activeWorker?.terminate();
       activeWorker=null;
       if(auditLink.hasAttribute('href')) URL.revokeObjectURL(auditLink.href);
@@ -431,7 +434,8 @@ class AivexusStlPreview extends HTMLElement {
       try {
         const worker=new Worker(new URL('./studio_3d_gcode.mjs',import.meta.url),{type:'module'});
         activeWorker=worker;
-        const stop=()=>{worker.terminate();activeWorker=null;};
+        cancelSlice.hidden=false;
+        const stop=()=>{worker.terminate();activeWorker=null;cancelSlice.hidden=true;};
         worker.onerror=()=>{
           if(worker!==activeWorker) return;
           auditResult.textContent=failure('worker');
@@ -455,12 +459,18 @@ class AivexusStlPreview extends HTMLElement {
               auditResult.textContent=data.count+local(' strati · ',' couches · ')+data.segments+
                 local(' estrusioni. ',' extrusions. ')+(total?local('Copertura stimata: ','Couverture estimée : ')+covered+'/'+total+'. ':
                   local('Nessuna sezione critica campionata.','Aucune section critique échantillonnée.'));
+              if(data.reinforced.length) {
+                auditResult.textContent+=local('Rinforzo aggiuntivo nei soli percorsi a Z (mm): ','Renfort des trajectoires uniquement aux hauteurs Z (mm) : ')+
+                  data.reinforced.slice(0,20).join(', ')+'. ';
+              }
               if(data.unresolved.length) {
                 auditResult.textContent+=local('Contorni persi a Z (mm): ','Contours perdus à Z (mm) : ')+data.unresolved.slice(0,20).join(', ');
-              } else if(missing.length) {
+              }
+              if(missing.length) {
                 auditResult.textContent+=local('Copertura incompleta. Quote Z: ','Couverture incomplète. Hauteurs Z : ')+
                   [...new Set(missing.map(p=>p.z.toFixed(2)))].slice(0,30).join(', ');
               } else {
+                if(data.unresolved.length) {stop();return;}
                 simulation.href=URL.createObjectURL(new Blob([data.code],{type:'text/plain'}));
                 simulation.hidden=false;
               }
@@ -496,6 +506,7 @@ class AivexusStlPreview extends HTMLElement {
       auditCode.value='';
       runAudit();
     });
+    cancelSlice.addEventListener('click',resetAudit);
     auditPanel.querySelector('[data-local-slice]').addEventListener('click',()=>runAudit(true));
     auditCode.addEventListener('change',runAudit);
     auditPanel.querySelectorAll('input[type=number]').forEach(field=>{
