@@ -25,6 +25,7 @@ class ChatLocalModelMenu extends StatelessWidget {
     required this.compact,
     required this.onSelected,
     required this.child,
+    this.onBoundedVulkanProbe,
   });
 
   final ModelDownloadState state;
@@ -35,12 +36,17 @@ class ChatLocalModelMenu extends StatelessWidget {
   final bool compact;
   final ValueChanged<String> onSelected;
   final Widget child;
+  final VoidCallback? onBoundedVulkanProbe;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final loaded = state is ModelsLoaded ? state as ModelsLoaded : null;
     final installed = validatedLocalMenuModels(state);
+    final selectedId = loaded?.selectedModelId;
+    final canOfferProbe = !automatic && onBoundedVulkanProbe != null &&
+        selectedId != null && installed.any((model) =>
+            model.id == selectedId || model.effectiveRuntimeModelId == selectedId);
     return PopupMenuButton<String>(
       key: const Key('chat-local-model-selector'),
       tooltip: [
@@ -94,6 +100,15 @@ class ChatLocalModelMenu extends StatelessWidget {
                       : 'no_local_model',
             )),
           ),
+        if (canOfferProbe) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem<String>(
+            key: const ValueKey('chat-local-bounded-vulkan-probe'),
+            // No model ID: this is an independent explicit action.
+            onTap: onBoundedVulkanProbe,
+            child: Text(l10n.t('local_bounded_vulkan_probe')),
+          ),
+        ],
         if (automatic && displayName != null)
           PopupMenuItem<String>(
             enabled: false,
