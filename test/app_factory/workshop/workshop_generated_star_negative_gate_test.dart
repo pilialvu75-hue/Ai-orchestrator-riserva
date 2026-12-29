@@ -121,6 +121,72 @@ class HomeScreen extends StatelessWidget {
     }
   });
 
+  testWidgets('whole-view pixel capture rejects distinct synthetic controls',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    void checkRenderedControl(
+        RenderedStellaVisual shot, Color expected, String scenario) {
+      expect(shot.fivePointSilhouette, isTrue,
+          reason: '$scenario: width=${shot.approximateWidthRatio}, '
+              'center=0x${shot.centerColor.toARGB32().toRadixString(16)}, '
+              'blackCorners=${shot.blackCorners}');
+      expectStellaState(shot, expected);
+    }
+
+    // QA-only controls, never claimed as LLM-generated applications.
+    // Use runApp without a RepaintBoundary or known product widget lookup,
+    // exactly as the independent emitted-entrypoint harness captures.
+    for (final scenario in ['correct', 'circle', 'background', 'sequence']) {
+      runApp(MaterialApp(
+        // The whole view includes Flutter's debug-only corner banner unless
+        // this synthetic control disables it. Product source is untouched.
+        debugShowCheckedModeBanner: false,
+        key: ValueKey(scenario),
+        home: _VisualAcceptanceControl(
+          broken: false,
+          circleOnly: scenario == 'circle',
+          wrongBackground: scenario == 'background',
+          wrongSequence: scenario == 'sequence',
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final first = await captureStellaView(tester);
+      if (scenario == 'circle' || scenario == 'background') {
+        expect(() => expectStellaState(first, Colors.red),
+            throwsA(isA<TestFailure>()), reason: scenario);
+        if (scenario == 'circle') {
+          expect(first.blackCorners, isTrue);
+          expect(first.centerColor.toARGB32(), Colors.red.toARGB32());
+          expect(first.approximateWidthRatio, closeTo(0.6, 0.045));
+          expect(first.fivePointSilhouette, isFalse);
+        } else {
+          expect(first.blackCorners, isFalse);
+        }
+        continue;
+      }
+
+      checkRenderedControl(first, Colors.red, '$scenario initial');
+      const colors = [Colors.green, Colors.blue, Colors.yellow, Colors.red];
+      for (final expected in colors) {
+        await tester.tapAt(const Offset(160, 240));
+        await tester.pumpAndSettle();
+        final shot = await captureStellaView(tester);
+        if (scenario == 'sequence' && expected == Colors.green) {
+          expect(() => expectStellaState(shot, expected),
+              throwsA(isA<TestFailure>()));
+          expect(shot.blackCorners, isTrue);
+          expect(shot.fivePointSilhouette, isTrue);
+          break;
+        }
+        checkRenderedControl(shot, expected, '$scenario after tap');
+      }
+    }
+  });
+
   test('Android AAPT2 rejects malformed generated drawable XML', () async {
     // Mandatory in the existing Android First App GitHub Actions workflow.
     // Other non-Android environments may lack the SDK and skip this fixture.
@@ -182,8 +248,16 @@ class HomeScreen extends StatelessWidget {
 /// Test-only controls used to qualify the visual acceptance independently of
 /// generated widget class names. The detector observes rendered pixels.
 class _VisualAcceptanceControl extends StatefulWidget {
-  const _VisualAcceptanceControl({required this.broken});
+  const _VisualAcceptanceControl({
+    required this.broken,
+    this.circleOnly = false,
+    this.wrongBackground = false,
+    this.wrongSequence = false,
+  });
   final bool broken;
+  final bool circleOnly;
+  final bool wrongBackground;
+  final bool wrongSequence;
   @override
   State<_VisualAcceptanceControl> createState() =>
       _VisualAcceptanceControlState();
@@ -201,7 +275,7 @@ class _VisualAcceptanceControlState extends State<_VisualAcceptanceControl> {
   Widget build(BuildContext context) {
     final side = widget.broken ? 100.0 : MediaQuery.sizeOf(context).width * 0.6;
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: widget.wrongBackground ? Colors.white : Colors.black,
       body: Center(
         child: GestureDetector(
           onTap: () => setState(() {
@@ -209,16 +283,16 @@ class _VisualAcceptanceControlState extends State<_VisualAcceptanceControl> {
               _wrongColor = Color.fromARGB(255, _random.nextInt(256),
                   _random.nextInt(256), _random.nextInt(256));
             } else {
-              _index = (_index + 1) % _colors.length;
+              _index = (_index + (widget.wrongSequence ? 2 : 1)) % _colors.length;
             }
           }),
-          child: widget.broken
+          child: widget.broken || widget.circleOnly
               ? Container(
                   width: side,
                   height: side,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: _wrongColor,
+                    color: widget.broken ? _wrongColor : _colors[_index],
                   ),
                 )
               : CustomPaint(
