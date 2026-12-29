@@ -543,3 +543,53 @@ test('continuity rejection gives only enumerated reason and optional one-based p
       continuityReason,...(panel==null?{}:{panel})});
   }
 });
+
+test('only exact recovery capability can return a state-stripped draft; cached clients remain 502',async()=>{
+  for (const style of ['manga','photo_color','photo_bw']) {
+    for (const capability of [undefined,0,'1',true,1]) {
+      const modern=capability===1;
+      const request={...riceStoryInput,characters:[{...riceStoryInput.characters[0],style}],
+        ...(capability===undefined?{}:{continuityRecoveryReview:capability})};
+      const good={scene:'C1 eats rice',caption:'Caption',dialogue:'Hello',castIndices:[0],
+        speeches:[{speakerIndex:0,text:'Hello'}],
+        state:{locationId:'L1',propIds:['P1','P2'],wardrobeIds:[],transition:''}};
+      const valid=Array.from({length:4},()=>({...good}));
+      const broken=[valid[0],{...good,state:{...good.state,propIds:['P1']}},...valid.slice(2)];
+      const ordinary=valid.map(({state,...base})=>base);
+      const cases=[
+        [{continuity:riceContinuity,panels:broken},modern?200:502,'transition_missing_for_change',2],
+        [{continuity:riceContinuity,panels:valid},200,null,null],
+        [{panels:ordinary},200,null,null],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],state:undefined},...valid.slice(2)]},modern?200:502,'panel_state_missing',2],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],castIndices:[1]},...valid.slice(2)]},502,null,null],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],speeches:[{speakerIndex:1,text:'Hello'}]},...valid.slice(2)]},502,null,null],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],scene:''},...valid.slice(2)]},502,null,null],
+      ];
+      for (const [story,status,reason,panel] of cases) {
+        let calls=0;
+        const response=await planComicStory({run:async(_,params)=>{
+          calls++; assert.equal(params.store,false);
+          assert.equal(JSON.parse(params.messages[1].content).location,request.where);
+          assert.ok(!Object.hasOwn(JSON.parse(params.messages[1].content),'continuityRecoveryReview'));
+          return {choices:[{finish_reason:'stop',message:{content:JSON.stringify(story)}}]};
+        }},request);
+        assert.equal(calls,1);assert.equal(response.status,status);
+        const body=await response.json();
+        if(reason && modern) {
+          assert.deepEqual(body,{version:2,panels:ordinary,recoveryNeedsReview:true,
+            continuityReason:reason,panel,model:'@cf/google/gemma-4-26b-a4b-it'});
+        } else if(reason) {
+          assert.deepEqual(body,{error:'comic_story_invalid',validationStage:'continuity',
+            continuityReason:reason,panel});
+        } else if(status===200) {
+          assert.equal('recoveryNeedsReview' in body,false);
+          assert.deepEqual(body.panels,story.panels);
+        } else {
+          assert.equal(body.error,'comic_story_invalid');
+          assert.equal('recoveryNeedsReview' in body,false);
+          assert.equal('panels' in body,false);
+        }
+      }
+    }
+  }
+});

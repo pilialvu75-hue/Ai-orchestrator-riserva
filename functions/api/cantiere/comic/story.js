@@ -39,7 +39,8 @@ function safeInput(raw) {
     if (!name) return null;
     characters.push({ name, style: rawCharacter.style, mode: rawCharacter.mode });
   }
-  return { where, event, characters, panelCount, language };
+  return { where, event, characters, panelCount, language,
+    recoveryReview: raw.continuityRecoveryReview === 1 };
 }
 
 // The text model's cast declaration must agree with the exact identities
@@ -154,7 +155,7 @@ function readSpeeches(raw, castIndices, dialogue) {
     ? speeches : null;
 }
 
-function extractStory(raw, expectedCount, castSize) {
+function extractStory(raw, expectedCount, castSize, recoveryReview) {
   const invalid = (validationStage, panel) => ({
     validationStage, ...(panel == null ? {} : { panel }),
   });
@@ -195,9 +196,18 @@ function extractStory(raw, expectedCount, castSize) {
       ...(rawPanel.state == null ? {} : {state: rawPanel.state}) });
   }
   const continuity = readContinuity(parsed.continuity, panels, castSize);
-  return continuity.continuityReason
-    ? {validationStage:'continuity',...continuity}
-    : {story: {panels, ...continuity}};
+  // Base scenes and cast/speech have already passed every original check.
+  // Discard all untrustworthy optional state, including any earlier normalized
+  // panels, and return a draft that the client MUST review as structured state.
+  // Never send unchecked continuity or synthesize replacement descriptors.
+  if (continuity.continuityReason) {
+    // Older cached clients cannot enforce mandatory recovery review. Keep their
+    // existing 502 behavior unless the request opts into the exact protocol.
+    if (!recoveryReview) return {validationStage:'continuity',...continuity};
+    return {story: {panels: panels.map(({state, ...base}) => base),
+      recoveryNeedsReview: true, ...continuity}};
+  }
+  return {story: {panels, ...continuity}};
 }
 
 // Only sanitized public error codes; never return a provider response or
@@ -258,7 +268,7 @@ export async function planComicStory(ai, input) {
   }
   const completion = readCompletion(reply);
   if (completion.error) return json({ error: completion.error }, 502);
-  const result = extractStory(completion.text, valid.panelCount, cast.length);
+  const result = extractStory(completion.text, valid.panelCount, cast.length, valid.recoveryReview);
   return result.story ? json({ version: 2, ...result.story, model: MODEL }) :
     json({ error: 'comic_story_invalid', validationStage: result.validationStage,
       ...(result.continuityReason == null ? {} : {continuityReason: result.continuityReason}),

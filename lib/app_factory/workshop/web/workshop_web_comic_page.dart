@@ -352,7 +352,11 @@ List<({String prompt, List<Uint8List> references})> comicPanelInputs(
 }
 
 class _PendingComicStory {
-  _PendingComicStory(this.scenes, this.plan, this.ownerLocation);
+  _PendingComicStory(this.scenes, this.plan, this.ownerLocation,
+      {this.recoveryReason, this.recoveryPanel});
+  final String? recoveryReason;
+  final int? recoveryPanel;
+  bool get recoveryNeedsReview => recoveryReason != null;
   final List<ComicScene> scenes;
   final ComicContinuityPlan? plan;
   final String ownerLocation;
@@ -577,6 +581,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
           'where': ownerLocation,
           'event': _event.text.trim(),
           'version': 2,
+          'continuityRecoveryReview': 1,
           'panelCount': _panelCount,
           'language': WorkshopWebLanguageScope.maybeOf(context)?.code ?? 'it',
           'characters': _characters.map((c) =>
@@ -663,10 +668,35 @@ class _ComicState extends State<WorkshopWebComicPage> {
       }
       // Legacy and structured storyboards both need an explicit owner review.
       comicPanelInputs(_characters, scenes);
+      final recovery = json['recoveryNeedsReview'] == true;
+      String? recoveryReason;
+      int? recoveryPanel;
+      if (recovery) {
+        final code = json['continuityReason'], panel = json['panel'];
+        const globalReasons = <String>{'continuity_shape', 'locations_invalid',
+          'props_invalid', 'wardrobe_invalid'};
+        final panelRequired = code is String && !globalReasons.contains(code);
+        // A recovery marker is accepted only with the closed reason enum and
+        // no optional state at all. Never reinterpret malformed metadata as
+        // an ordinary legacy storyboard with its optional raw mode.
+        if (code is! String || !_comicContinuityReasonCodes.contains(code) ||
+            json.containsKey('continuity') ||
+            (json['panels'] as List).any((row) => (row as Map).containsKey('state')) ||
+            json.containsKey('panel') != panelRequired ||
+            (panelRequired && (panel is! int || panel < 1 || panel > _panelCount))) {
+          throw StateError('Storyboard IA non valido.');
+        }
+        recoveryReason = code;
+        recoveryPanel = panel as int?;
+      } else if (json.containsKey('recoveryNeedsReview') ||
+          json.containsKey('continuityReason') || json.containsKey('panel')) {
+        throw StateError('Storyboard IA non valido.');
+      }
       final plan = comicContinuityFromJson(json['continuity'], states,
         scenes.map((scene) => scene.castIndices).toList(), _characters.length);
       if (!mounted) return;
-      setState(() => _pendingStory = _PendingComicStory(scenes, plan, ownerLocation));
+      setState(() => _pendingStory = _PendingComicStory(scenes, plan, ownerLocation,
+        recoveryReason: recoveryReason, recoveryPanel: recoveryPanel));
       await _reviewPendingStory();
     } catch (error) {
       if (mounted) setState(() =>
@@ -700,6 +730,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
     final review = await showDialog<ComicContinuityReview>(
       context: context,
       builder: (_) => ComicContinuityEditor(initial: pending.plan,
+        recoveryNeedsReview: pending.recoveryNeedsReview,
+        recoveryReason: pending.recoveryReason, recoveryPanel: pending.recoveryPanel,
         previousReview: pending.acceptedReview,
         actions: pending.scenes.map((scene) => scene.scene).toList(),
         ownerLocation: pending.ownerLocation,
@@ -714,6 +746,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
     if (review == null) {
       setState(() => _notice = 'Storyboard pronto: rivedilo senza una nuova richiesta IA.');
       return;
+    }
+    if (pending.recoveryNeedsReview && review.plan == null) {
+      throw StateError('Stato del fumetto non valido. Verifica luoghi, oggetti e transizioni.');
     }
     // Keep the accepted editable state and original local photos if any
     // normalization/preflight fails before the first illustration request.
