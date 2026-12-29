@@ -201,9 +201,11 @@ class AndroidVulkanExperimentPermit {
 /// allocation or a measured VRAM value on shared-memory Android devices.
 class AndroidVulkanPartialPlan {
   const AndroidVulkanPartialPlan(this.layers, this.weightBytes,
-      this.estimatedAdditionalBytes);
+      this.estimatedAdditionalBytes, {this.selectedProfile = profile});
   final int layers, weightBytes, estimatedAdditionalBytes;
   static const profile = ResourceProfile(1536, 64, 16, 'vulkan_partial_headroom');
+  static const wideProbeProfile = ResourceProfile(1536, 128, 16, 'vulkan_probe_wide_batch');
+  final ResourceProfile selectedProfile;
 }
 
 /// Scope and cache-provenance rules are shared by production and behavioral
@@ -356,12 +358,13 @@ class AndroidVulkanMemoryAdmission {
     required int modelBytes, required int requestedGpuLayers,
     required String backend, required List<int> blockBytes,
     required int maxLayers,
+    bool wideLogicalBatch = false,
   }) {
     if (maxLayers < 1 || maxLayers > explicitPartialProbeMaxLayers) return null;
     return _partialPlan(sample, modelBytes: modelBytes,
         requestedGpuLayers: requestedGpuLayers, backend: backend,
         blockBytes: blockBytes, maxLayers: maxLayers,
-        requireColdHeadroomRefusal: false);
+        requireColdHeadroomRefusal: false, wideLogicalBatch: wideLogicalBatch);
   }
 
   static AndroidVulkanPartialPlan? _partialPlan(ResourceSample? sample, {
@@ -369,6 +372,7 @@ class AndroidVulkanMemoryAdmission {
     required String backend, required List<int> blockBytes,
     required int maxLayers,
     bool requireColdHeadroomRefusal = true,
+    bool wideLogicalBatch = false,
   }) {
     final refusal = coldRefusal(sample, modelBytes: modelBytes,
         requestedGpuLayers: requestedGpuLayers, backend: backend);
@@ -388,8 +392,13 @@ class AndroidVulkanMemoryAdmission {
     const minimumWorkspaceBytes = 256 * 1024 * 1024;
     final scaledWorkspaceBytes = modelBytes ~/ 8 +
         (modelBytes % 8 == 0 ? 0 : 1);
-    final workspaceBytes = scaledWorkspaceBytes > minimumWorkspaceBytes
+    final baseWorkspaceBytes = scaledWorkspaceBytes > minimumWorkspaceBytes
         ? scaledWorkspaceBytes : minimumWorkspaceBytes;
+    // Same KV/context and microbatch graph capacity. Reserve additional
+    // headroom for the larger host logical batch and transient allocations.
+    // This is a conservative allowance, not a measured native peak.
+    final workspaceBytes = baseWorkspaceBytes +
+        (wideLogicalBatch ? 16 * 1024 * 1024 : 0);
     final reading = sample!;
     final remaining = reading.availableBytes! -
         reading.thresholdBytes! - headroomBytes - workspaceBytes;
@@ -408,7 +417,9 @@ class AndroidVulkanMemoryAdmission {
     }
     if (selected == 0) return null;
     return AndroidVulkanPartialPlan(selected, weightBytes,
-        workspaceBytes + 2 * weightBytes);
+        workspaceBytes + 2 * weightBytes,
+        selectedProfile: wideLogicalBatch ? AndroidVulkanPartialPlan.wideProbeProfile
+            : AndroidVulkanPartialPlan.profile);
   }
 
   static AndroidVulkanMemoryRefusal? residentRefusal(ResourceSample? sample) {
@@ -507,7 +518,8 @@ class AndroidVulkanMemoryAdmission {
         final plan = adaptiveBlockBytes == null || selectPartial == null ? null :
             planExplicitPartialProbe(sample, modelBytes: modelBytes,
                 requestedGpuLayers: requestedGpuLayers, backend: backend,
-                blockBytes: adaptiveBlockBytes, maxLayers: explicitPartialProbeMaxLayers);
+                blockBytes: adaptiveBlockBytes, maxLayers: explicitPartialProbeMaxLayers,
+                wideLogicalBatch: true);
         if (plan == null) {
           throw const AndroidVulkanMemoryRefusal('probe_budget_unavailable',
               'Nessuna geometria Vulkan adattativa verificabile per questa prova.');

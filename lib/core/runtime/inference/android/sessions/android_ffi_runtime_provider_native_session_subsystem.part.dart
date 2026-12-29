@@ -315,7 +315,7 @@ class _AndroidFfiNativeSessionSubsystem {
           adaptivePartial = true;
           adaptivePath = true;
           selectedGpuLayers = plan.layers;
-          profile = AndroidVulkanPartialPlan.profile;
+          profile = plan.selectedProfile;
           _log('[RESOURCE_ADAPTIVE_VULKAN] action=${boundedPartialProbe ? 'probe' : 'partial'} '
               'requested_layers=$desiredGpuLayers selected_layers=$selectedGpuLayers '
               'weight_bytes=${plan.weightBytes} '

@@ -96,6 +96,8 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
             const SizedBox(height: 8),
             const Text('La prova adattativa verifica la RAM e la temperatura, '
                 'sceglie i layer reali disponibili fino a 14 e richiede un motore non residente. '
+                'Questa prova confronta batch logico 128 (microbatch 16 invariato), '
+                'con 16 MiB di riserva aggiuntiva. '
                 'La stima di memoria resta obbligatoria e non si riavvia una sessione sana.'),
           ],
           const SizedBox(height: 12),

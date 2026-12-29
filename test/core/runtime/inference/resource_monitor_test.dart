@@ -75,6 +75,8 @@ void main() {
     expect(plan?.layers, 4);
     expect(plan?.weightBytes, 256 << 20);
     expect(plan?.estimatedAdditionalBytes, (model ~/ 8) + (512 << 20));
+    expect(plan?.selectedProfile.batch, 64);
+    expect(plan?.selectedProfile.microBatch, 16);
     expect(AndroidVulkanPartialPlan.profile.context, 1536);
     expect(AndroidVulkanPartialPlan.profile.batch, 64);
 
@@ -98,11 +100,11 @@ void main() {
   test('explicit partial probe shares exact budget, without changing ordinary cap', () {
     const model = 2382 << 20;
     final blocks = List<int>.filled(32, 64 << 20);
-    AndroidVulkanPartialPlan? plan(int availableMiB, {int cap = 14}) =>
+    AndroidVulkanPartialPlan? plan(int availableMiB, {int cap = 14, bool wide = false}) =>
         AndroidVulkanMemoryAdmission.planExplicitPartialProbe(
           androidRam(availableMiB, thresholdMiB: 390),
           modelBytes: model, requestedGpuLayers: 50, backend: 'VULKAN',
-          blockBytes: blocks, maxLayers: cap);
+          blockBytes: blocks, maxLayers: cap, wideLogicalBatch: wide);
     for (final (available, layers) in [(1765, 4), (2100, 7),
       (2480, 10), (2991, 13), (2992, 14), (3200, 14), (2100, 7)]) {
       final result = plan(available);
@@ -121,6 +123,16 @@ void main() {
     // A one-shot explicit benchmark can still compare bounded geometry when
     // the original full estimate fits. Ordinary full admission is unchanged.
     expect(plan(3284)?.layers, 14);
+    expect(plan(2992, wide: true)?.layers, 13);
+    expect(plan(3008, wide: true)?.layers, 14);
+    final wide = plan(3200, wide: true)!;
+    expect(wide.weightBytes, plan(3200)?.weightBytes);
+    expect(wide.estimatedAdditionalBytes, plan(3200)!.estimatedAdditionalBytes + (16 << 20));
+    expect(wide.selectedProfile.context, 1536);
+    expect(wide.selectedProfile.batch, 128);
+    expect(wide.selectedProfile.microBatch, 16);
+    expect(plan(1330)?.layers, 1);
+    expect(plan(1330, wide: true), isNull);
   });
 
   test('explicit partial probe refuses the same unsafe or incomplete evidence', () {
@@ -177,11 +189,13 @@ void main() {
       isCancelled: () => cancelled, create: () async { creates++; return 42; },
     );
     final accepted = permit();
-    expect(await attempt(reading(2992), accepted, weights: blocks), 42);
+    expect(await attempt(reading(3008), accepted, weights: blocks), 42);
     expect(selected?.layers, 14);
     expect(accepted.requestedGpuLayers, 50);
     expect(accepted.selectedGpuLayers, 14);
-    expect(accepted.minimumAvailableBytes, 2992 << 20);
+    expect(accepted.minimumAvailableBytes, 3008 << 20);
+    expect(selected?.selectedProfile.batch, 128);
+    expect(selected?.selectedProfile.microBatch, 16);
     expect(accepted.maximumBatteryTemperatureDeciC, 350);
     accepted.observeProbeSample(reading(2100, temperature: 400));
     expect(accepted.minimumAvailableBytes, 2100 << 20);
