@@ -617,6 +617,8 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
           
         // STATUS 2: End Of Stream (EOS) raggiunto con successo nativo
         } else if (status == 2) {
+          // Native completion is confirmed before emitting the final chunk.
+          flowState.nativeCancellation.observeNativeEos();
           _classifyFirstTokenTermination(
             flowState: flowState,
             attemptState: attemptState,
