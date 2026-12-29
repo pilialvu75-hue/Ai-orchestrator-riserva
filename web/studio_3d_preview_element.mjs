@@ -324,6 +324,9 @@ class AivexusStlPreview extends HTMLElement {
           <p>${language==='fr'?'AprÃ¨s dÃ©coupage, ajoutez le G-code texte PrusaSlicer 2.x du mÃªme objet. Un seul objet non pivotÃ©, couches constantes, extrusion absolue ou relative. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta o relativa. Indica il centro XY in mm.'}</p>
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
+          <button type="button" data-local-slice>${language==='fr'?'Renforcer, découper et vérifier':'Rinforza, genera e verifica G-code'}</button>
+          <p>${language==='fr'?'Simulation locale FDM · plateau 220 × 220 mm · hauteur 350 mm · PLA 1,75 mm · remplissage plein, sans supports ni chauffe. Ne pas envoyer à une imprimante.':'Simulazione locale FDM · piano 220 × 220 mm · altezza 350 mm · PLA 1,75 mm · riempimento pieno, senza supporti né riscaldamento. Non inviare alla stampante.'}</p>
+          <a data-local-download hidden download="aivexus-preview.gcode.txt">${language==='fr'?'Télécharger la simulation':'Scarica G-code per simulazione'}</a>
           <label>G-code (160 MB) <input type="file" data-input-path accept=".gcode,.gco"></label>
           <p data-path-status role="status"></p>
           <p>${language==='fr'?'Estimation sur cinq points par section fine dÃ©tectÃ©e avec le diamÃ¨tre de buse, hors supports. VÃ©rifiez le placement et les trajectoires dans le trancheur. Aucune commande exÃ©cutÃ©e.':'Stima su cinque punti per sezione sottile rilevata rispetto al diametro ugello, supporti esclusi. Controlla posizione e percorsi nello slicer. Nessun comando viene eseguito.'}</p>
@@ -366,10 +369,14 @@ class AivexusStlPreview extends HTMLElement {
     const auditLink=auditPanel.querySelector('[data-path-copy]');
     const auditSource=auditPanel.querySelector('[data-source-variant]');
     const auditHint=auditPanel.querySelector('[data-path-result]');
+    const simulation=auditPanel.querySelector('[data-local-download]');
     const sources=new Map();
     const local=(it,fr)=>language==='fr'?fr:it;
     let activeWorker;
     function resetAudit() {
+      if(simulation.href) URL.revokeObjectURL(simulation.href);
+      simulation.hidden=true;
+      simulation.removeAttribute('href');
       activeWorker?.terminate();
       activeWorker=null;
       if(auditLink.hasAttribute('href')) URL.revokeObjectURL(auditLink.href);
@@ -395,10 +402,11 @@ class AivexusStlPreview extends HTMLElement {
       auditSource.append(option);
       if(sources.size===1) auditSource.value=id;
     }
-    function runAudit() {
+    function runAudit(auto=false) {
+      const slice=auto===true;
       resetAudit();
       const stl=sources.get(auditSource.value) || auditStl.files[0];
-      const gcode=auditCode.files[0];
+      const gcode=slice?null:auditCode.files[0];
       if(!stl) {
         auditResult.textContent=local('Scegli lo STL prima del rinforzo.','Choisissez le STL avant renfort.');
         return;
@@ -408,6 +416,9 @@ class AivexusStlPreview extends HTMLElement {
       const wall=wallField.value==='' && !wallField.validity.badInput ? nozzle : wallField.valueAsNumber;
       const centre=[...auditPanel.querySelectorAll('[data-centre]')].map(e=>e.valueAsNumber);
       const failure=code=>{
+        if(code==='thin') return local('Pareti insufficienti dopo il rinforzo. Modifica lo spessore.','Parois insuffisantes apr\u00e8s renfort. Modifiez la paroi.');
+        if(code==='bed') return local('Verifica ugello (0,2–1 mm), centro e volume 220 × 220 × 350 mm.','Vérifiez la buse (0,2–1 mm), le centre et le volume 220 × 220 × 350 mm.');
+        if(code==='section') return local('Sezione non risolta. Rivedi le pareti o cambia orientamento.','Section non résolue. Revoyez les parois ou changez d’orientation.');
         if(code==='wall') return local('Parete minima: dal diametro ugello fino a 1 mm.','Paroi minimale : du diamÃ¨tre de buse Ã  1 mm.');
         if(code==='alignment') return local('Quote o centratura diverse: controlla posizione, scala e orientamento.','Dimensions ou centrage diffÃ©rents : vÃ©rifiez la position, les dimensions et lâ€™orientation.');
         if(code==='topology' || code==='faces') return local('Mesh aperta o incoerente. Correggi lo STL nello slicer.','Maillage ouvert ou incohÃ©rent. Corrigez le STL dans le trancheur.');
@@ -435,11 +446,26 @@ class AivexusStlPreview extends HTMLElement {
               ' mm Â· '+local('Sezioni sottili stimate: ','Sections fines estimÃ©es : ')+before+' â†’ '+remaining+'. '+
               local('Minimo orizzontale stimato: ','Minimum horizontal estimÃ© : ')+data.summary.minimum.toFixed(3)+' mm. ';
             if(remaining) auditHint.textContent+=local('Rinforzo locale incompleto. Mantieni lo STL originale e rivedi le pareti.','Renfort local incomplet. Gardez le STL original et revoyez les parois.');
-            if(data.copy) {
+            if(data.copy && (!data.code || (!data.unresolved.length && !data.paths.missing.length))) {
               auditLink.href=URL.createObjectURL(new Blob([data.copy],{type:'model/stl'}));
               auditLink.hidden=false;
             }
-            if(!before || !gcode) {
+            if(data.code) {
+              const {covered,total,missing}=data.paths;
+              auditResult.textContent=data.count+local(' strati · ',' couches · ')+data.segments+
+                local(' estrusioni. ',' extrusions. ')+(total?local('Copertura stimata: ','Couverture estimée : ')+covered+'/'+total+'. ':
+                  local('Nessuna sezione critica campionata.','Aucune section critique échantillonnée.'));
+              if(data.unresolved.length) {
+                auditResult.textContent+=local('Contorni persi a Z (mm): ','Contours perdus à Z (mm) : ')+data.unresolved.slice(0,20).join(', ');
+              } else if(missing.length) {
+                auditResult.textContent+=local('Copertura incompleta. Quote Z: ','Couverture incomplète. Hauteurs Z : ')+
+                  [...new Set(missing.map(p=>p.z.toFixed(2)))].slice(0,30).join(', ');
+              } else {
+                simulation.href=URL.createObjectURL(new Blob([data.code],{type:'text/plain'}));
+                simulation.hidden=false;
+              }
+              stop();
+            } else if(!before || !gcode) {
               auditResult.textContent=!before
                 ?local('Nessuna sezione critica campionata.','Aucune section critique Ã©chantillonnÃ©e.')
                 :local('Affetta lo STL e carica il G-code per controllare i percorsi.','DÃ©coupez le STL et chargez le G-code pour vÃ©rifier les trajectoires.');
@@ -453,7 +479,7 @@ class AivexusStlPreview extends HTMLElement {
             stop();
           }
         };
-        worker.postMessage({stl,gcode,nozzle,wall,centre});
+        worker.postMessage({stl,gcode,nozzle,wall,centre,slice});
       } catch {
         resetAudit();
         auditResult.textContent=failure('worker');
@@ -470,6 +496,7 @@ class AivexusStlPreview extends HTMLElement {
       auditCode.value='';
       runAudit();
     });
+    auditPanel.querySelector('[data-local-slice]').addEventListener('click',()=>runAudit(true));
     auditCode.addEventListener('change',runAudit);
     auditPanel.querySelectorAll('input[type=number]').forEach(field=>{
       field.addEventListener('input',resetAudit);

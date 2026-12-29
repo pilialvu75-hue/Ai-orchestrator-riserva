@@ -156,3 +156,33 @@ test('physical nozzle and design wall target are independent on an imported slee
   assert.equal(stronger.remaining,0);
   assert.throws(()=>printReview(source,.4,.25),/wall/);
 });
+
+test('local slice emits checkable relative paths even without thin sections', async()=>{
+  const {automaticSlice}=await import('../../web/studio_3d_gcode.mjs');
+  const r=await automaticSlice(box(),.4,.4,[110,110]);
+  assert.equal(r.count,5);
+  assert.equal(r.paths.total,0);
+  assert.ok(r.segments>20);
+  assert.match(r.code,/;TYPE:Solid infill\nG1 X.*\nG1 X.* E/);
+  assert.doesNotMatch(r.code,/^[MT](?!83$)/m);
+  assert.deepEqual(r.unresolved,[]);
+  await assert.rejects(automaticSlice(box(),.4,.4,[1,1]),/bed/);
+});
+
+test('local slice reinforces a hollow STL, preserves the bore and audits the output',async()=>{
+  const {automaticSlice}=await import('../../web/studio_3d_gcode.mjs');
+  const source=ring(2,2.32,6);
+  const review=printReview(source,.4);
+  const result=await automaticSlice(source,.4,.4,[110,110]);
+  assert.ok(result.copy);
+  assert.equal(result.summary.remaining,0);
+  assert.equal(result.paths.total,5*review.before);
+  assert.equal(result.paths.covered,result.paths.total);
+  assert.deepEqual(result.unresolved,[]);
+  const empty=result.code.replace(/ E[0-9.]+ F1200/g,' E0 F1200');
+  assert.throws(()=>auditPaths(empty,review,[110,110]),/alignment/);
+  for(const line of result.code.split('\n')) {
+    const m=/^G1 X([\d.]+) Y([\d.]+)/.exec(line);
+    if(m) assert.ok(Math.hypot(+m[1]-110,+m[2]-110)>1.7);
+  }
+});
