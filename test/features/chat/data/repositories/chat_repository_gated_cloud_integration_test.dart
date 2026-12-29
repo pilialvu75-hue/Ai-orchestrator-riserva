@@ -1,3 +1,8 @@
+import 'package:ai_orchestrator/core/orchestrator/orchestrator.dart';
+import 'package:ai_orchestrator/core/orchestrator/intent_analyzer.dart';
+import 'package:ai_orchestrator/core/orchestrator/execution_engine.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/stock_local_chat_origin.dart';
 import 'dart:convert';
 
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
@@ -41,6 +46,7 @@ final class _ChatStore implements ChatLocalDataSource {
 final class _Memory extends Mock implements ConversationMemoryService {}
 final class _Mode extends Mock implements AiRuntimeSettingsService {}
 final class _Runtime extends Mock implements InferenceService {}
+final class _Executor extends Mock implements ExecutionEngine {}
 
 final class _ProtectedStorage implements HybridCloudConsentStorage {
   final values = <String, String>{};
@@ -67,6 +73,65 @@ void main() {
     registerFallbackValue(const InferenceRequest(
       sessionId: 'fallback', prompt: 'fallback',
     ));
+  });
+
+  test('ordinary Local Chat forwards only exact in-process warm provenance to Orchestrator', () async {
+    final database=_ChatStore(), memory=_Memory(), settings=_Mode(), inference=_Runtime();
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => memory.buildContext(
+      sessionId:any(named:'sessionId'), messages:any(named:'messages'),
+      userPrompt:any(named:'userPrompt'), systemPrompt:any(named:'systemPrompt'),
+      excludedMessageId:any(named:'excludedMessageId'),
+    )).thenAnswer((_) async => <ChatTurn>[]);
+    when(() => memory.storeMessageEmbedding(
+      sessionId:any(named:'sessionId'),messageId:any(named:'messageId'),
+      role:any(named:'role'),content:any(named:'content'),timestamp:any(named:'timestamp'),
+    )).thenAnswer((_) async {});
+    final requests=<InferenceRequest>[];
+    when(() => inference.stream(any())).thenAnswer((invocation) {
+      requests.add(invocation.positionalArguments.single as InferenceRequest);
+      return Stream.value(InferenceResponse.finalChunk(text:'ok',tokensGenerated:1,model:'test'));
+    });
+    final orchestrator=Orchestrator(intentAnalyzer:const IntentAnalyzer(),
+        executor:_Executor(),inferenceService:inference,runtimeSettingsService:settings);
+    final repository=ChatRepositoryImpl(localDataSource:database,
+        conversationMemoryService:memory,orchestrator:orchestrator,
+        inferenceService:inference,runtimeSettingsService:settings);
+    const system='stock synthetic source marker';
+    await StockLocalChatOrigin.run(eligible:true, sessionId:'same',prompt:'Ciao',
+        systemPrompt:system,action:()=>repository.sendMessage(
+          sessionId:'same',userPrompt:'Ciao',systemPrompt:system));
+    expect(requests.single.stockLocalWarmPrefix,isTrue);
+    expect(requests.single.stockLocalWarmPrefixRevision,StockLocalChatOrigin.historyRevision);
+    expect(requests.single.routeDirective,InferenceRouteDirective.localOnly);
+    expect(requests.single.copyWith(prompt:'changed').stockLocalWarmPrefix,isFalse);
+    expect(requests.single.copyWith(prompt:'changed').stockLocalWarmPrefixRevision,isNull);
+    expect(requests.single.copyWith(context:const [ChatTurn(role:ChatRole.user,content:'changed')])
+        .stockLocalWarmPrefix,isFalse);
+    expect(requests.single.copyWith(context:const [ChatTurn(role:ChatRole.user,content:'changed')])
+        .stockLocalWarmPrefixRevision,isNull);
+    expect(requests.single.copyWith(routeDirective:InferenceRouteDirective.cloudOnly)
+        .stockLocalWarmPrefix,isFalse);
+    await repository.sendMessage(sessionId:'same',userPrompt:'Ciao',systemPrompt:system);
+    expect(requests.last.stockLocalWarmPrefix,isFalse);
+    await StockLocalChatOrigin.run(eligible:true,sessionId:'different',prompt:'Ciao',
+        systemPrompt:system,action:()=>repository.sendMessage(
+          sessionId:'same',userPrompt:'Ciao',systemPrompt:system));
+    expect(requests.last.stockLocalWarmPrefix,isFalse);
+    when(() => memory.buildContext(
+      sessionId:any(named:'sessionId'), messages:any(named:'messages'),
+      userPrompt:any(named:'userPrompt'), systemPrompt:any(named:'systemPrompt'),
+      excludedMessageId:any(named:'excludedMessageId'),
+    )).thenAnswer((_) async {
+      // A deletion/clear occurred while the context was being assembled.
+      StockLocalChatOrigin.invalidateHistory();
+      return <ChatTurn>[];
+    });
+    await StockLocalChatOrigin.run(eligible:true,sessionId:'same',prompt:'Ciao',
+        systemPrompt:system,action:()=>repository.sendMessage(
+          sessionId:'same',userPrompt:'Ciao',systemPrompt:system));
+    expect(requests.last.stockLocalWarmPrefix,isFalse);
+    expect(requests.last.stockLocalWarmPrefixRevision,isNull);
   });
 
   Future<void> runChat({required bool allow}) async {

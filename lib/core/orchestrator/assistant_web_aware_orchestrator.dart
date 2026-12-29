@@ -134,6 +134,8 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     int? maxTokens,
     double? temperature,
     bool documentContext = false,
+    bool stockLocalWarmPrefix = false,
+    int? stockLocalWarmPrefixRevision,
     String? documentWebQuery,
     HybridCloudRuntimeSourceEvidence? trustedCloudSourceEvidence,
     CancellationToken? callerCancellationToken,
@@ -376,6 +378,11 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       // Web/tool retrieval or rewritten sport follow-ups have a different
       // source than the Chat user's literal question/system text. Do NOT
       // present them as if they came from the original Chat assembly.
+      stockLocalWarmPrefix: stockLocalWarmPrefix && retrieved == null &&
+          inferenceTopic == input && effectiveSystemPrompt == systemPrompt,
+      stockLocalWarmPrefixRevision: stockLocalWarmPrefix && retrieved == null &&
+          inferenceTopic == input && effectiveSystemPrompt == systemPrompt
+              ? stockLocalWarmPrefixRevision : null,
       trustedCloudSourceEvidence:
           inferenceTopic == input && effectiveSystemPrompt == systemPrompt
               ? trustedCloudSourceEvidence

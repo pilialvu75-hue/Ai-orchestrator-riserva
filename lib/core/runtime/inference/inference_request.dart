@@ -26,6 +26,8 @@ class InferenceRequest {
   const InferenceRequest({
     required this.sessionId,
     this.liveResidentSessionKey,
+    this.stockLocalWarmPrefix = false,
+    this.stockLocalWarmPrefixRevision,
     required this.prompt,
     this.systemPrompt,
     this.context = const [],
@@ -58,6 +60,10 @@ class InferenceRequest {
   /// Optional in-process key solely for the Windows resident Live engine.
   /// Never serialize this into cloud requests or change ordinary session IDs.
   final LiveResidentSessionKey? liveResidentSessionKey;
+  /// In-process only, app-owned ordinary stock Local chat provenance.
+  /// Never serialized into provider payloads or diagnostics.
+  final bool stockLocalWarmPrefix;
+  final int? stockLocalWarmPrefixRevision;
   final String prompt;
   final String? systemPrompt;
   final List<ChatTurn> context;
@@ -243,6 +249,12 @@ class InferenceRequest {
     bool? allowCloudProviderFailover,
     Duration? firstTokenTimeoutOverride,
   }) {
+    final retainStockWarmPrefix = stockLocalWarmPrefix &&
+        (sessionId == null || sessionId == this.sessionId) &&
+        (prompt == null || prompt == this.prompt) &&
+        (routeDirective ?? this.routeDirective) != InferenceRouteDirective.cloudOnly &&
+        (context == null || (context.length == this.context.length &&
+          context.asMap().entries.every((entry) => entry.value == this.context[entry.key])));
     return InferenceRequest(
       sessionId: sessionId ?? this.sessionId,
       // Identity is local-only, stays bound to its original request scope,
@@ -258,6 +270,8 @@ class InferenceRequest {
                   (routeDirective == null || routeDirective == this.routeDirective) &&
                   liveResidentSessionKey?.isValidFor(this.modelId, this.modelPath) == true
               ? liveResidentSessionKey : null,
+      stockLocalWarmPrefix: retainStockWarmPrefix,
+      stockLocalWarmPrefixRevision: retainStockWarmPrefix ? stockLocalWarmPrefixRevision : null,
       prompt: prompt ?? this.prompt,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       context: List.unmodifiable(context ?? this.context),

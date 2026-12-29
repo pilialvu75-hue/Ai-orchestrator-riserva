@@ -2,6 +2,12 @@ part of '../../runtime_core.dart';
 
 class _AndroidFfiSessionStateIsolator {
   _AndroidFfiSessionStateIsolator();
+  final _warmPrefix = StockQwenWarmPrefixCache();
+  int get warmPrefixEpoch => _warmPrefix.epoch;
+  StockQwenWarmPrefixMemo? takeWarmPrefix() => _warmPrefix.take();
+  void invalidateWarmPrefix() => _warmPrefix.invalidate();
+  void commitWarmPrefix(StockQwenWarmPrefixMemo? memo, int epoch) =>
+      _warmPrefix.commit(memo, epoch, StockLocalChatOrigin.historyRevision);
 
   String composePrompt(
     InferenceRequest request, {

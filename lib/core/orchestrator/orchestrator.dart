@@ -109,6 +109,8 @@ class Orchestrator {
     int? maxTokens,
     double? temperature,
     bool documentContext = false,
+    bool stockLocalWarmPrefix = false,
+    int? stockLocalWarmPrefixRevision,
     String? documentWebQuery,
     HybridCloudRuntimeSourceEvidence? trustedCloudSourceEvidence,
     CancellationToken? callerCancellationToken,
@@ -175,9 +177,13 @@ class Orchestrator {
       );
     }
 
+    final allowStockWarmPrefix = stockLocalWarmPrefix && type == TaskType.chat &&
+        !documentContext && _runtimeSettingsService?.runtimeMode == AiRuntimeMode.local;
     final request = _routeRequest(
       InferenceRequest(
         sessionId: sessionId,
+        stockLocalWarmPrefix: allowStockWarmPrefix,
+        stockLocalWarmPrefixRevision: allowStockWarmPrefix ? stockLocalWarmPrefixRevision : null,
         prompt: input,
         callerCancellationToken: callerCancellationToken,
         systemPrompt: documentContext && documentWebQuery == null

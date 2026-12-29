@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'package:ai_orchestrator/core/runtime/inference/android/native_generation_budget.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
+import 'package:ai_orchestrator/core/runtime/inference/sampling_metadata.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 
 class NativeTokenContextBudgetResult {
@@ -226,5 +230,36 @@ abstract final class NativeWebEvidenceBudget {
     }
     // Never silently remove all sources and ask the model to invent an answer.
     return systemPrompt;
+  }
+}
+
+/// All-or-nothing warm prefix admission using the same loaded tokenizer and
+/// reply reserve. On any failure caller uses the original prompt budget.
+class StockQwenWarmPrefixBudget {
+  const StockQwenWarmPrefixBudget(this.baseTokens, this.fullTokens, this.reserve, this.renderedPrompt);
+  final int baseTokens, fullTokens, reserve;
+  final String renderedPrompt;
+
+  static StockQwenWarmPrefixBudget? tryFit(StockQwenWarmPrefixPlan plan, {
+    required int context, required int requested, required int safetyMargin,
+    required int Function(String) countTokens,
+  }) {
+    try {
+      final base = runZoned(() => plan.render(baseOnly: true),
+          zoneValues: const <Object?, Object?>{#suppressLocalPromptDiagnostics: true});
+      final full = plan.history.isEmpty ? base : runZoned(() => plan.render(),
+          zoneValues: const <Object?, Object?>{#suppressLocalPromptDiagnostics: true});
+      final baseCount = countTokens(SamplingMetadata.fromPrompt(base).stripFrom(base));
+      final fullCount = plan.history.isEmpty ? baseCount :
+          countTokens(SamplingMetadata.fromPrompt(full).stripFrom(full));
+      final reserve = NativeGenerationBudget.generationReserve(
+          context: context, promptTokens: baseCount,
+          requested: requested, safetyMargin: safetyMargin);
+      if (baseCount <= 0 || fullCount < baseCount || reserve <= 0 ||
+          fullCount > context - reserve - safetyMargin) return null;
+      return StockQwenWarmPrefixBudget(baseCount, fullCount, reserve, full);
+    } on Object {
+      return null;
+    }
   }
 }

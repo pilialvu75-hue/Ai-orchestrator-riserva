@@ -1,4 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:ai_orchestrator/core/config/ai/assistant_reply_language_policy.dart';
+import 'package:ai_orchestrator/core/config/ai/system_prompt_config.dart';
+import 'package:ai_orchestrator/core/runtime/inference/assistant_reasoning_output.dart';
 import 'package:ai_orchestrator/core/runtime/inference/completion_output.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
 
@@ -1066,5 +1071,153 @@ class LocalPromptTemplates {
       case ChatRole.user:
         return '<|user|>';
     }
+  }
+}
+
+// Pure helper, no I/O, no native allocation. All eligibility checked by caller.
+class StockQwenWarmPrefixMemo {
+  const StockQwenWarmPrefixMemo._({
+    required this.nativeHandle, required this.sessionId,
+    required this.modelId, required this.modelPath, required this.historyRevision,
+    required this.expectedHistoryDigest, required this.decorations,
+  });
+  final int nativeHandle, historyRevision;
+  final String sessionId, modelId, modelPath, expectedHistoryDigest;
+  // One nullable prefix per historical user turn; no raw user/assistant text.
+  final List<String?> decorations;
+  bool matches(int handle, String session, String model, String path,
+      int revision, List<ChatTurn> history) =>
+    handle > 0 && nativeHandle == handle && sessionId == session &&
+    modelId == model && modelPath == path && historyRevision == revision &&
+    expectedHistoryDigest == StockQwenWarmPrefixPlan.digest(history) &&
+    decorations.length == history.length ~/ 2;
+}
+
+class StockQwenWarmPrefixPlan {
+  StockQwenWarmPrefixPlan._({
+    required this.nativeHandle, required this.sessionId,
+    required this.modelId, required this.modelPath, required this.historyRevision,
+    required this.history, required this.rawPrompt,
+    required this.currentDecoration, required this.priorDecorations,
+  });
+  final int nativeHandle, historyRevision;
+  final String sessionId, modelId, modelPath, rawPrompt, currentDecoration;
+  final List<ChatTurn> history; // only staged inside current request
+  final List<String?> priorDecorations;
+  static String digest(List<ChatTurn> history) => sha256.convert(utf8.encode(
+      jsonEncode(history.map((turn) => [turn.role.name, turn.content,
+          turn.excludeFromContext]).toList(growable: false)))).toString();
+  static bool _validHistory(List<ChatTurn> turns) =>
+      turns.length.isEven && turns.length <= 32 &&
+      turns.fold<int>(0, (sum, turn) => sum + turn.content.length) <= 32768 &&
+      turns.asMap().entries.every((entry) =>
+          entry.value.role == (entry.key.isEven ? ChatRole.user : ChatRole.assistant) &&
+          !entry.value.excludeFromContext &&
+          entry.value.content.trim().isNotEmpty &&
+          entry.value.content == entry.value.content.trim() &&
+          (entry.value.role != ChatRole.assistant ||
+            CompletionOutput.cleanTrailingMarkers(entry.value.content).trim() ==
+                entry.value.content));
+
+  static StockQwenWarmPrefixPlan? prepare({
+    required bool eligible, required int nativeHandle, required int historyRevision,
+    required String sessionId, required String modelId, required String modelPath,
+    required String rawPrompt, required String systemPrompt,
+    required List<ChatTurn> history, StockQwenWarmPrefixMemo? previous,
+  }) {
+    if (!eligible || nativeHandle <= 0 ||
+        !const ['qwen3_1_7b', 'qwen3_4b'].contains(modelId) ||
+        sessionId.isEmpty || modelPath.isEmpty ||
+        rawPrompt.isEmpty || rawPrompt.length > 2048 || rawPrompt != rawPrompt.trim() ||
+        // Never add cold work to long or pre-existing conversations. Seed only
+        // a short first turn; an exact memo is required for appended history.
+        (previous == null && (history.isNotEmpty || rawPrompt.length > 256)) ||
+        AssistantReasoningOutput.requestsLiteralThinkTags(rawPrompt) ||
+        rawPrompt.toLowerCase().contains('<!--meta') ||
+        rawPrompt.toLowerCase().contains('[turn context]') ||
+        rawPrompt.toLowerCase().contains('[/turn context]') ||
+        history.any((turn) => turn.content.toLowerCase().contains('<!--meta') ||
+            turn.content.toLowerCase().contains('[turn context]') ||
+            turn.content.toLowerCase().contains('[/turn context]')) ||
+        !_validHistory(history) ||
+        AssistantWebSearchPolicy.shouldSearch(rawPrompt)) return null;
+    final stockHinted = AssistantReplyLanguagePolicy.withCurrentTurnHint(
+        systemPrompt: SystemPromptConfig.defaultPrompt, userPrompt: rawPrompt);
+    if (!systemPrompt.startsWith('$stockHinted\n\n')) return null;
+    final clock = systemPrompt.substring(stockHinted.length + 2);
+    // Exact app-owned temporal suffix; a changed/custom/memory/web string fails.
+    final clockMatch = RegExp(r'^Device system time \(local\): [^\n;]+; UTC offset: [+-]\d{2}:\d{2}; timezone label: [^\n;]+\. For current date/time, answer directly using this device clock \(not independently verified\)\. Do not invent a location\. Verify changing external facts with current sources\.$').firstMatch(clock);
+    if (clockMatch == null || clockMatch.end != clock.length) return null;
+    if (previous != null && !previous.matches(nativeHandle, sessionId,
+        modelId, modelPath, historyRevision, history)) return null;
+    final languageHint = stockHinted.substring(SystemPromptConfig.defaultPrompt.length).trim();
+    final decoration = '[TURN CONTEXT]\n$clock\n'
+        '${languageHint.isEmpty ? '' : '$languageHint\n'}'
+        '[/TURN CONTEXT]\n\n';
+    return StockQwenWarmPrefixPlan._(
+        nativeHandle: nativeHandle, sessionId: sessionId, modelId: modelId,
+        modelPath: modelPath, rawPrompt: rawPrompt, historyRevision: historyRevision,
+        currentDecoration: decoration,
+        history: List.unmodifiable(history),
+        priorDecorations: List.unmodifiable(previous?.decorations ??
+            List<String?>.filled(history.length ~/ 2, null)));
+  }
+
+  List<ChatTurn> decoratedHistory() => [
+    for (var i = 0; i < history.length; i++)
+      if (i.isEven && priorDecorations[i ~/ 2] != null)
+        history[i].copyWith(content: '/no_think\n'
+            '${priorDecorations[i ~/ 2]}${history[i].content}')
+      else history[i],
+  ];
+  String render({bool baseOnly = false}) =>
+      LocalPromptTemplates._buildQwenChatPrompt(
+          systemPrompt: SystemPromptConfig.defaultPrompt +
+              '\n\n[TURN CONTEXT] blocks describe their own turns. Use the latest block for current time and reply language.',
+          context: baseOnly ? const [] : decoratedHistory(),
+          userPrompt: '$currentDecoration$rawPrompt',
+          suppressThinking: true);
+  StockQwenWarmPrefixMemo? complete(String deliveredAssistant) {
+    // Match the Assistant wrapper's existing leading-Qwen reasoning cleanup.
+    // Do not retain hidden tokens or change delivered output. If incomplete,
+    // no memo; the exact next-history digest is still the authoritative gate.
+    final String visible;
+    try {
+      final filter = AssistantReasoningFilter();
+      visible = (filter.add(deliveredAssistant) ?? '') + (filter.finish() ?? '');
+    } on AssistantReasoningIncomplete {
+      return null;
+    }
+    final text = CompletionOutput.cleanTrailingMarkers(visible).trim();
+    if (text.isEmpty || text == '\u200B') return null;
+    final appended = [...history,
+        ChatTurn(role: ChatRole.user, content: rawPrompt),
+        ChatTurn(role: ChatRole.assistant, content: text)];
+    if (!_validHistory(appended)) return null;
+    return StockQwenWarmPrefixMemo._(
+        nativeHandle: nativeHandle, sessionId: sessionId, modelId: modelId,
+        modelPath: modelPath, historyRevision: historyRevision,
+        expectedHistoryDigest: digest(appended),
+        decorations: List.unmodifiable([...priorDecorations, currentDecoration]));
+  }
+}
+
+/// Single process-local memo; consumed at each new request. An epoch protects
+/// against delayed completion after release/background/cancel.
+class StockQwenWarmPrefixCache {
+  StockQwenWarmPrefixMemo? _memo;
+  int _epoch = 0;
+  int get epoch => _epoch;
+  StockQwenWarmPrefixMemo? take() {
+    final old = _memo;
+    _memo = null;
+    return old;
+  }
+  void invalidate() {
+    _memo = null;
+    _epoch++;
+  }
+  void commit(StockQwenWarmPrefixMemo? memo, int epoch, int historyRevision) {
+    if (epoch == _epoch && memo?.historyRevision == historyRevision) _memo = memo;
   }
 }
