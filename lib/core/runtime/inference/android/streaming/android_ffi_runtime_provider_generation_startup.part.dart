@@ -1,6 +1,7 @@
 part of '../../runtime_core.dart';
 
 class _StreamFlowControlState {
+  final nativeCancellation = AndroidNativeStreamCancellation();
   static const memoryPressureMessage =
       'Generazione fermata per pressione sulla memoria. Riprova quando la RAM è disponibile.';
   bool memoryCancellationSent = false;

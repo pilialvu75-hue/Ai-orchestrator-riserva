@@ -111,6 +111,12 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
        * anche se un altro percorso ha già richiesto la cancellazione.
        */
       controller.onCancel = () {
+        if (flowState.nativeCancellation.nativeEosObserved) {
+          AndroidFfiRuntimeProvider._log(
+            '[STREAM_CLOSE_COMPLETED] session=$sessionId native_eos=true',
+          );
+          return;
+        }
         AndroidFfiRuntimeProvider._log(
           '[STREAM_CANCEL_REQUESTED] '
           'session=$sessionId '
@@ -140,7 +146,7 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
          * _prepareGenerationStartup registrerà onCancel(), il listener
          * verrà invocato immediatamente.
          */
-        cancellationToken.cancel();
+        flowState.nativeCancellation.cancelFromListener(cancellationToken);
 
         AndroidFfiRuntimeProvider._log(
           '[STREAM_CANCEL_PROPAGATED] '
@@ -177,6 +183,7 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
 
           await _concurrencyManager.runInferenceSerially(() async {
               var slotClaimed = false;
+              void Function()? detachNativeCancellation;
               final resources = ResourceMonitor.instance;
               resources.retain();
               void handleMemoryPressure(String reason, {String? message}) {
@@ -413,7 +420,8 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                * Se onCancel è già stato chiamato prima dello startup,
                * CancellationToken esegue immediatamente il callback.
                */
-              cancellationToken.onCancel(() {
+              detachNativeCancellation = flowState.nativeCancellation.bindNative(
+                  cancellationToken, () {
                 AndroidFfiRuntimeProvider._log(
                   '[NATIVE_CANCEL_PROPAGATION] '
                   'session=$sessionId '
@@ -473,6 +481,22 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               );
               } finally {
                 try {
+                  final detach = detachNativeCancellation;
+                  if (detach != null) {
+                    try {
+                      flowState.nativeCancellation.finishRequest(
+                          cancellationToken, detach);
+                    } on Object {
+                      // A failing callback must not bypass monitor/session cleanup.
+                      try {
+                        AndroidFfiRuntimeProvider._log(
+                          '[NATIVE_CANCEL_CLEANUP_WARN] reason=callback_failed',
+                        );
+                      } on Object {
+                        // A diagnostic failure cannot block cleanup either.
+                      }
+                    }
+                  }
                   resources.removeCriticalListener(handleCriticalMemory);
                   removeVulkanWatcher();
                   final actualExperiment = flowState.experiment;
