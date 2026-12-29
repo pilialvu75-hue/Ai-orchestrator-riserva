@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/stock_local_chat_origin.dart';
 import 'package:ai_orchestrator/core/config/ai/assistant_system_prompt_service.dart';
 import 'package:ai_orchestrator/core/config/ai/system_prompt_config.dart';
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
@@ -94,6 +95,49 @@ void main() {
   });
 
   group('PromptResolvingChatRepository', () {
+    test('warm origin is one-use and nested ineligible scopes cannot inherit it', () async {
+      await StockLocalChatOrigin.run(eligible:true,sessionId:'a',prompt:'Ciao',
+          systemPrompt:'stock',action:() async {
+        expect(StockLocalChatOrigin.claim('other','Ciao','stock'),isFalse);
+        await StockLocalChatOrigin.run(eligible:false,sessionId:'a',prompt:'Ciao',
+            systemPrompt:'stock',action:() async {
+          expect(StockLocalChatOrigin.claim('a','Ciao','stock'),isFalse);
+        });
+        expect(StockLocalChatOrigin.claim('a','Ciao','stock'),isTrue);
+        expect(StockLocalChatOrigin.claim('a','Ciao','stock'),isFalse);
+      });
+      expect(StockLocalChatOrigin.claim('a','Ciao','stock'),isFalse);
+      await StockLocalChatOrigin.run(eligible:true,sessionId:'a',prompt:'Ciao',
+          systemPrompt:'stock',action:() async {
+        StockLocalChatOrigin.invalidateHistory();
+        expect(StockLocalChatOrigin.claim('a','Ciao','stock'),isFalse);
+      });
+    });
+    test('stock Local chat provenance is exact and not retained by other calls', () async {
+      final fixture = await createService(const <String, Object>{});
+      final delegate = _RecordingChatRepository();
+      var mode = AiRuntimeMode.local;
+      final repository = PromptResolvingChatRepository(
+        runtimeMode: () => mode, delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: _emptyMemoryContext(),
+      );
+      await repository.sendMessage(sessionId:'same', userPrompt:'Ciao');
+      expect(delegate.stockLocalOrigin,isTrue);
+      await repository.sendMessage(sessionId:'same', userPrompt:'Ciao',
+          attachments:const [ChatAttachment(id:'file',type:ChatAttachmentType.file,
+              path:'local:/test.txt',name:'test.txt')]);
+      expect(delegate.stockLocalOrigin,isFalse);
+      expect(StockLocalChatOrigin.claim('same','Ciao',delegate.lastSystemPrompt),isFalse);
+      await repository.sendMessage(sessionId:'same', userPrompt:'Ciao',systemPrompt:'custom');
+      expect(delegate.stockLocalOrigin,isFalse);
+      mode=AiRuntimeMode.hybrid;
+      await repository.sendMessage(sessionId:'same',userPrompt:'Ciao');
+      expect(delegate.stockLocalOrigin,isFalse);
+      mode=AiRuntimeMode.cloud;
+      await repository.sendMessage(sessionId:'same',userPrompt:'Ciao');
+      expect(delegate.stockLocalOrigin,isFalse);
+    });
     test('replaces ordinary Assistant marker with stored custom prompt', () async {
       const customPrompt = 'Custom assistant identity.';
       final fixture = await createService(<String, Object>{
@@ -174,6 +218,7 @@ void main() {
       expect(delegate.lastSystemPrompt, contains(SystemPromptConfig.defaultPrompt));
       expect(delegate.lastSystemPrompt, contains('CONFIRMED DURABLE MEMORY'));
       expect(delegate.lastSystemPrompt, contains('La bici attuale è quella nuova.'));
+      expect(delegate.stockLocalOrigin,isFalse);
     });
 
     test('confirmed private memory is local-only without Cloud consent',
@@ -1288,6 +1333,7 @@ void main() {
 
 class _RecordingChatRepository implements ChatRepository, VerifiedMemoryActionWriter {
   String? lastSystemPrompt;
+  bool stockLocalOrigin = false;
   String? lastVerifiedAcknowledgement;
   int modelCalls = 0;
   int verifiedMemoryCalls = 0;
@@ -1327,6 +1373,7 @@ class _RecordingChatRepository implements ChatRepository, VerifiedMemoryActionWr
   }) async {
     modelCalls++;
     lastSystemPrompt = systemPrompt;
+    stockLocalOrigin = StockLocalChatOrigin.claim(sessionId,userPrompt.trim(),systemPrompt);
     return ChatMessage(
       id: 'assistant-1',
       sessionId: sessionId,

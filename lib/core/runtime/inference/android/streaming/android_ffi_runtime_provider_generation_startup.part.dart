@@ -12,6 +12,9 @@ class _StreamFlowControlState {
   bool firstFfiInvocationAttempted = false;
   bool firstFfiInvocationCompleted = false;
   AndroidVulkanExperimentPermit? experiment;
+  StockQwenWarmPrefixPlan? warmPrefixPlan;
+  StockQwenWarmPrefixMemo? completedWarmPrefix;
+  int? warmPrefixEpoch;
 }
 
 class _GenerationStartupState {
@@ -59,6 +62,8 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     required bool isForensicSelfTest,
     required int dartThreadId,
   }) async {
+    final priorWarmPrefix = _sessionStateIsolator.takeWarmPrefix();
+    final warmPrefixEpoch = _sessionStateIsolator.warmPrefixEpoch;
     final resolvedModelPath = modelPath == null || modelPath.trim().isEmpty
         ? modelPath
         : await _resolveHybridModelPath(modelPath);
@@ -406,9 +411,40 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
         );
       }
     }
-    final basePromptTokens = bindings.countTokens(
+    StockQwenWarmPrefixPlan? warmPrefix;
+    try {
+      warmPrefix = StockQwenWarmPrefixPlan.prepare(
+      eligible: request.stockLocalWarmPrefix &&
+          request.stockLocalWarmPrefixRevision == StockLocalChatOrigin.historyRevision &&
+          request.routeDirective == InferenceRouteDirective.localOnly &&
+          !isForensicSelfTest && !_inVerificationScope &&
+          !_appBackgrounded && benchmarkGpuLayersOverride == null &&
+          flowState.experiment == null && !request.preserveMaxTokens &&
+          request.liveResidentSessionKey == null &&
+          request.trustedDocumentWebQuery == null && request.trustedCloudSourceEvidence == null &&
+          request.projectId == null && request.taskId == null &&
+          warmPrefixEpoch == _sessionStateIsolator.warmPrefixEpoch,
+      nativeHandle: nativeSessionId, historyRevision: request.stockLocalWarmPrefixRevision ?? -1,
+      sessionId: sessionId, modelId: modelId,
+      modelPath: resolvedModelPath, rawPrompt: request.prompt,
+      systemPrompt: request.systemPrompt ?? '', history: request.context,
+      previous: priorWarmPrefix,
+      );
+    } on Object {
+      warmPrefix = null;
+    }
+    final warmBudget = warmPrefix == null ? null : StockQwenWarmPrefixBudget.tryFit(
+      warmPrefix, context: actualContext, requested: budgetGenerationReserve,
+      safetyMargin: LlamaNativeDefaults.promptTokenSafetyMargin,
+      countTokens: (candidate) => bindings.countTokens(nativeSessionId, candidate),
+    );
+    if (warmBudget != null) {
+      flowState.warmPrefixPlan = warmPrefix;
+      flowState.warmPrefixEpoch = warmPrefixEpoch;
+    }
+    final basePromptTokens = warmBudget?.baseTokens ?? bindings.countTokens(
       nativeSessionId, composePromptForBudget(const <ChatTurn>[]));
-    final effectiveGenerationReserve = NativeGenerationBudget.generationReserve(
+    final effectiveGenerationReserve = warmBudget?.reserve ?? NativeGenerationBudget.generationReserve(
       context: actualContext, promptTokens: basePromptTokens,
       requested: budgetGenerationReserve,
       safetyMargin: LlamaNativeDefaults.promptTokenSafetyMargin,
@@ -433,7 +469,10 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     final maxPromptTokens = actualContext - effectiveGenerationReserve -
         LlamaNativeDefaults.promptTokenSafetyMargin;
 
-    final tokenBudget = NativeTokenContextBudget.fit(
+    final tokenBudget = warmBudget != null
+        ? NativeTokenContextBudgetResult(contextTurns: request.context,
+            promptTokens: warmBudget.fullTokens, trimmedTurns: 0, fitsRequestedBudget: true)
+        : NativeTokenContextBudget.fit(
       contextTurns: request.context,
       maxPromptTokens: maxPromptTokens,
       composePrompt: composePromptForBudget,
@@ -471,7 +510,7 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
         stage: 'prompt_budget', message: 'Prompt exceeds the local context capacity.');
       return null;
     }
-    final composedPrompt = _composePrompt(
+    final composedPrompt = warmBudget?.renderedPrompt ?? _composePrompt(
       effectiveRequest,
       modelId: modelId,
       bypassNonessentialLayers: isForensicSelfTest,

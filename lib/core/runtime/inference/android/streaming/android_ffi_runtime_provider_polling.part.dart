@@ -665,6 +665,12 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
               tokensGenerated: attemptState.estimatedTokens,
               model: modelId,
             );
+            try {
+              flowState.completedWarmPrefix = flowState.warmPrefixPlan?.complete(sanitizedFinalText);
+            } on Object {
+              // Cache metadata must never change successful answer delivery.
+              flowState.completedWarmPrefix = null;
+            }
           }
           flushWatch.stop();
           AndroidFfiRuntimeProvider._log('[STREAM_FLUSH] event=final_chunk session=$sessionId flush_us=${flushWatch.elapsedMicroseconds}');

@@ -117,6 +117,7 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
           );
           return;
         }
+        _sessionStateIsolator.invalidateWarmPrefix();
         AndroidFfiRuntimeProvider._log(
           '[STREAM_CANCEL_REQUESTED] '
           'session=$sessionId '
@@ -474,6 +475,21 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                 resources.readNative = null;
               }
 
+              final completedWarmPrefix = flowState.completedWarmPrefix;
+              final completedEpoch = flowState.warmPrefixEpoch;
+              try {
+                if (completedWarmPrefix != null && completedEpoch != null &&
+                  flowState.nativeCancellation.nativeEosObserved &&
+                  !flowState.memoryCancellationSent && !cancellationToken.isCancelled &&
+                  !_appBackgrounded &&
+                  completedWarmPrefix.historyRevision == StockLocalChatOrigin.historyRevision &&
+                  _nativeSessionsByModel[startup.modelPath] == startup.nativeSessionId &&
+                  startup.bindings.sessionIsActive(startup.nativeSessionId) == 1) {
+                  _sessionStateIsolator.commitWarmPrefix(completedWarmPrefix, completedEpoch);
+                }
+              } on Object {
+                _sessionStateIsolator.invalidateWarmPrefix();
+              }
               AndroidFfiRuntimeProvider._log(
                 '[FFI_FLOW_EXIT] '
                 'session=$sessionId '
@@ -482,6 +498,9 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                 'controller_closed=${controller.isClosed}',
               );
               } finally {
+                if (!flowState.nativeCancellation.nativeEosObserved) {
+                  _sessionStateIsolator.invalidateWarmPrefix();
+                }
                 try {
                   final detach = detachNativeCancellation;
                   if (detach != null) {

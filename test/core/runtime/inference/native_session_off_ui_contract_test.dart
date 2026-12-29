@@ -309,13 +309,21 @@ void main() {
 
     test('output uses spare context after fitting history', () {
       final startup = readSource(startupPath);
-      final fit = startup.indexOf('final tokenBudget = NativeTokenContextBudget.fit(');
+      final warmFit = startup.indexOf('final warmBudget = warmPrefix == null ? null : StockQwenWarmPrefixBudget.tryFit(');
+      expect(warmFit, greaterThanOrEqualTo(0));
+      final fit = startup.indexOf('final tokenBudget = warmBudget != null', warmFit);
+      expect(fit, greaterThan(warmFit));
+      expect(startup.substring(warmFit, fit), contains('bindings.countTokens(nativeSessionId, candidate)'));
       final reserve = startup.indexOf('final maxTokens = NativeGenerationBudget.generationReserve(', fit);
-      final start = startup.indexOf('call: () => bindings.startGeneration(', reserve);
-      expect(fit, greaterThanOrEqualTo(0));
       expect(reserve, greaterThan(fit));
+      final fitBranch = startup.substring(fit, reserve);
+      expect(fitBranch, contains('promptTokens: warmBudget.fullTokens, trimmedTurns: 0, fitsRequestedBudget: true'));
+      expect(fitBranch, contains(': NativeTokenContextBudget.fit('));
+      expect(fitBranch, contains('bindings.countTokens(nativeSessionId, candidatePrompt)'));
+      final start = startup.indexOf('call: () => bindings.startGeneration(', reserve);
       expect(start, greaterThan(reserve));
       expect(startup.substring(reserve, start), contains('promptTokens: tokenBudget.promptTokens'));
+      expect(startup.substring(reserve, start), contains('safetyMargin: LlamaNativeDefaults.promptTokenSafetyMargin'));
     });
 
     test('runtime core exposes asynchronous session acquisition only', () {
