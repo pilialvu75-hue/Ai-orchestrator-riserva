@@ -412,3 +412,94 @@ test('French one-cast three-panel request keeps language and exact valid storybo
     assert.equal(calls,1);
   }
 });
+
+
+const riceStoryInput = {
+  version: 2, where: 'gg',
+  event: 'mangia una scodella di riso giapponese con delle bacchetta.',
+  panelCount: 4, language: 'it',
+  characters: [{ name: 'Synthetic character', mode: 'photo', style: 'manga' }],
+};
+const riceContinuity = {
+  locations: [{ id:'L1', description:'gg' }],
+  props: [{ id:'P1', description:'Scodella di riso' },
+    { id:'P2', description:'Bacchette' }],
+  wardrobe: [],
+};
+const ricePanels = [
+  'C1 si siede con la scodella e le bacchette.',
+  'C1 raccoglie il riso con le bacchette.',
+  'C1 assaggia il riso.',
+  'C1 sorride con la scodella e le bacchette.',
+].map(scene => ({ scene, castIndices:[0], caption:'', dialogue:'',
+  state:{ locationId:'L1', propIds:['P1','P2'] } }));
+async function riceStory(continuity,panels) {
+  let calls=0;
+  const response=await planComicStory({run:async(_,params)=>{
+    calls++;
+    const user=JSON.parse(params.messages[1].content);
+    assert.equal(user.location,riceStoryInput.where);
+    assert.equal(user.event,riceStoryInput.event);
+    assert.equal(user.panelCount,4);
+    return {choices:[{finish_reason:'stop',
+      message:{content:JSON.stringify({continuity,panels})}}]};
+  }},riceStoryInput);
+  assert.equal(calls,1);
+  return response;
+}
+test('four-panel one-person scene restores only forced empty wardrobe and unchanged transition',async()=>{
+  const response=await riceStory(riceContinuity,ricePanels);
+  assert.equal(response.status,200);
+  const story=await response.json();
+  assert.deepEqual(story.continuity,riceContinuity);
+  assert.deepEqual(story.panels,ricePanels.map(panel=>({...panel,
+    state:{...panel.state,wardrobeIds:[],transition:''}})));
+});
+test('omitted props only normalize when the explicit prop dictionary is empty',async()=>{
+  const noProps={...riceContinuity,props:[]};
+  const panels=ricePanels.map(p=>({...p,scene:'C1 sorride.',state:{locationId:'L1'}}));
+  assert.equal((await riceStory(riceContinuity,panels)).status,502);
+  const response=await riceStory(noProps,panels);
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).panels.map(p=>p.state),
+    panels.map(()=>({locationId:'L1',propIds:[],wardrobeIds:[],transition:''})));
+});
+test('never repairs an unknown or contradictory reference or missing change reason',async()=>{
+  for (const [continuity, state] of [
+    [riceContinuity,{locationId:'L2',propIds:['P1','P2']}],
+    [riceContinuity,{locationId:'L1',propIds:['P1']}],
+    [riceContinuity,{locationId:'L1',propIds:['P1','P3']}],
+    [riceContinuity,{locationId:'L1',propIds:['P1','P1']}],
+    [riceContinuity,{locationId:'L1',propIds:['P1','P2'],wardrobeIds:null}],
+    [riceContinuity,{locationId:'L1',propIds:['P1','P2'],transition:null}],
+    [riceContinuity,{propIds:['P1','P2']}],
+    [{...riceContinuity,wardrobe:[{id:'W1',castIndex:0,description:'Kimono'}]},
+      {locationId:'L1',propIds:['P1','P2']}],
+  ]) {
+    const response=await riceStory(continuity,[ricePanels[0],
+      {...ricePanels[1],state},...ricePanels.slice(2)]);
+    assert.equal(response.status,502);
+    assert.deepEqual(await response.json(),{error:'comic_story_invalid',validationStage:'continuity'});
+  }
+});
+test('empty location and action are rejected before invoking the model',async()=>{
+  for(const key of ['where','event']) {
+    const response=await planComicStory({run:async()=>assert.fail('no provider call')},
+      {...riceStoryInput,[key]:'   '});
+    assert.equal(response.status,400);
+  }
+});
+
+test('valid referenced changes still require explicit transition even when syntax is omitted',async()=>{
+  const base=ricePanels.map(p=>({...p,state:{...p.state,wardrobeIds:[],transition:''}}));
+  const twoLocations={...riceContinuity,locations:[...riceContinuity.locations,
+    {id:'L2',description:'Un altro luogo'}]};
+  const changed=base.map((p,i)=>i===1?{...p,state:{locationId:'L2',propIds:['P1','P2']}}:p);
+  assert.equal((await riceStory(twoLocations,changed)).status,502);
+  const twoOutfits={...riceContinuity,wardrobe:[
+    {id:'W1',castIndex:0,description:'Abito semplice'},
+    {id:'W2',castIndex:0,description:'Abito diverso'}]};
+  const clothes=base.map((p,i)=>({...p,state:{locationId:'L1',propIds:['P1','P2'],
+    wardrobeIds:[i===1?'W2':'W1']}}));
+  assert.equal((await riceStory(twoOutfits,clothes)).status,502);
+});

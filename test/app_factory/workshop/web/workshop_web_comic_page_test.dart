@@ -1221,7 +1221,8 @@ void main() {
         expect(payload['panelCount'],3);
         expect((payload['characters'] as List),hasLength(1));
         return http.Response(jsonEncode({'error':'comic_story_invalid',
-          'validationStage':'speech','panel':2}),502);
+          'validationStage':storyCalls == 1 ? 'speech' : 'continuity',
+          if (storyCalls == 1) 'panel':2}),502);
       }
       expect(request.url.path,'/api/cantiere/image/edit');
       if(payload['comicCanvas']!=null) {
@@ -1267,6 +1268,17 @@ void main() {
     expect(find.byKey(const Key('comic_confirm_continuity')),findsNothing);
     expect(find.byKey(const Key('comic_export_png')),findsNothing);
     expect(storyCalls,1);expect(portraitCalls,1);expect(panelCalls,0);
+    expect(tester.widget<TextField>(where).controller!.text,'Piscine');
+    expect(tester.widget<TextField>(event).controller!.text,'C1 nage.');
+    // Retry is a fresh, explicit owner action, not an automatic provider call.
+    const continuityMessage='Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Continuité de la scène invalide. Les personnages et le texte sont conservés. Si le lieu manque de précision, précisez-le puis appuyez de nouveau sur Créer la BD.';
+    await tapAwait(generate,()=>storyCalls==2 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.text(continuityMessage).evaluate().isNotEmpty);
+    expect(find.text(continuityMessage),findsOneWidget);
+    expect(tester.widget<TextField>(where).controller!.text,'Piscine');
+    expect(tester.widget<TextField>(event).controller!.text,'C1 nage.');
+    expect(portraitCalls,1);expect(panelCalls,0);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());language.dispose();
   });
