@@ -659,11 +659,14 @@ jobs:
           assert_qualification_sources
           AIVEXUS_IOS_QUALIFICATION_ROOT="$qualification" python3 - <<'PY'
           import contextlib
+          import functools
+          import json
           import os
           import pathlib
           import plistlib
           import re
           import selectors
+          import shlex
           import stat
           import subprocess
           import tempfile
@@ -1090,6 +1093,58 @@ jobs:
                       return "binary_absent"
                   return "binary_present" if stat.S_ISREG(binary.st_mode) else "unsafe_type_or_path"
           
+          @functools.lru_cache(maxsize=1)
+          def runner_rpath_settings(tool):
+              # Only the existing built workspace, same Debug device configuration.
+              # Do not resolve new package versions; no project or setting is changed.
+              try:
+                  output = tool(
+                      "xcodebuild", "-workspace", "ios/Runner.xcworkspace",
+                      "-scheme", "Runner", "-configuration", "Debug", "-sdk", "iphoneos",
+                      "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile",
+                      "-showBuildSettings", "-json", limit=2097152)
+                  rows = json.loads(output)
+                  require(isinstance(rows, list) and len(rows) <= 64,
+                          "Unexpected Xcode build settings shape")
+                  matches = [row["buildSettings"] for row in rows
+                             if isinstance(row, dict) and row.get("target") == "Runner"]
+                  require(len(matches) == 1 and isinstance(matches[0], dict),
+                          "Missing or ambiguous Runner build settings")
+                  settings = matches[0]
+                  require(settings.get("TARGET_NAME") == "Runner" and
+                          settings.get("CONFIGURATION") == "Debug" and
+                          settings.get("PLATFORM_NAME") == "iphoneos",
+                          "Unexpected Runner build settings identity")
+                  raw = settings.get("LD_RUNPATH_SEARCH_PATHS")
+                  require(isinstance(raw, str) and len(raw) <= 32768,
+                          "Unexpected Runner RPATH settings")
+                  declared = shlex.split(raw)
+                  require(len(declared) <= 64, "Too many Runner RPATH settings")
+                  roots = {}
+                  for key in ("TOOLCHAIN_DIR", "SDKROOT"):
+                      value = settings.get(key)
+                      if not isinstance(value, str) or len(value) > 4096:
+                          continue
+                      path = pathlib.Path(value)
+                      if not path.is_absolute() or ".." in path.parts:
+                          continue
+                      if key == "TOOLCHAIN_DIR" and path.name == "XcodeDefault.xctoolchain":
+                          roots["toolchain_swift_iphoneos"] = str(path / "usr/lib/swift/iphoneos")
+                          roots["toolchain_legacy_swift_iphoneos"] = str(path / "usr/lib/swift-5.0/iphoneos")
+                      elif key == "SDKROOT" and re.fullmatch(r"iPhoneOS[0-9.]+\.sdk", path.name):
+                          roots["sdk_swift"] = str(path / "usr/lib/swift")
+                  return frozenset(declared), roots
+              except Exception:
+                  return None
+          
+          def classify_runner_rpath_origin(value, settings):
+              if settings is None:
+                  return "settings_unavailable", "unknown"
+              declared, roots = settings
+              matches = [name for name, path in roots.items() if value == path]
+              return ("declared" if value in declared else "not_declared",
+                      matches[0] if len(matches) == 1 else "unknown")
+          
           def diagnose_rpath_failure(output, module, cls, role, root, app_relative, tool):
               # Already validated exact two-level origin/same-image strong load before
               # reaching this diagnostic. Never emit raw paths or metadata tool output.
@@ -1118,6 +1173,11 @@ jobs:
                   category = rpath_category(value, toolchain_directory)
                   print(f"IOS_DEVICE_PLUGIN_RPATH module={module} class={cls} role={role} "
                         f"position={position} category={category}", flush=True)
+                  if category == "other_absolute_redacted":
+                      declared, provenance = classify_runner_rpath_origin(value, runner_rpath_settings(tool))
+                      print(f"IOS_DEVICE_PLUGIN_BUILD_RPATH module={module} class={cls} role={role} "
+                            f"position={position} setting={declared} exact_root={provenance} "
+                            "diagnostic_only=1", flush=True)
                   if category == "exact_default_toolchain_swift_iphoneos":
                       status = toolchain_candidate_status(toolchain_directory, module)
                       print(f"IOS_DEVICE_PLUGIN_HOST_RPATH module={module} class={cls} "
