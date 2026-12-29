@@ -36,6 +36,7 @@ String? publicLogProjection(String line) {
     'RESOURCE_SAMPLE',
     'INFERENCE_TIMING',
     'NATIVE_PREFILL_TIMING',
+    'NATIVE_PREFILL_TIMEOUT',
     'LOCAL_MODEL_USED',
     'RESOURCE_PROFILE',
     'RESOURCE_GUARD',
@@ -858,6 +859,36 @@ String? publicLogProjection(String line) {
       'n_ctx': capacity,
       'n_batch': values[8],
       'n_ubatch': values[9],
+    });
+  }
+  // No completed prefill/token counts: only a terminal wait observation.
+  if (event == 'NATIVE_PREFILL_TIMEOUT') {
+    final m = RegExp(
+      r'^wait_ms=(-1|\d{1,9}) prompt_tokens=(-1|[1-9]\d{0,8}) '
+      r'decode_baseline=(-1|\d{1,9}) decode_current=(-1|\d{1,9}) '
+      r'gpu_layers=(-1|\d{1,9}) n_ctx=(-1|[1-9]\d{0,8}) '
+      r'n_batch=(-1|[1-9]\d{0,8}) n_ubatch=(-1|[1-9]\d{0,8})$',
+    ).firstMatch(rest);
+    if (m == null || m.end != rest.length) return null;
+    final values = <int>[for (var i = 1; i <= 8; i++) int.parse(m[i]!)];
+    final prompt = values[1], baseline = values[2], current = values[3],
+        capacity = values[5], batch = values[6], micro = values[7];
+    if ((capacity > 0 && (prompt > capacity || batch > capacity || micro > capacity)) ||
+        (batch > 0 && micro > batch) ||
+        (baseline >= 0 && current >= 0 && current < baseline)) {
+      return null;
+    }
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'wait_ms': values[0],
+      'prompt_tokens': prompt,
+      'decode_baseline': baseline,
+      'decode_current': current,
+      'gpu_layers': values[4],
+      'n_ctx': capacity,
+      'n_batch': values[6],
+      'n_ubatch': values[7],
     });
   }
   if (event == 'RESOURCE_SAMPLE') {

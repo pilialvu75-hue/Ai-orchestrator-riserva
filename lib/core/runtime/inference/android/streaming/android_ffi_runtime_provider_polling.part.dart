@@ -152,8 +152,8 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
         if (attemptState.firstTokenAt == null &&
             firstTokenWaitElapsed.inMilliseconds >
                 effectiveFirstTokenDeadline.inMilliseconds) {
-          final currentDecodeCalls =
-              bindings.sessionMetrics(nativeSessionId)['decode_calls'] ?? -1;
+          final watchdogMetrics = bindings.sessionMetrics(nativeSessionId);
+          final currentDecodeCalls = watchdogMetrics['decode_calls'] ?? -1;
           final mayContinueForNativeProgress =
               InferenceLifecyclePolicy.mayExtendAndroidFirstTokenForNativeProgress(
             elapsed: firstTokenWaitElapsed,
@@ -189,6 +189,18 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
             runtimeReset: true,
           );
           _setPhase(RuntimePhase.stalled);
+          try {
+            AndroidFfiRuntimeProvider._log(
+              '[NATIVE_PREFILL_TIMEOUT] ${nativePrefillTimeoutTelemetry(
+                waitMs: firstTokenWaitElapsed.inMilliseconds,
+                promptTokens: startup.promptTokens,
+                decodeBaseline: firstTokenDecodeBaseline,
+                metrics: watchdogMetrics,
+              )}',
+            );
+          } on Object {
+            // A diagnostic must never obstruct timeout cancellation.
+          }
           await _handleFirstTokenWatchdogTimeout(
             flowState: flowState,
             attemptState: attemptState,
