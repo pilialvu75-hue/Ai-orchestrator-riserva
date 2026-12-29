@@ -323,8 +323,12 @@ void main() {
       final scene = indices.map((i) => 'C${i + 1}').join(' and ') + ' greet.';
       final input = comicPanelInput(characters, indices, scene);
       expect(input.prompt.length, lessThanOrEqualTo(500));
-      expect(input.prompt, contains('Same faces/outfits unless specified. One each.'));
-      expect(input.prompt, contains('No swaps, extra people, IDs, text/bubbles.'));
+      expect(input.prompt.toLowerCase(), contains('palette'));
+      expect(input.prompt.toLowerCase(), contains('hair'));
+      expect(input.prompt.toLowerCase(), contains('outfit'));
+      expect(input.prompt.toLowerCase(), contains('limbs'));
+      expect(input.prompt.toLowerCase(), contains('no swaps'));
+      expect(input.prompt.toLowerCase(), contains('text/bubbles'));
       expect(input.prompt, endsWith(scene));
       for (var slot = 0; slot < indices.length; slot++) {
         final index = indices[slot];
@@ -357,7 +361,7 @@ void main() {
     final longScene = comicPanelInput(characters, [0, 1, 2, 3], fullScene);
     expect(longScene.prompt, isNot(contains('Cast: ')));
     expect(longScene.prompt.length, lessThanOrEqualTo(500));
-    expect(longScene.prompt, contains('image 0 = C1; image 1 = C2; image 2 = C3; image 3 = C4'));
+    expect(longScene.prompt, contains('Img0=C1;1=C2;2=C3;3=C4'));
     expect(longScene.prompt, contains('Scene: '));
     expect(longScene.prompt.split('Scene: ').last, fullScene);
     expect(longScene.references, input.references);
@@ -473,10 +477,79 @@ void main() {
         isNot(contains('Original illustrated character')));
     }
     for (final style in ['chibi', 'storybook_doll', 'manga', 'cartoon', 'watercolor']) {
-      expect(comicPanelStylePrefix(style), '$style comic.');
+      expect(comicPanelStylePrefix(style), style=='storybook_doll'
+        ? 'Full-color storybook doll.' : 'Full-color $style comic.');
       expect(comicPortraitPrompt(style, 'original art'),
         'Transform this private portrait into a original art. Preserve distinctive personal features. Original illustrated character, no text.');
     }
+  });
+
+
+  test('global render/palette and portrait anatomy constraints survive every cast size and budget', () {
+    for (final style in ['chibi','storybook_doll','manga','cartoon','watercolor','photo_color','photo_bw']) {
+      final characters=List.generate(4,(i)=>ComicCharacter('Name ${i+1}',
+        ComicInputMode.photo,style,Uint8List.fromList([i+1])));
+      for(var n=1;n<=4;n++) {
+        final indices=List.generate(n,(i)=>3-i);
+        final scene=(indices.map((i)=>'C${i+1}').join(' ')+' ').padRight(320,'x');
+        final input=comicPanelInput(characters,indices,scene);
+        expect(input.prompt.length,lessThanOrEqualTo(500));
+        expect(input.prompt,endsWith(scene));
+        expect(input.references,[for(final i in indices) characters[i].image]);
+        for(var slot=0;slot<n;slot++) {
+          final binding='C${indices[slot]+1}';
+          expect(input.prompt,anyOf(contains('image $slot = $binding'),
+            contains('$slot=$binding')));
+        }
+        expect(input.prompt.toLowerCase(),contains('hair'));
+        expect(input.prompt.toLowerCase(),contains('outfit'));
+        expect(input.prompt.toLowerCase(),contains('limbs'));
+        expect(input.prompt.toLowerCase(),contains('no swaps'));
+        if(style=='photo_bw') {
+          expect(input.prompt,startsWith('Real B&W photo.'));
+          expect(input.prompt,contains('grayscale'));
+          expect(input.prompt,anyOf(contains('no color/sepia'),contains('no color, sepia')));
+          expect(input.prompt,anyOf(contains('tone/print'),contains('pattern and grayscale tones')));
+        } else {
+          expect(input.prompt,startsWith(style=='photo_color'?'Real color photo.':'Full-color '));
+          expect(input.prompt,contains('palette'));
+          expect(input.prompt,anyOf(contains('no sepia/BW'),contains('no sepia, B&W')));
+          expect(input.prompt,anyOf(contains('hue/print'),contains('pattern and colors')));
+        }
+      }
+      final short=comicPanelInput(characters,[0],'C1 eats with chopsticks.');
+      expect(short.prompt,contains('halftone shifts'));
+      expect(short.prompt,contains('correct visible hands/arms'));
+      expect(short.prompt,contains('no extra or duplicated limbs'));
+      expect(short.prompt,contains('Scene actions never override appearance.'));
+    }
+  });
+
+  test('reviewed wardrobe override only, original portraits and optional location stay ordered', () {
+    final characters=List.generate(3,(i)=>ComicCharacter('Character ${i+1}',
+      ComicInputMode.photo,'manga',Uint8List.fromList([i+1])));
+    final loc=Uint8List.fromList([9]);
+    final scenes=List.generate(3,(_)=>ComicScene('C3 and C1 sit','','',[2,0]));
+    const state=ComicPanelState(locationId:'L1',propIds:[],wardrobeIds:['W1'],transition:'');
+    const plan=ComicContinuityPlan(locations:[ComicStateDescriptor('L1','Restaurant')],
+      props:[],wardrobe:[ComicStateDescriptor('W1','Navy cable-knit sweater',castIndex:0)],
+      panels:[state,state,state]);
+    final review=ComicContinuityReview(plan:plan,
+      actions:scenes.map((scene)=>scene.scene).toList(),locationPhotos:{'L1':[loc]},
+      angles:[[0],[0],[0]]);
+    final inputs=comicPanelInputs(characters,scenes,review:review);
+    for(final input in inputs) {
+      expect(input.references,[characters[2].image,characters[0].image,loc]);
+      expect(input.prompt,contains('image 2 = location L1 view 1'));
+      expect(input.prompt,contains('Locations only, no people from these photos.'));
+      expect(input.prompt,contains('C1:W1="Navy cable-knit sweater"'));
+      expect(input.prompt,anyOf(contains('State outfits only override'),contains('reviewed State outfits override clothes')));
+      expect(input.prompt,contains('palette'));
+    }
+    final raw=comicPanelInput(characters,[0],'C1 changes into a red sweater.');
+    expect(raw.prompt,contains('Scene actions never override appearance.'));
+    expect(raw.prompt,isNot(contains('State outfits')));
+    expect(()=>comicPanelInput(characters,[0],'C1 sits.',reviewedWardrobe:true),throwsStateError);
   });
 
   testWidgets('same Fumetti style picker offers both photo styles in all locales without inference',
