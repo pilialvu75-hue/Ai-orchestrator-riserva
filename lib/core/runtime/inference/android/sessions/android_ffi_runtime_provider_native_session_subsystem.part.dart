@@ -92,6 +92,13 @@ class _AndroidFfiNativeSessionSubsystem {
           AndroidVulkanMemoryAdmission.applies(reading,
               requestedGpuLayers: desiredGpuLayers, backend: backend);
       var existingSessionId = _owner._nativeSessionsByModel[modelPath];
+      final boundedPartialProbe = experiment?.boundedPartialProbe == true;
+      if (boundedPartialProbe && (_owner._nativeSessionsByModel.isNotEmpty ||
+          _owner._appBackgrounded || _owner._inVerificationScope ||
+          _owner.benchmarkGpuLayersOverride != null || !ordinaryProductionRequest)) {
+        throw const AndroidVulkanMemoryRefusal('probe_scope_refused',
+            'Prova Vulkan adattativa richiede un avvio a freddo senza sessioni residenti, in primo piano.');
+      }
       if (experiment != null && existingSessionId != null) {
         throw StateError('Esperimento Vulkan richiede un modello non residente.');
       }
@@ -257,13 +264,18 @@ class _AndroidFfiNativeSessionSubsystem {
       var adaptivePartial = false;
       List<int>? adaptiveBlockBytes;
       _AdaptiveModelIdentity? adaptiveIdentity;
-      // Only a real ordinary request may choose adaptive partial geometry.
-      // Keep experiments, warmup and explicit benchmark profiles independent.
-      final mayAdapt = allowAdaptive && cancellationToken != null &&
-          AndroidVulkanMemoryAdmission.coldRefusal(admissionSample,
-              modelBytes: modelBytes, requestedGpuLayers: desiredGpuLayers,
-              backend: backend)?.reason == 'cold_headroom' &&
-          AndroidVulkanMemoryAdmission.freshForegroundRefusal(admissionSample) == null;
+      // Ordinary requests keep the production partial cap. An explicitly
+      // consented bounded cold probe uses the same verified block budget.
+      // Raw experiments, warmup and benchmark profiles stay independent.
+      final coldRefusal = AndroidVulkanMemoryAdmission.coldRefusal(admissionSample,
+          modelBytes: modelBytes, requestedGpuLayers: desiredGpuLayers,
+          backend: backend);
+      final mayAdapt = cancellationToken != null &&
+          ((allowAdaptive && coldRefusal?.reason == 'cold_headroom' &&
+              AndroidVulkanMemoryAdmission.freshForegroundRefusal(admissionSample) == null) ||
+          (boundedPartialProbe && scopedVulkan(admissionSample) &&
+              (coldRefusal == null || coldRefusal.reason == 'cold_headroom') &&
+              AndroidVulkanMemoryAdmission.boundedProbeResidentRefusal(admissionSample) == null));
       if (mayAdapt && cancellationToken?.isCancelled != true) {
         final before = await _AdaptiveModelIdentity.observe(modelPath);
         final layout = before == null ? null :
@@ -280,6 +292,11 @@ class _AndroidFfiNativeSessionSubsystem {
         if (!identityStable) {
           throw const AndroidVulkanMemoryRefusal('partial_identity_changed',
               'Il file modello è cambiato durante la preparazione Vulkan.');
+        }
+        if (boundedPartialProbe && (_owner._appBackgrounded ||
+            _owner._inVerificationScope || _owner.benchmarkGpuLayersOverride != null)) {
+          throw const AndroidVulkanMemoryRefusal('probe_scope_refused',
+              'Prova Vulkan adattativa non più in primo piano.');
         }
         if (layout?.layout?.modelBytes == modelBytes &&
             !_owner._appBackgrounded) {
@@ -299,7 +316,7 @@ class _AndroidFfiNativeSessionSubsystem {
           adaptivePath = true;
           selectedGpuLayers = plan.layers;
           profile = AndroidVulkanPartialPlan.profile;
-          _log('[RESOURCE_ADAPTIVE_VULKAN] action=partial '
+          _log('[RESOURCE_ADAPTIVE_VULKAN] action=${boundedPartialProbe ? 'probe' : 'partial'} '
               'requested_layers=$desiredGpuLayers selected_layers=$selectedGpuLayers '
               'weight_bytes=${plan.weightBytes} '
               'estimated_additional_bytes=${plan.estimatedAdditionalBytes}');
@@ -365,6 +382,7 @@ class _AndroidFfiNativeSessionSubsystem {
           throw const AndroidVulkanMemoryRefusal('partial_offload_unverified',
               'Offload Vulkan parziale non verificabile.');
         }
+        if (boundedPartialProbe) experiment!.actualGpuLayers = actualLayers;
         _log('[RESOURCE_ADAPTIVE_VULKAN] action=loaded '
             'selected_layers=$selectedGpuLayers actual_layers=$actualLayers '
             'actual_context=${bindings.sessionMetrics(created)['context']}');
@@ -462,8 +480,10 @@ class _AndroidFfiNativeSessionSubsystem {
       final postLoad = protectResident
           ? await resources.sampleAfterPending() : await resources.sample();
       if (protectResident) {
+        experiment?.observeProbeSample(postLoad);
         await AndroidVulkanMemoryAdmission.ensureResident(postLoad,
-            experiment: experiment != null, release: () async {
+            experiment: experiment != null, boundedPartialProbe: boundedPartialProbe,
+            release: () async {
           _log('[RESOURCE_GUARD] action=release reason=vulkan_post_load_headroom');
           resources.recordModelPressure(modelId ?? modelPath);
           resources.readNative = null;

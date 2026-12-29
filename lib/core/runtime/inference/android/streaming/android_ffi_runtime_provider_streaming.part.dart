@@ -241,6 +241,8 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
               final removeVulkanWatcher = resources.watchVulkanHeadroom(
                 enabled: () => flowState.protectVulkanResident || flowState.experiment != null,
                 experiment: flowState.experiment != null,
+                boundedPartialProbe: flowState.experiment?.boundedPartialProbe == true,
+                observe: flowState.experiment?.observeProbeSample,
                 onRefusal: (refusal) => handleMemoryPressure('vulkan_memory_headroom', message: refusal.message),
               );
               try {
@@ -500,6 +502,18 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
                   resources.removeCriticalListener(handleCriticalMemory);
                   removeVulkanWatcher();
                   final actualExperiment = flowState.experiment;
+                  if (actualExperiment?.boundedPartialProbe == true) {
+                    final probe = actualExperiment!;
+                    try {
+                      AndroidFfiRuntimeProvider._log('[RESOURCE_ADAPTIVE_VULKAN] action=probe_summary '
+                          'requested_layers=${probe.requestedGpuLayers ?? -1} selected_layers=${probe.selectedGpuLayers ?? -1} '
+                          'actual_layers=${probe.actualGpuLayers ?? -1} sampled_readings=${probe.sampledReadings} '
+                          'sampled_min_available_bytes=${probe.minimumAvailableBytes ?? -1} '
+                          'sampled_max_battery_temp_decic=${probe.maximumBatteryTemperatureDeciC ?? -1}');
+                    } on Object {
+                      // Telemetry must not interrupt exact handle cleanup.
+                    }
+                  }
                   final experimentSession = actualExperiment?.nativeSessionId;
                   if (actualExperiment != null && experimentSession != null &&
                       _bindings != null &&
