@@ -496,6 +496,18 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
           
           if (firstTokenReceived) {
             startup.freePromptNativePtr();
+            // The periodic resource sample can miss a short generation or
+            // observe reset counters at EOS. Capture native prefill once,
+            // while this exact generation handle still owns its metrics.
+            try {
+              AndroidFfiRuntimeProvider._log(
+                '[NATIVE_PREFILL_TIMING] '
+                'first_token_ms=${streamingElapsed.inMilliseconds} '
+                '${nativePrefillTelemetry(bindings.sessionMetrics(nativeSessionId))}',
+              );
+            } on Object {
+              // Telemetry must not interfere with delivery of the first token.
+            }
             _logFirstTokenSuccessTelemetry(
               attemptState: attemptState,
               sessionKey: sessionId,

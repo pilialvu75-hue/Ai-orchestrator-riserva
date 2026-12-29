@@ -554,6 +554,28 @@ class AndroidVulkanMemoryAdmission {
   }
 }
 
+/// Numeric-only native prefill receipt. A missing metric is not a zero-token
+/// cache hit. The values come from the current native generation handle.
+String nativePrefillTelemetry(Map<String, int> metrics) {
+  int value(String key) {
+    final metric = metrics[key];
+    return metric != null && metric >= 0 && metric <= 999999999 ? metric : -1;
+  }
+  final reused = value('reused_tokens');
+  final prefilled = value('prefilled_tokens');
+  final context = value('context');
+  // Require a coherent native capacity and avoid summing untrusted or
+  // inconsistent counters (including an integer overflow).
+  final total = context > 0 && prefilled >= 0 && prefilled <= context &&
+      reused >= 0 && reused <= context - prefilled
+      ? reused + prefilled : -1;
+  return 'prompt_tokens=$total reused_tokens=$reused '
+      'prefilled_tokens=$prefilled prefill_ms=${value('prefill_ms')} '
+      'decode_calls=${value('decode_calls')} gpu_layers=${value('gpu_layers')} '
+      'n_ctx=${value('context')} n_batch=${value('batch')} '
+      'n_ubatch=${value('micro_batch')}';
+}
+
 int minResourceGenerationLimit(int context) => (context ~/ 2).clamp(1, 2048);
 
 class ResourceProfile {
