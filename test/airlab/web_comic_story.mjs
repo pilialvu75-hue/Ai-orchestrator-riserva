@@ -277,7 +277,10 @@ test('unexplained location, prop or returning wardrobe changes are rejected',asy
   ]) {
     const response=await stateStory(stableContinuity,[first,middle,last]);
     assert.equal(response.status,502);
-    assert.deepEqual(await response.json(),{error:'comic_story_invalid', validationStage:'continuity'});
+    const diagnostic=await response.json();
+    assert.equal(diagnostic.error,'comic_story_invalid');
+    assert.equal(diagnostic.validationStage,'continuity');
+    assert.equal(diagnostic.panel,2);
   }
   const returning=[
     first,panel('C2 waits',[1],state('L1',['P1','P2'],[])),
@@ -398,7 +401,7 @@ test('French one-cast three-panel request keeps language and exact valid storybo
     [JSON.stringify({panels:[panels[0],{...panels[1],scene:''},panels[2]]}),'panel_fields',2],
     [JSON.stringify({panels:[panels[0],{...panels[1],castIndices:[1]},panels[2]]}),'cast',2],
     [JSON.stringify({panels:[panels[0],{...panels[1],speeches:[]},panels[2]]}),'speech',2],
-    [JSON.stringify({panels:[panels[0],{...panels[1],state:{locationId:'L1'}},panels[2]]}),'continuity',undefined],
+    [JSON.stringify({panels:[panels[0],{...panels[1],state:{locationId:'L1'}},panels[2]]}),'continuity',2],
   ];
   for(const [text,validationStage,panel] of invalidCases) {
     let calls=0;
@@ -408,6 +411,7 @@ test('French one-cast three-panel request keeps language and exact valid storybo
     }},request);
     assert.equal(response.status,502);
     assert.deepEqual(await response.json(),{error:'comic_story_invalid',validationStage,
+      ...(validationStage==='continuity'?{continuityReason:'continuity_missing'}:{}),
       ...(panel==null?{}:{panel})});
     assert.equal(calls,1);
   }
@@ -479,7 +483,10 @@ test('never repairs an unknown or contradictory reference or missing change reas
     const response=await riceStory(continuity,[ricePanels[0],
       {...ricePanels[1],state},...ricePanels.slice(2)]);
     assert.equal(response.status,502);
-    assert.deepEqual(await response.json(),{error:'comic_story_invalid',validationStage:'continuity'});
+    const diagnostic=await response.json();
+    assert.equal(diagnostic.error,'comic_story_invalid');
+    assert.equal(diagnostic.validationStage,'continuity');
+    assert.ok(diagnostic.panel===1||diagnostic.panel===2);
   }
 });
 test('empty location and action are rejected before invoking the model',async()=>{
@@ -502,4 +509,87 @@ test('valid referenced changes still require explicit transition even when synta
   const clothes=base.map((p,i)=>({...p,state:{locationId:'L1',propIds:['P1','P2'],
     wardrobeIds:[i===1?'W2':'W1']}}));
   assert.equal((await riceStory(twoOutfits,clothes)).status,502);
+});
+
+test('continuity rejection gives only enumerated reason and optional one-based panel',async()=>{
+  const base=ricePanels.map(p=>({...p,state:{...p.state,wardrobeIds:[],transition:''}}));
+  const row=state=>[base[0],{...base[1],state},...base.slice(2)];
+  const wardrobe={...riceContinuity,wardrobe:[
+    {id:'W1',castIndex:0,description:'Private costume details'},
+    {id:'W2',castIndex:0,description:'Other details'}]};
+  const rowsWithClothes=base.map(p=>({...p,state:{...p.state,wardrobeIds:['W1']}}));
+  const cases=[
+    [null,base,'continuity_missing',1],
+    [[],base,'continuity_shape'],
+    [{...riceContinuity,locations:[]},base,'locations_invalid'],
+    [{...riceContinuity,props:[{id:'P9',description:'private details'}]},base,'props_invalid'],
+    [{...riceContinuity,wardrobe:[{id:'W1',castIndex:9,description:'private details'}]},base,'wardrobe_invalid'],
+    [riceContinuity,row(undefined),'panel_state_missing',2],
+    [riceContinuity,row({...base[1].state,locationId:'PRIVATE_VALUE'}),'unknown_location',2],
+    [riceContinuity,row({...base[1].state,propIds:['PRIVATE_VALUE']}),'prop_refs_invalid',2],
+    [riceContinuity,row({...base[1].state,wardrobeIds:['PRIVATE_VALUE']}),'wardrobe_refs_invalid',2],
+    [riceContinuity,row({...base[1].state,transition:null}),'transition_invalid',2],
+    [wardrobe,[rowsWithClothes[0],{...rowsWithClothes[1],
+      state:{...rowsWithClothes[1].state,wardrobeIds:['W1','W2']}},...rowsWithClothes.slice(2)],
+      'wardrobe_actor_invalid',2],
+    [riceContinuity,[{...base[0],state:{...base[0].state,transition:'Private detail'}},...base.slice(1)],
+      'initial_transition_invalid',1],
+    [riceContinuity,row({...base[1].state,propIds:['P1']}),'transition_missing_for_change',2],
+  ];
+  for (const [continuity,panels,continuityReason,panel] of cases) {
+    const response=await riceStory(continuity,panels);
+    assert.equal(response.status,502);
+    assert.deepEqual(await response.json(),{error:'comic_story_invalid',validationStage:'continuity',
+      continuityReason,...(panel==null?{}:{panel})});
+  }
+});
+
+test('only exact recovery capability can return a state-stripped draft; cached clients remain 502',async()=>{
+  for (const style of ['manga','photo_color','photo_bw']) {
+    for (const capability of [undefined,0,'1',true,1]) {
+      const modern=capability===1;
+      const request={...riceStoryInput,characters:[{...riceStoryInput.characters[0],style}],
+        ...(capability===undefined?{}:{continuityRecoveryReview:capability})};
+      const good={scene:'C1 eats rice',caption:'Caption',dialogue:'Hello',castIndices:[0],
+        speeches:[{speakerIndex:0,text:'Hello'}],
+        state:{locationId:'L1',propIds:['P1','P2'],wardrobeIds:[],transition:''}};
+      const valid=Array.from({length:4},()=>({...good}));
+      const broken=[valid[0],{...good,state:{...good.state,propIds:['P1']}},...valid.slice(2)];
+      const ordinary=valid.map(({state,...base})=>base);
+      const cases=[
+        [{continuity:riceContinuity,panels:broken},modern?200:502,'transition_missing_for_change',2],
+        [{continuity:riceContinuity,panels:valid},200,null,null],
+        [{panels:ordinary},200,null,null],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],state:undefined},...valid.slice(2)]},modern?200:502,'panel_state_missing',2],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],castIndices:[1]},...valid.slice(2)]},502,null,null],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],speeches:[{speakerIndex:1,text:'Hello'}]},...valid.slice(2)]},502,null,null],
+        [{continuity:riceContinuity,panels:[valid[0],{...valid[1],scene:''},...valid.slice(2)]},502,null,null],
+      ];
+      for (const [story,status,reason,panel] of cases) {
+        let calls=0;
+        const response=await planComicStory({run:async(_,params)=>{
+          calls++; assert.equal(params.store,false);
+          assert.equal(JSON.parse(params.messages[1].content).location,request.where);
+          assert.ok(!Object.hasOwn(JSON.parse(params.messages[1].content),'continuityRecoveryReview'));
+          return {choices:[{finish_reason:'stop',message:{content:JSON.stringify(story)}}]};
+        }},request);
+        assert.equal(calls,1);assert.equal(response.status,status);
+        const body=await response.json();
+        if(reason && modern) {
+          assert.deepEqual(body,{version:2,panels:ordinary,recoveryNeedsReview:true,
+            continuityReason:reason,panel,model:'@cf/google/gemma-4-26b-a4b-it'});
+        } else if(reason) {
+          assert.deepEqual(body,{error:'comic_story_invalid',validationStage:'continuity',
+            continuityReason:reason,panel});
+        } else if(status===200) {
+          assert.equal('recoveryNeedsReview' in body,false);
+          assert.deepEqual(body.panels,story.panels);
+        } else {
+          assert.equal(body.error,'comic_story_invalid');
+          assert.equal('recoveryNeedsReview' in body,false);
+          assert.equal('panels' in body,false);
+        }
+      }
+    }
+  }
 });

@@ -1204,25 +1204,40 @@ void main() {
     expect(requests, 0);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('French story rejection is localized before any panel inference',
+  for (final code in ['it', 'fr']) {
+  testWidgets('$code story rejection shows only safe localized diagnostics before any panel inference',
       (tester) async {
     tester.view.physicalSize=const Size(1400,1600);
     tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final language=WorkshopWebLanguage(initialCode:'fr');
+    final language=WorkshopWebLanguage(initialCode:code);
     final portrait=(await tester.runAsync(() => _comicPng(480,320)))!;
     var storyCalls=0, portraitCalls=0, panelCalls=0;
     final client=MockClient((request) async {
       final payload=jsonDecode(request.body) as Map;
       if(request.url.path=='/api/cantiere/comic/story') {
         storyCalls++;
-        expect(payload['language'],'fr');
+        expect(payload['language'],code);
         expect(payload['panelCount'],3);
         expect((payload['characters'] as List),hasLength(1));
+        expect(payload['continuityRecoveryReview'],1);
+        if(storyCalls>=4) {
+          return http.Response(jsonEncode({'version':2,
+            'recoveryNeedsReview':storyCalls!=7,
+            'continuityReason':storyCalls==4?'PRIVATE_PROVIDER_VALUE':
+                storyCalls==9?'locations_invalid':'transition_missing_for_change',
+            if(storyCalls!=8) 'panel':storyCalls==6?999:2,
+            'panels':[for(var i=0;i<3;i++) {'scene':'C1 nage',
+              'caption':'','dialogue':'','castIndices':[0],
+              if(storyCalls==5 && i==0) 'state':null,
+            }]}),200);
+        }
         return http.Response(jsonEncode({'error':'comic_story_invalid',
           'validationStage':storyCalls == 1 ? 'speech' : 'continuity',
-          if (storyCalls == 1) 'panel':2}),502);
+          'panel':storyCalls == 3 ? 999 : 2,
+          if (storyCalls == 2) 'continuityReason':'transition_missing_for_change',
+          if (storyCalls == 3) 'continuityReason':'PRIVATE_PROVIDER_VALUE'}),502);
       }
       expect(request.url.path,'/api/cantiere/image/edit');
       if(payload['comicCanvas']!=null) {
@@ -1250,7 +1265,7 @@ void main() {
       expect(ok,isTrue,reason:'Expected closed-fixture UI receipt');
       await tester.pumpAndSettle();
     }
-    await tester.tap(find.text('Automatique'));await tester.pumpAndSettle();
+    await tester.tap(find.text(code == 'fr' ? 'Automatique' : 'Automatico'));await tester.pumpAndSettle();
     final create=find.byKey(const Key('comic_create_character'));
     await tapAwait(create,()=>portraitCalls==1 &&
       tester.widget<FilledButton>(create).onPressed!=null);
@@ -1259,7 +1274,9 @@ void main() {
     await tester.ensureVisible(where);await tester.enterText(where,'Piscine');
     await tester.ensureVisible(event);await tester.enterText(event,'C1 nage.');
     final generate=find.byKey(const Key('comic_generate_story'));
-    const message='Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Case 2/3: Texte des bulles incohérent.';
+    final message=code == 'fr'
+      ? 'Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Case 2/3: Texte des bulles incohérent.'
+      : 'Storyboard non generato (HTTP 502). La storia restituita non rispetta il formato delle vignette. Vignetta 2/3: Testo delle nuvolette non coerente.';
     await tapAwait(generate,()=>storyCalls==1 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
       find.text(message).evaluate().isNotEmpty);
@@ -1271,16 +1288,174 @@ void main() {
     expect(tester.widget<TextField>(where).controller!.text,'Piscine');
     expect(tester.widget<TextField>(event).controller!.text,'C1 nage.');
     // Retry is a fresh, explicit owner action, not an automatic provider call.
-    const continuityMessage='Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Continuité de la scène invalide. Les personnages et le texte sont conservés. Si le lieu manque de précision, précisez-le puis appuyez de nouveau sur Créer la BD.';
+    final continuityMessage=code == 'fr'
+      ? 'Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Case 2/3: Continuité de la scène invalide. [Code de diagnostic: transition_missing_for_change] Les personnages et le texte sont conservés. Si le lieu manque de précision, précisez-le puis appuyez de nouveau sur Créer la BD.'
+      : 'Storyboard non generato (HTTP 502). La storia restituita non rispetta il formato delle vignette. Vignetta 2/3: Continuità della scena non valida. [Codice diagnostico: transition_missing_for_change] I personaggi e il testo sono conservati. Se il luogo è poco chiaro, precisalo e premi nuovamente Crea fumetto.';
     await tapAwait(generate,()=>storyCalls==2 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
       find.text(continuityMessage).evaluate().isNotEmpty);
     expect(find.text(continuityMessage),findsOneWidget);
     expect(tester.widget<TextField>(where).controller!.text,'Piscine');
     expect(tester.widget<TextField>(event).controller!.text,'C1 nage.');
+    final unknownMessage=code == 'fr'
+      ? 'Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Continuité de la scène invalide. Les personnages et le texte sont conservés. Si le lieu manque de précision, précisez-le puis appuyez de nouveau sur Créer la BD.'
+      : 'Storyboard non generato (HTTP 502). La storia restituita non rispetta il formato delle vignette. Continuità della scena non valida. I personaggi e il testo sono conservati. Se il luogo è poco chiaro, precisalo e premi nuovamente Crea fumetto.';
+    await tapAwait(generate,()=>storyCalls==3 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.text(unknownMessage).evaluate().isNotEmpty);
+    expect(find.text(unknownMessage),findsOneWidget);
+    expect(find.textContaining('PRIVATE_PROVIDER_VALUE'),findsNothing);
+    expect(find.textContaining('999/3'),findsNothing);
+    final malformed=code=='fr'?'Scénario illustré IA invalide.':'Storyboard IA non valido.';
+    for(var attempt=4;attempt<=9;attempt++) {
+      await tapAwait(generate,()=>storyCalls==attempt &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+        find.text(malformed).evaluate().isNotEmpty);
+      expect(find.text(malformed),findsOneWidget);
+      expect(find.byKey(const Key('comic_review_pending')),findsNothing);
+      expect(find.byKey(const Key('comic_confirm_continuity')),findsNothing);
+      expect(find.textContaining('PRIVATE_PROVIDER_VALUE'),findsNothing);
+    }
     expect(portraitCalls,1);expect(panelCalls,0);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());language.dispose();
+  });
+  }
+
+
+  for (final code in ['it','fr']) {
+    testWidgets('$code recovered story cannot generate raw; explicit validated review after cancel',
+        (tester) async {
+      tester.view.physicalSize=const Size(1400,1600);
+      tester.view.devicePixelRatio=1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final language=WorkshopWebLanguage(initialCode:code);
+      final picture=(await tester.runAsync(() => _comicPng(480,320)))!;
+      final longLocation=List.filled(90,'a').join();
+      var storyCalls=0, portraitCalls=0;
+      final panelBodies=<Map>[];
+      final client=MockClient((request) async {
+        final payload=jsonDecode(request.body) as Map;
+        if(request.url.path=='/api/cantiere/comic/story') {
+          storyCalls++;
+          expect(payload['continuityRecoveryReview'],1);
+          expect(payload['where'],longLocation);
+          return http.Response(jsonEncode({'version':2,
+            'recoveryNeedsReview':true,'continuityReason':'transition_missing_for_change','panel':2,
+            'panels':[for(var i=0;i<3;i++) {
+              'scene':'C1 sits at table', 'caption':'Caption ${i+1}',
+              'dialogue':'','castIndices':[0],
+            }]}),200);
+        }
+        expect(request.url.path,'/api/cantiere/image/edit');
+        if(payload['comicCanvas']==null) {
+          portraitCalls++;
+          return http.Response(jsonEncode({'image':base64Encode(picture)}),200);
+        }
+        panelBodies.add(payload);
+        return http.Response(jsonEncode({'image':base64Encode(picture),
+          'comicCanvas':payload['comicCanvas']}),200);
+      });
+      addTearDown(client.close);
+      await tester.pumpWidget(MaterialApp(home:WorkshopWebLanguageScope(
+        language:language,child:WorkshopWebComicPage(client:client))));
+      await tester.pumpAndSettle();
+      Future<void> tapAwait(Finder control,bool Function() done,
+          {bool complete=true}) async {
+        await tester.ensureVisible(control);
+        final ok=await tester.runAsync(() async {
+          await tester.tap(control);
+          for(var i=0;i<200;i++) {
+            await Future<void>.delayed(const Duration(milliseconds:20));
+            await tester.pump();
+            if(done())return true;
+          }
+          return false;
+        });
+        expect(ok,isTrue,reason:'Expected closed-fixture UI receipt');
+        if(complete) await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text(code=='fr'?'Automatique':'Automatico'));
+      await tester.pumpAndSettle();
+      final create=find.byKey(const Key('comic_create_character'));
+      await tapAwait(create,()=>portraitCalls==1 &&
+        tester.widget<FilledButton>(create).onPressed!=null);
+      final where=find.byKey(const Key('comic_where'));
+      final event=find.byKey(const Key('comic_event'));
+      await tester.ensureVisible(where);await tester.enterText(where,longLocation);
+      await tester.ensureVisible(event);await tester.enterText(event,'C1 eats rice.');
+      final generate=find.byKey(const Key('comic_generate_story'));
+      final confirm=find.byKey(const Key('comic_confirm_continuity'));
+      final location=find.byKey(const ValueKey('comic_state_L1'));
+      final rawLabel=code=='fr'
+        ? 'Générer sans état ni photo (continuité non vérifiée)'
+        : 'Genera senza stato né foto (continuità non verificata)';
+      final warning=code=='fr'
+        ? 'L’état invalide généré par l’IA a été écarté. Vous devez vérifier et modifier les lieux, les objets et les vêtements avant de confirmer.'
+        : 'Lo stato non valido generato dall’IA è stato scartato. Devi verificare e modificare luoghi, oggetti e abiti prima di confermare.';
+      final diagnostic=code=='fr'
+        ? 'Code de diagnostic: transition_missing_for_change · Case 2/3'
+        : 'Codice diagnostico: transition_missing_for_change · Vignetta 2/3';
+      await tapAwait(generate,()=>storyCalls==1&&confirm.hitTestable().evaluate().isNotEmpty,complete:false);
+      expect(find.text(warning),findsOneWidget);
+      expect(find.text(diagnostic),findsOneWidget);
+      expect(find.text(rawLabel),findsNothing);
+      expect(tester.widget<TextField>(location).controller!.text,longLocation);
+      expect(panelBodies,isEmpty);
+      // The unshortened 90-character user location fails the existing 80-char
+      // descriptor preflight until the owner explicitly edits it.
+      final invalid=code=='fr'
+        ? 'Vérifiez transitions, personnages, photos et longueur du texte avant de générer.'
+        : 'Verifica transizioni, personaggi, foto e limite del testo prima di generare.';
+      await tapAwait(confirm,()=>find.text(invalid).evaluate().isNotEmpty,complete:false);
+      expect(panelBodies,isEmpty);
+      final cancel=find.text(code=='fr'?'Annuler':'Annulla');
+      await tapAwait(cancel,()=>confirm.evaluate().isEmpty &&
+        tester.widget<FilledButton>(generate).onPressed!=null);
+      expect(storyCalls,1);expect(panelBodies,isEmpty);
+      final reopen=find.byKey(const Key('comic_review_pending'));
+      await tapAwait(reopen,()=>confirm.hitTestable().evaluate().isNotEmpty,complete:false);
+      expect(storyCalls,1);
+      expect(find.text(rawLabel),findsNothing);
+      expect(tester.widget<TextField>(location).controller!.text,longLocation);
+      await tester.ensureVisible(location);
+      await tester.enterText(location,'Ristorante');
+      await tester.pump();
+      final ready=code=='fr'?'Votre BD est prête à être téléchargée.':'Fumetto pronto. Puoi scaricarlo.';
+      await tapAwait(confirm,()=>panelBodies.length==3 &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+        find.text(ready).evaluate().isNotEmpty);
+      expect(storyCalls,1);expect(portraitCalls,1);
+      for(final body in panelBodies) {
+        expect(body['prompt'],contains('Ristorante'));
+        expect(body['prompt'],contains('State:'));
+        expect(body['reference'],isA<String>());
+        expect(body['references'],isNull);
+      }
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());language.dispose();
+    });
+  }
+
+
+  testWidgets('ordinary legacy review still offers an explicit raw option', (tester) async {
+    ComicContinuityReview? accepted;
+    await tester.pumpWidget(MaterialApp(home:Builder(builder:(context)=>Scaffold(
+      body:TextButton(onPressed:() async {
+        accepted=await showDialog<ComicContinuityReview>(context:context,
+          builder:(_)=>ComicContinuityEditor(initial:null,
+            actions:const ['C1 waits','C1 sits','C1 smiles'],ownerLocation:'Ristorante',
+            casts:const [[0],[0],[0]],names:const ['Test'],
+            translate:(value)=>value,preflight:(candidate) {}));
+      },child:const Text('Open legacy'))))));
+    await tester.tap(find.text('Open legacy'));await tester.pumpAndSettle();
+    final raw=find.text('Genera senza stato né foto (continuità non verificata)');
+    expect(raw,findsOneWidget);
+    expect(accepted,isNull);
+    await tester.tap(raw);await tester.pumpAndSettle();
+    expect(accepted,isNotNull);
+    expect(accepted!.plan,isNull);
   });
 
   testWidgets('French last malformed portrait does not enter cast; explicit retry retains three',

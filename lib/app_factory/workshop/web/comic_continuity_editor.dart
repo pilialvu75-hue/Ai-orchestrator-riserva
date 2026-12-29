@@ -39,7 +39,8 @@ class ComicContinuityEditor extends StatefulWidget {
   const ComicContinuityEditor({super.key, required this.initial,
     required this.actions, required this.ownerLocation, required this.casts,
     required this.names, required this.translate, required this.preflight,
-    this.capturePhoto, this.previousReview});
+    this.capturePhoto, this.previousReview, this.recoveryNeedsReview = false,
+    this.recoveryReason, this.recoveryPanel});
   final ComicContinuityPlan? initial;
   final List<String> actions, names;
   final String ownerLocation;
@@ -48,6 +49,9 @@ class ComicContinuityEditor extends StatefulWidget {
   final void Function(ComicContinuityReview) preflight;
   final Future<XFile?> Function()? capturePhoto;
   final ComicContinuityReview? previousReview;
+  final bool recoveryNeedsReview;
+  final String? recoveryReason;
+  final int? recoveryPanel;
   @override
   State<ComicContinuityEditor> createState() => _ComicContinuityEditorState();
 }
@@ -191,9 +195,12 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
   }
 
   void _confirm({bool raw = false}) {
-    if (picking || needsPhotoReview) return;
+    if (picking || needsPhotoReview || (widget.recoveryNeedsReview && raw)) return;
     try {
       final review = _review(raw: raw);
+      if (widget.recoveryNeedsReview && review.plan == null) {
+        throw StateError('Stato del fumetto non valido. Verifica luoghi, oggetti e transizioni.');
+      }
       widget.preflight(review);
       Navigator.pop(context, review);
     } catch (_) {
@@ -344,7 +351,13 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
       crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
         Text(tr('Verifica i luoghi, gli oggetti e gli abiti. Modifica ogni descrizione una sola volta; resta uguale nelle vignette che la usano.')),
         Text(tr('Le foto del luogo sono facoltative. Restano locali fino alla conferma; invieremo solo quelle selezionate con la vignetta. Massimo 4 immagini totali, senza togliere personaggi.')),
-        if(widget.initial==null)Text(tr('Storyboard senza stato verificabile: aggiungi descrizioni oppure scegli esplicitamente la modalità senza continuità.')),
+        if(widget.recoveryNeedsReview) ...[
+          Text(tr('Lo stato non valido generato dall’IA è stato scartato. Devi verificare e modificare luoghi, oggetti e abiti prima di confermare.')),
+          if(widget.recoveryReason != null)
+            Text('${tr('Codice diagnostico')}: ${widget.recoveryReason}'
+              '${widget.recoveryPanel == null ? '' : ' · ${tr('Vignetta')} ${widget.recoveryPanel}/${widget.actions.length}'}',
+              style: Theme.of(context).textTheme.bodySmall),
+        ] else if(widget.initial==null)Text(tr('Storyboard senza stato verificabile: aggiungi descrizioni oppure scegli esplicitamente la modalità senza continuità.')),
         const Divider(),Text(tr('Luoghi')),
         for(final row in locations)_location(row),
         if(locations.length<4) TextButton(onPressed:picking?null:()=>setState(() {
@@ -373,7 +386,7 @@ class _ComicContinuityEditorState extends State<ComicContinuityEditor> {
         onPressed: picking ? null : () => setState(() {
           for (final panel in panels) { panel.locationPhotoRemoved = false; }
         }), child: Text(tr('Confermo le foto del luogo rimaste'))),
-      if(widget.initial==null)TextButton(onPressed:picking||needsPhotoReview?null:()=>_confirm(raw:true),
+      if(widget.initial==null&&!widget.recoveryNeedsReview)TextButton(onPressed:picking||needsPhotoReview?null:()=>_confirm(raw:true),
         child:Text(tr('Genera senza stato né foto (continuità non verificata)'))),
       FilledButton(key:const Key('comic_confirm_continuity'),onPressed:picking||needsPhotoReview?null:()=>_confirm(),
         child:Text(tr('Conferma stato e genera'))),
