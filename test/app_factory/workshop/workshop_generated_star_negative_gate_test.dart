@@ -128,11 +128,23 @@ class HomeScreen extends StatelessWidget {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
+    void checkRenderedControl(
+        RenderedStellaVisual shot, Color expected, String scenario) {
+      expect(shot.fivePointSilhouette, isTrue,
+          reason: '$scenario: width=${shot.approximateWidthRatio}, '
+              'center=0x${shot.centerColor.toARGB32().toRadixString(16)}, '
+              'blackCorners=${shot.blackCorners}');
+      expectStellaState(shot, expected);
+    }
+
     // QA-only controls, never claimed as LLM-generated applications.
     // Use runApp without a RepaintBoundary or known product widget lookup,
     // exactly as the independent emitted-entrypoint harness captures.
     for (final scenario in ['correct', 'circle', 'background', 'sequence']) {
       runApp(MaterialApp(
+        // The whole view includes Flutter's debug-only corner banner unless
+        // this synthetic control disables it. Product source is untouched.
+        debugShowCheckedModeBanner: false,
         key: ValueKey(scenario),
         home: _VisualAcceptanceControl(
           broken: false,
@@ -157,7 +169,7 @@ class HomeScreen extends StatelessWidget {
         continue;
       }
 
-      expectStellaState(first, Colors.red);
+      checkRenderedControl(first, Colors.red, '$scenario initial');
       const colors = [Colors.green, Colors.blue, Colors.yellow, Colors.red];
       for (final expected in colors) {
         await tester.tapAt(const Offset(160, 240));
@@ -170,7 +182,7 @@ class HomeScreen extends StatelessWidget {
           expect(shot.fivePointSilhouette, isTrue);
           break;
         }
-        expectStellaState(shot, expected);
+        checkRenderedControl(shot, expected, '$scenario after tap');
       }
     }
   });
