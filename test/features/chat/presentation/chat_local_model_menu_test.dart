@@ -7,6 +7,7 @@ import 'package:ai_orchestrator/core/runtime/app_localizations.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_local_model_menu.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/android_vulkan_experiment_dialog.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/features/local_ai/domain/entities/ai_model.dart';
 import 'package:ai_orchestrator/features/local_ai/presentation/bloc/model_download_state.dart';
 
@@ -146,9 +147,9 @@ void main() {
   testWidgets('probe is absent in AUTO or without the selected validated model', (tester) async {
     final state = ValueNotifier<ModelDownloadState>(const ModelsLoaded(
       models: [_ready], selectedModelId: 'ready'));
-    final VulkanExperimentRunner runner = (prompt, token) async* {
+    Stream<InferenceResponse> runner(String prompt, CancellationToken token) async* {
       throw StateError('Unexpected probe');
-    };
+    }
     await tester.pumpWidget(_harness(state, (_) {}, boundedRunner: runner));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('chat-local-model-selector')));

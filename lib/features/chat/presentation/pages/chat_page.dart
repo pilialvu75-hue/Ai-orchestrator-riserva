@@ -54,6 +54,8 @@ import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_runtime_
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_local_model_menu.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/android_vulkan_experiment_dialog.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/chat_session_tile.dart';
 import 'package:ai_orchestrator/presentation/chat/components/high_performance_chat_list.dart';
 import 'package:ai_orchestrator/presentation/chat/components/chat_audio_playback_bar.dart';
@@ -1839,7 +1841,7 @@ class _ChatBodyState
       if (path == null || path.trim().isEmpty) return;
       final id = model.effectiveRuntimeModelId;
       final experimentSession = 'android-vulkan-experiment-${const Uuid().v4()}';
-      final VulkanExperimentRunner runBounded = (prompt, token) =>
+      Stream<InferenceResponse> runBounded(String prompt, CancellationToken token) =>
           di.sl<InferenceService>().androidVulkanExperiment(
             sessionId: experimentSession, modelId: id, modelPath: path,
             prompt: prompt, callerToken: token, boundedPartialProbe: true);
