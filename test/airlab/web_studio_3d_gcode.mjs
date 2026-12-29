@@ -60,7 +60,7 @@ test('five critical locations are checked at the intended layer, excluding trave
   assert.throws(()=>auditPaths(settings+path,review,[120,110]),/alignment/);
 });
 
-test('unknown formats, offsets, relative extrusion and arcs fail closed',()=>{
+test('unknown formats, offsets, contradictory extrusion modes and arcs fail closed',()=>{
   for(const g of ['G91','G2 X12 Y12','G20','M83','G92 X2','T1','G1 XNaN']) {
     assert.throws(()=>auditPaths(settings+g+'\n'+path,review,[110,110]));
   }
@@ -134,4 +134,25 @@ test('PrusaSlicer keeps a single perimeter role over multiple layers of a sleeve
   assert.equal(result.covered,5);
   assert.equal(result.missing.length,0);
   assert.throws(()=>auditPaths(settings+inherited.replaceAll(';TYPE:Perimeter',';TYPE:Support material'),review,[110,110]),/alignment/);
+});
+
+test('relative extrusion is measured by delta, with resets and retraction debt',()=>{
+  const header=settings.replace('M82','M83').replace('use_relative_e_distances = 0','use_relative_e_distances = 1');
+  const relative=path.replace('E2','E1').replace('E3','E1');
+  assert.equal(auditPaths(header+relative,review,[110,110]).covered,5);
+  const retract=relative.replace('G1 X112 Y110 E1','G1 E-1\nG92 E0\nG1 X112 Y110 E1');
+  assert.equal(auditPaths(header+retract,review,[110,110]).covered,0);
+  assert.throws(()=>auditPaths(header.replace('M83','M82')+relative,review,[110,110]),/profile/);
+});
+
+test('physical nozzle and design wall target are independent on an imported sleeve',()=>{
+  const source=ring(2,2.52,4);
+  const plain=printReview(source,.4);
+  const stronger=printReview(source,.4,.6);
+  assert.equal(plain.before,0);
+  assert.ok(stronger.before>100);
+  assert.equal(stronger.intended_print.nozzle_mm,.4);
+  assert.equal(stronger.intended_print.wall_thickness_mm,.6);
+  assert.equal(stronger.remaining,0);
+  assert.throws(()=>printReview(source,.4,.25),/wall/);
 });

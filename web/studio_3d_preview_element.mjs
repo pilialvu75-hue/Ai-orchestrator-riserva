@@ -315,9 +315,13 @@ class AivexusStlPreview extends HTMLElement {
           <label>${language==='fr'?'Modèle actif':'Modello attivo'} <select data-source-variant><option value="">${language==='fr'?'STL externe':'STL esterno'}</option></select></label>
           <label>STL (15 MB) <input data-input-mesh type="file" accept=".stl"></label>
           <label>${language==='fr'?'Buse':'Ugello'} (mm) <input data-check-nozzle type="number" step="any" min="0.1" max="1" value="0.4" required></label>
+          <label>${language==='fr'?'Paroi minimale':'Parete minima'} (mm)
+            <input data-check-wall type="number" step="any" min="0.1" max="1" placeholder="${language==='fr'?'Comme la buse':'Come ugello'}">
+          </label>
+          <p>${language==='fr'?'Facultatif : de la buse à 1 mm. Le renfort peut réduire les jeux. Vérifiez les alésages.':'Facoltativo: dal diametro ugello fino a 1 mm. Il rinforzo può ridurre i giochi. Verifica gli accoppiamenti.'}</p>
           <p data-path-result></p>
           <a data-path-copy hidden download="studio-3d-fdm.stl">${language==='fr'?'Télécharger le STL renforcé':'Scarica STL rinforzato'}</a>
-          <p>${language==='fr'?'Après découpage, ajoutez le G-code texte PrusaSlicer 2.x du même objet. Un seul objet non pivoté, couches constantes, extrusion absolue. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta. Indica il centro XY in mm.'}</p>
+          <p>${language==='fr'?'Après découpage, ajoutez le G-code texte PrusaSlicer 2.x du même objet. Un seul objet non pivoté, couches constantes, extrusion absolue ou relative. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta o relativa. Indica il centro XY in mm.'}</p>
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
           <label>G-code (160 MB) <input type="file" data-input-path accept=".gcode,.gco"></label>
@@ -378,6 +382,7 @@ class AivexusStlPreview extends HTMLElement {
       resetAudit();
       auditStl.value='';
       auditCode.value='';
+      auditPanel.querySelector('[data-check-wall]').value='';
       sources.clear();
       auditSource.options.length=1;
     }
@@ -399,8 +404,11 @@ class AivexusStlPreview extends HTMLElement {
         return;
       }
       const nozzle=auditPanel.querySelector('[data-check-nozzle]').valueAsNumber;
+      const wallField=auditPanel.querySelector('[data-check-wall]');
+      const wall=wallField.value==='' && !wallField.validity.badInput ? nozzle : wallField.valueAsNumber;
       const centre=[...auditPanel.querySelectorAll('[data-centre]')].map(e=>e.valueAsNumber);
       const failure=code=>{
+        if(code==='wall') return local('Parete minima: dal diametro ugello fino a 1 mm.','Paroi minimale : du diamètre de buse à 1 mm.');
         if(code==='alignment') return local('Quote o centratura diverse: controlla posizione, scala e orientamento.','Dimensions ou centrage différents : vérifiez la position, les dimensions et l’orientation.');
         if(code==='topology' || code==='faces') return local('Mesh aperta o incoerente. Correggi lo STL nello slicer.','Maillage ouvert ou incohérent. Corrigez le STL dans le trancheur.');
         if(code==='budget') return local('Troppi dettagli per il controllo locale. Dividi il modello.','Trop de détails. Divisez le modèle.');
@@ -445,7 +453,7 @@ class AivexusStlPreview extends HTMLElement {
             stop();
           }
         };
-        worker.postMessage({stl,gcode,nozzle,centre});
+        worker.postMessage({stl,gcode,nozzle,wall,centre});
       } catch {
         resetAudit();
         auditResult.textContent=failure('worker');
