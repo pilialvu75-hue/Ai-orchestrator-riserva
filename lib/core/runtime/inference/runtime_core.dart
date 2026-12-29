@@ -30,6 +30,7 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_forensics.dart'
 import 'package:ai_orchestrator/core/runtime/inference/inference_lifecycle_policy.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
+import 'package:ai_orchestrator/core/runtime/inference/stock_local_chat_origin.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
@@ -241,6 +242,7 @@ class AndroidFfiRuntimeProvider extends LocalRuntimeProvider {
     if (_appBackgrounded == value) return;
     _appBackgrounded = value;
     if (!value) return;
+    _sessionStateIsolator.invalidateWarmPrefix();
     await _concurrencyManager.runInferenceSerially(() async {
       await _releaseBackgroundNativeSessions();
     });

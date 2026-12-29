@@ -14,6 +14,7 @@ import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.da
 import 'package:ai_orchestrator/core/runtime/inference/cloud_credential_store.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_forensics.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/stock_local_chat_origin.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/assistant_parallel_answer_verifier.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_prompt_provenance.dart';
@@ -253,6 +254,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
               return userMsg;
             }
 
+            final stockLocalHistoryRevision = StockLocalChatOrigin.historyRevision;
             final sessionMessages =
                 await localDataSource.getMessages(sessionId);
             final context = await conversationMemoryService.buildContext(
@@ -528,6 +530,12 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
               context: contextSnapshot,
               originalUserQuestion: normalizedPrompt,
               documentPromptProvenance: documentPromptProvenance,
+              stockLocalWarmPrefix: mode == AiRuntimeMode.local &&
+                  attachmentsSnapshot.isEmpty && !hasDocumentContext &&
+                  effectivePrompt == normalizedPrompt &&
+                  stockLocalHistoryRevision == StockLocalChatOrigin.historyRevision &&
+                  StockLocalChatOrigin.claim(sessionId, normalizedPrompt, systemPrompt),
+              stockLocalWarmPrefixRevision: stockLocalHistoryRevision,
               mayBuildCloudEvidence: attachmentsSnapshot.isEmpty ||
                   (hasDocumentContext && documentPromptProvenance != null &&
                       attachmentsSnapshot.every((item) =>
@@ -832,6 +840,8 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
     required String originalUserQuestion,
     required HybridCloudPromptProvenance? documentPromptProvenance,
     required bool mayBuildCloudEvidence,
+    bool stockLocalWarmPrefix = false,
+    int? stockLocalWarmPrefixRevision,
   }) {
     final settings = runtimeSettingsService;
     final directInference = inferenceService;
@@ -907,6 +917,8 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
       systemPrompt: systemPrompt,
       documentContext: documentContext,
       documentWebQuery: documentWebQuery,
+      stockLocalWarmPrefix: stockLocalWarmPrefix,
+      stockLocalWarmPrefixRevision: stockLocalWarmPrefix ? stockLocalWarmPrefixRevision : null,
       trustedCloudSourceEvidence: trustedEvidence,
     );
   }
@@ -930,6 +942,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
     int maxRows = AppConstants.chatHistoryMaxRows,
   }) async {
     try {
+      StockLocalChatOrigin.invalidateHistory();
       final cutoff = DateTime.now().subtract(Duration(days: maxAgeDays));
       int deleted = await localDataSource.deleteOldMessages(cutoff);
       final remaining = await localDataSource.countMessages();
@@ -946,6 +959,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
 
   @override
   Future<void> clearSession(String sessionId) async {
+    StockLocalChatOrigin.invalidateHistory();
     try {
       final abortSignal = _sessionAbortSignals.remove(sessionId);
       if (abortSignal != null && !abortSignal.isCompleted) {
@@ -990,6 +1004,7 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
     String messageId,
   ) async {
     try {
+      StockLocalChatOrigin.invalidateHistory();
       return await localDataSource.deleteMessagesFrom(
         sessionId,
         messageId,

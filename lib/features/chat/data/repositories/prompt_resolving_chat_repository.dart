@@ -1,3 +1,4 @@
+import 'package:ai_orchestrator/core/runtime/inference/stock_local_chat_origin.dart';
 import 'package:ai_orchestrator/core/config/ai/assistant_reply_language_policy.dart';
 import 'package:ai_orchestrator/core/config/ai/assistant_system_prompt_service.dart';
 import 'package:ai_orchestrator/core/config/ai/system_prompt_config.dart';
@@ -255,13 +256,20 @@ class PromptResolvingChatRepository implements ChatRepository, VerifiedMemoryAct
           )
         : promptWithMemory;
 
-    return _delegate.sendMessage(
-      sessionId: sessionId,
-      userPrompt: userPrompt,
-      systemPrompt: effectivePrompt,
-      attachments: attachments,
-      onPartialResponse: onPartialResponse,
-      onRuntimeNotice: onRuntimeNotice,
+    return StockLocalChatOrigin.run(
+      eligible: isOrdinary && _runtimeMode() == AiRuntimeMode.local &&
+          attachments.isEmpty &&
+          _systemPromptService.currentPrompt == SystemPromptConfig.defaultPrompt &&
+          promptWithMemory == SystemPromptConfig.defaultPrompt,
+      sessionId: sessionId, prompt: userPrompt.trim(), systemPrompt: effectivePrompt,
+      action: () => _delegate.sendMessage(
+        sessionId: sessionId,
+        userPrompt: userPrompt,
+        systemPrompt: effectivePrompt,
+        attachments: attachments,
+        onPartialResponse: onPartialResponse,
+        onRuntimeNotice: onRuntimeNotice,
+      ),
     );
   }
 

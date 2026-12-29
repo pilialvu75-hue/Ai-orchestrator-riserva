@@ -540,6 +540,7 @@ class _AndroidFfiNativeSessionSubsystem {
     String modelPath, {
     required String reason,
   }) {
+    _owner._sessionStateIsolator.invalidateWarmPrefix();
     final sessionId = _owner._nativeSessionsByModel.remove(modelPath);
     if (sessionId == null) {
       _log(
@@ -636,6 +637,7 @@ class _AndroidFfiNativeSessionSubsystem {
     required String reason,
     String? modelPath,
   }) async {
+    _owner._sessionStateIsolator.invalidateWarmPrefix();
     if (sessionId <= 0) {
       return;
     }

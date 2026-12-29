@@ -1,3 +1,7 @@
+import 'package:ai_orchestrator/core/config/ai/system_prompt_config.dart';
+import 'package:ai_orchestrator/core/config/ai/assistant_reply_language_policy.dart';
+import 'package:ai_orchestrator/core/runtime/inference/android/native_token_context_budget.dart';
+import 'package:ai_orchestrator/core/runtime/inference/sampling_metadata.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_inference_model_ids.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
@@ -6,6 +10,102 @@ import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('true stock local Qwen append retains exact rendered prior prompt', () {
+    String system(String raw, String minute) =>
+      AssistantReplyLanguagePolicy.withCurrentTurnHint(
+          systemPrompt: SystemPromptConfig.defaultPrompt, userPrompt: raw) +
+      '\n\nDevice system time (local): 2026-12-29T13:$minute:00.000; UTC offset: +01:00; '
+      'timezone label: CET. For current date/time, answer directly using this device clock '
+      '(not independently verified). Do not invent a location. Verify changing external facts with current sources.';
+    StockQwenWarmPrefixPlan? plan(String raw, String minute, List<ChatTurn> history,
+        {StockQwenWarmPrefixMemo? previous, int handle=7, int revision=0, bool eligible=true,
+          String chat='same-chat', String model='qwen3_4b',
+          String path='/model.gguf', String? overrideSystem}) =>
+      StockQwenWarmPrefixPlan.prepare(eligible: eligible, nativeHandle:handle,
+          historyRevision:revision,
+          sessionId:chat, modelId:model, modelPath:path, rawPrompt:raw,
+          systemPrompt:overrideSystem ?? system(raw, minute), history:history,
+          previous:previous);
+    final first = plan('Ciao','24', const [])!;
+    final memo = first.complete('Ciao!')!;
+    const history = [ChatTurn(role:ChatRole.user,content:'Ciao'),
+      ChatTurn(role:ChatRole.assistant,content:'Ciao!')];
+    final second = plan('Bonjour','25',history,previous:memo)!;
+    final oldFirst = LocalPromptTemplates.compose(modelId:'qwen3_4b',
+        prompt:'Ciao',systemPrompt:system('Ciao','24'),emitDiagnostics:false);
+    final oldSecond = LocalPromptTemplates.compose(modelId:'qwen3_4b',
+        prompt:'Bonjour',systemPrompt:system('Bonjour','25'),context:history,
+        emitDiagnostics:false);
+    expect(oldSecond.startsWith(oldFirst),isFalse);
+    expect(second.render(),startsWith(first.render()+'Ciao!\n<|im_end|>\n'));
+    expect(second.render(),contains('13:24:00.000'));
+    expect(second.render(),contains('13:25:00.000'));
+    expect(second.render(),contains('write in French'));
+    expect(second.render().lastIndexOf('write in French'),
+        greaterThan(second.render().lastIndexOf('write in Italian')));
+    final thirdMemo = second.complete('Bonjour !')!;
+    final thirdHistory = [...history,
+        const ChatTurn(role:ChatRole.user,content:'Bonjour'),
+        const ChatTurn(role:ChatRole.assistant,content:'Bonjour !')];
+    expect(plan('Hello','26',thirdHistory,previous:thirdMemo)!.render(),
+        startsWith(second.render()+'Bonjour !\n<|im_end|>\n'));
+    expect(plan('Come stai?','25',history,previous:memo,handle:8),isNull);
+    expect(plan('Come stai?','25',history,previous:memo,revision:1),isNull);
+    expect(plan('Come stai?','25',history,previous:memo,chat:'other'),isNull);
+    expect(plan('Come stai?','25',history,previous:memo,path:'/other.gguf'),isNull);
+    expect(plan('Come stai?','25',history,previous:memo,model:'qwen3_1_7b'),isNull);
+    expect(plan('Come stai?','25',history,previous:memo,eligible:false),isNull);
+    expect(plan('Come stai?','25',history,previous:memo,
+        overrideSystem:'custom'),isNull);
+    expect(plan('Come stai?','25',history,previous:memo,
+        overrideSystem:system('Come stai?','25')+'\nMEMORY'),isNull);
+    expect(plan('Come stai?','25',const [],previous:memo),isNull);
+    expect(plan('Come stai?','25',[history.first,
+        const ChatTurn(role:ChatRole.assistant,content:'edited')],previous:memo),isNull);
+    expect(first.complete(''),isNull);
+    expect(first.complete('<think>incomplete'),isNull);
+    expect(first.complete('<think>internal</think>Ciao!')?.expectedHistoryDigest,
+        memo.expectedHistoryDigest);
+    expect(plan('Come stai?','25',history),isNull);
+    expect(plan(List.filled(257,'x').join(),'25',const []),isNull);
+    expect(first.complete('\u200B'),isNull);
+    final cache=StockQwenWarmPrefixCache();
+    final epoch=cache.epoch;
+    cache.commit(memo,epoch,0);
+    expect(cache.take(),same(memo));
+    expect(cache.take(),isNull);
+    cache.invalidate();
+    cache.commit(memo,epoch,0);
+    expect(cache.take(),isNull);
+    final current=cache.epoch;
+    cache.commit(memo,current,1);
+    expect(cache.take(),isNull);
+    cache.commit(memo,current,0);
+    cache.invalidate();
+    expect(cache.take(),isNull);
+    final base=SamplingMetadata.fromPrompt(second.render(baseOnly:true))
+        .stripFrom(second.render(baseOnly:true));
+    final full=SamplingMetadata.fromPrompt(second.render()).stripFrom(second.render());
+    var coldCounts=0;
+    expect(StockQwenWarmPrefixBudget.tryFit(first,context:1536,requested:512,
+        safetyMargin:8,countTokens:(_){coldCounts++;return 100;}),isNotNull);
+    expect(coldCounts,1);
+    final calls=<String>[];
+    int count(String prompt) {
+      calls.add(prompt);
+      return prompt==base ? 100 : prompt==full ? 200 : -1;
+    }
+    final fit=StockQwenWarmPrefixBudget.tryFit(second,context:1536,
+        requested:512,safetyMargin:8,countTokens:count)!;
+    expect(calls,[base,full]);
+    expect(fit.fullTokens,200);
+    expect(fit.reserve,512);
+    expect(fit.renderedPrompt,second.render());
+    expect(StockQwenWarmPrefixBudget.tryFit(second,context:1536,
+        requested:512,safetyMargin:8,countTokens:(p)=>p==base?100:1500),isNull);
+    expect(StockQwenWarmPrefixBudget.tryFit(second,context:1536,
+        requested:512,safetyMargin:8,countTokens:(_)=>throw StateError('failed')),isNull);
+  });
   test('quoted user evidence marker keeps the search protocol available', () {
     final rendered = LocalPromptTemplates.compose(
       modelId: 'phi3_5_mini',
