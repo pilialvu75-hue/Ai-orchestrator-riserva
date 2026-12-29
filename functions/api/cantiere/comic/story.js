@@ -55,10 +55,15 @@ function sceneMatchesCast(scene, castIndices) {
 }
 
 function readContinuity(raw, panels, castSize) {
+  const invalid = (continuityReason, panel) => ({continuityReason,
+    ...(panel == null ? {} : {panel})});
   // Legacy version-2 responses are still readable, but carry no assurance of
   // shared location, props or wardrobe. The client asks the owner to review.
-  if (raw == null) return panels.every(panel => panel.state == null) ? {} : null;
-  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw == null) {
+    const unexpected = panels.findIndex(panel => panel.state != null);
+    return unexpected < 0 ? {} : invalid('continuity_missing', unexpected + 1);
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return invalid('continuity_shape');
   const descriptors = (rows, prefix, max, length, wardrobe = false) => {
     if (!Array.isArray(rows) || rows.length > max) return null;
     const result = [];
@@ -76,15 +81,20 @@ function readContinuity(raw, panels, castSize) {
   const locations = descriptors(raw.locations, 'L', 4, 80);
   const props = descriptors(raw.props, 'P', 6, 50);
   const wardrobe = descriptors(raw.wardrobe, 'W', 8, 50, true);
-  if (!locations?.length || !props || !wardrobe) return null;
+  if (!locations?.length) return invalid('locations_invalid');
+  if (!props) return invalid('props_invalid');
+  if (!wardrobe) return invalid('wardrobe_invalid');
   const includes = (rows, ids) => Array.isArray(ids) &&
     ids.length <= rows.length && new Set(ids).size === ids.length &&
     ids.every(id => typeof id === 'string' && rows.some(row => row.id === id));
   const lastClothes = new Map();
   let prior = null;
-  for (const panel of panels) {
+  for (const [index, panel] of panels.entries()) {
+    const panelNumber = index + 1;
     const state = panel.state;
-    if (!state || typeof state !== 'object' || Array.isArray(state)) return null;
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      return invalid('panel_state_missing', panelNumber);
+    }
     // A provider can omit syntactic empties. Only restore an empty list when
     // its explicitly declared dictionary contains no possible entry.
     // Never infer a location, prop identity, outfit, or reason for a change.
@@ -94,15 +104,16 @@ function readContinuity(raw, panels, castSize) {
       ? [] : state.wardrobeIds;
     const transition = !Object.hasOwn(state, 'transition') ? '' :
       typeof state.transition === 'string' ? state.transition.trim() : null;
-    if (!state || !locations.some(row => row.id === state.locationId) ||
-        !includes(props, propIds) || !includes(wardrobe, wardrobeIds) ||
-        transition === null || transition.length > 100 ||
-        /\bC[0-9]+\b/i.test(transition)) return null;
+    if (!locations.some(row => row.id === state.locationId)) return invalid('unknown_location', panelNumber);
+    if (!includes(props, propIds)) return invalid('prop_refs_invalid', panelNumber);
+    if (!includes(wardrobe, wardrobeIds)) return invalid('wardrobe_refs_invalid', panelNumber);
+    if (transition === null || transition.length > 100 ||
+        /\bC[0-9]+\b/i.test(transition)) return invalid('transition_invalid', panelNumber);
     const outfits = new Map();
     for (const id of wardrobeIds) {
       const row = wardrobe.find(item => item.id === id);
       if (!panel.castIndices.includes(row.castIndex) ||
-          outfits.has(row.castIndex)) return null;
+          outfits.has(row.castIndex)) return invalid('wardrobe_actor_invalid', panelNumber);
       outfits.set(row.castIndex, id);
     }
     let change = prior !== null && (prior.locationId !== state.locationId ||
@@ -115,7 +126,8 @@ function readContinuity(raw, panels, castSize) {
     }
     // A changed visible set can be a framing change, not necessarily a change
     // of prop identity. The owner sees the reason before any illustration.
-    if ((!prior && transition) || (change && !transition)) return null;
+    if (!prior && transition) return invalid('initial_transition_invalid', panelNumber);
+    if (change && !transition) return invalid('transition_missing_for_change', panelNumber);
     panel.state = {locationId:state.locationId,propIds,
       wardrobeIds,transition};
     prior = panel.state;
@@ -183,7 +195,9 @@ function extractStory(raw, expectedCount, castSize) {
       ...(rawPanel.state == null ? {} : {state: rawPanel.state}) });
   }
   const continuity = readContinuity(parsed.continuity, panels, castSize);
-  return continuity ? {story: {panels, ...continuity}} : invalid('continuity');
+  return continuity.continuityReason
+    ? {validationStage:'continuity',...continuity}
+    : {story: {panels, ...continuity}};
 }
 
 // Only sanitized public error codes; never return a provider response or
@@ -247,6 +261,7 @@ export async function planComicStory(ai, input) {
   const result = extractStory(completion.text, valid.panelCount, cast.length);
   return result.story ? json({ version: 2, ...result.story, model: MODEL }) :
     json({ error: 'comic_story_invalid', validationStage: result.validationStage,
+      ...(result.continuityReason == null ? {} : {continuityReason: result.continuityReason}),
       ...(result.panel == null ? {} : {panel: result.panel}) }, 502);
 }
 

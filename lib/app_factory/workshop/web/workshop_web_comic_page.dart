@@ -14,6 +14,16 @@ import 'comic_speech_bubbles.dart';
 import 'workshop_web_download.dart';
 import 'workshop_web_language.dart';
 
+// Only fixed server reason codes may be shown in a failure banner. Never
+// render provider response fragments, descriptor IDs, or arbitrary values.
+const _comicContinuityReasonCodes = <String>{
+  'continuity_missing', 'continuity_shape', 'locations_invalid',
+  'props_invalid', 'wardrobe_invalid', 'panel_state_missing',
+  'unknown_location', 'prop_refs_invalid', 'wardrobe_refs_invalid',
+  'transition_invalid', 'wardrobe_actor_invalid', 'initial_transition_invalid',
+  'transition_missing_for_change',
+};
+
 // The first portrait establishes one aligned canvas for the whole comic.
 Map<String, int> comicCanvasFromPng(Uint8List png) {
   final bytes = ByteData.sublistView(png);
@@ -610,6 +620,10 @@ class _ComicState extends State<WorkshopWebComicPage> {
                     ? ' ${_tr('Vignetta')} $panel/$_panelCount:' : '';
                 reason = '${_tr(reason)}$location ${_tr(detail)}';
                 if (data['validationStage'] == 'continuity') {
+                  final code = data['continuityReason'];
+                  if (code is String && _comicContinuityReasonCodes.contains(code)) {
+                    reason += ' [${_tr('Codice diagnostico')}: $code]';
+                  }
                   reason += ' ${_tr('I personaggi e il testo sono conservati. Se il luogo è poco chiaro, precisalo e premi nuovamente Crea fumetto.')}';
                 }
               }

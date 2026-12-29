@@ -1204,25 +1204,28 @@ void main() {
     expect(requests, 0);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('French story rejection is localized before any panel inference',
+  for (final code in ['it', 'fr']) {
+  testWidgets('$code story rejection shows only safe localized diagnostics before any panel inference',
       (tester) async {
     tester.view.physicalSize=const Size(1400,1600);
     tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final language=WorkshopWebLanguage(initialCode:'fr');
+    final language=WorkshopWebLanguage(initialCode:code);
     final portrait=(await tester.runAsync(() => _comicPng(480,320)))!;
     var storyCalls=0, portraitCalls=0, panelCalls=0;
     final client=MockClient((request) async {
       final payload=jsonDecode(request.body) as Map;
       if(request.url.path=='/api/cantiere/comic/story') {
         storyCalls++;
-        expect(payload['language'],'fr');
+        expect(payload['language'],code);
         expect(payload['panelCount'],3);
         expect((payload['characters'] as List),hasLength(1));
         return http.Response(jsonEncode({'error':'comic_story_invalid',
           'validationStage':storyCalls == 1 ? 'speech' : 'continuity',
-          if (storyCalls == 1) 'panel':2}),502);
+          'panel':storyCalls == 3 ? 999 : 2,
+          if (storyCalls == 2) 'continuityReason':'transition_missing_for_change',
+          if (storyCalls == 3) 'continuityReason':'PRIVATE_PROVIDER_VALUE'}),502);
       }
       expect(request.url.path,'/api/cantiere/image/edit');
       if(payload['comicCanvas']!=null) {
@@ -1250,7 +1253,7 @@ void main() {
       expect(ok,isTrue,reason:'Expected closed-fixture UI receipt');
       await tester.pumpAndSettle();
     }
-    await tester.tap(find.text('Automatique'));await tester.pumpAndSettle();
+    await tester.tap(find.text(code == 'fr' ? 'Automatique' : 'Automatico'));await tester.pumpAndSettle();
     final create=find.byKey(const Key('comic_create_character'));
     await tapAwait(create,()=>portraitCalls==1 &&
       tester.widget<FilledButton>(create).onPressed!=null);
@@ -1259,7 +1262,9 @@ void main() {
     await tester.ensureVisible(where);await tester.enterText(where,'Piscine');
     await tester.ensureVisible(event);await tester.enterText(event,'C1 nage.');
     final generate=find.byKey(const Key('comic_generate_story'));
-    const message='Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Case 2/3: Texte des bulles incohérent.';
+    final message=code == 'fr'
+      ? 'Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Case 2/3: Texte des bulles incohérent.'
+      : 'Storyboard non generato (HTTP 502). La storia restituita non rispetta il formato delle vignette. Vignetta 2/3: Testo delle nuvolette non coerente.';
     await tapAwait(generate,()=>storyCalls==1 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
       find.text(message).evaluate().isNotEmpty);
@@ -1271,17 +1276,29 @@ void main() {
     expect(tester.widget<TextField>(where).controller!.text,'Piscine');
     expect(tester.widget<TextField>(event).controller!.text,'C1 nage.');
     // Retry is a fresh, explicit owner action, not an automatic provider call.
-    const continuityMessage='Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Continuité de la scène invalide. Les personnages et le texte sont conservés. Si le lieu manque de précision, précisez-le puis appuyez de nouveau sur Créer la BD.';
+    final continuityMessage=code == 'fr'
+      ? 'Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Case 2/3: Continuité de la scène invalide. [Code de diagnostic: transition_missing_for_change] Les personnages et le texte sont conservés. Si le lieu manque de précision, précisez-le puis appuyez de nouveau sur Créer la BD.'
+      : 'Storyboard non generato (HTTP 502). La storia restituita non rispetta il formato delle vignette. Vignetta 2/3: Continuità della scena non valida. [Codice diagnostico: transition_missing_for_change] I personaggi e il testo sono conservati. Se il luogo è poco chiaro, precisalo e premi nuovamente Crea fumetto.';
     await tapAwait(generate,()=>storyCalls==2 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
       find.text(continuityMessage).evaluate().isNotEmpty);
     expect(find.text(continuityMessage),findsOneWidget);
     expect(tester.widget<TextField>(where).controller!.text,'Piscine');
     expect(tester.widget<TextField>(event).controller!.text,'C1 nage.');
+    final unknownMessage=code == 'fr'
+      ? 'Storyboard non généré (HTTP 502). L’histoire ne respecte pas le format des cases. Continuité de la scène invalide. Les personnages et le texte sont conservés. Si le lieu manque de précision, précisez-le puis appuyez de nouveau sur Créer la BD.'
+      : 'Storyboard non generato (HTTP 502). La storia restituita non rispetta il formato delle vignette. Continuità della scena non valida. I personaggi e il testo sono conservati. Se il luogo è poco chiaro, precisalo e premi nuovamente Crea fumetto.';
+    await tapAwait(generate,()=>storyCalls==3 &&
+      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+      find.text(unknownMessage).evaluate().isNotEmpty);
+    expect(find.text(unknownMessage),findsOneWidget);
+    expect(find.textContaining('PRIVATE_PROVIDER_VALUE'),findsNothing);
+    expect(find.textContaining('999/3'),findsNothing);
     expect(portraitCalls,1);expect(panelCalls,0);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());language.dispose();
   });
+  }
 
   testWidgets('French last malformed portrait does not enter cast; explicit retry retains three',
       (tester) async {
