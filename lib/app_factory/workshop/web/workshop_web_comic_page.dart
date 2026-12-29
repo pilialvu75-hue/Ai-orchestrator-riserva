@@ -202,10 +202,11 @@ enum ComicInputMode { photo, description, automatic }
 bool comicPhotographicStyle(String style) =>
     style == 'photo_color' || style == 'photo_bw';
 
-String comicPanelStylePrefix(String style) => switch (style) {
+String comicPanelStylePrefix(String style, {bool compact = false}) => switch (style) {
   'photo_color' => 'Real color photo.',
   'photo_bw' => 'Real B&W photo.',
-  _ => '$style comic.',
+  'storybook_doll' => 'Full-color storybook doll.',
+  _ => 'Full-color $style${compact ? '' : ' comic'}.',
 };
 
 String comicPortraitPrompt(String style, String guide) =>
@@ -241,7 +242,7 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
 ({String prompt, List<Uint8List> references}) comicPanelInput(
     List<ComicCharacter> characters, List<int> castIndices, String scene, {
       String continuity = '', List<Uint8List> locationReferences = const [],
-      List<String> locationLabels = const [],
+      List<String> locationLabels = const [], bool reviewedWardrobe = false,
     }) {
   if (castIndices.isEmpty || castIndices.length > 4 ||
       castIndices.toSet().length != castIndices.length ||
@@ -251,7 +252,7 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
   }
   if (locationReferences.length != locationLabels.length ||
       castIndices.length + locationReferences.length > 4 ||
-      (continuity.isEmpty && locationReferences.isNotEmpty)) {
+      (continuity.isEmpty && (locationReferences.isNotEmpty || reviewedWardrobe))) {
     throw StateError('Massimo quattro immagini per vignetta, inclusi tutti i personaggi.');
   }
   String bindings({required bool withNames}) => [
@@ -259,17 +260,34 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
       'image $slot = C${castIndices[slot] + 1}'
           '${withNames ? ':${jsonEncode(characters[castIndices[slot]].name)}' : ''}',
   ].join('; ');
-  String rulesFor({required bool withNames}) =>
-      '${comicPanelStylePrefix(characters.first.style)} '
-      '${withNames ? 'Cast: ' : ''}${bindings(withNames: withNames)}. '
-      'Same faces/outfits unless specified. One each. No swaps, extra people, IDs, text/bubbles. '
+  // Style is global (the first selected character), never chosen by scene.
+  final style = characters.first.style;
+  final monochrome = style == 'photo_bw';
+  String appearance({required bool compact}) => compact
+    ? 'Keep ${monochrome ? 'grayscale/render(no color/sepia)' : 'palette/render(no sepia/BW)'}, '
+      'ref face/hair/outfit ${monochrome ? 'tone' : 'hue'}/print. 1 each; no swaps/extras/extra limbs/IDs/text/bubbles.'
+    : '${monochrome ? 'Same strictly monochrome grayscale rendering; no color, sepia or halftone shifts.' : 'Same full-color rendering and palette throughout; no sepia, B&W or halftone shifts.'} '
+      'Match each portrait face, hair, outfit shape, pattern and ${monochrome ? 'grayscale tones' : 'colors'}. '
+      'Scene actions never override appearance. One each, correct visible hands/arms, no extra or duplicated limbs. No swaps, extra people, IDs, text/bubbles.';
+  String rulesFor({required bool withNames, required bool compact,
+      bool shortBindings = false}) =>
+      '${comicPanelStylePrefix(style, compact: compact)} '
+      '${shortBindings ? 'Img${[for (var slot=0;slot<castIndices.length;slot++) '$slot=C${castIndices[slot]+1}'].join(';')}'
+        : '${withNames ? 'Cast: ' : ''}${bindings(withNames: withNames)}'}. '
+      '${appearance(compact: compact)} '
+      '${reviewedWardrobe ? (compact ? 'State outfits only override. ' : 'Only explicitly reviewed State outfits override clothes. ') : ''}'
       '${locationLabels.isEmpty ? '' : locationLabels.join('; ') + '. Locations only, no people from these photos. '}'
       '${continuity.isEmpty ? '' : 'State: ' + continuity + '. '}'
       'Scene: ';
-  var rules = rulesFor(withNames: true);
-  // Preserve the entire visual prompt. If names make it too large, the
-  // canonical IDs still bind every image; never silently truncate the scene.
-  if (rules.length + scene.length > 500) rules = rulesFor(withNames: false);
+  var rules = rulesFor(withNames: true, compact: false);
+  // Compact equivalent instructions first; then use canonical labels without
+  // optional names, finally an explicit compact slot map. Never truncate the
+  // scene/state, drop an identity/location, or relax the 500-char provider cap.
+  if (rules.length + scene.length > 500) rules = rulesFor(withNames: true, compact: true);
+  if (rules.length + scene.length > 500) rules = rulesFor(withNames: false, compact: true);
+  if (rules.length + scene.length > 500) {
+    rules = rulesFor(withNames: false, compact: true, shortBindings: true);
+  }
   if (rules.length + scene.length > 500) {
     throw StateError('Scena della vignetta troppo lunga. Ricrea il fumetto.');
   }
@@ -348,7 +366,8 @@ List<({String prompt, List<Uint8List> references})> comicPanelInputs(
   final refs = comicLocationReferences(review, index, scene.castIndices.length);
   return comicPanelInput(characters, scene.castIndices, review.actions[index],
     continuity: review.plan == null ? '' : comicContinuityPrompt(review.plan!, index),
-    locationReferences: refs.references, locationLabels: refs.labels);
+    locationReferences: refs.references, locationLabels: refs.labels,
+    reviewedWardrobe: review.plan?.panels[index].wardrobeIds.isNotEmpty ?? false);
 }
 
 class _PendingComicStory {
