@@ -431,7 +431,7 @@ jobs:
               timed_sim("bootstatus", "bootstatus", device_id, "-b", timeout=180)
               timed_sim("install", "install", device_id, str(app), timeout=120)
               try:
-                  installed = pathlib.Path(timed_sim("container", "get_app_container", device_id, bundle, "app")).resolve(strict=True)
+                  installed = pathlib.Path(timed_sim("container", "get_app_container", device_id, bundle, "app", timeout=90)).resolve(strict=True)
               except subprocess.TimeoutExpired:
                   diagnose_container_timeout(observed.get("dataPath"), device_id, bundle, executable, app / executable)
                   raise
@@ -991,7 +991,46 @@ jobs:
               # directory because the only allowed loaders are Runner/debug dylib.
               return len(paths)
           
-          def rpath_category(value):
+          def default_toolchain_swift_iphoneos(tool):
+              # Exact host compiler path, not a heuristic match on redacted RPATHs.
+              try:
+                  swift = pathlib.Path(tool("xcrun", "--find", "swift", limit=4096).strip())
+                  expected = ("Toolchains", "XcodeDefault.xctoolchain", "usr", "bin", "swift")
+                  if not swift.is_absolute() or swift.parts[-len(expected):] != expected or ".." in swift.parts:
+                      return None
+                  return swift.parent.parent / "lib" / "swift" / "iphoneos"
+              except Exception:
+                  return None
+          
+          def toolchain_candidate_status(directory, module):
+              # Host runner evidence only, not device resolution proof. Do not follow
+              # symlinks or enumerate directories, and never print absolute paths.
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unexpected toolchain diagnostic module")
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              try:
+                  with contextlib.ExitStack() as stack:
+                      parent = os.open("/", flags)
+                      stack.callback(os.close, parent)
+                      for part in directory.parts[1:]:
+                          parent = os.open(part, flags, dir_fd=parent)
+                          stack.callback(os.close, parent)
+                      try:
+                          framework = os.open(module + ".framework", flags, dir_fd=parent)
+                      except FileNotFoundError:
+                          return "framework_directory_absent"
+                      stack.callback(os.close, framework)
+                      try:
+                          candidate = os.stat(module, dir_fd=framework, follow_symlinks=False)
+                      except FileNotFoundError:
+                          return "binary_absent"
+                      return "binary_present" if stat.S_ISREG(candidate.st_mode) else "unsafe_type_or_path"
+              except Exception:
+                  return "unavailable"
+          
+          def rpath_category(value, toolchain_directory=None):
+              if toolchain_directory is not None and value == str(toolchain_directory):
+                  return "exact_default_toolchain_swift_iphoneos"
               # Fixed categories only: unknown relative/absolute paths are redacted.
               known = {
                   "@executable_path/Frameworks": "executable_frameworks",
@@ -1051,7 +1090,7 @@ jobs:
                       return "binary_absent"
                   return "binary_present" if stat.S_ISREG(binary.st_mode) else "unsafe_type_or_path"
           
-          def diagnose_rpath_failure(output, module, cls, role, root, app_relative):
+          def diagnose_rpath_failure(output, module, cls, role, root, app_relative, tool):
               # Already validated exact two-level origin/same-image strong load before
               # reaching this diagnostic. Never emit raw paths or metadata tool output.
               require(observed_external_pair(module, cls) and
@@ -1074,9 +1113,15 @@ jobs:
               if len(paths) > 16:
                   print("IOS_DEVICE_PLUGIN_RPATH observation=limit", flush=True)
                   return
+              toolchain_directory = default_toolchain_swift_iphoneos(tool)
               for position, value in enumerate(paths):
+                  category = rpath_category(value, toolchain_directory)
                   print(f"IOS_DEVICE_PLUGIN_RPATH module={module} class={cls} role={role} "
-                        f"position={position} category={rpath_category(value)}", flush=True)
+                        f"position={position} category={category}", flush=True)
+                  if category == "exact_default_toolchain_swift_iphoneos":
+                      status = toolchain_candidate_status(toolchain_directory, module)
+                      print(f"IOS_DEVICE_PLUGIN_HOST_RPATH module={module} class={cls} "
+                            f"role={role} candidate={status} diagnostic_only=1", flush=True)
           
           def require_framework_install_identity(output, module):
               target = f"@rpath/{module}.framework/{module}"
@@ -1167,10 +1212,10 @@ jobs:
                           candidate_module, candidate_cls, candidate_symbol, app_images, tool)
                       role = "importing_runner" if loader == app_images[0] else "importing_debug"
                       diagnose_rpath_failure(commands[loader], candidate_module, candidate_cls,
-                                             role, root, app_relative)
+                                             role, root, app_relative, tool)
                       if loader != app_images[0]:
                           diagnose_rpath_failure(commands[app_images[0]], candidate_module,
-                                                 candidate_cls, "runner_context", root, app_relative)
+                                                 candidate_cls, "runner_context", root, app_relative, tool)
                       verify_embedded_definition(root, app_relative, candidate_module,
                                                  candidate_symbol, retained, entries, staging,
                                                  minimum, tool, progress=progress)
