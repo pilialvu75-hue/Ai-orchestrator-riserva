@@ -28,17 +28,20 @@ export function normalizePrintMesh(input) {
   return {buffer,size,topology};
 }
 
-export function printReview(input,nozzle) {
+export function printReview(input,nozzle,wall=nozzle) {
   if (!Number.isFinite(nozzle) || nozzle<0.1 || nozzle>1) throw Error('nozzle');
+  // The target is a design constraint; it never changes the physical nozzle
+  // used to estimate the G-code bead footprint.
+  if (!Number.isFinite(wall) || wall<nozzle || wall>1) throw Error('wall');
   const {buffer,size,topology}=normalizePrintMesh(input);
   const defects=[];
-  const original=thinPhotoWalls(buffer,nozzle,1,defects,10000);
+  const original=thinPhotoWalls(buffer,wall,1,defects,10000);
   if (!original.samples || original.thin>defects.length) throw Error('budget');
-  const {after,copy}=original.thin ? reinforcePhotoStl(buffer,nozzle,10000) : {};
+  const {after,copy}=original.thin ? reinforcePhotoStl(buffer,wall,10000) : {};
   // Keep the intended print dimensions separate from the sampling result.
   // Reference: https://docs.meshy.ai/en/api/analyze-printability
   return {
-    intended_print:{printer_type:'fdm',height_mm:size[2],dimensions_mm:size,nozzle_mm:nozzle},
+    intended_print:{printer_type:'fdm',height_mm:size[2],dimensions_mm:size,nozzle_mm:nozzle,wall_thickness_mm:wall},
     metrics:topology,
     samples:original.samples, before:original.thin, remaining:(after||original).thin,
     minimum:(after||original).minimum, copy, defects
@@ -62,14 +65,14 @@ function extrusionSettings(text) {
   const nozzle=Number(config.get('nozzle_diameter'));
   if (!(first>0 && first<=1 && layer>=0.04 && layer<=1 && filament>1 && filament<4 &&
         nozzle>=0.1 && nozzle<=1 && Number(config.get('z_offset'))===0 &&
-        config.get('use_relative_e_distances')==='0' && Number(config.get('extrusion_multiplier'))===1))
+        ['0','1'].includes(config.get('use_relative_e_distances')) && Number(config.get('extrusion_multiplier'))===1))
     throw Error('profile');
-  return {first,layer,filament,nozzle};
+  return {first,layer,filament,nozzle,relative:config.get('use_relative_e_distances')==='1'};
 }
 
-// Absolute single-tool PrusaSlicer G-code. Never execute machine commands.
+// Absolute XYZ, single-tool PrusaSlicer G-code. Never execute machine commands.
 export function auditPaths(text,review,centre) {
-  const {first,layer,filament,nozzle}=extrusionSettings(text);
+  const {first,layer,filament,nozzle,relative}=extrusionSettings(text);
   const {dimensions_mm:size,nozzle_mm}=review.intended_print;
   if (!review.defects.length || Math.abs(nozzle-nozzle_mm)>1e-6 || centre.length!==2 ||
       centre.some(n=>!Number.isFinite(n))) throw Error('profile');
@@ -91,7 +94,7 @@ export function auditPaths(text,review,centre) {
   for(const row of layers.values()) row.sort((a,b)=>a.x-b.x);
   let x=0,y=0,z=0,e=0,debt=0,top=-1,role='',maxZ=0;
   let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
-  let absolute=false,absoluteE=false,compared=0;
+  let absolute=false,modeSet=false,compared=0;
   const area=Math.PI*(filament/2)**2;
   for(let offset=0;offset<text.length;) {
     let end=text.indexOf('\n',offset);
@@ -104,18 +107,22 @@ export function auditPaths(text,review,centre) {
     if(line.startsWith(';TYPE:')) {role=line.slice(6);continue;}
     if(!line || line.startsWith(';')) continue;
     const cmd=line.split(';',1)[0].trim();
-    if(cmd==='M82') {absoluteE=true;continue;}
+    if(cmd==='M82' || cmd==='M83') {
+      if((cmd==='M83')!==relative) throw Error('profile');
+      modeSet=true;
+      continue;
+    }
     if(cmd==='G90') {absolute=true;continue;}
     if(/^G92 E-?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)$/.test(cmd)) {
       e=Number(cmd.slice(5));
       continue;
     }
     // Reject unsupported motion and scaling instead of trusting an old pose.
-    if (/^(?:G(?![01] |21$|28(?: |$)|4 )|M(?:83|200|221)\b|T(?!0$)|N\d|SET_GCODE_OFFSET)/.test(cmd))
+    if (/^(?:G(?![01] |21$|28(?: |$)|4 )|M(?:200|221)\b|T(?!0$)|N\d|SET_GCODE_OFFSET)/.test(cmd))
       throw Error('unsupported');
     if(!/^G[01] /.test(cmd)) continue;
-    if(!absolute && !absoluteE && /^G1 Z[0-9.]+ F[0-9.]+$/.test(cmd)) continue;
-    if(!absolute || !absoluteE) throw Error('mode');
+    if(!absolute && !modeSet && /^G1 Z[0-9.]+ F[0-9.]+$/.test(cmd)) continue;
+    if(!absolute || !modeSet) throw Error('mode');
     let a=x,b=y,c=e;
     for(const entry of cmd.slice(3).split(/\s+/)) {
       const n=Number(entry.slice(1));
@@ -124,7 +131,7 @@ export function auditPaths(text,review,centre) {
         case 'X':a=n;break;
         case 'Y':b=n;break;
         case 'Z':z=n;break;
-        case 'E':c=n;break;
+        case 'E':c=relative?e+n:n;break;
         case 'F':break;
         default:throw Error('syntax');
       }
@@ -174,9 +181,9 @@ export function auditPaths(text,review,centre) {
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
   self.onmessage=async ({data})=>{
     try {
-      const {stl,nozzle,centre,gcode}=data;
+      const {stl,nozzle,wall,centre,gcode}=data;
       if (!stl.size || stl.size>15000084 || (gcode && gcode.size>160000000)) throw Error('size');
-      const report=printReview(await stl.arrayBuffer(),nozzle);
+      const report=printReview(await stl.arrayBuffer(),nozzle,wall);
       const {copy,defects,...summary}=report;
       self.postMessage({summary,copy},copy?[copy]:[]);
       if(gcode) {
