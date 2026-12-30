@@ -114,6 +114,13 @@ Il planner deve interrogare la Libreria prima di generare nuovo codice. Il Ricer
 
 Android resta il primo banco E2E. Windows, macOS, Linux, Web e futuri nodi locali devono condividere contratti e stato logico, adattando toolchain ed executor. Hardware piu potente deve aumentare capacita e velocita senza cambiare il modello di ownership del progetto.
 
+### Priorità operativa Windows / ASUS — coesistenza con l'uso normale del PC (30 dicembre 2026)
+
+- **Requisito:** AI-Orchestrator (chat locale e Cantiere) deve poter lavorare mentre Roberto continua il normale uso di Windows sull'ASUS, senza dover chiudere ogni volta applicazioni estranee. Non interrompere il collaudo del Cantiere già in corso: questo è un requisito di roadmap da implementare e misurare per incrementi.
+- **Risorse adattative:** misurare RAM realmente disponibile, pressione di memoria, VRAM e carico GPU prima e durante gli Attempt; adattare in modo dinamico offload/layer GPU, contesto, batch e concorrenza entro i profili supportati, applicando le variazioni ai boundary sicuri (non riallocare durante un'inferenza attiva), conservando margini di sicurezza e rispettando il backend e i fallback già scelti dall'utente. Nessun passaggio automatico a CPU/CPU Modern al di fuori della policy autorizzata, nessuna trasmissione Cloud implicita.
+- **Residenza e continuità:** conservare i modelli residenti quando sostenibile; rilasciare in modo sicuro quelli inattivi quando serve memoria, senza espellere sessioni in uso o perdere contesto, proposal, checkpoint e risultati. Se non c'è capacità sicura, accodare/rinviare o proporre una configurazione compatibile e riprendere la stessa Execution; non chiudere processi/app di Roberto, non aggirare i guardrail RAM/VRAM, Reviewer, validation o approval/apply.
+- **Gate fisico ASUS:** confrontare il medesimo modello, prompt e configurazione di riferimento con e senza un carico rappresentativo di applicazioni normali aperte (baseline già misurata o sessione di prova dedicata, non obbligo nell'uso quotidiano); provare chat e Cantiere (avvio freddo, turno successivo, carico che sale/scende), registrando RAM/VRAM disponibili e picchi, layer/contesto/batch effettivi, latenza al primo token e totale, avanzamento della Execution e reattività del PC. Esito PASS solo con risposta/artefatto reale conforme, assenza di crash, stallo o chiusure estranee e ripresa controllata; la velocità va confrontata con il riferimento, non inferita da CI o da una soglia RAM fissa. Nessuna garanzia prestazionale o quantità di RAM senza evidenza fisica.
+
 ## 10. Runtime, memoria, voce e sync
 
 Continuano in parallelo, senza rompere gli invarianti del Cantiere:
