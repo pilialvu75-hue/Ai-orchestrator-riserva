@@ -1,2 +1,2 @@
 channel=beta
-main_sha=8aaaf66b336a5f990ae97e144c0b0e4c85976eb3
+main_sha=8cc342d7cc6747583377a0dd193ab8d2771e3eac
