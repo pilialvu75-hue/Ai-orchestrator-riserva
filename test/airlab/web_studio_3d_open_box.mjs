@@ -187,7 +187,7 @@ const chromium = process.env.AIVEXUS_WEB_CHROMIUM;
 
 test('Chromium slices an imported STL in the local FDM worker',
   { skip: !chromium, timeout: 45000 }, async () => {
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
+    const names = ['studio_3d_preview.mjs', 'studio_3d_brief.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
       'studio_3d_fdm.mjs','studio_3d_gcode.mjs','studio_3d_slice.mjs','studio_3d_clipper.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
@@ -207,12 +207,36 @@ test('Chromium slices an imported STL in the local FDM worker',
       globalThis.fetch=async()=>({ok:true,json:async()=>({revisions:[],activeJob:null})});
       const viewer=document.createElement('aivexus-stl-preview');
       viewer.setAttribute('project-id','web-project:1795000000000000');
+      viewer.setAttribute('project-description','Bicchiere alto 60 mm, diametro 40 mm, parete 2 mm');
       document.body.append(viewer);
       const root=viewer.shadowRoot;
+      root.querySelector('[data-start-text]').click();
+      window.onunhandledrejection=e=>notify('/problem?'+encodeURIComponent(e.reason.message));
+      const prompt=root.querySelector('[data-brief-panel] textarea');
+      prompt.value='Bicchiere alto 60 mm, diametro 40 mm, parete 2 mm';
+      const action=root.querySelector('[data-brief-create]');
+      const ready=new MutationObserver(async()=>{
+        if(action.hidden) return;
+        ready.disconnect();
+        const base=root.querySelector('[data-brief-fields] input[name=base]');
+        if(!action.disabled || !base || base.value!=='') return notify('/problem?dimensions');
+        base.value='3';
+        base.dispatchEvent(new Event('input',{bubbles:true}));
+        action.click();
+        const link=root.querySelector('[data-profile-download]');
+        if(link.hidden || !link.href.startsWith('blob:')) return notify('/problem?stl-'+encodeURIComponent(root.querySelector('[data-brief-note]').textContent));
+        const file=await (await notify(link.href)).arrayBuffer();
+        if(new DataView(file).getUint32(80,true)<100) return;
+        root.querySelector('[data-start-photo]').click();
+        if(!root.querySelector('[data-auto-photo]').open) return notify('/problem?photo');
+        document.querySelector('#slice').click();
+      });
+      ready.observe(action,{attributes:true});
       document.querySelector('#slice').onclick=()=>{
+        root.querySelector('[data-source-variant]').value='';
         root.querySelector('[data-path-check]').open=true;
         const pick=new DataTransfer();
-        pick.items.add(new File([${JSON.stringify(box())}],'box.stl'));
+        pick.items.add(new File([${JSON.stringify(box().split('\n').slice(3).join('\n'))}],'box.stl'));
         root.querySelector('[data-input-mesh]').files=pick.files;
         const link=root.querySelector('[data-local-download]');
         new MutationObserver(()=>{
@@ -220,9 +244,18 @@ test('Chromium slices an imported STL in the local FDM worker',
             notify('/success');
           }
         }).observe(link,{attributes:true});
-        root.querySelector('[data-local-slice]').click();
+        root.querySelector('[data-repair-panel]').open=true;
+        root.querySelector('[data-close-triangle]').checked=true;
+        const fixed=root.querySelector('[data-fixed-file]');
+        const observer=new MutationObserver(()=>{
+          if(!fixed.hidden && fixed.href.startsWith('blob:')) {
+            observer.disconnect();
+            root.querySelector('[data-local-slice]').click();
+          }
+        });
+        observer.observe(fixed,{attributes:true});
+        root.querySelector('[data-repair-print]').click();
       };
-      document.querySelector('#slice').click();
     `);
     function box() {
   const vertices=[[0,0,0],[4,0,0],[4,2,0],[0,2,0],[0,0,1],[4,0,1],[4,2,1],[0,2,1]];
@@ -268,7 +301,7 @@ test('Chromium slices an imported STL in the local FDM worker',
   });
 test('Chromium turns a photo into a downloadable STL preview',
   { skip: !chromium, timeout: 45000 }, async () => {
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
+    const names = ['studio_3d_preview.mjs', 'studio_3d_brief.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
@@ -389,7 +422,7 @@ test('Chromium draws the OpenSCAD STL and changes canvas pixels after rotation a
 test('Chromium imports the actual STL through the preview element file input',
   { skip: !chromium, timeout: 45000 }, async () => {
     const { stl } = await renderOpenBox({ ...box, width: 90 });
-    const elementFiles = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const elementFiles = ['studio_3d_preview.mjs', 'studio_3d_brief.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(elementFiles.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
     assets.set('index.html', '<!doctype html><aivexus-stl-preview></aivexus-stl-preview><output id="result"></output><script type="module" src="fixture.mjs"></script>');
@@ -447,7 +480,7 @@ test('encrypts the real CAD job and verifies its encrypted result and ticket',
 test('Chromium submits dimensions and opens the verified CAD revision after refresh',
   { skip: !chromium, timeout: 45000 }, async () => {
     const { stl } = await renderOpenBox({ ...box, width: 90 });
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
+    const names = ['studio_3d_preview.mjs', 'studio_3d_brief.mjs', 'studio_3d_preview_element.mjs', 'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));
     assets.set('index.html', '<!doctype html><button id="photo">Load synthetic photo</button><button id="side">Load side photo</button><button id="start">Start</button><button id="confirm">Confirm dimensions</button><button id="refresh">Refresh</button><button id="bed">Smaller bed</button><output id="state"></output><script type="module" src="fixture.mjs"></script>');
@@ -803,7 +836,7 @@ test('Studio Fold exports a closed model with the same CAD volume and bounds', a
 
 test('Chromium Studio owner pilot asks for missing facts and offers the verified STL',
   { skip: !chromium, timeout: 45000 }, async () => {
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+    const names = ['studio_3d_preview.mjs', 'studio_3d_brief.mjs', 'studio_3d_preview_element.mjs',
       'studio_3d_fdm.mjs', 'studio_3d_photo.mjs', 'studio_3d_phone_stand.mjs'];
     // Deployment replay uses the completed Flutter output, not source copies.
     // This catches missing .mjs assets or a dropped Flutter↔CAD bridge before upload.
@@ -962,7 +995,7 @@ test('Fold brief understands French words ending in an accented letter', async (
 
 test('Chromium Studio owner pilot menus follow the site language instead of the browser',
   { skip: !chromium, timeout: 45000 }, async () => {
-    const names = ['studio_3d_preview.mjs', 'studio_3d_preview_element.mjs',
+    const names = ['studio_3d_preview.mjs', 'studio_3d_brief.mjs', 'studio_3d_preview_element.mjs',
       'studio_3d_phone_stand.mjs', 'studio_3d_fdm.mjs', 'studio_3d_photo.mjs'];
     const assets = new Map(await Promise.all(names.map(async name =>
       [name, await readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')])));

@@ -30,6 +30,7 @@ on:
       - 'web/studio_3d_preview.mjs'
       - 'web/studio_3d_preview_element.mjs'
       - 'web/studio_3d_fdm.mjs'
+      - 'web/studio_3d_brief.mjs'
       - 'web/studio_3d_gcode.mjs'
       - 'web/studio_3d_slice.mjs'
       - 'web/studio_3d_clipper.mjs'
