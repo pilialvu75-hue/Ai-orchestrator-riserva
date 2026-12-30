@@ -41,6 +41,22 @@ void main() {
     expect(data['prefilled_tokens'], 128);
     expect(data['gpu_layers'], 7);
     expect(data['n_ubatch'], 16);
+    expect(data.containsKey('prefill_decode_count'), isFalse);
+    const aggregate = ' prefill_decode_count=2 prefill_decode_total_us=800000 '
+      'prefill_decode_max_us=500000';
+    final measured = jsonDecode(publicLogProjection('$p$cold$aggregate')!);
+    expect(measured['prefill_decode_count'], 2);
+    expect(measured['prefill_decode_total_us'], 800000);
+    expect(measured['prefill_decode_max_us'], 500000);
+    for (final bad in [
+      aggregate.replaceFirst('count=2', 'count=3'),
+      aggregate.replaceFirst('800000', '1001000'),
+      aggregate.replaceFirst('500000', '900000'),
+      aggregate.replaceFirst('500000', '300000'),
+      '$aggregate private=value',
+    ]) {
+      expect(publicLogProjection('$p$cold$bad'), isNull);
+    }
     final warm = cold.replaceFirst('reused_tokens=0 prefilled_tokens=128',
       'reused_tokens=96 prefilled_tokens=32');
     expect(jsonDecode(publicLogProjection('$p$warm')!)['reused_tokens'], 96);

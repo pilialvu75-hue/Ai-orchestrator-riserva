@@ -284,6 +284,9 @@ struct RuntimeSession {
     std::atomic<int64_t> telemetry_reused_tokens{0};
     std::atomic<int64_t> telemetry_prefilled_tokens{0};
     std::atomic<int64_t> telemetry_prefill_ms{-1};
+    std::atomic<int64_t> telemetry_prefill_decode_count{-1};
+    std::atomic<int64_t> telemetry_prefill_decode_total_us{-1};
+    std::atomic<int64_t> telemetry_prefill_decode_max_us{-1};
 
     mutable std::mutex generation_mutex;
     mutable std::mutex queue_mutex;
@@ -383,6 +386,12 @@ struct RuntimeSession {
         prompt_cache_valid = true;
     }
 
+    void reset_prefill_decode_summary() {
+        telemetry_prefill_decode_count.store(-1, std::memory_order_release);
+        telemetry_prefill_decode_total_us.store(-1, std::memory_order_relaxed);
+        telemetry_prefill_decode_max_us.store(-1, std::memory_order_relaxed);
+    }
+
     void invalidate_prompt_cache(const char* reason) {
         std::lock_guard<std::mutex> lock(prompt_cache_mutex);
         const bool was_valid = prompt_cache_valid;
@@ -393,6 +402,7 @@ struct RuntimeSession {
         telemetry_reused_tokens.store(0, std::memory_order_relaxed);
         telemetry_prefilled_tokens.store(0, std::memory_order_relaxed);
         telemetry_prefill_ms.store(-1, std::memory_order_relaxed);
+        reset_prefill_decode_summary();
         if (was_valid) {
             LOGI("[KV_CACHE_INVALIDATE] session=%" PRId64 " reason=%s",
                  id,
@@ -851,6 +861,9 @@ void run_generation(
 
     const auto prefill_started_at = std::chrono::steady_clock::now();
     int prefill_status = 0;
+    int64_t prefill_decode_count = 0;
+    int64_t prefill_decode_total_us = 0;
+    int64_t prefill_decode_max_us = 0;
     for (int32_t offset = reused_tokens; offset < n_tokens;) {
         if (session->cancel_requested.load(std::memory_order_acquire) ||
             session->epoch.load(std::memory_order_acquire) != owner_epoch) {
@@ -870,7 +883,10 @@ void run_generation(
         LOGI("[FORENSIC_BEFORE_LLAMA_DECODE] session=%" PRId64 " epoch=%" PRIu64
              " stage=prefill batch_n_tokens=%d n_batch=%d n_ctx=%d offset=%d",
              session->id, owner_epoch, count, prefill_n_batch, n_ctx, offset);
+        const auto prefill_decode_started_at = std::chrono::steady_clock::now();
         prefill_status = llama_decode(ctx, prefill_batch.batch);
+        const auto prefill_decode_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - prefill_decode_started_at).count();
         if (prefill_status == 0) session->telemetry_decode_calls.fetch_add(1, std::memory_order_relaxed);
         if (session->cancel_requested.load(std::memory_order_acquire)) {
             set_state_if_epoch(session, kStateCancelled, owner_epoch, "cancelled_during_prefill");
@@ -884,6 +900,9 @@ void run_generation(
             set_state_if_epoch(session, kStateFailed, owner_epoch, "prefill_decode_failed");
             return;
         }
+        ++prefill_decode_count;
+        prefill_decode_total_us += prefill_decode_us;
+        prefill_decode_max_us = std::max(prefill_decode_max_us, static_cast<int64_t>(prefill_decode_us));
         offset += count;
     }
 
@@ -923,6 +942,10 @@ void run_generation(
         set_state_if_epoch(session, kStateCancelled, owner_epoch, "cancel_before_decode_loop");
         return;
     }
+
+    session->telemetry_prefill_decode_total_us.store(prefill_decode_total_us, std::memory_order_relaxed);
+    session->telemetry_prefill_decode_max_us.store(prefill_decode_max_us, std::memory_order_relaxed);
+    session->telemetry_prefill_decode_count.store(prefill_decode_count, std::memory_order_release);
 
     llama_sampler_chain_params sampler_params = llama_sampler_chain_default_params();
     SamplerPtr sampler(llama_sampler_chain_init(sampler_params), &llama_sampler_free);
@@ -1530,6 +1553,7 @@ int32_t llb_session_start_gen_scoped(
         session->invalidate_prompt_cache("restart_interrupted_generation");
     }
 
+    session->reset_prefill_decode_summary();
     session->clear_queue();
     session->cancel_requested.store(false, std::memory_order_release);
     session->first_token_emitted.store(false, std::memory_order_release);
@@ -1800,6 +1824,9 @@ int64_t llb_session_metric(int64_t session_id, int32_t metric) {
         case 5: return session->telemetry_reused_tokens.load(std::memory_order_relaxed);
         case 6: return session->telemetry_prefilled_tokens.load(std::memory_order_relaxed);
         case 7: return session->telemetry_prefill_ms.load(std::memory_order_relaxed);
+        case 8: return session->telemetry_prefill_decode_count.load(std::memory_order_acquire);
+        case 9: return session->telemetry_prefill_decode_total_us.load(std::memory_order_relaxed);
+        case 10: return session->telemetry_prefill_decode_max_us.load(std::memory_order_relaxed);
         default: return -1;
     }
 }
