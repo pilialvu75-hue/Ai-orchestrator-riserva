@@ -42,7 +42,58 @@ void main() {
     selected = 'en';
     await fixture.turn();
     expect(fixture.recognizer.locales, ['fr', 'en']);
+    expect(fixture.runtime.requests.map((request) => request.systemPrompt), [
+      'Tu es AIVEXUS en conversation vocale. Réponds en français '
+          'avec des phrases courtes et naturelles. Ne change de langue '
+          "que si l'utilisateur le demande explicitement. Ne répète pas la réponse.",
+      'You are AIVEXUS in a spoken conversation. Reply in English '
+          'with short, natural sentences. Do not change language unless '
+          'the user explicitly asks. Do not repeat the answer.',
+    ]);
+    expect(fixture.runtime.requests.every((request) => request.isOffline), isTrue);
     expect(fixture.userTexts, ['Domanda.', 'Domanda.']);
+    expect(fixture.errors, isEmpty);
+  });
+
+  test('Live keeps the Italian default and honors explicit system prompt', () async {
+    var selected = 'it-IT';
+    final fixture = _Fixture(_FakeAudioStream(), sttLocaleId: () => selected);
+    addTearDown(fixture.dispose);
+    await fixture.turn();
+    selected = 'fr';
+    const explicit = 'Respond in the explicitly requested test language.';
+    await fixture.turn(systemPrompt: explicit);
+    expect(fixture.runtime.requests.map((request) => request.systemPrompt), [
+      'Sei AIVEXUS in conversazione vocale. Rispondi in italiano '
+          'con frasi brevi e naturali. Non cambiare lingua a meno che '
+          "l'utente non lo chieda esplicitamente. Non ripetere la risposta.",
+      explicit,
+    ]);
+    expect(fixture.recognizer.locales, ['it-IT', 'fr']);
+    expect(fixture.errors, isEmpty);
+  });
+
+  test('Live selects Spanish, German and explicit automatic reply language', () async {
+    var selected = 'es-ES';
+    final fixture = _Fixture(_FakeAudioStream(), sttLocaleId: () => selected);
+    addTearDown(fixture.dispose);
+    await fixture.turn();
+    selected = 'de_DE';
+    await fixture.turn();
+    selected = 'auto';
+    await fixture.turn();
+    expect(fixture.runtime.requests.map((request) => request.systemPrompt), [
+      'Eres AIVEXUS en una conversación de voz. Responde en español '
+          'con frases cortas y naturales. No cambies de idioma salvo que '
+          'el usuario lo pida explícitamente. No repitas la respuesta.',
+      'Du bist AIVEXUS in einem Sprachgespräch. Antworte auf Deutsch '
+          'mit kurzen, natürlichen Sätzen. Wechsle die Sprache nur, wenn '
+          'der Nutzer ausdrücklich darum bittet. Wiederhole die Antwort nicht.',
+      'You are AIVEXUS in a spoken conversation. Reply in the '
+          'language spoken by the user, using short, natural sentences. '
+          'Change language only if explicitly asked. Do not repeat the answer.',
+    ]);
+    expect(fixture.recognizer.locales, ['es-ES', 'de_DE', 'auto']);
     expect(fixture.errors, isEmpty);
   });
 
@@ -678,7 +729,8 @@ final class _Fixture {
   final phases = <LiveVoicePhase>[];
   final assistantSaved = Completer<void>();
 
-  Future<void> turn() => loop.startLiveSession(
+  Future<void> turn({String? systemPrompt}) => loop.startLiveSession(
+    systemPrompt: systemPrompt,
     modelPath: '/fixture/model.gguf',
     modelId: 'fixture-local',
     onError: errors.add,
@@ -814,6 +866,7 @@ final class _Runtime implements LocalRuntimeProvider {
   bool cancelRequestOnClose = false;
   final requestCancelled = Completer<void>();
   CancellationToken? lastToken;
+  final requests = <InferenceRequest>[];
 
   @override
   TokenStream streamInference({
@@ -821,6 +874,7 @@ final class _Runtime implements LocalRuntimeProvider {
     required CancellationToken cancellationToken,
   }) {
     expect(request.isOffline, isTrue);
+    requests.add(request);
     lastToken = cancellationToken;
     if (cancelRequestOnClose) {
       // Mirror Android FFI StreamController.onCancel on normal EOS/close.
