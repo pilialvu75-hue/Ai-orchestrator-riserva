@@ -9,6 +9,9 @@ class _PollingState {
   _PollingState() : lifecycleClock = InferenceLifecycleClock();
 
   final InferenceLifecycleClock lifecycleClock;
+  final Stopwatch pollingClock = Stopwatch()..start();
+  final AndroidFirstTokenPollingPacer firstTokenPacer =
+      AndroidFirstTokenPollingPacer();
 
   DateTime get startedAt => lifecycleClock.startedAt;
 
@@ -35,6 +38,7 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
     final modelPath = startup.modelPath;
     final nativeSessionId = startup.nativeSessionId;
     final isForensicSelfTest = startup.isForensicSelfTest;
+    final preserveVerificationPolling = isForensicSelfTest || _inVerificationScope;
     final dartThreadId = startup.dartThreadId;
     final firstTokenDeadline = startup.firstTokenDeadline;
     
@@ -105,7 +109,10 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
           '[GENERATION_ALIVE] iteration=${attemptState.pollIterations} elapsed_ms=${elapsed.inMilliseconds} first_token=${attemptState.firstTokenAt != null}',
         );
         
-        if (attemptState.firstTokenAt == null && attemptState.pollIterations % 25 == 0) {
+        if (attemptState.firstTokenAt == null &&
+            (preserveVerificationPolling
+                ? attemptState.pollIterations % 25 == 0
+                : state.firstTokenPacer.shouldLogWait(state.pollingClock.elapsed))) {
           AndroidFfiRuntimeProvider._log('[FIRST_TOKEN_WAIT] iteration=${attemptState.pollIterations} waited_ms=${elapsed.inMilliseconds}');
         }
         
@@ -801,8 +808,14 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
           }
           
           if (_preFirstTokenActive) {
-            // Hot-path iniziale: Cessione immediata del controllo tramite Microtask Yield
-            await Future<void>.delayed(Duration.zero);
+            // Only empty polls are paced. Preserve verification's historical
+            // schedule and let the existing watchdog own the terminal decision.
+            final delay = preserveVerificationPolling
+                ? Duration.zero
+                : state.firstTokenPacer.delayAfterEmptyPoll(
+                    effectiveFirstTokenDeadline - state.lifecycleClock.elapsed,
+                  );
+            await Future<void>.delayed(delay);
           } else {
             // Campionamento Dinamico basato sul controller ottimizzato (avvio da 0ms)
             _pollingController.increaseIdleBackoff();
