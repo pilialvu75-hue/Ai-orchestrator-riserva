@@ -13,7 +13,9 @@ import json
 import os
 import re
 import subprocess
+import stat
 import tempfile
+import time
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -65,6 +67,136 @@ def _download_json(path: str) -> dict:
     result = json.loads(data)
     _ensure(isinstance(result, dict), "Library response must be an object")
     return result
+
+
+
+_GIT_SHA = re.compile(r"[0-9a-f]{40}\Z")
+MAX_GIT_OBJECT_ENTRIES = 100_000
+MAX_GIT_OBJECT_DEPTH = 8
+MAX_GIT_SCAN_SECONDS = 10.0
+
+
+class GitLibraryReader:
+    """Read only immutable objects from an explicitly selected local checkout.
+
+    No fetch, clone, credentials, worktree reads or implicit network fallback.
+    """
+    def __init__(self, directory: Path, commit: str):
+        _ensure(isinstance(commit, str) and _GIT_SHA.fullmatch(commit),
+                "provide the full 40-character Library commit")
+        self.directory = directory.resolve(strict=True)
+        self.commit = commit
+        _ensure(self.directory.is_dir(), "Library checkout must be a directory")
+        metadata = self.directory / ".git"
+        objects = metadata / "objects"
+        for path in (metadata, objects):
+            _ensure(path.is_dir() and not self._link(path),
+                    "select a normal Library repository root (no linked worktree)")
+        self.objects = objects
+        self._check_objects()
+        _ensure(self._git("cat-file", "-t", commit).strip() == b"commit",
+                "Library object is not a commit")
+
+    @staticmethod
+    def _link(path: Path) -> bool:
+        # Windows junctions/reparse points are also refused.
+        info = path.lstat()
+        return (stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) &
+            getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)))
+
+    def _check_objects(self) -> None:
+        # Do not let a local repository redirect object reads outside the
+        # explicitly selected checkout via symlinks, junctions or alternates.
+        # Streaming scan avoids listing an unbounded directory in memory.
+        # Fail closed on excessive entries/depth or a cooperative time budget.
+        deadline = time.monotonic() + MAX_GIT_SCAN_SECONDS
+        checked = 0
+        pending = [(self.objects, 0)]
+        try:
+            while pending:
+                folder, depth = pending.pop()
+                _ensure(depth <= MAX_GIT_OBJECT_DEPTH and time.monotonic() <= deadline,
+                        "Library Git object scan budget exceeded")
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        checked += 1
+                        _ensure(checked <= MAX_GIT_OBJECT_ENTRIES and time.monotonic() <= deadline,
+                                "Library Git object scan budget exceeded")
+                        path = folder / entry.name
+                        _ensure(not self._link(path), "linked Library Git object refused")
+                        mode = path.lstat().st_mode
+                        _ensure(stat.S_ISDIR(mode) or stat.S_ISREG(mode),
+                                "nonregular Library Git object refused")
+                        if folder == self.objects / "info":
+                            _ensure(entry.name.casefold() not in ("alternates", "http-alternates"),
+                                    "Library Git alternates refused")
+                        if stat.S_ISDIR(mode):
+                            pending.append((path, depth + 1))
+        except OSError as exc:
+            raise PreviewError("Cannot inspect local Library object directory") from exc
+
+    def _git(self, *args: str) -> bytes:
+        # Isolated temporary metadata: never load the checkout's local config,
+        # refs, hooks, filters, credential helpers, remotes or promisor options.
+        env = {k: v for k, v in os.environ.items()
+               if k.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "PATHEXT",
+                                "HOME", "USERPROFILE", "TMP", "TEMP",
+                                "TMPDIR", "LANG", "LC_ALL"}}
+        env.update(GIT_OBJECT_DIRECTORY=str(self.objects),
+                   GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0",
+                   GIT_ALLOW_PROTOCOL="", GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL=os.devnull)
+        try:
+            with tempfile.TemporaryDirectory(prefix="library-git-reader-") as temp:
+                metadata = Path(temp)
+                (metadata / "objects").mkdir()
+                (metadata / "refs").mkdir()
+                (metadata / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii")
+                (metadata / "config").write_text(
+                    "[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
+                    encoding="ascii")
+                return subprocess.run(
+                    ["git", "--no-replace-objects", "--literal-pathspecs",
+                     "--git-dir", str(metadata), "-c", "protocol.allow=never", *args],
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    timeout=20, check=True,
+                ).stdout
+        except (OSError, subprocess.SubprocessError):
+            raise PreviewError("Cannot read requested local Library Git object; "
+                               "no network fallback") from None
+
+    def __call__(self, path: str) -> dict:
+        safe = _safe_path(path)
+        # Match an ordinary blob at this exact path; symlinks/submodules and
+        # ambiguous path matches are rejected rather than traversed.
+        entry = self._git("ls-tree", "-z", self.commit, "--", safe)
+        results = entry.rstrip(b"\0").split(b"\0")
+        _ensure(len(results) == 1 and b"\t" in results[0],
+                "Library file missing or ambiguous in pinned commit")
+        meta, name = results[0].split(b"\t", 1)
+        fields = meta.split(b" ")
+        _ensure(len(fields) == 3 and fields[0] == b"100644" and
+                fields[1] == b"blob" and name == safe.encode("utf-8"),
+                "Library JSON must be an ordinary file at the exact path")
+        sha = fields[2].decode("ascii")
+        _ensure(_GIT_SHA.fullmatch(sha), "invalid Library blob identity")
+        size = int(self._git("cat-file", "-s", sha).strip())
+        _ensure(0 <= size <= MAX_RESPONSE, "Library response too large")
+        data = self._git("cat-file", "blob", sha)
+        _ensure(len(data) == size and
+                hashlib.sha1(f"blob {size}\0".encode("ascii") + data).hexdigest() == sha,
+                "Library Git blob digest mismatch")
+        result = json.loads(data)
+        _ensure(isinstance(result, dict), "Library response must be an object")
+        return result
+
+
+def library_reader(directory: Path | None, commit: str | None):
+    """Both local parameters are mandatory together; public default is unchanged."""
+    _ensure((directory is None) == (commit is None),
+            "--library-dir and --library-commit must be supplied together")
+    return _download_json if directory is None else GitLibraryReader(directory, commit)
 
 
 def _canonical_sha256(value: object) -> str:
@@ -244,18 +376,21 @@ def main() -> int:
                         help="discover qualified internal candidates without executing code")
     parser.add_argument("--development-source", action="store_true",
                         help="return verified internal source as JSON, without execution")
+    parser.add_argument("--library-dir", type=Path, help="already-authorized local Library checkout")
+    parser.add_argument("--library-commit", help="full immutable local Library commit SHA")
     args = parser.parse_args()
     try:
-        index = _download_json(INDEX_PATH)
+        read_json = library_reader(args.library_dir, args.library_commit)
+        index = read_json(INDEX_PATH)
         if args.list_development:
-            print(json.dumps(discover_development(_download_json(DEVELOPMENT_INDEX_PATH), index), indent=2))
+            print(json.dumps(discover_development(read_json(DEVELOPMENT_INDEX_PATH), index), indent=2))
             return 0
         if args.development_source:
             _ensure(not args.probe, "development source cannot execute probes")
-            qualified = discover_development(_download_json(DEVELOPMENT_INDEX_PATH), index)
+            qualified = discover_development(read_json(DEVELOPMENT_INDEX_PATH), index)
             item = next((x for x in qualified if x["pin"] == args.pin), None)
             _ensure(item is not None, "module not qualified for internal development")
-            envelope = _download_json(item["path"])
+            envelope = read_json(item["path"])
             files = verify_preview(index, envelope, args.pin, development=True)
             print(json.dumps({"pin": args.pin, "scope": item["scope"],
                               "package_sha256": item["package_sha256"],
@@ -264,7 +399,7 @@ def main() -> int:
             return 0
         item = next((x for x in index.get("packages", []) if x.get("pin") == args.pin), None)
         _ensure(item is not None, "module pin not in experimental index")
-        package = _download_json(_safe_path(item.get("path")))
+        package = read_json(_safe_path(item.get("path")))
         files = verify_preview(index, package, args.pin)
         print(f"VERIFIED: {args.pin} ({len(files)} real source files)")
         with tempfile.TemporaryDirectory(prefix="aivexus-library-preview-") as temp:

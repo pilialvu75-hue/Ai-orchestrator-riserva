@@ -8,6 +8,23 @@ void main() {
       'lib/core/runtime/inference/android/polling/'
       'android_ffi_runtime_provider_polling_controller.part.dart';
 
+  final verificationZeroDelay = RegExp(
+    r'preserveVerificationPolling\s*\?\s*Duration\.zero',
+  );
+
+  test('verification source assertion accepts LF and CRLF only for zero delay', () {
+    const lf = 'preserveVerificationPolling\n                ? Duration.zero';
+    final crlf = lf.replaceAll('\n', '\r\n');
+    expect(verificationZeroDelay.hasMatch(lf), isTrue);
+    expect(verificationZeroDelay.hasMatch(crlf), isTrue);
+    expect(
+      verificationZeroDelay.hasMatch(
+        'preserveVerificationPolling\n ? Duration(milliseconds: 4)',
+      ),
+      isFalse,
+    );
+  });
+
   test('normal idle pacing bounds 30s of empty polls and wait telemetry', () {
     final pacer = AndroidFirstTokenPollingPacer();
     const deadline = Duration(seconds: 45);
@@ -89,7 +106,7 @@ void main() {
       expect(loop.indexOf(status), lessThan(idle));
     }
     expect(loop.indexOf('delayAfterEmptyPoll'), greaterThan(idle));
-    expect(loop, contains('preserveVerificationPolling\n                ? Duration.zero'));
+    expect(verificationZeroDelay.hasMatch(loop), isTrue);
     expect(loop, contains('isForensicSelfTest || _inVerificationScope'));
   });
 
