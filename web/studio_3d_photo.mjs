@@ -927,6 +927,10 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     message.textContent = t('Dati pubblici modificati. Ripeti l’analisi.');
   },{signal});
   const showCount = () => {
+    for(const view of ['front','side']) {
+      const field=automatic.querySelector('[data-'+view+']');
+      if(field?.dataset) field.dataset.batchView=String(!!localViews[view]);
+    }
     count.textContent = t('Foto locali selezionate: ') + Object.keys(localViews).length;
   };
   automatic.querySelector('[data-clear-views]').addEventListener('click', () => {

@@ -167,6 +167,7 @@ class AivexusStlPreview extends HTMLElement {
     const root = this.shadowRoot ?? this.attachShadow({ mode: 'open' });
     const language = (this.getAttribute('project-lang') ?? navigator.language ?? 'it').toLowerCase().split('-')[0];
     const t = text => language === 'fr' && Object.hasOwn(french, text) ? french[text] : text;
+    const local=(it,fr)=>language==='fr'?fr:it;
     root.innerHTML = `
       <style>
         :host { display: block; overflow: auto; color: #e5edf5; background: #111822; font: 16px system-ui; }
@@ -191,8 +192,50 @@ class AivexusStlPreview extends HTMLElement {
         fieldset[hidden] { display: none; }
         canvas[hidden] { display: none; }
         canvas { width: 100%; height: auto; display: block; touch-action: none; }
+        [data-entry] { order:-3; padding:16px; background:#172437; border:1px solid #304459; border-radius:14px; margin-bottom:16px; }
+        [data-entry] strong { font-size:1.35rem; }
+        [data-entry] nav, [data-brief-fields] {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+        [data-entry] button,[data-entry] input,[data-entry] textarea {border:1px solid #54728a; padding:10px; border-radius:8px; background:#0c1928; color:#edf7ff; font:inherit; max-width:100%; box-sizing:border-box}
+        [data-entry] button {cursor:pointer;min-height:44px}
+        [data-entry] button:is([data-start-text],[data-brief-create]) {background:#8fd7ff;color:#081d2b;font-weight:bold}
+        [data-entry] button:disabled {opacity:.55}
+        [data-entry] textarea {width:100%;display:block;margin-top:8px}
+        [data-entry] input {display:block}
+        [data-entry] p {line-height:1.45;color:#cfdff0}
+        [data-entry] a {color:#97dbff;margin-right:8px}
+        [data-entry] summary {padding:8px 0;cursor:pointer}
+        [data-public-options] div {border-top:1px solid #394d60;padding:10px 0}
+        [data-entry] [hidden] {display:none}
       </style>
       <section>
+        <div data-entry>
+          <strong>${local('Cosa vuoi stampare?','Que voulez-vous imprimer ?')}</strong>
+          <nav aria-label="${local('Crea un modello','Créer un modèle')}">
+            <button type="button" data-start-text>${local('Descrivi l’oggetto','Décrire l’objet')}</button>
+            <button type="button" data-start-photo>${local('Carica foto','Ajouter des photos')}</button>
+            <button type="button" data-start-file>${local('Apri STL','Ouvrir un STL')}</button>
+            <button type="button" data-start-fdm>${local('Verifica stampa','Vérifier l’impression')}</button>
+          </nav>
+          <div data-brief-panel hidden>
+            <label>${local('Descrivi la forma e le misure che conosci','Décrivez la forme et les dimensions connues')}
+              <textarea rows="3" maxlength="600" placeholder="${local('Un bicchiere alto 10 cm, diametro 8 cm, parete 2 mm','Un verre de hauteur 10 cm, diamètre 8 cm, paroi 2 mm')}"></textarea>
+            </label>
+            <p>${local('Solidi semplici: sfera, cilindro, cono, tubo, blocco, scatola aperta e bicchiere cilindrico. Per gli altri oggetti usa le foto o il CAD.','Solides simples : sphère, cylindre, cône, tube, bloc, boîte ouverte et verre cylindrique. Autres objets : photos ou CAO.')}</p>
+            <button type="button" data-brief-read>${local('Interpreta la richiesta','Lire la demande')}</button>
+            <button type="button" data-brief-cad>${local('Continua nel CAD','Continuer en CAO')}</button>
+            <p data-brief-note role="status"></p>
+            <div data-brief-fields></div>
+            <button data-brief-create type="button" hidden>${local('Crea STL e mostra anteprima','Créer le STL et afficher l’aperçu')}</button>
+          </div>
+          <details data-public-library>
+            <summary>${local('Trova foto e misure online','Chercher des photos et dimensions en ligne')}</summary>
+            <p>${local('Invio a Wikidata solo il nome pubblico che inserisci qui. Le tue foto e la descrizione restano locali.','Seul le nom public saisi ici est envoyé à Wikidata. Vos photos et votre texte restent en local.')}</p>
+            <label>${local('Nome pubblico o codice Wikidata','Nom public ou code Wikidata')} <input data-public-name maxlength="75"></label>
+            <button type="button" data-public-find>${local('Cerca su Wikidata','Rechercher sur Wikidata')}</button>
+            <p data-public-notice role="status"></p>
+            <div data-public-options></div>
+          </details>
+        </div>
         <div data-phone-stand-pilot hidden></div>
         <form hidden>
           <fieldset>
@@ -325,6 +368,21 @@ class AivexusStlPreview extends HTMLElement {
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
           <button type="button" data-local-cancel hidden>${language==='fr'?'Annuler le calcul':'Annulla calcolo'}</button>
+          <p data-fdm-inspection></p>
+          <a data-fdm-report hidden download="aivexus-print-review.json">${language==='fr'?'Télécharger le diagnostic local':'Scarica diagnosi locale'}</a>
+          <details data-repair-panel>
+            <summary>${language==='fr'?'Diagnostic et réparation STL':'Diagnosi e riparazione STL'}</summary>
+            <p>${language==='fr'?'Une seule coque. Supprime les doublons et les faces sans surface, corrige leur orientation. Utilisez une copie.':'Un solo guscio. Elimina i duplicati e le facce senza area, corregge il verso delle facce. Lavora su una copia.'}</p>
+            <label><input data-close-triangle type="checkbox"> ${language==='fr'?'Combler un seul triangle manquant. Vérifiez les ouvertures fonctionnelles.':'Chiudi un solo triangolo mancante. Controlla prima i fori funzionali.'}</label>
+            <button type="button" data-repair-print>${language==='fr'?'Créer une copie réparée':'Crea copia riparata'}</button>
+            <a data-fixed-file hidden download="studio-3d-repair.stl">${language==='fr'?'Télécharger la copie':'Scarica la copia riparata'}</a>
+            <p role="status" data-fixed-status></p>
+          </details>
+          <details>
+            <summary>${language==='fr'?'Comparer un rapport Meshy':'Confronta un rapporto Meshy'}</summary>
+            <label>Meshy · Analyze Printability (JSON v1) <input data-meshy-report type="file" accept=".json"></label>
+            <p role="status" data-meshy-status></p>
+          </details>
           <button type="button" data-local-slice>${language==='fr'?'Renforcer, découper et vérifier':'Rinforza, genera e verifica G-code'}</button>
           <p>${language==='fr'?'Simulation locale FDM · plateau 220 × 220 mm · hauteur 350 mm · PLA 1,75 mm · remplissage plein, sans supports ni chauffe. Ne pas envoyer à une imprimante.':'Simulazione locale FDM · piano 220 × 220 mm · altezza 350 mm · PLA 1,75 mm · riempimento pieno, senza supporti né riscaldamento. Non inviare alla stampante.'}</p>
           <a data-local-download hidden download="aivexus-preview.gcode.txt">${language==='fr'?'Télécharger la simulation':'Scarica G-code per simulazione'}</a>
@@ -372,13 +430,39 @@ class AivexusStlPreview extends HTMLElement {
     const auditHint=auditPanel.querySelector('[data-path-result]');
     const simulation=auditPanel.querySelector('[data-local-download]');
     const sources=new Map();
-    const local=(it,fr)=>language==='fr'?fr:it;
+
     const cancelSlice=auditPanel.querySelector('[data-local-cancel]');
     let activeWorker;
+    const inspection=auditPanel.querySelector('[data-fdm-inspection]');
+    const reportLink=auditPanel.querySelector('[data-fdm-report]');
+    const fixedLink=auditPanel.querySelector('[data-fixed-file]');
+    const fixedInfo=auditPanel.querySelector('[data-fixed-status]');
+    const patchField=auditPanel.querySelector('[data-close-triangle]');
+    const meshReport=auditPanel.querySelector('[data-meshy-report]');
+    const meshStatus=auditPanel.querySelector('[data-meshy-status]');
+    let fixedMesh,external;
+    function clearFix() {
+      if(fixedLink.hasAttribute('href')) URL.revokeObjectURL(fixedLink.href);
+      fixedLink.removeAttribute('href');
+      fixedLink.hidden=true;
+      fixedInfo.textContent='';
+      fixedMesh=null;
+    }
+    function clearImported() {
+      clearFix();
+      patchField.checked=false;
+      meshReport.value='';
+      external=null;
+      meshStatus.textContent='';
+    }
     function resetAudit() {
       if(simulation.href) URL.revokeObjectURL(simulation.href);
       simulation.hidden=true;
       simulation.removeAttribute('href');
+      if(reportLink.hasAttribute('href')) URL.revokeObjectURL(reportLink.href);
+      reportLink.hidden=true;
+      reportLink.removeAttribute('href');
+      inspection.textContent='';
       cancelSlice.hidden=true;
       activeWorker?.terminate();
       activeWorker=null;
@@ -389,6 +473,7 @@ class AivexusStlPreview extends HTMLElement {
       auditHint.textContent='';
     }
     function clearAuditSources() {
+      clearImported();
       resetAudit();
       auditStl.value='';
       auditCode.value='';
@@ -408,7 +493,9 @@ class AivexusStlPreview extends HTMLElement {
     function runAudit(auto=false) {
       const slice=auto===true;
       resetAudit();
-      const stl=sources.get(auditSource.value) || auditStl.files[0];
+      const repair=auto==='repair';
+      if(repair) clearFix();
+      const stl=fixedMesh || sources.get(auditSource.value) || auditStl.files[0];
       const gcode=slice?null:auditCode.files[0];
       if(!stl) {
         auditResult.textContent=local('Scegli lo STL prima del rinforzo.','Choisissez le STL avant renfort.');
@@ -419,9 +506,12 @@ class AivexusStlPreview extends HTMLElement {
       const wall=wallField.value==='' && !wallField.validity.badInput ? nozzle : wallField.valueAsNumber;
       const centre=[...auditPanel.querySelectorAll('[data-centre]')].map(e=>e.valueAsNumber);
       const failure=code=>{
+        if(code==='opening') return local('Apertura ambigua. Controlla il foro. Puoi autorizzare la chiusura di un solo triangolo mancante.','Ouverture ambiguë. Vérifiez le trou avant de fermer un triangle manquant.');
+        if(code==='shells') return local('Più gusci. Separa i pezzi prima della riparazione.','Plusieurs coques. Séparez les objets avant la réparation.');
+        if(code==='nonmanifold'||code==='orientation') return local('Geometria ambigua. Riparazione sospesa per preservare i dettagli.','Géométrie ambiguë. Correction suspendue pour préserver les détails.');
         if(code==='thin') return local('Pareti insufficienti dopo il rinforzo. Modifica lo spessore.','Parois insuffisantes apr\u00e8s renfort. Modifiez la paroi.');
-        if(code==='bed') return local('Verifica ugello (0,21 mm), centro e volume 220 × 220 × 350 mm.','Vérifiez la buse (0,21 mm), le centre et le volume 220 × 220 × 350 mm.');
-        if(code==='section') return local('Sezione non risolta. Rivedi le pareti o cambia orientamento.','Section non résolue. Revoyez les parois ou changez dorientation.');
+        if(code==='bed') return local('Verifica ugello (0,2–1 mm), centro e volume 220 × 220 × 350 mm.','Vérifiez la buse (0,2–1 mm), le centre et le volume 220 × 220 × 350 mm.');
+        if(code==='section') return local('Sezione non risolta. Rivedi le pareti o cambia orientamento.','Section non résolue. Revoyez les parois ou changez d’orientation.');
         if(code==='wall') return local('Parete minima: dal diametro ugello fino a 1 mm.','Paroi minimale : du diamètre de buse à 1 mm.');
         if(code==='alignment') return local('Quote o centratura diverse: controlla posizione, scala e orientamento.','Dimensions ou centrage différents : vérifiez la position, les dimensions et l’orientation.');
         if(code==='topology' || code==='faces') return local('Mesh aperta o incoerente. Correggi lo STL nello slicer.','Maillage ouvert ou incohérent. Corrigez le STL dans le trancheur.');
@@ -444,11 +534,45 @@ class AivexusStlPreview extends HTMLElement {
         worker.onmessage=({data})=>{
           if(worker!==activeWorker) return;
           if(data.error) {auditResult.textContent=failure(data.error);stop();return;}
+          if(data.repair) {
+            const {duplicates,degenerate,reversed,filled}=data.repair;
+            fixedMesh=new Blob([data.buffer],{type:'model/stl'});
+            fixedLink.href=URL.createObjectURL(fixedMesh);
+            fixedLink.hidden=false;
+            fixedInfo.textContent=local('Copia selezionata. Duplicati rimossi: ','Copie active. Doublons supprimés : ')+duplicates+
+              local(' · Facce degeneri rimosse: ',' · Faces dégénérées retirées : ')+degenerate+
+              local(' · Facce riorientate: ',' · Faces réorientées : ')+reversed+
+              local(' · Triangoli aggiunti: ',' · Triangles ajoutés : ')+filled;
+            stop();
+            runAudit();
+            return;
+          }
           if(data.summary) {
             const {before,remaining,intended_print}=data.summary;
             auditHint.textContent=intended_print.dimensions_mm.map(v=>v.toFixed(2)).join(' × ')+
               ' mm · '+local('Sezioni sottili stimate: ','Sections fines estimées : ')+before+' → '+remaining+'. '+
               local('Minimo orizzontale stimato: ','Minimum horizontal estimé : ')+data.summary.minimum.toFixed(3)+' mm. ';
+            const {surfaces,metrics}=data.summary;
+            if(surfaces) {
+              const {volume_mm3,bed_mm2,overhang_mm2,suggested_up}=surfaces;
+              inspection.textContent=local('Volume geometrico: ','Volume géométrique : ')+(volume_mm3/1000).toFixed(2)+
+                ' cm³ · '+local('Contatto piano: ','Contact plateau : ')+bed_mm2.toFixed(2)+' mm² · '+
+                local('Sbalzi oltre 45°: ','Surplombs au-delà de 45° : ')+overhang_mm2.toFixed(2)+' mm². '+
+                (suggested_up?local('Asse consigliato verso l’alto: ','Axe conseillé vers le haut : ')+suggested_up+'. ':
+                  local('Nessuna base piana rilevata entro il volume di stampa. ','Aucune base plane dans le volume disponible. '))+
+                local('Stima geometrica. Verifica appoggio e supporti.','Estimation géométrique. Vérifiez la base et les supports.');
+              const diagnostic={format:'aivexus-print-review-v1',intended_print,metrics,surfaces,
+                before,remaining,samples:data.summary.samples,minimum:data.summary.minimum,
+                simulation:data.code?{layers:data.count,layer_mm:data.paths.layer,covered:data.paths.covered,
+                  total:data.paths.total,lost_contours_z:data.unresolved,reinforced_z:data.reinforced,
+                  missing_z:[...new Set(data.paths.missing.map(p=>p.z))]}:null};
+              reportLink.href=URL.createObjectURL(new Blob([JSON.stringify(diagnostic,null,2)],{type:'application/json'}));
+              reportLink.hidden=false;
+            }
+            if(external && (external.printer!=='FDM'||Math.abs(external.wall-wall)>.001||
+              external.dimensions.some((v,i)=>Math.abs(v-intended_print.dimensions_mm[i])>.1))) {
+              auditHint.textContent+=local('Profilo o dimensioni diversi dal rapporto Meshy. ','Profil ou dimensions différents du rapport Meshy. ');
+            }
             if(remaining) auditHint.textContent+=local('Rinforzo locale incompleto. Mantieni lo STL originale e rivedi le pareti.','Renfort local incomplet. Gardez le STL original et revoyez les parois.');
             if(data.copy && (!data.code || (!data.unresolved.length && !data.paths.missing.length))) {
               auditLink.href=URL.createObjectURL(new Blob([data.copy],{type:'model/stl'}));
@@ -489,19 +613,50 @@ class AivexusStlPreview extends HTMLElement {
             stop();
           }
         };
-        worker.postMessage({stl,gcode,nozzle,wall,centre,slice});
+        worker.postMessage({stl,gcode,nozzle,wall,centre,slice,repair,patch:patchField.checked});
       } catch {
         resetAudit();
         auditResult.textContent=failure('worker');
       }
     }
-    requests.signal.addEventListener('abort',resetAudit,{once:true});
+    requests.signal.addEventListener('abort',()=>{resetAudit();clearImported();},{once:true});
+    auditPanel.querySelector('[data-repair-print]').addEventListener('click',()=>{
+      auditCode.value='';
+      runAudit('repair');
+    });
+    patchField.addEventListener('change',()=>{resetAudit();clearFix();});
+    meshReport.addEventListener('change',async()=>{
+      const file=meshReport.files[0];
+      external=null;
+      meshStatus.textContent='';
+      if(!file) return;
+      try {
+        if(file.size>2000000) throw Error('size');
+        const {readMeshyReport}=await import('./studio_3d_gcode.mjs');
+        const report=readMeshyReport(await file.text());
+        if(meshReport.files[0]!==file) return;
+        external=report;
+        meshStatus.textContent='Meshy '+report.printer+' · '+report.dimensions.join(' × ')+
+          ' mm · '+local('Parete: ','Paroi : ')+report.wall+' mm · '+
+          local('Superficie sottile: ','Surface fine : ')+report.thinPercent.toFixed(2)+'% · '+
+          local('Chiuso: ','Fermé : ')+(report.closed?local('sì','oui'):local('no','non'))+
+          local(' · Fori: ',' · Trous : ')+report.holes+local(' · Bordi non validi: ',' · Arêtes invalides : ')+report.nonManifold+
+          local(' · Facce degeneri: ',' · Faces dégénérées : ')+report.degenerate+
+          local(' · Errori / avvisi: ',' · Erreurs / alertes : ')+report.errors+' / '+report.warnings+'. '+
+          local('Rapporto esterno. Verifica che il modello sia lo stesso.','Rapport externe. Vérifiez le modèle.');
+        if(auditStl.files[0]||sources.has(auditSource.value)) runAudit();
+      } catch {
+        if(meshReport.files[0]===file) meshStatus.textContent=local('Serve un rapporto Meshy print-analyze v1 completato con le misure di stampa.','Rapport Meshy print-analyze v1 terminé avec dimensions requis.');
+      }
+    });
     auditStl.addEventListener('change',()=>{
+      clearImported();
       auditSource.value='';
       auditCode.value='';
       runAudit();
     });
     auditSource.addEventListener('change',()=>{
+      clearImported();
       auditStl.value='';
       auditCode.value='';
       runAudit();
@@ -695,7 +850,9 @@ class AivexusStlPreview extends HTMLElement {
       this.disposePreview = mountStudioStlPreview(canvas, source, status, localVolume);
       canvas.hidden = false;
     };
+    let generatedHere=false;
     const reset = () => {
+      generatedHere=false;
       clearProfileDownload();
       this.disposePreview?.();
       canvas.hidden = true;
@@ -763,6 +920,70 @@ class AivexusStlPreview extends HTMLElement {
     const edit = form.querySelector('[data-edit]');
     const instructionField = edit.querySelector('input');
     const projectDescription = this.getAttribute('project-description') ?? '';
+    const entry=root.querySelector('[data-entry]');
+    const briefPanel=entry.querySelector('[data-brief-panel]');
+    const photoEntry=root.querySelector('[data-photo]');
+    const jump=target=>target.scrollIntoView({block:'start'});
+
+    const photoMode=()=>{
+      briefPanel.hidden=true;
+      photoEntry.hidden=false;
+      photoEntry.open=true;
+      const auto=photoEntry.querySelector('[data-auto-photo]');
+      auto.open=true;
+      jump(auto);
+      return auto;
+    };
+    let ready;
+    const startBrief=()=>{
+      if(!ready) ready=import('./studio_3d_brief.mjs').then(({mountBrief})=>{
+        if(requests.signal.aborted) return;
+        mountBrief(entry,{language,description:projectDescription,signal:requests.signal,
+          onReset:()=>{if(generatedHere){reset();generatedHere=false;}},
+          onPhoto:photoMode,
+          onCad:value=>{
+            instructionField.value=value.slice(0,instructionField.maxLength);
+            instructionField.dispatchEvent(new Event('input',{bubbles:true}));
+            jump(form);
+            instructionField.focus();
+          },
+          onReady:mesh=>{
+            reset();
+            generatedHere=true;
+            history.selectedIndex=-1;
+            show(mesh,true);
+            profileDownload.download='aivexus.stl';
+            profileDownload.textContent=local('Scarica STL','Télécharger le STL');
+            setProfileDownload(mesh);
+            profileDownload.hidden=false;
+            addAuditSource('brief',local('STL dalla descrizione','STL depuis la description'),mesh);
+            jump(profileDownload);
+          }});
+      }).catch(()=>{
+        ready=null;
+        entry.querySelector('[data-brief-note]').textContent=local('Ricarica lo Studio per attivare il disegno locale.','Rechargez le studio pour activer le dessin local.');
+      });
+      return ready;
+    };
+    entry.querySelector('[data-start-text]').onclick=()=>{
+      briefPanel.hidden=false;
+      photoEntry.open=false;
+      void startBrief();
+      briefPanel.querySelector('textarea').focus();
+    };
+    entry.querySelector('[data-public-library]').addEventListener('toggle',event=>{
+      if(event.target.open) void startBrief();
+    });
+    entry.querySelector('[data-start-photo]').onclick=()=>{
+      const auto=photoMode();
+      auto.querySelector('input[multiple]').focus();
+    };
+    entry.querySelector('[data-start-file]').onclick=()=>{
+      auditPanel.open=true;
+      jump(auditPanel);
+      auditStl.click();
+    };
+    entry.querySelector('[data-start-fdm]').onclick=()=>{auditPanel.open=true;jump(auditPanel);};
     function setTextCommand(hasRevision) {
       edit.hidden = false;
       edit.querySelector('[data-instruction-label]').textContent = hasRevision ? t("Modifica della revisione") : t("Descrizione quotata");
@@ -965,7 +1186,7 @@ class AivexusStlPreview extends HTMLElement {
     }
 
     if (projectId) {
-      const photoDraft = /\b(?:da foto(?:grafi[ae])?|dalle foto|from photos?|from photographs?|depuis (?:une )?photo|Getty Museum)\b/i.test(projectDescription);
+      const photoDraft = /\b(?:da (?:una |più )?foto(?:grafi[ae])?|dalle foto|from (?:a )?photos?|from photographs?|depuis (?:une )?photo|Getty Museum)\b/i.test(projectDescription);
       // A Fold-specific pilot is not the generic 3D entry point.
       if (!approvedGeometry && !photoDraft && /\b(?:z[\s-]*fold|galaxy\s+fold)(?:\d{1,2})?\b/i.test(projectDescription)) {
         void mountPhoneStandPilot(root.querySelector('[data-phone-stand-pilot]'),
@@ -1003,7 +1224,15 @@ class AivexusStlPreview extends HTMLElement {
         }
       }, t, projectDescription, () => loadNumber);
       // Local photography remains usable even when revision history is not.
-      if (photoDraft && !approvedGeometry) startPhoto?.(projectDescription);
+      if (photoDraft && !approvedGeometry) {
+        photoMode();
+        startPhoto?.(projectDescription);
+      } else if(!approvedGeometry && /\b(?:z[\s-]*fold|galaxy\s+fold)/i.test(projectDescription)) {
+        briefPanel.hidden=true;
+      } else if(!approvedGeometry && projectDescription.trim()) {
+        briefPanel.hidden=false;
+        void startBrief();
+      }
       try { pending = JSON.parse(sessionStorage.getItem(storageKey)); } catch { /* browser storage optional */ }
       updateControls();
       history.addEventListener('change', selectRevision);

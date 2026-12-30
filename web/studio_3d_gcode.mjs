@@ -28,6 +28,147 @@ export function normalizePrintMesh(input) {
   return {buffer,size,topology};
 }
 
+// Meshy print-analyze v1: read only a bounded set of scalar fields.
+// Never display task credentials, retrieve result links or assume a matching STL.
+export function readMeshyReport(text) {
+  if(typeof text!=='string' || text.length>2000000) throw Error('report');
+  const job=JSON.parse(text);
+  const p=job?.printability;
+  if(job?.type!=='print-analyze' || job.status!=='SUCCEEDED' || p?._version!=='v1') throw Error('report');
+  const m=p.metrics,profile=p.intended_print,walls=p.thin_walls;
+  const counts=[m?.holes,m?.non_manifold_edges,m?.degenerate_faces,p.error_count,p.warning_count];
+  const dimensions=profile?.dimensions_mm;
+  if(!counts.every(n=>Number.isSafeInteger(n)&&n>=0) || typeof m?.is_watertight!=='boolean' ||
+     !['fdm','sla','full_color'].includes(profile?.printer_type) || !Array.isArray(dimensions)||dimensions.length!==3 ||
+     !dimensions.every(n=>Number.isFinite(n)&&n>0&&n<=100000) ||
+     !Number.isFinite(profile.wall_thickness_mm)||profile.wall_thickness_mm<=0 ||
+     !Number.isFinite(walls?.thin_area_ratio)||walls.thin_area_ratio<0||walls.thin_area_ratio>1)
+    throw Error('report');
+  return {closed:m.is_watertight,holes:m.holes,nonManifold:m.non_manifold_edges,
+    degenerate:m.degenerate_faces,errors:p.error_count,warnings:p.warning_count,
+    printer:profile.printer_type.toUpperCase(),dimensions,wall:profile.wall_thickness_mm,
+    thinPercent:100*walls.thin_area_ratio};
+}
+
+// Conservative local repair, following the topology categories documented at
+// https://docs.meshy.ai/en/api/repair-printability. Never weld near vertices.
+// Close only one unambiguous three-edge gap, on explicit request.
+export function repairPrintMesh(input,closeTriangle=false) {
+  const {faces}=readStudioStl(input,true);
+  const ids=new Map(),vertices=[],triangles=[],unique=new Set(),edges=new Map();
+  const report={duplicates:0,degenerate:0,reversed:0,filled:0};
+  const vertex=p=>{
+    const key=p.join(',');
+    if(!ids.has(key)) {ids.set(key,vertices.length);vertices.push(p);}
+    return ids.get(key);
+  };
+  function add(face) {
+    const id=triangles.length;
+    triangles.push(face);
+    for(let i=0;i<3;i++) {
+      const a=face[i],b=face[(i+1)%3];
+      const key=Math.min(a,b)*1000000+Math.max(a,b);
+      const uses=edges.get(key)||[];
+      if(uses.length>=2) throw Error('nonmanifold');
+      uses.push({id,a,b});
+      edges.set(key,uses);
+    }
+  }
+  for(const face of faces) {
+    const [a,b,c]=face;
+    const u=b.map((x,i)=>x-a[i]),v=c.map((x,i)=>x-a[i]);
+    if([0,1,2].every(i=>u[i]*v[(i+1)%3]===v[i]*u[(i+1)%3])) {
+      report.degenerate++;
+      continue;
+    }
+    const ids=face.map(vertex);
+    const key=ids.slice().sort((x,y)=>x-y).join(':');
+    if(unique.has(key)) {report.duplicates++;continue;}
+    unique.add(key);
+    add(ids);
+  }
+  const boundary=[...edges.values()].filter(row=>row.length===1).map(row=>row[0]);
+  if(boundary.length) {
+    const loop=[...new Set(boundary.flatMap(e=>[e.a,e.b]))];
+    if(!closeTriangle || boundary.length!==3 || loop.length!==3 ||
+       unique.has(loop.slice().sort((a,b)=>a-b).join(':'))) throw Error('opening');
+    add(loop);
+    report.filled++;
+  }
+  if(triangles.length<4 || triangles.length>300000) throw Error('topology');
+  const adjacency=triangles.map(()=>[]);
+  for(const [a,b] of edges.values()) {
+    if(!b) throw Error('opening');
+    const invert=Number(a.a===b.a);
+    adjacency[a.id].push([b.id,invert]);
+    adjacency[b.id].push([a.id,invert]);
+  }
+  const flip=new Int8Array(triangles.length).fill(-1);
+  const queue=[0];
+  flip[0]=0;
+  let volume=0;
+  const anchor=vertices[triangles[0][0]];
+  for(let j=0;j<queue.length;j++) {
+    const i=queue[j];
+    for(const [next,reverse] of adjacency[i]) {
+      const sign=flip[i]^reverse;
+      if(flip[next]===-1) {flip[next]=sign;queue.push(next);}
+      else if(flip[next]!==sign) throw Error('orientation');
+    }
+    const [a,b,c]=triangles[i].map(k=>vertices[k].map((n,d)=>n-anchor[d]));
+    volume+=(flip[i]?-1:1)*(a[0]*(b[1]*c[2]-b[2]*c[1])+
+      a[1]*(b[2]*c[0]-b[0]*c[2])+a[2]*(b[0]*c[1]-b[1]*c[0]));
+  }
+  if(queue.length!==triangles.length) throw Error('shells');
+  if(!Number.isFinite(volume)||Math.abs(volume)<1e-10) throw Error('orientation');
+  const out=new ArrayBuffer(84+50*triangles.length);
+  const view=new DataView(out);
+  view.setUint32(80,triangles.length,true);
+  triangles.forEach((face,i)=>{
+    const reverse=flip[i]^Number(volume<0);
+    if(reverse) report.reversed++;
+    const order=reverse?[face[0],face[2],face[1]]:face;
+    order.forEach((id,j)=>vertices[id].forEach((value,k)=>
+      view.setFloat32(96+i*50+j*12+k*4,value,true)));
+  });
+  const result=normalizePrintMesh(out);
+  return {buffer:result.buffer,report};
+}
+
+// Estimate an orientation, never silently rotate fitted assemblies. Scores
+// are geometric areas, not probabilities or a mechanical load rating.
+export function printSurfaces(buffer,size) {
+  const view=new DataView(buffer);
+  const rows=['+Z','-Z','+X','-X','+Y','-Y'].map(up=>({
+    up,contact:0,overhang:0,axis:'XYZ'.indexOf(up[1]),sign:up[0]==='+'?1:-1
+  }));
+  let volume=0,area=0;
+  for(let i=0;i<view.getUint32(80,true);i++) {
+    const off=96+i*50;
+    const [a,b,c]=[0,12,24].map(offset=>[0,4,8].map(k=>view.getFloat32(off+offset+k,true)));
+    const n=[0,1,2].map(axis=>{
+      const j=(axis+1)%3,k=(axis+2)%3;
+      return (b[j]-a[j])*(c[k]-a[k])-(b[k]-a[k])*(c[j]-a[j]);
+    });
+    const length=Math.hypot(...n);
+    volume+=a.reduce((sum,v,j)=>sum+v*n[j],0)/6;
+    area+=length/2;
+    for(const row of rows) {
+      const {axis,sign}=row;
+      if(sign*n[axis]>-Math.SQRT1_2*length) continue;
+      const base=sign===1?0:size[axis];
+      if(Math.max(Math.abs(a[axis]-base),Math.abs(b[axis]-base),Math.abs(c[axis]-base))<=.001)
+        row.contact+=length/2;
+      else row.overhang+=length/2;
+    }
+  }
+  const options=rows.filter(row=>row.contact>0 && size[row.axis]<=350 &&
+    size.every((n,i)=>i===row.axis||n<=220));
+  options.sort((a,b)=>a.overhang-b.overhang||b.contact-a.contact);
+  return {surface_mm2:area,volume_mm3:Math.abs(volume),bed_mm2:rows[0].contact,
+    overhang_mm2:rows[0].overhang,suggested_up:options[0]?.up??null};
+}
+
 export function printReview(input,nozzle,wall=nozzle,minShift=0) {
   if (!Number.isFinite(nozzle) || nozzle<0.1 || nozzle>1) throw Error('nozzle');
   // The target is a design constraint; it never changes the physical nozzle
@@ -42,7 +183,7 @@ export function printReview(input,nozzle,wall=nozzle,minShift=0) {
   // Reference: https://docs.meshy.ai/en/api/analyze-printability
   return {
     intended_print:{printer_type:'fdm',height_mm:size[2],dimensions_mm:size,nozzle_mm:nozzle,wall_thickness_mm:wall},
-    metrics:topology,
+    metrics:topology, surfaces:printSurfaces(copy||buffer,size),
     samples:original.samples, before:original.thin, remaining:(after||original).thin,
     minimum:(after||original).minimum, copy, defects
   };
@@ -225,6 +366,11 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
     try {
       const {stl,nozzle,wall,centre,gcode,slice}=data;
       if (!stl.size || stl.size>15000084 || (gcode && gcode.size>160000000)) throw Error('size');
+      if(data.repair) {
+        const {buffer,report}=repairPrintMesh(await stl.arrayBuffer(),data.patch===true);
+        self.postMessage({repair:report,buffer},[buffer]);
+        return;
+      }
       if(slice) {
         const result=await automaticSlice(await stl.arrayBuffer(),nozzle,wall,centre);
         self.postMessage(result,result.copy?[result.copy]:[]);
