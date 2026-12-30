@@ -158,6 +158,14 @@ class AndroidVulkanExperimentPermit {
   static const matchedFourThreadPrompt = 'Rispondi solo OK dopo aver letto: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80';
   static bool matchesFourThreadInput(String model, String prompt) =>
       model == 'qwen3_4b' && prompt.trim() == matchedFourThreadPrompt;
+  // Keep the matched receipt boundary identical to native
+  // sanitize_prompt_for_generation (ASCII space, tab, CR, LF only).
+  static String matchedFourThreadNativePrompt(String prompt) => prompt
+      .replaceFirst(RegExp(r'^[ \t\r\n]+'), '')
+      .replaceFirst(RegExp(r'[ \t\r\n]+$'), '');
+  static bool matchesFourThreadEffectivePrompt(
+      String prompt, String nativePrompt, int nativeTokens) =>
+      prompt.length == 424 && nativePrompt.length == 423 && nativeTokens == 270;
   static bool matchesFourThreadGeometry(Map<String, int> geometry,
       Map<String, int> threads) => geometry['gpu_layers'] == 5 &&
       geometry['context'] == 1536 && geometry['batch'] == 128 &&
@@ -533,7 +541,9 @@ class AndroidVulkanMemoryAdmission {
         final plan = adaptiveBlockBytes == null || selectPartial == null ? null :
             planExplicitPartialProbe(sample, modelBytes: modelBytes,
                 requestedGpuLayers: requestedGpuLayers, backend: backend,
-                blockBytes: adaptiveBlockBytes, maxLayers: explicitPartialProbeMaxLayers,
+                blockBytes: adaptiveBlockBytes,
+                // The matched probe may cap down to five, never round up.
+                maxLayers: experiment.matchedFourThreadProbe ? 5 : explicitPartialProbeMaxLayers,
                 wideLogicalBatch: true);
         if (plan == null) {
           throw const AndroidVulkanMemoryRefusal('probe_budget_unavailable',
@@ -545,8 +555,10 @@ class AndroidVulkanMemoryAdmission {
         if (experiment.matchedFourThreadProbe &&
             (plan.layers != 5 || plan.selectedProfile.context != 1536 ||
              plan.selectedProfile.batch != 128 || plan.selectedProfile.microBatch != 16)) {
-          throw const AndroidVulkanMemoryRefusal('matched_probe_geometry_refused',
-              'La RAM attuale non seleziona naturalmente i 5 layer del confronto. Nessuna prova eseguita.');
+          throw AndroidVulkanMemoryRefusal('matched_probe_geometry_refused',
+              plan.layers != 5
+                  ? 'La prova richiede 5 layer; la stima prudenziale ne consente ${plan.layers}. Nessuna prova eseguita.'
+                  : 'Il profilo previsto non corrisponde al confronto. Nessuna prova eseguita.');
         }
         experiment.requestedGpuLayers = requestedGpuLayers;
         experiment.selectedGpuLayers = plan.layers;

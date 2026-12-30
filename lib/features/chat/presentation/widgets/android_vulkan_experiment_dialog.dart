@@ -108,8 +108,8 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
           ],
           if (widget.runMatchedFourThreadProbe != null) const Text(
             'Confronto 4 thread: usa la domanda campione fissa del test precedente, '
-            'non il testo qui sotto. Avvia un solo tentativo solo se la RAM seleziona '
-            'naturalmente 5 layer reali; batch 128, microbatch 16 e contesto 1536 invariati.'),
+            'non il testo qui sotto. Avvia un solo tentativo solo se la stima consente '
+            'almeno 5 layer e ne usa esattamente 5; batch 128, microbatch 16 e contesto 1536 invariati.'),
           const SizedBox(height: 12),
           TextField(controller: _prompt, enabled: !_started, maxLength: 300,
             minLines: 1, maxLines: 3, decoration: const InputDecoration(labelText: 'Domanda breve')),

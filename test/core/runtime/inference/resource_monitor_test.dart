@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:ai_orchestrator/core/runtime/inference/android/native_generation_budget.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
+import 'package:ai_orchestrator/core/runtime/inference/sampling_metadata.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/windows_engine_process_tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -230,9 +232,43 @@ void main() {
     expect(releases, 1);
   });
 
-  test('matched 4-thread probe requires natural 5-layer geometry and one-use consent', () async {
+  test('matched probe checks the actual native ASCII-trimmed Qwen prompt boundary', () {
+    const raw = AndroidVulkanExperimentPermit.matchedFourThreadPrompt;
+    final composed = LocalPromptTemplates.compose(modelId: 'qwen3_4b',
+        prompt: raw, enforceLegacyContextBound: false, emitDiagnostics: false);
+    expect(composed, '\n<|im_start|>system\n'
+        'You are a helpful assistant. Give complete answers when appropriate.\n<|im_end|>\n'
+        '<|im_start|>user\n/no_think\n$raw\n<|im_end|>\n<|im_start|>assistant\n');
+    expect(composed.length, 425);
+    final prompt = SamplingMetadata.fromPrompt(composed).stripFrom(composed);
+    final effective = AndroidVulkanExperimentPermit.matchedFourThreadNativePrompt(prompt);
+    expect(prompt.length, 424);
+    expect(effective.length, 423);
+    expect(effective, prompt.substring(0, prompt.length - 1));
+    expect(AndroidVulkanExperimentPermit.matchedFourThreadNativePrompt(
+        ' \t\r\ntext\r\n\t '), 'text');
+    expect(AndroidVulkanExperimentPermit.matchedFourThreadNativePrompt(
+        ' \u00a0text\u00a0\n'), '\u00a0text\u00a0');
+    // Synthetic tokenizer values, not a loaded model: the untrimmed
+    // conservative Dart budget may count 271, native effective count is 270.
+    final syntheticCounts = {prompt: 271, effective: 270};
+    expect(syntheticCounts[prompt], 271);
+    expect(AndroidVulkanExperimentPermit.matchesFourThreadEffectivePrompt(
+        prompt, effective, syntheticCounts[effective]!), isTrue);
+    for (final mismatch in [269, 271, -1]) {
+      expect(AndroidVulkanExperimentPermit.matchesFourThreadEffectivePrompt(
+          prompt, effective, mismatch), isFalse);
+    }
+    expect(AndroidVulkanExperimentPermit.matchesFourThreadEffectivePrompt(
+        prompt, prompt, 270), isFalse);
+  });
+
+  test('matched 4-thread probe caps down to five admissible layers and preserves one-use consent', () async {
     const model = 2382 << 20;
-    final blocks = List<int>.filled(32, 64 << 20);
+    final blocks = [...List<int>.filled(27, 64 << 20),
+      for (final mib in [60, 61, 62, 63, 64]) mib << 20];
+    const expectedWeights = 310 << 20;
+    const expectedWorkspace = (model ~/ 8) + (16 << 20);
     ResourceSample reading(int available, {int temperature = 350}) => ResourceSample({
       'totalBytes': 7168 << 20, 'availableBytes': available << 20,
       'thresholdBytes': 390 << 20, 'lowMemory': false, 'trimLevel': 0,
@@ -255,6 +291,8 @@ void main() {
           experiment: authorization, modelId: 'qwen3_4b', modelPath: '/file.gguf',
           adaptiveBlockBytes: blocks, selectPartial: (plan) {
             expect(plan.layers, 5);
+            expect(plan.weightBytes, expectedWeights);
+            expect(plan.estimatedAdditionalBytes, expectedWorkspace + 2 * expectedWeights);
             expect(plan.selectedProfile.context, 1536);
             expect(plan.selectedProfile.batch, 128);
             expect(plan.selectedProfile.microBatch, 16);
@@ -264,17 +302,35 @@ void main() {
     expect(await attempt(reading(1856), accepted), 42);
     await expectLater(attempt(reading(1856), accepted),
         throwsA(isA<AndroidVulkanMemoryRefusal>()));
-    for (final sample in [reading(1728), reading(1984), reading(1856, temperature: 450)]) {
-      await expectLater(attempt(sample, permit()), throwsA(isA<AndroidVulkanMemoryRefusal>()));
-    }
+    // The uncapped planner remains unchanged: naturally 4, 5, 6, or 14.
+    AndroidVulkanPartialPlan? natural(int available) =>
+        AndroidVulkanMemoryAdmission.planExplicitPartialProbe(reading(available),
+          modelBytes: model, requestedGpuLayers: 50, backend: 'VULKAN',
+          blockBytes: blocks, maxLayers: 14, wideLogicalBatch: true);
+    expect(natural(1728)?.layers, 4);
+    expect(natural(1856)?.layers, 5);
+    expect(natural(1984)?.layers, 6);
+    expect(natural(3500)?.layers, 14);
+    final refused = permit();
+    await expectLater(attempt(reading(1728), refused),
+        throwsA(isA<AndroidVulkanMemoryRefusal>().having((e) => e.message,
+            'message', contains('ne consente 4'))));
+    expect(refused.selectedGpuLayers, isNull);
+    expect(refused.actualGpuLayers, isNull);
+    expect(creates, 1);
+    expect(selections, 1);
+    expect(await attempt(reading(1984), permit()), 42);
+    expect(await attempt(reading(3500), permit()), 42);
+    await expectLater(attempt(reading(1856, temperature: 450), permit()),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
     await expectLater(attempt(reading(1856), permit(bounded: false)),
         throwsA(isA<AndroidVulkanMemoryRefusal>()));
     await expectLater(attempt(reading(1856), permit(), requested: 49),
         throwsA(isA<AndroidVulkanMemoryRefusal>()));
     await expectLater(attempt(reading(1856), permit(), cancelled: true),
         throwsA(isA<AndroidVulkanAdmissionCancelled>()));
-    expect(creates, 1);
-    expect(selections, 1);
+    expect(creates, 3);
+    expect(selections, 3);
     const geometry = {'gpu_layers': 5, 'context': 1536, 'batch': 128, 'micro_batch': 16};
     const threads = {'threads': 4, 'batch_threads': 4};
     expect(AndroidVulkanExperimentPermit.matchesFourThreadGeometry(geometry, threads), isTrue);

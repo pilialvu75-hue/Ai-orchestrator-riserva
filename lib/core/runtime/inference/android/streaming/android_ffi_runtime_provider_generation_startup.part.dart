@@ -521,13 +521,26 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     );
     final samplingMetadata = SamplingMetadata.fromPrompt(composedPrompt);
     final prompt = samplingMetadata.stripFrom(composedPrompt);
-    if (flowState.experiment?.matchedFourThreadProbe == true &&
-        (tokenBudget.promptTokens != 270 || prompt.length != 424 ||
-         request.context.isNotEmpty || (request.systemPrompt?.isNotEmpty ?? false))) {
-      AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
-          stage: 'matched_probe_incomparable',
-          message: 'Token o domanda compilata diversi dal confronto. Nessuna generazione avviata.');
-      return null;
+    if (flowState.experiment?.matchedFourThreadProbe == true && !cancellationToken.isCancelled) {
+      // The Dart budget counts the stripped template including its final
+      // newline, while native generation trims ASCII whitespace at both ends.
+      // Recount only this explicit comparison at the actual native boundary;
+      // retain the original token budget and all normal capacity checks.
+      final nativePrompt = AndroidVulkanExperimentPermit.matchedFourThreadNativePrompt(prompt);
+      final nativeTokens = prompt.length == 424 && nativePrompt.length == 423 &&
+          !cancellationToken.isCancelled
+          ? bindings.countTokens(nativeSessionId, nativePrompt) : -1;
+      if (!cancellationToken.isCancelled &&
+          (!AndroidVulkanExperimentPermit.matchesFourThreadEffectivePrompt(
+              prompt, nativePrompt, nativeTokens) ||
+           request.context.isNotEmpty || (request.systemPrompt?.isNotEmpty ?? false))) {
+        AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+            stage: 'matched_probe_incomparable',
+            message: 'Confronto non compatibile: budget=${tokenBudget.promptTokens}, '
+                'token effettivi=$nativeTokens, caratteri=${prompt.length}/${nativePrompt.length}. '
+                'Nessuna generazione avviata.');
+        return null;
+      }
     }
     if (kDebugMode) {
       AndroidFfiRuntimeProvider._log(
