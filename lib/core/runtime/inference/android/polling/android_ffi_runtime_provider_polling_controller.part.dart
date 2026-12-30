@@ -4,8 +4,9 @@ part of '../../runtime_core.dart';
 ///
 /// Il polling non deve utilizzare un numero fisso di iterazioni come proxy
 /// del tempo trascorso. Il numero di poll eseguiti dipende dal dispositivo,
-/// dal carico e soprattutto dal fatto che il percorso pre-first-token usa
-/// `Duration.zero` per cedere il controllo senza introdurre un ritardo fisso.
+/// dal carico e dal percorso di polling: la verifica forense conserva il
+/// comportamento storico, mentre le richieste normali cedono brevemente
+/// il controllo dopo un poll senza token.
 ///
 /// I watchdog temporali del provider sono quindi l'unica autorita' terminale:
 /// - first-token deadline / generation timeout prima del primo token;
@@ -23,9 +24,8 @@ class _AndroidFfiRuntimePollingController {
   ///
   /// In passato 1400 poll potevano terminare l'inferenza in circa 5 secondi.
   /// Il successivo valore 12000 era stato scelto assumendo ~3.7 ms/poll, ma
-  /// quell'assunzione non e' valida sul percorso pre-first-token, che effettua
-  /// yield a `Duration.zero` e puo' quindi consumare 12000 iterazioni molto
-  /// prima del vero first-token deadline.
+  /// quell'assunzione non e' valida per i diversi percorsi di polling e
+  /// non rappresenta una vera first-token deadline.
   static const int _maxIdlePollIterations = 12000;
 
   int get maxIdlePollIterations => _maxIdlePollIterations;
@@ -85,5 +85,30 @@ class _AndroidFfiRuntimePollingController {
 
   void _log(String message) {
     AndroidFfiRuntimeProvider._log(message);
+  }
+}
+
+ 
+/// Pacing only: never decides whether native inference has timed out.
+@visibleForTesting
+class AndroidFirstTokenPollingPacer {
+  static const idleDelay = Duration(milliseconds: 4);
+  static const waitLogInterval = Duration(milliseconds: 250);
+
+  Duration _nextWaitLog = waitLogInterval;
+
+  /// Do not introduce an idle wait beyond the existing deadline.
+  Duration delayAfterEmptyPoll(Duration remainingUntilDeadline) {
+    if (remainingUntilDeadline <= Duration.zero) return Duration.zero;
+    return remainingUntilDeadline < idleDelay
+        ? remainingUntilDeadline
+        : idleDelay;
+  }
+
+  /// Uses the caller's monotonic elapsed time, not an iteration count.
+  bool shouldLogWait(Duration elapsed) {
+    if (elapsed < _nextWaitLog) return false;
+    _nextWaitLog = elapsed + waitLogInterval;
+    return true;
   }
 }
