@@ -850,6 +850,7 @@ class AivexusStlPreview extends HTMLElement {
       this.disposePreview = mountStudioStlPreview(canvas, source, status, localVolume);
       canvas.hidden = false;
     };
+    let generatedHere=false;
     const reset = () => {
       generatedHere=false;
       clearProfileDownload();
@@ -923,7 +924,7 @@ class AivexusStlPreview extends HTMLElement {
     const briefPanel=entry.querySelector('[data-brief-panel]');
     const photoEntry=root.querySelector('[data-photo]');
     const jump=target=>target.scrollIntoView({block:'start'});
-    let generatedHere=false;
+
     const photoMode=()=>{
       briefPanel.hidden=true;
       photoEntry.hidden=false;

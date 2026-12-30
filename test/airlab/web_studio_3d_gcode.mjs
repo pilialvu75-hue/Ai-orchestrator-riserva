@@ -306,3 +306,15 @@ test('Wikidata dimensions honour unit conversion, ambiguity and deprecated state
   claims.P2386[0]=value('+20','Q42');
   assert.deepEqual(catalogPrintData({claims}),{});
 });
+
+test('units and alternative diameters cannot silently change the exported scale',()=>{
+  const read=text=>parsePrintBrief('sfera '+text).values.diameter;
+  assert.equal(read('diametro 2 centimetri'),20);
+  assert.equal(read('diametro ,5 cm'),5);
+  assert.equal(read('diametro .5 mm'),.5);
+  assert.equal(read('20 mm di diametro e 2 cm di diametro'),20);
+  assert.throws(()=>read('20 mm di diametro e 30 mm di diametro'),/conflict/);
+  assert.throws(()=>read('diametro 2 cm e 30 mm di diametro'),/conflict/);
+  for(const sample of ['1/2 cm','2 in','10 dm','1.2.3 cm','-1 mm','1e2 mm'])
+    assert.throws(()=>read('diametro '+sample),/unit/);
+});

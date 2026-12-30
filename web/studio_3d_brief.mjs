@@ -23,8 +23,15 @@ const measures={
   base:'fondo|fond|base|bottom'
 };
 export function parsePrintBrief(text) {
-  const request=text.toLowerCase().trim();
-  if(/(?:^|\s)[-−]\s*\d/.test(request) || /\d\s*(?:inch|inches|pollici|pouces|ft)\b/.test(request)) throw Error('unit');
+  // Match complete measurements. A partial numeric prefix would silently turn
+  // a thread size, a fraction or a decimal into the wrong physical dimension.
+  const request=text.toLowerCase().trim()
+    .replace(/\b(?:millimetr[oi]|millim[eè]tres?|millimeters?)\b/g,'mm')
+    .replace(/\b(?:centimetr[oi]|centim[eè]tres?|centimeters?)\b/g,'cm')
+    .replace(/\b(?:metr[oi]|m[eè]tres?|meters?)\b/g,'m')
+    .replace(/(^|[\s=:])([.,])(?=\d)/g,'$10$2');
+  if(/[-−]\s*\d|\d\s*(?:in|inch|inches|pollic[ei]|pouces?|ft|dm|km|µm|mil|["″'′])(?:\b|$)|\d\s*[/⁄]\s*\d|[¼½¾⅓⅔⅛⅜⅝⅞]|\d[.,]\d+[.,]\d|\d[eE][+-]?\d/.test(request))
+    throw Error('unit');
   const kinds=Object.keys(patterns).filter(key=>patterns[key].test(request));
   if(kinds.length!==1 || /\b(?:manic[oi]|for[oi]|filettat\w*|trou|anse|hole|handle|thread|conic[oa]|coperchio|lid|couvercle|incis\w*|ovale|hollow|cav[oa]|arrotondat\w*|raggio|radius|intern[oa]|intérieur|inner)\b/i.test(request))
     return null;
@@ -34,8 +41,11 @@ export function parsePrintBrief(text) {
   if((request.match(/\d\s*(?:x|×|\*)\s*\d/g)||[]).length>2) return null;
   if(kind==='box'&&/\b(?:paret[ei]|fondo|parois?|bottom|walls?)\b/i.test(request)) return null;
   const units=[...request.matchAll(/\d\s*(mm|cm|m)\b/g)].map(m=>m[1]);
-  const unit=new Set(units).size===1?units[0]:'mm';
-  const mm=(raw,u=unit)=>Number(raw.replace(',','.'))*({m:1000,cm:10,mm:1}[u]);
+  const unit=new Set(units).size===1?units[0]:units.length?null:'mm';
+  const mm=(raw,u=unit)=>{
+    if(!u) throw Error('unit');
+    return Number(raw.replace(',','.'))*({m:1000,cm:10,mm:1}[u]);
+  };
   for(const key of required) {
     const re=new RegExp('(?:^|[^a-z])(?:'+measures[key]+')\\s*(?:di|de|da|:|=)?\\s*(\\d+(?:[.,]\\d+)?)\\s*(mm|cm|m)?\\b','igu');
     const matches=[...request.matchAll(re)].map(m=>mm(m[1],m[2]));
@@ -50,9 +60,13 @@ export function parsePrintBrief(text) {
       values[key]=n;
     }
   }
-  if(required.includes('diameter') && values.diameter===undefined) {
-    const reverse=request.match(/(\d+(?:[.,]\d+)?)\s*(mm|cm|m)\s*(?:di |de )?(?:diametro|diamètre|diameter)\b/i);
-    if(reverse) values.diameter=mm(reverse[1],reverse[2]);
+  if(required.includes('diameter')) {
+    const reverse=/(\d+(?:[.,]\d+)?)\s*(mm|cm|m)\s*(?:di |de )?(?:diametro|diamètre|diameter)\b(?!\s*(?:di|de|da|:|=)?\s*\d)/gi;
+    for(const match of request.matchAll(reverse)) {
+      const n=mm(match[1],match[2]);
+      if(values.diameter!==undefined && values.diameter!==n) throw Error('conflict');
+      values.diameter=n;
+    }
   }
   const single=[...request.matchAll(/(\d+(?:[.,]\d+)?)\s*(mm|cm|m)\b/g)];
   if(single.length===1 && !Object.keys(values).length) {
@@ -290,7 +304,8 @@ export function mountBrief(panel,{description,language,signal,onReady,onReset,on
             use.textContent=label;
             use.onclick=async()=>{
               const field=onPhoto().querySelector('['+attribute+']');
-              if(field.files.length) {
+              const occupied=()=>field.files.length||field.dataset.batchView==='true';
+              if(occupied()) {
                 notice.textContent=local('Vista già caricata. Mantengo la foto esistente.','Vue déjà ajoutée. Je garde la photo actuelle.');
                 return;
               }
@@ -312,7 +327,7 @@ export function mountBrief(panel,{description,language,signal,onReady,onReset,on
                   if(!valid()||bytes>8000000) {await reader.cancel();throw Error('image');}
                   parts.push(value);
                 }
-                if(!valid() || field.files!==versionOfView || field.files.length) return;
+                if(!valid() || field.files!==versionOfView || occupied()) return;
                 const pick=new DataTransfer();
                 pick.items.add(new File(parts,image,{type:r.headers.get('content-type')}));
                 field.files=pick.files;
