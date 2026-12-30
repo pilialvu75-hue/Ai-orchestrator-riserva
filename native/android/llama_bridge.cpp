@@ -542,13 +542,41 @@ size_t enqueue_token(
     return session->token_queue.size();
 }
 
+// A worker-local override; no persistent session setting or new context.
+class ScopedFourThreadPilot {
+public:
+    explicit ScopedFourThreadPilot(llama_context * ctx) : ctx_(ctx) {}
+    ScopedFourThreadPilot(const ScopedFourThreadPilot &) = delete;
+    ScopedFourThreadPilot & operator=(const ScopedFourThreadPilot &) = delete;
+
+    bool activate() {
+        if (!ctx_ || llama_n_threads(ctx_) != 6 || llama_n_threads_batch(ctx_) != 6) return false;
+        active_ = true;
+        llama_set_n_threads(ctx_, 4, 4);
+        return llama_n_threads(ctx_) == 4 && llama_n_threads_batch(ctx_) == 4;
+    }
+
+    ~ScopedFourThreadPilot() {
+        if (active_) {
+            llama_set_n_threads(ctx_, 6, 6);
+            LOGI("[NATIVE_STOCK_CHAT_THREAD_PILOT_RESTORE] threads=%d batch_threads=%d",
+                llama_n_threads(ctx_), llama_n_threads_batch(ctx_));
+        }
+    }
+
+private:
+    llama_context * ctx_;
+    bool active_ = false;
+};
+
 void run_generation(
     const std::shared_ptr<RuntimeSession>& session,
     std::string prompt,
     std::string cache_scope,
     int32_t max_tokens,
     float temperature,
-    const uint64_t owner_epoch
+    const uint64_t owner_epoch,
+    bool four_thread_pilot
 ) {
     LOGI("[FORENSIC] [RUN_GENERATION] before session=%" PRId64 " epoch=%" PRIu64
          " prompt_chars=%zu max_tokens=%d",
@@ -612,6 +640,20 @@ void run_generation(
         session->set_error("Session native resources unavailable");
         set_state_if_epoch(session, kStateFailed, owner_epoch, "missing_native_resources");
         return;
+    }
+
+    // Constructed after ThreadGuard: restores before worker_running=false.
+    ScopedFourThreadPilot thread_pilot(ctx);
+    if (four_thread_pilot) {
+        if (session->telemetry_gpu_layers != 5 || llama_n_ctx(ctx) != 1536 ||
+            llama_n_batch(ctx) != 64 || llama_n_ubatch(ctx) != 16 ||
+            !thread_pilot.activate()) {
+            session->set_error("Four-thread pilot geometry unavailable; no generation started");
+            set_state_if_epoch(session, kStateFailed, owner_epoch, "stock_chat_thread_pilot_refused");
+            return;
+        }
+        LOGI("[NATIVE_STOCK_CHAT_THREAD_PILOT] gpu_layers=5 n_ctx=1536 n_batch=64 n_ubatch=16 threads=%d batch_threads=%d",
+             llama_n_threads(ctx), llama_n_threads_batch(ctx));
     }
 
     const llama_vocab* vocab = llama_model_get_vocab(model);
@@ -1503,12 +1545,13 @@ int64_t llb_create_session_ex_vulkan_required(
                                n_batch, n_ubatch, true);
 }
 
-int32_t llb_session_start_gen_scoped(
+static int32_t start_gen_scoped_impl(
     int64_t session_id,
     const char* prompt,
     const char* cache_scope,
     int32_t max_tokens,
-    float temperature
+    float temperature,
+    bool four_thread_pilot
 ) {
     LOGI("[FORENSIC] [LLB_SESSION_START_GEN] before session=%" PRId64 " max_tokens=%d temp=%.3f",
          session_id,
@@ -1595,7 +1638,8 @@ int32_t llb_session_start_gen_scoped(
             normalized_cache_scope,
             max_tokens,
             temperature,
-            owner_epoch
+            owner_epoch,
+            four_thread_pilot
         );
         LOGI("[FORENSIC] [RUN_GENERATION_SPAWN] after session=%" PRId64 " epoch=%" PRIu64,
              session_id,
@@ -1615,6 +1659,13 @@ int32_t llb_session_start_gen_scoped(
          session_id,
          owner_epoch);
     return 0;
+}
+
+int32_t llb_session_start_gen_scoped(
+    int64_t session_id, const char* prompt, const char* cache_scope,
+    int32_t max_tokens, float temperature
+) {
+    return start_gen_scoped_impl(session_id, prompt, cache_scope, max_tokens, temperature, false);
 }
 
 int32_t llb_session_start_gen(

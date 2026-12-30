@@ -1,4 +1,5 @@
 import 'package:ai_orchestrator/core/runtime/inference/stock_local_chat_origin.dart';
+import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
 import 'package:ai_orchestrator/core/config/ai/assistant_system_prompt_service.dart';
 import 'package:ai_orchestrator/core/config/ai/system_prompt_config.dart';
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
@@ -137,6 +138,42 @@ void main() {
       mode=AiRuntimeMode.cloud;
       await repository.sendMessage(sessionId:'same',userPrompt:'Ciao');
       expect(delegate.stockLocalOrigin,isFalse);
+    });
+    test('four-thread arm reaches only one real stock Local send and geometry', () async {
+      final fixture = await createService(const <String, Object>{});
+      final delegate = _RecordingChatRepository();
+      var mode = AiRuntimeMode.local;
+      final repository = PromptResolvingChatRepository(
+        runtimeMode: () => mode, delegate: delegate,
+        systemPromptService: fixture.service,
+        durableMemoryContextService: _emptyMemoryContext(),
+      );
+      const session = 'same', model = 'qwen3_4b', path = '/model.gguf';
+      StockLocalChatOrigin.armFourThread(session, model, path);
+      await repository.sendMessage(sessionId: session, userPrompt: 'Ciao');
+      final arm = delegate.fourThreadArm!;
+      expect(arm.matchesRequest(InferenceRequest(
+          sessionId: session, prompt: 'Ciao', systemPrompt: delegate.lastSystemPrompt,
+          stockLocalWarmPrefix: delegate.stockLocalOrigin,
+          stockLocalWarmPrefixRevision: StockLocalChatOrigin.historyRevision,
+          routeDirective: InferenceRouteDirective.localOnly,
+          modelId: model, modelPath: path), model, path,
+          StockLocalChatOrigin.historyRevision), isTrue);
+      expect(StockLocalFourThreadArm.matchesGeometry(
+          {'gpu_layers':5,'context':1536,'batch':64,'micro_batch':16},
+          {'threads':6,'batch_threads':6}), isTrue);
+      await repository.sendMessage(sessionId: session, userPrompt: 'Ciao');
+      expect(delegate.fourThreadArm, isNull);
+      StockLocalChatOrigin.armFourThread(session, model, path);
+      mode = AiRuntimeMode.hybrid;
+      final notices = <String>[];
+      await repository.sendMessage(sessionId: session, userPrompt: 'Ciao',
+          onRuntimeNotice: notices.add);
+      expect(delegate.fourThreadArm, isNull);
+      expect(notices.any((text) => text.contains('Prova 4 thread non applicata')), isTrue);
+      mode = AiRuntimeMode.local;
+      await repository.sendMessage(sessionId: session, userPrompt: 'Ciao');
+      expect(delegate.fourThreadArm, isNull);
     });
     test('replaces ordinary Assistant marker with stored custom prompt', () async {
       const customPrompt = 'Custom assistant identity.';
@@ -583,10 +620,15 @@ void main() {
         ),
       );
 
+      StockLocalChatOrigin.armFourThread('original', 'qwen3_4b', '/model.gguf');
+      final pilotNotices = <String>[];
       final saved = await repo.sendMessage(
         sessionId: 'original',
         userPrompt: 'Ricorda che il colore della prova Aivexus è verde',
+        onRuntimeNotice: pilotNotices.add,
       );
+      expect(pilotNotices.any((text) => text.contains('Prova 4 thread non applicata')), isTrue);
+      expect(StockLocalChatOrigin.captureFourThreadForSend(), isNull);
       expect(saved.provider, 'local_memory');
       expect(saved.content, contains('Ho salvato il ricordo'));
       expect(runtime.modelCalls, 0);
@@ -1334,6 +1376,7 @@ void main() {
 class _RecordingChatRepository implements ChatRepository, VerifiedMemoryActionWriter {
   String? lastSystemPrompt;
   bool stockLocalOrigin = false;
+  StockLocalFourThreadArm? fourThreadArm;
   String? lastVerifiedAcknowledgement;
   int modelCalls = 0;
   int verifiedMemoryCalls = 0;
@@ -1374,6 +1417,8 @@ class _RecordingChatRepository implements ChatRepository, VerifiedMemoryActionWr
     modelCalls++;
     lastSystemPrompt = systemPrompt;
     stockLocalOrigin = StockLocalChatOrigin.claim(sessionId,userPrompt.trim(),systemPrompt);
+    await Future<void>.delayed(Duration.zero);
+    fourThreadArm = stockLocalOrigin ? StockLocalChatOrigin.takeFourThread(sessionId) : null;
     return ChatMessage(
       id: 'assistant-1',
       sessionId: sessionId,

@@ -125,7 +125,8 @@ static int32_t budgeted_start_generation(
     const char* prompt,
     const char* cache_scope,
     int32_t max_tokens,
-    float temperature
+    float temperature,
+    bool four_thread_pilot = false
 ) {
     auto session = find_session(session_id);
     if (session == nullptr) {
@@ -180,6 +181,10 @@ static int32_t budgeted_start_generation(
          kPromptTokenSafetyMargin,
          effective_max_tokens != max_tokens ? "true" : "false");
 
+    if (four_thread_pilot) {
+        return start_gen_scoped_impl(session_id, sanitized_prompt.c_str(),
+            cache_scope, effective_max_tokens, temperature, true);
+    }
     return llb_session_start_gen_scoped_unbudgeted(
         session_id,
         sanitized_prompt.c_str(),
@@ -218,6 +223,14 @@ int32_t llb_session_start_gen_scoped(
         max_tokens,
         temperature
     );
+}
+
+int32_t llb_session_start_gen_stock_four_thread(
+    int64_t session_id, const char* prompt, const char* cache_scope,
+    int32_t max_tokens, float temperature
+) {
+    return budgeted_start_generation(session_id, prompt, cache_scope,
+        max_tokens, temperature, true);
 }
 
 }  // extern "C"

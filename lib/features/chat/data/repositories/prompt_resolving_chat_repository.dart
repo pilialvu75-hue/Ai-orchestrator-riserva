@@ -111,6 +111,38 @@ class PromptResolvingChatRepository implements ChatRepository, VerifiedMemoryAct
     void Function(String partialText)? onPartialResponse,
     void Function(String notice)? onRuntimeNotice,
   }) async {
+    final capturedFourThreadArm = StockLocalChatOrigin.captureFourThreadForSend();
+    var handedOffPilot = false;
+    void notifyFourThreadDiscarded() {
+      try {
+        onRuntimeNotice?.call('Prova 4 thread non applicata: richiesta diversa o prova scaduta. '
+            'La richiesta segue il percorso normale.');
+      } catch (_) {}
+    }
+    try {
+      return await _sendResolved(
+        sessionId: sessionId, userPrompt: userPrompt, systemPrompt: systemPrompt,
+        attachments: attachments, onPartialResponse: onPartialResponse,
+        onRuntimeNotice: onRuntimeNotice, capturedFourThreadArm: capturedFourThreadArm,
+        onPilotHandedOff: () => handedOffPilot = true,
+        notifyFourThreadDiscarded: notifyFourThreadDiscarded,
+      );
+    } finally {
+      if (!handedOffPilot && capturedFourThreadArm != null) notifyFourThreadDiscarded();
+    }
+  }
+
+  Future<ChatMessage> _sendResolved({
+    required String sessionId,
+    required String userPrompt,
+    String? systemPrompt,
+    required List<ChatAttachment> attachments,
+    void Function(String partialText)? onPartialResponse,
+    void Function(String notice)? onRuntimeNotice,
+    required StockLocalFourThreadArm? capturedFourThreadArm,
+    required void Function() onPilotHandedOff,
+    required void Function() notifyFourThreadDiscarded,
+  }) async {
     final isOrdinary =
         _systemPromptService.isOrdinaryAssistantRequest(systemPrompt);
     // The app's local memory service is the authoritative writer.
@@ -256,12 +288,15 @@ class PromptResolvingChatRepository implements ChatRepository, VerifiedMemoryAct
           )
         : promptWithMemory;
 
+    onPilotHandedOff();
     return StockLocalChatOrigin.run(
       eligible: isOrdinary && _runtimeMode() == AiRuntimeMode.local &&
           attachments.isEmpty &&
           _systemPromptService.currentPrompt == SystemPromptConfig.defaultPrompt &&
           promptWithMemory == SystemPromptConfig.defaultPrompt,
       sessionId: sessionId, prompt: userPrompt.trim(), systemPrompt: effectivePrompt,
+      capturedFourThreadArm: capturedFourThreadArm,
+      onFourThreadArmDiscarded: notifyFourThreadDiscarded,
       action: () => _delegate.sendMessage(
         sessionId: sessionId,
         userPrompt: userPrompt,
