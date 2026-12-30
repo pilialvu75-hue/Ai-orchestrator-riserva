@@ -911,10 +911,69 @@ void main() {
     expect(scene.bubbles,isEmpty);
   });
 
-  for (final initialFailure in [false, true]) {
+
+  test('optional anchor requires exact unbroken reviewed state and spare immutable slot', () {
+    final cast=Uint8List.fromList([1,2,3]), photo=Uint8List.fromList([4,5,6]);
+    final anchor=Uint8List.fromList([7,8,9]);
+    final canvas={'width':480,'height':320};
+    final recipe=ComicPanelRecipe('Exact state and scene', [cast,photo],canvas);
+    final anchored=comicRecipeWithAnchor(recipe,anchor)!;
+    expect(anchored.references, [cast,photo,anchor]);
+    expect(anchored.canvas,canvas);
+    expect(anchored.prompt,startsWith(recipe.prompt));
+    expect(anchored.prompt,contains('Image 2: palette/clothes/place only; no pose/cast/layout/text.'));
+    expect(recipe.references,[cast,photo]);
+    expect(() => anchored.references.last[0]=0,throwsUnsupportedError);
+    final later=ComicScene('C1 sits','Caption','',[0],recipe:recipe);
+    later.useApprovedAnchor(anchored);
+    expect(later.recipe,same(anchored));
+    later.replaceIllustration(anchor);
+    expect(later.invalidateAnchor(),isTrue);
+    expect(later.recipe,same(recipe));
+    expect(later.image,same(anchor));
+    expect(later.invalidateAnchor(),isFalse);
+    expect(comicRecipeWithAnchor(ComicPanelRecipe('x',[cast,photo,cast,photo],canvas),anchor),isNull);
+    expect(comicRecipeWithAnchor(ComicPanelRecipe('x'*500,[cast],canvas),anchor),isNull);
+    expect(comicRecipeWithAnchor(recipe,Uint8List(4200000)),isNull);
+    final character=ComicCharacter('Personaggio 1',ComicInputMode.automatic,'chibi',cast);
+    final full=comicPanelInput([character],[0],'C1 sits at table',
+      continuity:'Location L1="Living room"; Props P1="Square table"');
+    final compact=comicPanelInput([character],[0],'C1 sits at table',
+      continuity:'Location L1="Living room"; Props P1="Square table"',compactOnly:true);
+    final compactAnchor=comicRecipeWithAnchor(ComicPanelRecipe(full.prompt,full.references,canvas),
+      anchor,compactPrompt:compact.prompt)!;
+    expect(compactAnchor.prompt,contains('Full-color chibi'));
+    expect(compactAnchor.prompt,contains('image 0 = C1'));
+    expect(compactAnchor.prompt,contains('State: Location L1="Living room"; Props P1="Square table"'));
+    expect(compactAnchor.prompt,contains('Scene: C1 sits at table'));
+    expect(compactAnchor.references,[cast,anchor]);
+    final scenes=[for(var i=0;i<3;i++) ComicScene('C1 sits','Caption','',[0])];
+    ComicPanelState state({String place='L1',List<String> props=const ['P1'],
+      List<String> clothes=const [],String change=''}) => ComicPanelState(
+      locationId:place,propIds:props,wardrobeIds:clothes,transition:change);
+    ComicContinuityReview review(List<ComicPanelState>? states,
+      {List<List<int>> angles=const [[],[],[]]}) => ComicContinuityReview(
+      plan:states==null?null:ComicContinuityPlan(locations:const [],props:const [],
+        wardrobe:const [],panels:states),
+      actions:scenes.map((scene)=>scene.scene).toList(),locationPhotos:const {},angles:angles);
+    expect(comicAnchorStateMatches(review([state(),state(),state()]),scenes,2),isTrue);
+    expect(comicAnchorStateMatches(review(null),scenes,1),isFalse);
+    for(final changed in [state(place:'L2'),state(props:[]),
+      state(clothes:['W1']),state(change:'Changed pose')]) {
+      expect(comicAnchorStateMatches(review([state(),changed,state()]),scenes,1),isFalse);
+      expect(comicAnchorStateMatches(review([state(),changed,state()]),scenes,2),isFalse);
+    }
+    expect(comicAnchorStateMatches(review([state(),state(),state()],angles:[[],[0],[]]),scenes,2),isFalse);
+    expect(comicAnchorStateMatches(review([state(),state(),state()]),
+      [scenes[0],ComicScene('C2 sits','Caption','',[1]),scenes[2]],2),isFalse);
+  });
+
+  for (final mode in ['ordinary','failure','acceptAnchor','skipAnchor']) {
+  final initialFailure=mode=='failure';
+  final offerAnchor=mode.endsWith('Anchor');
   testWidgets(initialFailure
       ? 'French initial comic generation stops on failed second panel and retains the first'
-      : 'one panel retry uses one explicitly confirmed identical image request and retains other panels',
+      : '$mode: one panel retry uses one explicitly confirmed identical image request and retains other panels',
       (tester) async {
     tester.view.physicalSize=const Size(1400,1600);
     tester.view.devicePixelRatio=1;
@@ -996,6 +1055,10 @@ void main() {
     await tester.ensureVisible(event);await tester.enterText(event,initialFailure ? 'C1 joue aux cartes.' : 'C1 plays cards.');
     final generate=find.byKey(const Key('comic_generate_story'));
     final confirmState=find.byKey(const Key('comic_confirm_continuity'));
+    if (offerAnchor) {
+      final checkbox=find.byKey(const Key('comic_offer_anchor'));
+      await tester.ensureVisible(checkbox);await tester.tap(checkbox);await tester.pumpAndSettle();
+    }
     // The pending story keeps _busy and its indeterminate progress animation
     // alive while the owner dialog is open, so do not pumpAndSettle here.
     await tapAwait(generate,()=>storyCalls==1&&confirmState.hitTestable().evaluate().isNotEmpty,
@@ -1025,9 +1088,30 @@ void main() {
       language.dispose();
       return;
     }
-    await tapAwait(confirmState,()=>panelBodies.length==3 &&
-      find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-      find.text('Fumetto pronto. Puoi scaricarlo.').evaluate().isNotEmpty);
+    if (offerAnchor) {
+      final accept=find.byKey(const Key('comic_anchor_confirm'));
+      final skip=find.byKey(const Key('comic_anchor_skip'));
+      await tapAwait(confirmState,()=>panelBodies.length==1 && accept.hitTestable().evaluate().isNotEmpty,complete:false);
+      expect(panelBodies,hasLength(1));
+      await tapAwait(mode=='acceptAnchor'?accept:skip,()=>panelBodies.length==3 &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+        find.text('Fumetto pronto. Puoi scaricarlo.').evaluate().isNotEmpty);
+      final original=jsonDecode(panelBodies[0]) as Map;
+      final second=jsonDecode(panelBodies[1]) as Map;
+      if(mode=='acceptAnchor') {
+        expect(second['references'],hasLength(2));
+        expect(second['references'][0],original['reference']);
+        expect(second['prompt'],contains('Image 1: palette/clothes/place only'));
+        expect((jsonDecode(panelBodies[2]) as Map)['references'],second['references']);
+      } else {
+        expect(second['reference'],original['reference']);
+        expect(second.containsKey('references'),isFalse);
+      }
+    } else {
+      await tapAwait(confirmState,()=>panelBodies.length==3 &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty &&
+        find.text('Fumetto pronto. Puoi scaricarlo.').evaluate().isNotEmpty);
+    }
     expect(storyCalls,1);
     expect(panelBodies,hasLength(3));
 
@@ -1063,8 +1147,8 @@ void main() {
     expect(oldBubble.speakerIndex,0);
     expect(find.text('Model words 1'),findsNothing);
 
-    Future<void> openRetry() async {
-      await tester.ensureVisible(retry(0));await tester.tap(retry(0));
+    Future<void> openRetry([int index=0]) async {
+      await tester.ensureVisible(retry(index));await tester.tap(retry(index));
       await tester.pumpAndSettle();
     }
     await openRetry();
@@ -1101,16 +1185,53 @@ void main() {
     await openRetry();
     await tapAwait(confirmRetry,()=>panelBodies.length==6 &&
       find.byType(LinearProgressIndicator).evaluate().isEmpty &&
-      find.text('Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.').evaluate().isNotEmpty);
+      find.text(mode=='acceptAnchor'
+          ? 'Prima vignetta sostituita. Le prossime rigenerazioni useranno i riferimenti originali; le immagini esistenti non cambiano.'
+          : 'Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.').evaluate().isNotEmpty);
     expect(panelBodies[5],panelBodies[0]);
     expect(storyCalls,1);expect(portraitCalls,1);
     expect(panelImage(0),pictures[4]);
     expect(panelImage(1),pictures[2]);expect(panelImage(2),pictures[3]);
     expect(overlay(0),findsNothing);
     expect(find.text('Owner edited words'),findsOneWidget);
+    if(mode=='acceptAnchor') {
+      // Replacing the first panel invalidates all later supplemental
+      // references, including the old approved anchor. Retried requests
+      // must use only the original portrait/state and leave images intact.
+      await openRetry(1);
+      await tapAwait(confirmRetry,()=>panelBodies.length==7 &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty);
+      expect(panelBodies[6],panelBodies[0]);
+      final retried=jsonDecode(panelBodies[6]) as Map;
+      expect(retried.containsKey('references'),isFalse);
+      expect(retried['reference'],(jsonDecode(panelBodies[0]) as Map)['reference']);
+      expect(retried['prompt'],isNot(contains('palette/clothes/place only')));
+      expect(panelImage(2),pictures[3]);
+      expect(storyCalls,1);expect(portraitCalls,1);
+    }
     await tester.ensureVisible(edit);await tester.tap(edit);await tester.pumpAndSettle();
     expect(tester.widget<TextField>(words).controller!.text,'Owner edited words');
     expect(tester.widget<FilledButton>(confirmSpeech).onPressed,isNull);
+    if(mode=='acceptAnchor') {
+      // New storyboard using the same cast must start without any previous
+      // image reference. Keep opt-in enabled, then decline the new offer.
+      await tester.tap(find.text('Annulla').hitTestable());await tester.pumpAndSettle();
+      await tester.ensureVisible(event);await tester.enterText(event,'C1 reads a book.');
+      await tapAwait(generate,()=>storyCalls==2 && confirmState.hitTestable().evaluate().isNotEmpty,complete:false);
+      expect(panelBodies,hasLength(7));
+      final skip=find.byKey(const Key('comic_anchor_skip'));
+      await tapAwait(confirmState,()=>panelBodies.length==8 && skip.hitTestable().evaluate().isNotEmpty,complete:false);
+      expect(panelBodies[7],panelBodies[0]);
+      await tapAwait(skip,()=>panelBodies.length==10 &&
+        find.byType(LinearProgressIndicator).evaluate().isEmpty);
+      for(final body in panelBodies.skip(7)) {
+        final payload=jsonDecode(body) as Map;
+        expect(payload.containsKey('references'),isFalse);
+        expect(payload['reference'],(jsonDecode(panelBodies[0]) as Map)['reference']);
+        expect(payload['prompt'],isNot(contains('palette/clothes/place only')));
+      }
+      expect(storyCalls,2);expect(portraitCalls,1);
+    }
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     language.dispose();

@@ -243,6 +243,7 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
     List<ComicCharacter> characters, List<int> castIndices, String scene, {
       String continuity = '', List<Uint8List> locationReferences = const [],
       List<String> locationLabels = const [], bool reviewedWardrobe = false,
+      bool compactOnly = false,
     }) {
   if (castIndices.isEmpty || castIndices.length > 4 ||
       castIndices.toSet().length != castIndices.length ||
@@ -279,7 +280,7 @@ bool comicSceneMatchesCast(String scene, List<int> castIndices) {
       '${locationLabels.isEmpty ? '' : locationLabels.join('; ') + '. Locations only, no people from these photos. '}'
       '${continuity.isEmpty ? '' : 'State: ' + continuity + '. '}'
       'Scene: ';
-  var rules = rulesFor(withNames: true, compact: false);
+  var rules = rulesFor(withNames: !compactOnly, compact: compactOnly);
   // Compact equivalent instructions first; then use canonical labels without
   // optional names, finally an explicit compact slot map. Never truncate the
   // scene/state, drop an identity/location, or relax the 500-char provider cap.
@@ -312,11 +313,27 @@ class ComicPanelRecipe {
 
 class ComicScene {
   ComicScene(this.scene, this.caption, this.dialogue, this.castIndices,
-      {this.speeches = const [], this.recipe});
+      {this.speeches = const [], ComicPanelRecipe? recipe})
+    : _baseRecipe = recipe, _recipe = recipe;
   final List<int> castIndices;
   final String scene, caption, dialogue;
   final List<ComicSpeechSuggestion> speeches;
-  final ComicPanelRecipe? recipe;
+  final ComicPanelRecipe? _baseRecipe;
+  ComicPanelRecipe? _recipe;
+  ComicPanelRecipe? get recipe => _recipe;
+
+  // Only an explicitly approved supplement may change the next request.
+  // The original immutable recipe stays available for invalidation.
+  void useApprovedAnchor(ComicPanelRecipe anchored) {
+    if (image != null || _baseRecipe == null || !identical(_recipe, _baseRecipe)) return;
+    _recipe = anchored;
+  }
+
+  bool invalidateAnchor() {
+    if (identical(_recipe, _baseRecipe)) return false;
+    _recipe = _baseRecipe;
+    return true;
+  }
   List<ComicSpeechBubble> bubbles = const [];
   List<ComicSpeechSuggestion>? _retainedSpeech;
   Uint8List? image;
@@ -362,12 +379,54 @@ List<({String prompt, List<Uint8List> references})> comicPanelInputs(
 
 ({String prompt, List<Uint8List> references}) _reviewedPanelInput(
     List<ComicCharacter> characters, ComicScene scene,
-    ComicContinuityReview review, int index) {
+    ComicContinuityReview review, int index, {bool compactOnly = false}) {
   final refs = comicLocationReferences(review, index, scene.castIndices.length);
   return comicPanelInput(characters, scene.castIndices, review.actions[index],
     continuity: review.plan == null ? '' : comicContinuityPrompt(review.plan!, index),
     locationReferences: refs.references, locationLabels: refs.labels,
-    reviewedWardrobe: review.plan?.panels[index].wardrobeIds.isNotEmpty ?? false);
+    reviewedWardrobe: review.plan?.panels[index].wardrobeIds.isNotEmpty ?? false,
+    compactOnly: compactOnly);
+}
+
+
+/// An anchor is supplemental visual guidance, never a replacement for a
+/// portrait/location reference. Only an unbroken, explicitly reviewed state
+/// can use it. Raw/legacy stories and transitions are intentionally excluded.
+bool comicAnchorStateMatches(ComicContinuityReview review,
+    List<ComicScene> scenes, int index) {
+  final plan = review.plan;
+  if (plan == null || index <= 0 || index >= scenes.length ||
+      plan.panels.length != scenes.length || review.angles.length != scenes.length) {
+    return false;
+  }
+  bool sameSet(List<Object> a, List<Object> b) =>
+      a.length == b.length && a.toSet().containsAll(b);
+  final first = plan.panels.first;
+  for (var i = 1; i <= index; i++) {
+    final current = plan.panels[i];
+    if (current.transition.isNotEmpty || current.locationId != first.locationId ||
+        !sameSet(current.propIds, first.propIds) ||
+        !sameSet(current.wardrobeIds, first.wardrobeIds) ||
+        !sameSet(scenes[i].castIndices, scenes.first.castIndices) ||
+        !sameSet(review.angles[i], review.angles.first)) return false;
+  }
+  return true;
+}
+
+/// Preserve reviewed state, cast/location slots and canvas exactly. Only the
+/// same helper's compact equivalent may replace its verbose prompt. No
+/// truncation or weakening to make room; an ineligible panel is left alone.
+ComicPanelRecipe? comicRecipeWithAnchor(ComicPanelRecipe recipe, Uint8List png,
+    {String? compactPrompt}) {
+  if (recipe.references.length >= 4 || png.isEmpty) return null;
+  final suffix = ' Image ${recipe.references.length}: palette/clothes/place only; no pose/cast/layout/text.';
+  var prompt = recipe.prompt + suffix;
+  if (prompt.length > 500 && compactPrompt != null) prompt = compactPrompt + suffix;
+  if (prompt.length > 500) return null;
+  final references = [...recipe.references, png];
+  if (utf8.encode(jsonEncode(comicImagePayload(references, prompt,
+      canvas: recipe.canvas))).length > 5500000) return null;
+  return ComicPanelRecipe(prompt, references, recipe.canvas);
 }
 
 class _PendingComicStory {
@@ -432,6 +491,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
   String? _error, _notice;
   int _number = 0;
   int _panelCount = 3;
+  bool _offerVisualAnchor = false;
 
   Future<void> _pickPhoto() async {
     if (_busy) return;
@@ -817,12 +877,76 @@ class _ComicState extends State<WorkshopWebComicPage> {
         final image = await _renderPanelRecipe(scene.recipe!);
         if (!mounted || !_scenes.contains(scene)) return;
         setState(() => scene.replaceIllustration(image));
+        if (i == 0 && _offerVisualAnchor) await _offerFirstPanelAnchor(review, scene, image);
       } catch (error) {
         if (!mounted || !_scenes.contains(scene)) return;
         throw StateError(comicPanelFailureMessage(error, i + 1, inputs.length, _tr));
       }
     }
     if (mounted) setState(() => _notice = 'Fumetto pronto. Puoi scaricarlo.');
+  }
+
+
+  Future<void> _offerFirstPanelAnchor(ComicContinuityReview review,
+      ComicScene first, Uint8List image) async {
+    if (!mounted || _scenes.isEmpty || !identical(_scenes.first, first)) return;
+    final project = List<ComicScene>.of(_scenes);
+    bool currentProject() => mounted && _scenes.length == project.length &&
+      identical(first.image, image) &&
+      List.generate(project.length, (i) => identical(project[i], _scenes[i])).every((same) => same);
+    final eligible = [for (var index = 1; index < _scenes.length; index++)
+      if (comicAnchorStateMatches(review, _scenes, index)) index];
+    if (eligible.isEmpty) return;
+    final candidates = <int, ComicPanelRecipe>{};
+    try {
+      final anchor = await ImageStudioRaster.apply(
+        image, ImageStudioRasterOperation.resize, maxSide: 480);
+      if (!currentProject()) return;
+      for (final index in eligible) {
+        final current = _scenes[index].recipe!;
+        var recipe = comicRecipeWithAnchor(current, anchor);
+        if (recipe == null) {
+          final compact = _reviewedPanelInput(_characters, _scenes[index], review, index,
+            compactOnly: true);
+          recipe = comicRecipeWithAnchor(current, anchor, compactPrompt: compact.prompt);
+        }
+        if (recipe != null) candidates[index] = recipe;
+      }
+    } catch (_) {
+      // The supplemental image must never prevent the original recipes.
+      return;
+    }
+    if (candidates.isEmpty) return;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(_tr('Usare la prima vignetta come riferimento?')),
+        content: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min, children: [
+            Image.memory(image, height: 180, fit: BoxFit.contain),
+            Text('${_tr('Vignette compatibili')}: ${candidates.keys.map((i) => i + 1).join(', ')}'),
+            Text(_tr('Usa solo se colori, abiti e ambiente sono corretti. I ritratti e le foto del luogo restano inclusi. Nessuna richiesta aggiuntiva. Non garantisce una corrispondenza perfetta.')),
+          ],
+        )),
+        actions: [
+          TextButton(key: const Key('comic_anchor_skip'),
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(_tr('Continua senza riferimento'))),
+          FilledButton(key: const Key('comic_anchor_confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(_tr('Usa la prima vignetta'))),
+        ],
+      ),
+    );
+    if (approved != true || !currentProject()) return;
+    // Later panels have not rendered yet. Retain the approved bytes until a
+    // successful first-panel replacement; never silently retarget to it.
+    setState(() {
+      for (final entry in candidates.entries) {
+        final scene = _scenes[entry.key];
+        scene.useApprovedAnchor(entry.value);
+      }
+    });
   }
 
   Future<Uint8List> _renderPanelRecipe(ComicPanelRecipe recipe) =>
@@ -859,7 +983,15 @@ class _ComicState extends State<WorkshopWebComicPage> {
           !identical(scene.recipe, recipe)) return;
       setState(() {
         scene.replaceIllustration(image);
-        _notice = 'Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.';
+        var invalidated = false;
+        if (identical(_scenes.first, scene)) {
+          for (final later in _scenes.skip(1)) {
+            if (later.invalidateAnchor()) invalidated = true;
+          }
+        }
+        _notice = invalidated
+          ? 'Prima vignetta sostituita. Le prossime rigenerazioni useranno i riferimenti originali; le immagini esistenti non cambiano.'
+          : 'Vignetta rigenerata. Verifica personaggi, ambiente e nuvolette.';
       });
     } catch (error) {
       if (mounted && _scenes.contains(scene)) setState(() =>
@@ -1112,6 +1244,14 @@ class _ComicState extends State<WorkshopWebComicPage> {
                   },
                 ),
                 const SizedBox(height: 10),
+                CheckboxListTile(
+                  key: const Key('comic_offer_anchor'),
+                  value: _offerVisualAnchor,
+                  onChanged: _busy ? null : (value) => setState(() =>
+                    _offerVisualAnchor = value ?? false),
+                  title: Text(_tr('Proponi la prima vignetta come riferimento (facoltativo)')),
+                  controlAffinity: ListTileControlAffinity.leading,
+                ),
                 FilledButton.icon(key: const Key('comic_generate_story'),
                   onPressed: _busy ? null : _createStory,
                   icon: const Icon(Icons.auto_stories),
