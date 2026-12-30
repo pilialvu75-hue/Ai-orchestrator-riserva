@@ -230,6 +230,67 @@ void main() {
     expect(releases, 1);
   });
 
+  test('matched 4-thread probe requires natural 5-layer geometry and one-use consent', () async {
+    const model = 2382 << 20;
+    final blocks = List<int>.filled(32, 64 << 20);
+    ResourceSample reading(int available, {int temperature = 350}) => ResourceSample({
+      'totalBytes': 7168 << 20, 'availableBytes': available << 20,
+      'thresholdBytes': 390 << 20, 'lowMemory': false, 'trimLevel': 0,
+      'batteryTempDeciC': temperature,
+    });
+    final prompt = AndroidVulkanExperimentPermit.matchedFourThreadPrompt;
+    expect(prompt.length, 264);
+    expect(AndroidVulkanExperimentPermit.matchesFourThreadInput('qwen3_4b', prompt), isTrue);
+    expect(AndroidVulkanExperimentPermit.matchesFourThreadInput('other', prompt), isFalse);
+    expect(AndroidVulkanExperimentPermit.matchesFourThreadInput('qwen3_4b', '$prompt x'), isFalse);
+    AndroidVulkanExperimentPermit permit({bool bounded = true}) =>
+        AndroidVulkanExperimentPermit(sessionId: 'owner-probe', modelId: 'qwen3_4b',
+          modelPath: '/file.gguf', issuedAt: DateTime.now(),
+          boundedPartialProbe: bounded, matchedFourThreadProbe: true);
+    var creates = 0, selections = 0;
+    Future<int> attempt(ResourceSample sample, AndroidVulkanExperimentPermit authorization,
+        {int requested = 50, bool cancelled = false}) =>
+        AndroidVulkanMemoryAdmission.admitCold(sample, modelBytes: model,
+          requestedGpuLayers: requested, backend: 'VULKAN',
+          experiment: authorization, modelId: 'qwen3_4b', modelPath: '/file.gguf',
+          adaptiveBlockBytes: blocks, selectPartial: (plan) {
+            expect(plan.layers, 5);
+            expect(plan.selectedProfile.context, 1536);
+            expect(plan.selectedProfile.batch, 128);
+            expect(plan.selectedProfile.microBatch, 16);
+            selections++;
+          }, isCancelled: () => cancelled, create: () async { creates++; return 42; });
+    final accepted = permit();
+    expect(await attempt(reading(1856), accepted), 42);
+    await expectLater(attempt(reading(1856), accepted),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    for (final sample in [reading(1728), reading(1984), reading(1856, temperature: 450)]) {
+      await expectLater(attempt(sample, permit()), throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    }
+    await expectLater(attempt(reading(1856), permit(bounded: false)),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    await expectLater(attempt(reading(1856), permit(), requested: 49),
+        throwsA(isA<AndroidVulkanMemoryRefusal>()));
+    await expectLater(attempt(reading(1856), permit(), cancelled: true),
+        throwsA(isA<AndroidVulkanAdmissionCancelled>()));
+    expect(creates, 1);
+    expect(selections, 1);
+    const geometry = {'gpu_layers': 5, 'context': 1536, 'batch': 128, 'micro_batch': 16};
+    const threads = {'threads': 4, 'batch_threads': 4};
+    expect(AndroidVulkanExperimentPermit.matchesFourThreadGeometry(geometry, threads), isTrue);
+    for (final mismatch in [{'gpu_layers': 4}, {'context': 2048},
+        {'batch': 64}, {'micro_batch': 32}]) {
+      expect(AndroidVulkanExperimentPermit.matchesFourThreadGeometry(
+          {...geometry, ...mismatch}, threads), isFalse);
+    }
+    for (final mismatch in [{'threads': 6}, {'batch_threads': 6},
+        {'batch_threads': -1}]) {
+      expect(AndroidVulkanExperimentPermit.matchesFourThreadGeometry(
+          geometry, {...threads, ...mismatch}), isFalse);
+    }
+    expect(AndroidVulkanExperimentPermit.matchesFourThreadGeometry(geometry, {}), isFalse);
+  });
+
   test('partial fallback refuses unknown, stale, pressured, invalid or cancelled evidence', () async {
     final blocks = List<int>.filled(32, 64 << 20);
     const model = 2382 << 20;

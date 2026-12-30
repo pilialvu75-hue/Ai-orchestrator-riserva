@@ -98,6 +98,70 @@ void main() {
   }
 
 
+  test('matched four-thread service permit sends only canonical local request and does not retry', () async {
+    final priorPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    const matchedModel = AiModel(
+      id: 'qwen3_4b', displayName: 'Qwen3 4B', fileName: 'qwen.gguf',
+      downloadUrl: 'https://example.com/qwen.gguf', version: '1.0.0',
+      sizeBytes: 123, description: 'Synthetic test model', isDownloaded: true,
+      localPath: '/tmp/qwen.gguf', validationStatus: ModelValidationStatus.validatedOk,
+    );
+    try {
+      final fake = _ExperimentAndroidProvider();
+      final manager = RuntimeSessionManager();
+      var cloudCalls = 0;
+      final service = InferenceService(
+        loadSelectedModel: () async => matchedModel,
+        loadRuntimeMode: () async => AiRuntimeMode.local,
+        loadLocalModelSelectionMode: () async => LocalModelSelectionMode.manual,
+        runtimeProvider: fake, sessionManager: manager,
+        cloudRuntimeProvider: buildCloudProvider(sendQuery: (_, __) async {
+          cloudCalls++;
+          throw StateError('Cloud must not run');
+        }),
+      );
+      const prompt = AndroidVulkanExperimentPermit.matchedFourThreadPrompt;
+      Future<List<InferenceResponse>> trial({String raw = AndroidVulkanExperimentPermit.matchedFourThreadPrompt,
+          String model = 'qwen3_4b', bool bounded = true, CancellationToken? token}) =>
+          service.androidVulkanExperiment(sessionId: 'owner-synthetic-matched',
+            modelId: model, modelPath: matchedModel.localPath!, prompt: raw,
+            callerToken: token ?? CancellationToken(),
+            boundedPartialProbe: bounded, matchedFourThreadProbe: true).toList();
+      final result = await trial();
+      expect(result.single.isError, isTrue);
+      expect(fake.calls, 1);
+      expect(fake.seen!.prompt, prompt);
+      expect(fake.seen!.modelId, 'qwen3_4b');
+      expect(fake.seen!.modelPath, matchedModel.localPath);
+      expect(fake.seen!.context, isEmpty);
+      expect(fake.seen!.systemPrompt, isNull);
+      expect(fake.seen!.routeDirective, InferenceRouteDirective.localOnly);
+      expect(fake.seen!.isOffline, isTrue);
+      expect(fake.seen!.allowWebSearchTool, isFalse);
+      expect(fake.seen!.allowCloudProviderFailover, isFalse);
+      expect(fake.seen!.preserveMaxTokens, isTrue);
+      expect(fake.seen!.maxTokens, 96);
+      final permit = fake.permit!;
+      expect(permit.boundedPartialProbe, isTrue);
+      expect(permit.matchedFourThreadProbe, isTrue);
+      expect(permit.claim(DateTime.now(), model: 'qwen3_4b',
+          path: matchedModel.localPath!), isTrue);
+      expect(permit.claim(DateTime.now(), model: 'qwen3_4b',
+          path: matchedModel.localPath!), isFalse);
+      expect((await trial(raw: '$prompt wrong')).single.isError, isTrue);
+      expect((await trial(model: 'gemma_2b')).single.isError, isTrue);
+      expect((await trial(bounded: false)).single.isError, isTrue);
+      final cancelled = CancellationToken()..cancel();
+      expect((await trial(token: cancelled)).single.isError, isTrue);
+      expect(fake.calls, 1);
+      expect(cloudCalls, 0);
+      expect(manager.activeSession, isNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = priorPlatform;
+    }
+  });
+
   test('explicit Android Vulkan experiment uses one exact local request, no retry or web/cloud tools', () async {
     final priorPlatform = debugDefaultTargetPlatformOverride;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;

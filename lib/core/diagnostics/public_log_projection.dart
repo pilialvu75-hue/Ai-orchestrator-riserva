@@ -36,6 +36,7 @@ String? publicLogProjection(String line) {
     'RESOURCE_SAMPLE',
     'INFERENCE_TIMING',
     'NATIVE_PREFILL_TIMING',
+    'NATIVE_MATCHED_PREFILL_GEOMETRY',
     'NATIVE_PREFILL_TIMEOUT',
     'LOCAL_MODEL_USED',
     'RESOURCE_PROFILE',
@@ -824,6 +825,25 @@ String? publicLogProjection(String line) {
       'reported_tokens': int.parse(m[6]!),
       'text_chunks': int.parse(m[7]!),
       'outcome': m[8]!,
+    });
+  }
+  // This is geometry verification before generation, not successful inference.
+  // Export only the exact closed numeric comparison profile.
+  if (event == 'NATIVE_MATCHED_PREFILL_GEOMETRY') {
+    const expected = 'requested_gpu_layers=50 selected_gpu_layers=5 actual_gpu_layers=5 '
+        'threads=4 batch_threads=4 n_ctx=1536 n_batch=128 n_ubatch=16';
+    if (rest != expected) return null;
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'requested_gpu_layers': 50,
+      'selected_gpu_layers': 5,
+      'actual_gpu_layers': 5,
+      'threads': 4,
+      'batch_threads': 4,
+      'n_ctx': 1536,
+      'n_batch': 128,
+      'n_ubatch': 16,
     });
   }
   // Numeric-only receipt from the first observed native token. Do not export

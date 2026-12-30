@@ -280,6 +280,7 @@ struct RuntimeSession {
     const int64_t id;
     int telemetry_ctx = 0, telemetry_batch = 0, telemetry_ubatch = 0;
     int telemetry_gpu_layers = -1;
+    int telemetry_threads = -1, telemetry_batch_threads = -1;
     std::atomic<int64_t> telemetry_decode_calls{0};
     std::atomic<int64_t> telemetry_reused_tokens{0};
     std::atomic<int64_t> telemetry_prefilled_tokens{0};
@@ -1449,6 +1450,8 @@ static int64_t create_session_impl(
     session->telemetry_ctx = static_cast<int>(llama_n_ctx(session->ctx));
     session->telemetry_batch = static_cast<int>(llama_n_batch(session->ctx));
     session->telemetry_ubatch = static_cast<int>(llama_n_ubatch(session->ctx));
+    session->telemetry_threads = llama_n_threads(session->ctx);
+    session->telemetry_batch_threads = llama_n_threads_batch(session->ctx);
     const llama_vocab* vocab = llama_model_get_vocab(session->model);
     const int ctx_size = llama_n_ctx(session->ctx);
     char model_desc[512] = {0};
@@ -1827,6 +1830,8 @@ int64_t llb_session_metric(int64_t session_id, int32_t metric) {
         case 8: return session->telemetry_prefill_decode_count.load(std::memory_order_acquire);
         case 9: return session->telemetry_prefill_decode_total_us.load(std::memory_order_relaxed);
         case 10: return session->telemetry_prefill_decode_max_us.load(std::memory_order_relaxed);
+        case 11: return session->telemetry_threads;
+        case 12: return session->telemetry_batch_threads;
         default: return -1;
     }
 }

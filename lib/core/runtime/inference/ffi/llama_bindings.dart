@@ -83,6 +83,12 @@ class LlamaBridgeBindings {
     'prefill_decode_max_us': _sessionMetric(session, 10),
   };
 
+  /// Actual immutable context thread configuration; unknown on older ABI.
+  Map<String, int> probeThreadMetrics(int session) => {
+    'threads': _sessionMetric(session, 11),
+    'batch_threads': _sessionMetric(session, 12),
+  };
+
   final LlbInitBackendDart _initBackend;
   final LlbGpuBackendNameDart _gpuBackendName;
   final LlbGpuBackendReasonDart _gpuBackendReason;

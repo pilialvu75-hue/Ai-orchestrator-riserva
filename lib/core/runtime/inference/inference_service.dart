@@ -78,6 +78,7 @@ class InferenceService {
     required String prompt,
     required CancellationToken callerToken,
     bool boundedPartialProbe = false,
+    bool matchedFourThreadProbe = false,
   }) async* {
     final provider = _runtimeProvider;
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
@@ -103,6 +104,11 @@ class InferenceService {
     if (modelId.isEmpty || modelPath.isEmpty || _loadLocalModelSelectionMode == null) {
       yield InferenceResponse.error(
           'Selezione del modello locale non verificabile. Riapri Modelli e scegli un modello validato.');
+      return;
+    }
+    if (matchedFourThreadProbe && (!boundedPartialProbe ||
+        !AndroidVulkanExperimentPermit.matchesFourThreadInput(modelId, prompt))) {
+      yield InferenceResponse.error('Confronto 4 thread: modello o domanda campione non corrispondenti.');
       return;
     }
     final issuedAt = DateTime.now();
@@ -139,7 +145,8 @@ class InferenceService {
       waitTimer.cancel();
       final permit = AndroidVulkanExperimentPermit(sessionId: sessionId,
           modelId: modelId, modelPath: modelPath, issuedAt: issuedAt,
-          boundedPartialProbe: boundedPartialProbe);
+          boundedPartialProbe: boundedPartialProbe,
+          matchedFourThreadProbe: matchedFourThreadProbe);
       AndroidVulkanExperimentPermit.bind(session.cancellationToken, permit);
       yield* provider.streamInference(
         request: InferenceRequest(sessionId: sessionId, prompt: prompt.trim(),

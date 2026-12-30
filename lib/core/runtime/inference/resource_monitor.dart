@@ -150,10 +150,19 @@ class AndroidVulkanAdmissionCancelled implements Exception {
 class AndroidVulkanExperimentPermit {
   AndroidVulkanExperimentPermit({required this.sessionId, required this.modelId,
       required this.modelPath, required this.issuedAt,
-      this.boundedPartialProbe = false});
+      this.boundedPartialProbe = false, this.matchedFourThreadProbe = false});
   final String sessionId, modelId, modelPath;
   final DateTime issuedAt;
   final bool boundedPartialProbe;
+  final bool matchedFourThreadProbe;
+  static const matchedFourThreadPrompt = 'Rispondi solo OK dopo aver letto: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80';
+  static bool matchesFourThreadInput(String model, String prompt) =>
+      model == 'qwen3_4b' && prompt.trim() == matchedFourThreadPrompt;
+  static bool matchesFourThreadGeometry(Map<String, int> geometry,
+      Map<String, int> threads) => geometry['gpu_layers'] == 5 &&
+      geometry['context'] == 1536 && geometry['batch'] == 128 &&
+      geometry['micro_batch'] == 16 && threads['threads'] == 4 &&
+      threads['batch_threads'] == 4;
   int? requestedGpuLayers, selectedGpuLayers, actualGpuLayers, minimumAvailableBytes,
       maximumBatteryTemperatureDeciC;
   int sampledReadings = 0;
@@ -510,6 +519,12 @@ class AndroidVulkanMemoryAdmission {
         throw const AndroidVulkanMemoryRefusal('experiment_refused',
             'Esperimento Vulkan non autorizzato o non disponibile.');
       }
+      if (experiment.matchedFourThreadProbe &&
+          (!experiment.boundedPartialProbe || requestedGpuLayers != 50 ||
+           modelId != 'qwen3_4b')) {
+        throw const AndroidVulkanMemoryRefusal('matched_probe_scope_refused',
+            'La prova a 4 thread richiede Qwen3 4B e profilo Vulkan 50.');
+      }
       experiment.observeProbeSample(sample);
       final currentRefusal = experiment.boundedPartialProbe
           ? boundedProbeResidentRefusal(sample) : experimentResidentRefusal(sample);
@@ -526,6 +541,12 @@ class AndroidVulkanMemoryAdmission {
         }
         if (isCancelled?.call() == true) {
           throw const AndroidVulkanAdmissionCancelled();
+        }
+        if (experiment.matchedFourThreadProbe &&
+            (plan.layers != 5 || plan.selectedProfile.context != 1536 ||
+             plan.selectedProfile.batch != 128 || plan.selectedProfile.microBatch != 16)) {
+          throw const AndroidVulkanMemoryRefusal('matched_probe_geometry_refused',
+              'La RAM attuale non seleziona naturalmente i 5 layer del confronto. Nessuna prova eseguita.');
         }
         experiment.requestedGpuLayers = requestedGpuLayers;
         experiment.selectedGpuLayers = plan.layers;

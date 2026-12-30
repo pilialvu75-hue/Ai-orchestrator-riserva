@@ -51,6 +51,16 @@ extension AndroidFfiRuntimeStreamingExtension on AndroidFfiRuntimeProvider {
       if (experiment != null && !experiment.matches(request.sessionId, request.modelId, request.modelPath)) {
         return Stream.value(InferenceResponse.error('Identità esperimento Vulkan non valida.'));
       }
+      if (experiment?.matchedFourThreadProbe == true &&
+          (!AndroidVulkanExperimentPermit.matchesFourThreadInput(
+              request.modelId ?? '', request.prompt) ||
+           request.routeDirective != InferenceRouteDirective.localOnly ||
+           request.allowCloudProviderFailover || request.allowWebSearchTool ||
+           !request.isOffline || !request.preserveMaxTokens || request.maxTokens != 96 ||
+           request.context.isNotEmpty || (request.systemPrompt?.isNotEmpty ?? false))) {
+        return Stream.value(InferenceResponse.error(
+            'Profilo del confronto 4 thread non valido. Nessun tentativo eseguito.'));
+      }
       AndroidFfiRuntimeProvider._log(
         '[FORENSIC_PROVIDER_ENTRY] sessionId=${request.sessionId} provider=$runtimeType modelId=${request.modelId} promptLength=${request.prompt.length}',
       );
