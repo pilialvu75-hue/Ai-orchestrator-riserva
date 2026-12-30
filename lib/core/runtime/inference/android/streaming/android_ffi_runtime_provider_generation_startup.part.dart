@@ -521,6 +521,14 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     );
     final samplingMetadata = SamplingMetadata.fromPrompt(composedPrompt);
     final prompt = samplingMetadata.stripFrom(composedPrompt);
+    if (flowState.experiment?.matchedFourThreadProbe == true &&
+        (tokenBudget.promptTokens != 270 || prompt.length != 424 ||
+         request.context.isNotEmpty || (request.systemPrompt?.isNotEmpty ?? false))) {
+      AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+          stage: 'matched_probe_incomparable',
+          message: 'Token o domanda compilata diversi dal confronto. Nessuna generazione avviata.');
+      return null;
+    }
     if (kDebugMode) {
       AndroidFfiRuntimeProvider._log(
         describeUtf8PayloadForensics(

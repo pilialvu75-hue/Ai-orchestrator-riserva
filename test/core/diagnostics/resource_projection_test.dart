@@ -29,6 +29,28 @@ void main() {
     expect(publicLogProjection('$line response=private'), isNull);
   });
 
+  test('matched thread geometry export is closed numeric and not inference completion', () {
+    const p = '[2026-09-20T14:45:17.000] [NATIVE_MATCHED_PREFILL_GEOMETRY] ';
+    const exact = 'requested_gpu_layers=50 selected_gpu_layers=5 actual_gpu_layers=5 '
+      'threads=4 batch_threads=4 n_ctx=1536 n_batch=128 n_ubatch=16';
+    final data = jsonDecode(publicLogProjection('$p$exact')!);
+    expect(data['event'], 'NATIVE_MATCHED_PREFILL_GEOMETRY');
+    expect(data['actual_gpu_layers'], 5);
+    expect(data['threads'], 4);
+    expect(data['batch_threads'], 4);
+    expect(data['n_ctx'], 1536);
+    expect(data.containsKey('outcome'), isFalse);
+    for (final bad in [
+      exact.replaceFirst('threads=4', 'threads=6'),
+      exact.replaceFirst('actual_gpu_layers=5', 'actual_gpu_layers=6'),
+      exact.replaceFirst('n_ubatch=16', 'n_ubatch=32'),
+      '$exact model_path=private',
+      '$exact\n',
+    ]) {
+      expect(publicLogProjection('$p$bad'), isNull);
+    }
+  });
+
   test('native prefill export only accepts coherent numeric receipts', () {
     const p = '[2026-09-20T14:45:17.000] [NATIVE_PREFILL_TIMING] ';
     const cold = 'first_token_ms=1200 prompt_tokens=128 reused_tokens=0 '

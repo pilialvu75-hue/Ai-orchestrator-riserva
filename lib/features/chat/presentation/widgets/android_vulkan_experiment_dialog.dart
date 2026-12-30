@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 
 typedef VulkanExperimentRunner = Stream<InferenceResponse> Function(
     String prompt, CancellationToken token);
@@ -11,13 +12,16 @@ typedef VulkanExperimentRunner = Stream<InferenceResponse> Function(
 /// No automatic re-send or fallback, and no global setting change.
 class AndroidVulkanExperimentDialog extends StatefulWidget {
   const AndroidVulkanExperimentDialog({super.key, required this.modelLabel,
-    required VulkanExperimentRunner run, this.runBoundedProbe}) : run = run;
+    required VulkanExperimentRunner run, this.runBoundedProbe,
+    this.runMatchedFourThreadProbe}) : run = run;
   const AndroidVulkanExperimentDialog.bounded({super.key, required this.modelLabel,
-    required VulkanExperimentRunner runBoundedProbe}) : run = null,
+    required VulkanExperimentRunner runBoundedProbe,
+    this.runMatchedFourThreadProbe}) : run = null,
       runBoundedProbe = runBoundedProbe;
   final String modelLabel;
   final VulkanExperimentRunner? run;
   final VulkanExperimentRunner? runBoundedProbe;
+  final VulkanExperimentRunner? runMatchedFourThreadProbe;
 
   @override
   State<AndroidVulkanExperimentDialog> createState() =>
@@ -37,10 +41,12 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
     super.dispose();
   }
 
-  Future<void> _start({bool boundedProbe = false}) async {
-    final runner = boundedProbe ? widget.runBoundedProbe : widget.run;
+  Future<void> _start({bool boundedProbe = false, bool matchedFourThread = false}) async {
+    final runner = matchedFourThread ? widget.runMatchedFourThreadProbe :
+        boundedProbe ? widget.runBoundedProbe : widget.run;
     if (runner == null) return;
-    final prompt = _prompt.text.trim();
+    final prompt = matchedFourThread ? AndroidVulkanExperimentPermit.matchedFourThreadPrompt :
+        _prompt.text.trim();
     if (_started || prompt.isEmpty || prompt.length > 300) return;
     setState(() { _started = true; _running = true; });
     final timer = Timer(const Duration(minutes: 2), _token.cancel);
@@ -100,6 +106,10 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
                 'con 16 MiB di riserva aggiuntiva. '
                 'La stima di memoria resta obbligatoria e non si riavvia una sessione sana.'),
           ],
+          if (widget.runMatchedFourThreadProbe != null) const Text(
+            'Confronto 4 thread: usa la domanda campione fissa del test precedente, '
+            'non il testo qui sotto. Avvia un solo tentativo solo se la RAM seleziona '
+            'naturalmente 5 layer reali; batch 128, microbatch 16 e contesto 1536 invariati.'),
           const SizedBox(height: 12),
           TextField(controller: _prompt, enabled: !_started, maxLength: 300,
             minLines: 1, maxLines: 3, decoration: const InputDecoration(labelText: 'Domanda breve')),
@@ -112,6 +122,10 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
           FilledButton(key: const ValueKey('android-vulkan-probe-confirm'),
             onPressed: () => _start(boundedProbe: true),
             child: const Text('Accetto il rischio e provo (adattativa)')),
+        if (!_started && widget.runMatchedFourThreadProbe != null)
+          FilledButton(key: const ValueKey('android-vulkan-four-thread-confirm'),
+            onPressed: () => _start(matchedFourThread: true),
+            child: const Text('Accetto e provo 4 thread (5 layer)')),
         if (!_started && widget.run != null) FilledButton(
           key: const ValueKey('android-vulkan-experiment-confirm'),
           onPressed: () => _start(), child: Text(widget.runBoundedProbe == null

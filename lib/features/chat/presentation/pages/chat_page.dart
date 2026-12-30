@@ -1845,18 +1845,25 @@ class _ChatBodyState
           di.sl<InferenceService>().androidVulkanExperiment(
             sessionId: experimentSession, modelId: id, modelPath: path,
             prompt: prompt, callerToken: token, boundedPartialProbe: true);
+      Stream<InferenceResponse> runMatchedFourThread(String prompt, CancellationToken token) =>
+          di.sl<InferenceService>().androidVulkanExperiment(
+            sessionId: experimentSession, modelId: id, modelPath: path,
+            prompt: prompt, callerToken: token, boundedPartialProbe: true,
+            matchedFourThreadProbe: true);
       showDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (_) => boundedOnly
             ? AndroidVulkanExperimentDialog.bounded(
-                modelLabel: model.displayName, runBoundedProbe: runBounded)
+                modelLabel: model.displayName, runBoundedProbe: runBounded,
+                runMatchedFourThreadProbe: id == 'qwen3_4b' ? runMatchedFourThread : null)
             : AndroidVulkanExperimentDialog(
                 modelLabel: model.displayName,
                 run: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
                   sessionId: experimentSession, modelId: id, modelPath: path,
                   prompt: prompt, callerToken: token),
                 runBoundedProbe: runBounded,
+                runMatchedFourThreadProbe: id == 'qwen3_4b' ? runMatchedFourThread : null,
               ),
       );
       return;

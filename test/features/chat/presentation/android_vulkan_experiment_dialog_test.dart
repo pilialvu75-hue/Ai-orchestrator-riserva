@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
+import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/android_vulkan_experiment_dialog.dart';
 
 void main() {
@@ -54,5 +55,35 @@ void main() {
     expect(find.text('Probe done'), findsOneWidget);
     expect(confirm, findsNothing);
     expect(find.byKey(const ValueKey('android-vulkan-experiment-confirm')), findsNothing);
+  });
+  testWidgets('four-thread choice sends only the fixed prompt once', (tester) async {
+    var rawCalls = 0, boundedCalls = 0, matchedCalls = 0;
+    String? sent;
+    await tester.pumpWidget(MaterialApp(home: AndroidVulkanExperimentDialog(
+      modelLabel: 'Qwen3 4B',
+      run: (prompt, token) async* {
+        rawCalls++;
+        yield InferenceResponse.error('Unexpected raw path');
+      },
+      runBoundedProbe: (prompt, token) async* {
+        boundedCalls++;
+        yield InferenceResponse.error('Unexpected bounded path');
+      },
+      runMatchedFourThreadProbe: (prompt, token) async* {
+        matchedCalls++;
+        sent = prompt;
+        yield InferenceResponse.finalChunk(text: 'OK', tokensGenerated: 1);
+      },
+    )));
+    final confirm = find.byKey(const ValueKey('android-vulkan-four-thread-confirm'));
+    await tester.enterText(find.byType(TextField), 'Ignored text');
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(matchedCalls, 1);
+    expect(rawCalls, 0);
+    expect(boundedCalls, 0);
+    expect(sent, AndroidVulkanExperimentPermit.matchedFourThreadPrompt);
+    expect(confirm, findsNothing);
+    expect(find.text('OK'), findsOneWidget);
   });
 }

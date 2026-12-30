@@ -71,6 +71,12 @@ class _AndroidFfiNativeSessionSubsystem {
           ' isolateHash=$isolateHash',
         );
       }
+      final matchedFourThread = experiment?.matchedFourThreadProbe == true;
+      if (matchedFourThread && (_pendingShutdowns.isNotEmpty ||
+          experiment?.boundedPartialProbe != true || LlamaNativeDefaults.nThreads != 6)) {
+        throw const AndroidVulkanMemoryRefusal('matched_probe_scope_refused',
+            'Confronto 4 thread non disponibile: chiusura precedente in sospeso o profilo di partenza diverso.');
+      }
       // Retry incomplete shutdowns before either reuse or new allocation.
       for (final entry in _pendingShutdowns.entries.toList()) {
         try {
@@ -248,7 +254,8 @@ class _AndroidFfiNativeSessionSubsystem {
       _log(
         '[AI_RUNTIME_MONITOR] FORENSIC - File: android_ffi_runtime_provider.dart | Line: 1969 | Function: _ensureNativeSession() | BEFORE LRU eviction check',
       );
-      await evictLeastRecentlyUsedSessionIfNeeded(bindings);
+      // The matched probe never triggers eviction of any cached handle.
+      if (!matchedFourThread) await evictLeastRecentlyUsedSessionIfNeeded(bindings);
       _log(
         '[AI_RUNTIME_MONITOR] FORENSIC - File: android_ffi_runtime_provider.dart | Line: 1973 | Function: _ensureNativeSession() | AFTER LRU eviction check',
       );
@@ -322,6 +329,13 @@ class _AndroidFfiNativeSessionSubsystem {
               'estimated_additional_bytes=${plan.estimatedAdditionalBytes}');
         },
         create: () {
+          if (matchedFourThread && (_pendingShutdowns.isNotEmpty ||
+              _owner._nativeSessionsByModel.isNotEmpty || _owner._appBackgrounded ||
+              _owner._inVerificationScope || _owner.benchmarkGpuLayersOverride != null ||
+              cancellationToken?.isCancelled == true)) {
+            throw const AndroidVulkanMemoryRefusal('matched_probe_scope_refused',
+                'Confronto 4 thread non più isolato. Nessuna prova eseguita.');
+          }
           _log('[RESOURCE_PROFILE] reason=${profile.reason} '
               'n_ctx=${profile.context} n_batch=${profile.batch} n_ubatch=${profile.microBatch}');
           _log('[GPU_INIT] path=$modelPath requested_gpu_layers=$desiredGpuLayers');
@@ -340,6 +354,7 @@ class _AndroidFfiNativeSessionSubsystem {
           return createNativeSessionOffUi(
             modelPath,
             nGpuLayers: selectedGpuLayers,
+            nThreads: matchedFourThread ? 4 : null,
             requireVulkan: experiment != null || adaptivePartial,
             nCtx: profile.context,
             nBatch: profile.batch,
@@ -381,6 +396,20 @@ class _AndroidFfiNativeSessionSubsystem {
               reason: 'adaptive_vulkan_offload_unverified', modelPath: modelPath);
           throw const AndroidVulkanMemoryRefusal('partial_offload_unverified',
               'Offload Vulkan parziale non verificabile.');
+        }
+        if (matchedFourThread) {
+          final geometry = bindings.sessionMetrics(created);
+          final threads = bindings.probeThreadMetrics(created);
+          if (actualLayers != 5 || !AndroidVulkanExperimentPermit.matchesFourThreadGeometry(geometry, threads)) {
+            await shutdownNativeSessionGracefully(bindings, created,
+                reason: 'matched_probe_geometry_mismatch', modelPath: modelPath);
+            throw const AndroidVulkanMemoryRefusal('matched_probe_geometry_refused',
+                'La geometria effettiva non corrisponde al confronto. Nessuna generazione avviata.');
+          }
+          _log('[NATIVE_MATCHED_PREFILL_GEOMETRY] requested_gpu_layers=$desiredGpuLayers '
+              'selected_gpu_layers=$selectedGpuLayers actual_gpu_layers=$actualLayers '
+              'threads=${threads['threads']} batch_threads=${threads['batch_threads']} '
+              'n_ctx=1536 n_batch=128 n_ubatch=16');
         }
         if (boundedPartialProbe) experiment!.actualGpuLayers = actualLayers;
         _log('[RESOURCE_ADAPTIVE_VULKAN] action=loaded '
