@@ -75,6 +75,14 @@ class LlamaBridgeBindings {
     'prefill_ms': _sessionMetric(session, 7),
   };
 
+  /// Additive metric IDs; older native binaries return -1 for unknown IDs.
+  Map<String, int> prefillReceiptMetrics(int session) => {
+    ...sessionMetrics(session),
+    'prefill_decode_count': _sessionMetric(session, 8),
+    'prefill_decode_total_us': _sessionMetric(session, 9),
+    'prefill_decode_max_us': _sessionMetric(session, 10),
+  };
+
   final LlbInitBackendDart _initBackend;
   final LlbGpuBackendNameDart _gpuBackendName;
   final LlbGpuBackendReasonDart _gpuBackendReason;

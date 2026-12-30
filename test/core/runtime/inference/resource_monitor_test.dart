@@ -922,6 +922,18 @@ void main() {
     expect(cold, contains('prompt_tokens=128 reused_tokens=0 prefilled_tokens=128'));
     expect(cold, contains('prefill_ms=1000 decode_calls=12 gpu_layers=7'));
     expect(cold, contains('n_ctx=1536 n_batch=64 n_ubatch=16'));
+    final measured = {...geometry, 'reused_tokens': 0, 'prefilled_tokens': 128,
+      'prefill_decode_count': 2, 'prefill_decode_total_us': 800000,
+      'prefill_decode_max_us': 500000};
+    expect(nativePrefillTelemetry(measured), endsWith(
+      'prefill_decode_count=2 prefill_decode_total_us=800000 prefill_decode_max_us=500000'));
+    for (final bad in [
+      {'prefill_decode_count': -1}, {'prefill_decode_count': 3},
+      {'prefill_decode_total_us': 1001000}, {'prefill_decode_max_us': 900000},
+      {'prefill_decode_max_us': 300000},
+    ]) {
+      expect(nativePrefillTelemetry({...measured, ...bad}), cold);
+    }
     final warm = nativePrefillTelemetry({
       ...geometry, 'reused_tokens': 96, 'prefilled_tokens': 32});
     expect(warm, contains('prompt_tokens=128 reused_tokens=96 prefilled_tokens=32'));

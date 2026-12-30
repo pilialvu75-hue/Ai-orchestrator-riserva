@@ -522,7 +522,7 @@ extension AndroidFfiRuntimePollingExtension on AndroidFfiRuntimeProvider {
               AndroidFfiRuntimeProvider._log(
                 '[NATIVE_PREFILL_TIMING] '
                 'first_token_ms=${streamingElapsed.inMilliseconds} '
-                '${nativePrefillTelemetry(bindings.sessionMetrics(nativeSessionId))}',
+                '${nativePrefillTelemetry(bindings.prefillReceiptMetrics(nativeSessionId))}',
               );
             } on Object {
               // Telemetry must not interfere with delivery of the first token.

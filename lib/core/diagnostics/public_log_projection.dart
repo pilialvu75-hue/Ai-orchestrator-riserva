@@ -834,7 +834,9 @@ String? publicLogProjection(String line) {
       r'prompt_tokens=(-1|\d{1,9}) reused_tokens=(-1|\d{1,9}) '
       r'prefilled_tokens=(-1|\d{1,9}) prefill_ms=(-1|\d{1,9}) '
       r'decode_calls=(-1|\d{1,9}) gpu_layers=(-1|\d{1,9}) '
-      r'n_ctx=(-1|\d{1,9}) n_batch=(-1|\d{1,9}) n_ubatch=(-1|\d{1,9})$',
+      r'n_ctx=(-1|\d{1,9}) n_batch=(-1|\d{1,9}) n_ubatch=(-1|\d{1,9})'
+      r'(?: prefill_decode_count=(\d{1,9}) prefill_decode_total_us=(\d{1,9}) '
+      r'prefill_decode_max_us=(\d{1,9}))?$',
     ).firstMatch(rest);
     if (m == null || m.end != rest.length) return null;
     final values = <int>[for (var i = 1; i <= 10; i++) int.parse(m[i]!)];
@@ -846,6 +848,18 @@ String? publicLogProjection(String line) {
         prefilled <= capacity && reused >= 0 && reused <= capacity - prefilled
         ? reused + prefilled : -1;
     if (total != expected) return null;
+    final aggregate = <String, int>{};
+    if (m[11] != null) {
+      final count = int.parse(m[11]!), sumUs = int.parse(m[12]!),
+          maxUs = int.parse(m[13]!), batch = values[8];
+      if (total < 0 || prefilled <= 0 || batch <= 0 ||
+          count != (prefilled + batch - 1) ~/ batch ||
+          maxUs > sumUs || sumUs > count * maxUs || values[4] < 0 ||
+          sumUs >= (values[4] + 1) * 1000) return null;
+      aggregate['prefill_decode_count'] = count;
+      aggregate['prefill_decode_total_us'] = sumUs;
+      aggregate['prefill_decode_max_us'] = maxUs;
+    }
     return jsonEncode(<String, Object>{
       'time': timestamp[1]!,
       'event': event,
@@ -859,6 +873,7 @@ String? publicLogProjection(String line) {
       'n_ctx': capacity,
       'n_batch': values[8],
       'n_ubatch': values[9],
+      ...aggregate,
     });
   }
   // No completed prefill/token counts: only a terminal wait observation.

@@ -581,11 +581,25 @@ String nativePrefillTelemetry(Map<String, int> metrics) {
   final total = context > 0 && prefilled >= 0 && prefilled <= context &&
       reused >= 0 && reused <= context - prefilled
       ? reused + prefilled : -1;
+  final count = value('prefill_decode_count');
+  final sumUs = value('prefill_decode_total_us');
+  final maxUs = value('prefill_decode_max_us');
+  final batch = value('batch');
+  final prefillMs = value('prefill_ms');
+  final complete = total >= 0 && prefilled > 0 && batch > 0 &&
+      count == (prefilled + batch - 1) ~/ batch &&
+      sumUs >= 0 && maxUs >= 0 && maxUs <= sumUs &&
+      sumUs <= count * maxUs && prefillMs >= 0 &&
+      sumUs < (prefillMs + 1) * 1000;
+  final aggregate = complete
+      ? ' prefill_decode_count=$count prefill_decode_total_us=$sumUs '
+          'prefill_decode_max_us=$maxUs'
+      : '';
   return 'prompt_tokens=$total reused_tokens=$reused '
       'prefilled_tokens=$prefilled prefill_ms=${value('prefill_ms')} '
       'decode_calls=${value('decode_calls')} gpu_layers=${value('gpu_layers')} '
       'n_ctx=${value('context')} n_batch=${value('batch')} '
-      'n_ubatch=${value('micro_batch')}';
+      'n_ubatch=${value('micro_batch')}$aggregate';
 }
 
 /// Numeric watchdog receipt from the existing snapshot, without additional FFI.
