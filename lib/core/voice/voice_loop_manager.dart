@@ -52,6 +52,39 @@ class VoiceLoopManager with RuntimeEventEmitter {
       'con frasi brevi e naturali. Non cambiare lingua a meno che '
       "l'utente non lo chieda esplicitamente. Non ripetere la risposta.";
 
+  // The actual Live overlay does not pass a systemPrompt. Match its default
+  // reply language to the same per-turn locale sent to the recognizer. The
+  // STT engine itself verifies explicit locale support before inference.
+  static String _defaultLiveSystemPromptForLocale(String locale) {
+    final language = locale.trim().toLowerCase().split(RegExp('[-_]')).first;
+    switch (language) {
+      case 'fr':
+        return 'Tu es AIVEXUS en conversation vocale. Réponds en français '
+            'avec des phrases courtes et naturelles. Ne change de langue '
+            "que si l'utilisateur le demande explicitement. Ne répète pas la réponse.";
+      case 'en':
+        return 'You are AIVEXUS in a spoken conversation. Reply in English '
+            'with short, natural sentences. Do not change language unless '
+            'the user explicitly asks. Do not repeat the answer.';
+      case 'es':
+        return 'Eres AIVEXUS en una conversación de voz. Responde en español '
+            'con frases cortas y naturales. No cambies de idioma salvo que '
+            'el usuario lo pida explícitamente. No repitas la respuesta.';
+      case 'de':
+        return 'Du bist AIVEXUS in einem Sprachgespräch. Antworte auf Deutsch '
+            'mit kurzen, natürlichen Sätzen. Wechsle die Sprache nur, wenn '
+            'der Nutzer ausdrücklich darum bittet. Wiederhole die Antwort nicht.';
+      case 'auto':
+        return 'You are AIVEXUS in a spoken conversation. Reply in the '
+            'language spoken by the user, using short, natural sentences. '
+            'Change language only if explicitly asked. Do not repeat the answer.';
+      default:
+        // Italian, empty/system fallback and unrecognized locale behavior
+        // remain unchanged; unsupported explicit STT locales still fail first.
+        return _defaultLiveItalianSystemPrompt;
+    }
+  }
+
   final Duration _sttTimeout;
   final String Function() _sttLocaleId;
 
@@ -650,7 +683,7 @@ class VoiceLoopManager with RuntimeEventEmitter {
       prompt: spokenText,
       systemPrompt: systemPrompt?.trim().isNotEmpty == true
           ? systemPrompt
-          : _defaultLiveItalianSystemPrompt,
+          : _defaultLiveSystemPromptForLocale(sttLocale),
       isOffline: true,
       // Constrain Android Live PCM and inference peak while the 8 GB
       // device's native allocation pressure is being investigated.
