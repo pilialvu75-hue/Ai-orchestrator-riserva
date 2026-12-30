@@ -34,6 +34,11 @@ class LlamaBridgeBindings {
           LlbSessionStartGenScopedDart>(
         'llb_session_start_gen_scoped',
       ),
+      _sessionStartGenStockFourThread = lib.providesSymbol(
+          'llb_session_start_gen_stock_four_thread')
+          ? lib.lookupFunction<LlbSessionStartGenScopedNative,
+              LlbSessionStartGenScopedDart>('llb_session_start_gen_stock_four_thread')
+          : null,
       _sessionPollToken = lib
           .lookupFunction<LlbSessionPollTokenNative, LlbSessionPollTokenDart>(
             'llb_session_poll_token',
@@ -96,6 +101,8 @@ class LlamaBridgeBindings {
   final LlbSessionTokenCountDart _sessionTokenCount;
   final LlbSessionStartGenDart _sessionStartGen;
   final LlbSessionStartGenScopedDart _sessionStartGenScoped;
+  final LlbSessionStartGenScopedDart? _sessionStartGenStockFourThread;
+  bool get supportsStockFourThreadPilot => _sessionStartGenStockFourThread != null;
   final LlbSessionPollTokenDart _sessionPollToken;
   final LlbSessionCancelDart _sessionCancel;
   final LlbReleaseSessionDart _releaseSession;
@@ -179,6 +186,7 @@ class LlamaBridgeBindings {
     int maxTokens,
     double temperature, {
     String? cacheScope,
+    bool stockFourThreadPilot = false,
   }) {
     if (sessionId <= 0) {
       throw StateError(
@@ -199,13 +207,21 @@ class LlamaBridgeBindings {
     }
 
     final normalizedScope = cacheScope?.trim();
+    if (stockFourThreadPilot &&
+        (_sessionStartGenStockFourThread == null ||
+         normalizedScope == null || normalizedScope.isEmpty)) {
+      throw StateError('Prova 4 thread non disponibile: nessuna generazione avviata.');
+    }
     if (normalizedScope == null || normalizedScope.isEmpty) {
       return _sessionStartGen(sessionId, promptPtr, maxTokens, temperature);
     }
 
     final scopePtr = normalizedScope.toNativeUtf8(allocator: calloc);
     try {
-      return _sessionStartGenScoped(
+      final start = stockFourThreadPilot
+          ? _sessionStartGenStockFourThread!
+          : _sessionStartGenScoped;
+      return start(
         sessionId,
         promptPtr,
         scopePtr,

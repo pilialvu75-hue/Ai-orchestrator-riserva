@@ -13,15 +13,16 @@ typedef VulkanExperimentRunner = Stream<InferenceResponse> Function(
 class AndroidVulkanExperimentDialog extends StatefulWidget {
   const AndroidVulkanExperimentDialog({super.key, required this.modelLabel,
     required VulkanExperimentRunner run, this.runBoundedProbe,
-    this.runMatchedFourThreadProbe}) : run = run;
+    this.runMatchedFourThreadProbe, this.armStockFourThreadPilot}) : run = run;
   const AndroidVulkanExperimentDialog.bounded({super.key, required this.modelLabel,
     required VulkanExperimentRunner runBoundedProbe,
-    this.runMatchedFourThreadProbe}) : run = null,
+    this.runMatchedFourThreadProbe, this.armStockFourThreadPilot}) : run = null,
       runBoundedProbe = runBoundedProbe;
   final String modelLabel;
   final VulkanExperimentRunner? run;
   final VulkanExperimentRunner? runBoundedProbe;
   final VulkanExperimentRunner? runMatchedFourThreadProbe;
+  final VoidCallback? armStockFourThreadPilot;
 
   @override
   State<AndroidVulkanExperimentDialog> createState() =>
@@ -126,6 +127,14 @@ class _AndroidVulkanExperimentDialogState extends State<AndroidVulkanExperimentD
           FilledButton(key: const ValueKey('android-vulkan-four-thread-confirm'),
             onPressed: () => _start(matchedFourThread: true),
             child: const Text('Accetto e provo 4 thread (5 layer)')),
+        if (!_started && widget.armStockFourThreadPilot != null)
+          OutlinedButton(
+            key: const ValueKey('android-vulkan-arm-stock-four-thread'),
+            onPressed: () {
+              widget.armStockFourThreadPilot!();
+              Navigator.of(context).pop();
+            },
+            child: const Text('Prossima chat locale: prova 4 thread')),
         if (!_started && widget.run != null) FilledButton(
           key: const ValueKey('android-vulkan-experiment-confirm'),
           onPressed: () => _start(), child: Text(widget.runBoundedProbe == null

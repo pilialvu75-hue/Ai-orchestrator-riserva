@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_orchestrator/presentation/chat/controllers/runtime_notice_presenter.dart';
+import 'package:ai_orchestrator/core/runtime/inference/stock_local_chat_origin.dart';
 import 'package:ai_orchestrator/features/chat/presentation/widgets/android_keyboard_aware_composer.dart';
 
 import 'package:flutter/material.dart';
@@ -1720,6 +1721,7 @@ class _ChatBodyState
 
   @override
   void dispose() {
+    StockLocalChatOrigin.disarmFourThread();
     _localInferenceLogSubscription?.cancel();
     _audioPlayback.removeListener(_refreshAudio);
     _debugLabController
@@ -1746,6 +1748,7 @@ class _ChatBodyState
   void didUpdateWidget(covariant _ChatBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chatNavigation.sessionId != widget.chatNavigation.sessionId) {
+      StockLocalChatOrigin.disarmFourThread();
       _editingUserMessage = null;
       // The audio transport is shared across conversations.
     }
@@ -1763,6 +1766,10 @@ class _ChatBodyState
 
   void _handleRuntimeSettingsChanged() {
     if (!mounted) return;
+    if (_runtimeSettingsService.runtimeMode != AiRuntimeMode.local ||
+        _runtimeSettingsService.localModelSelectionMode != LocalModelSelectionMode.manual) {
+      StockLocalChatOrigin.disarmFourThread();
+    }
     setState(() {
       _manualCloudProvider = _runtimeSettingsService.manualCloudProvider;
       final mode = _runtimeSettingsService.localModelSelectionMode;
@@ -1789,6 +1796,7 @@ class _ChatBodyState
   }
 
   Future<void> _setLocalModelSelection(String selection) async {
+    StockLocalChatOrigin.disarmFourThread();
     try {
       if (selection == _automaticLocalModelMenuValue) {
         await _runtimeSettingsService.setLocalModelSelectionMode(
@@ -1850,13 +1858,21 @@ class _ChatBodyState
             sessionId: experimentSession, modelId: id, modelPath: path,
             prompt: prompt, callerToken: token, boundedPartialProbe: true,
             matchedFourThreadProbe: true);
+      void armStockFourThreadPilot() {
+        StockLocalChatOrigin.armFourThread(widget.chatNavigation.sessionId, id, path);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(
+          'Prova monouso 4 thread attiva per 2 minuti nella chat locale attuale. '
+          'Invia una domanda normale. Solo profilo Vulkan parziale 5 layer; '
+          'in caso contrario la prova verrà rifiutata; cambi di chat/modello/modalità la disattivano.')));
+      }
       showDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (_) => boundedOnly
             ? AndroidVulkanExperimentDialog.bounded(
                 modelLabel: model.displayName, runBoundedProbe: runBounded,
-                runMatchedFourThreadProbe: id == 'qwen3_4b' ? runMatchedFourThread : null)
+                runMatchedFourThreadProbe: id == 'qwen3_4b' ? runMatchedFourThread : null,
+                armStockFourThreadPilot: id == 'qwen3_4b' ? armStockFourThreadPilot : null)
             : AndroidVulkanExperimentDialog(
                 modelLabel: model.displayName,
                 run: (prompt, token) => di.sl<InferenceService>().androidVulkanExperiment(
@@ -1864,6 +1880,7 @@ class _ChatBodyState
                   prompt: prompt, callerToken: token),
                 runBoundedProbe: runBounded,
                 runMatchedFourThreadProbe: id == 'qwen3_4b' ? runMatchedFourThread : null,
+                armStockFourThreadPilot: id == 'qwen3_4b' ? armStockFourThreadPilot : null,
               ),
       );
       return;
@@ -1986,6 +2003,7 @@ class _ChatBodyState
       ));
       return;
     }
+    StockLocalChatOrigin.disarmFourThread();
     try {
       await _runtimeSettingsService.setRuntimeMode(next);
       // The settings service notifies all runtime-dependent selectors.

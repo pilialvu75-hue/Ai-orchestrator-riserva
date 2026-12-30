@@ -57,6 +57,12 @@ int32_t llb_session_start_gen_scoped(
     float temperature
 );
 
+// Explicit one-generation stock Local chat pilot, unchanged token budget.
+int32_t llb_session_start_gen_stock_four_thread(
+    int64_t session_id, const char* prompt, const char* cache_scope,
+    int32_t max_tokens, float temperature
+);
+
 int32_t llb_session_poll_token(
     int64_t session_id,
     char* buf,

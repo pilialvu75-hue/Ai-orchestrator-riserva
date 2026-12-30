@@ -64,6 +64,14 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     required bool isForensicSelfTest,
     required int dartThreadId,
   }) async {
+    // This arm is consumed before any asynchronous model validation. Other
+    // sessions (including Live) cannot claim it.
+    final stockFourThreadArm = request.stockLocalWarmPrefix &&
+        request.routeDirective == InferenceRouteDirective.localOnly &&
+        !isForensicSelfTest && !_inVerificationScope && flowState.experiment == null
+        ? StockLocalChatOrigin.takeFourThread(sessionId)
+        : null;
+    final stockFourThreadPilot = stockFourThreadArm != null;
     final priorWarmPrefix = _sessionStateIsolator.takeWarmPrefix();
     final warmPrefixEpoch = _sessionStateIsolator.warmPrefixEpoch;
     final resolvedModelPath = modelPath == null || modelPath.trim().isEmpty
@@ -208,6 +216,19 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     final requestedGpuLayers = this.requestedGpuLayers;
     final gpuBackendName = bindings.gpuBackendName();
     final gpuBackendReason = bindings.gpuBackendReason();
+    if (stockFourThreadPilot &&
+        (stockFourThreadArm?.matchesRequest(request, modelId, resolvedModelPath,
+            StockLocalChatOrigin.historyRevision) != true ||
+         isForensicSelfTest || _inVerificationScope || _appBackgrounded ||
+         benchmarkGpuLayersOverride != null || flowState.experiment != null ||
+         gpuBackendName != 'VULKAN' || requestedGpuLayers != 50 ||
+         !bindings.supportsStockFourThreadPilot)) {
+      AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+          stage: 'memory_admission',
+          // Explicit pilot refusal is local-only; never retry/fall back.
+          message: 'Prova 4 thread non applicabile a questa richiesta. Nessuna generazione avviata; puoi inviarla di nuovo normalmente.');
+      return null;
+    }
     AndroidFfiRuntimeProvider._log(
       '[GPU_BEGIN] session=$sessionId requested_layers=${requestedGpuLayers} modelId=$modelId',
     );
@@ -617,6 +638,23 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
         return null;
       }
     }
+    if (stockFourThreadPilot) {
+      final reading = ResourceMonitor.instance.latest;
+      final total = reading?.totalBytes;
+      if (cancellationToken.isCancelled || _appBackgrounded || _inVerificationScope ||
+          stockFourThreadArm?.matchesRequest(request, modelId, resolvedModelPath,
+              StockLocalChatOrigin.historyRevision) != true ||
+          total == null || total < 6 * 1024 * 1024 * 1024 ||
+          total > AndroidVulkanMemoryAdmission.maxDeviceBytes ||
+          !_nativeSessionSubsystem.isAdaptiveSession(nativeSessionId) ||
+          !StockLocalFourThreadArm.matchesGeometry(bindings.sessionMetrics(nativeSessionId),
+              bindings.probeThreadMetrics(nativeSessionId))) {
+        AndroidFfiRuntimeProvider._finishWithRuntimeError(controller,
+            stage: 'memory_admission',
+            message: 'Prova 4 thread: il profilo reale non è 5 layer/1536/64/16. Nessuna generazione avviata; puoi inviarla di nuovo normalmente.');
+        return null;
+      }
+    }
     final loadedCheck = bindings.sessionIsActive(nativeSessionId);
     AndroidFfiRuntimeProvider._log('[MODEL_EXECUTION] llb_session_is_active before start_generation: $loadedCheck');
     if (loadedCheck != 1) {
@@ -637,11 +675,16 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       ' max_tokens=$maxTokens temperature=$effectiveTemperature'
       ' n_threads=${LlamaNativeDefaults.nThreads}'
       ' n_threads_batch=${LlamaNativeDefaults.nThreadsBatch}'
+      '${stockFourThreadPilot ? " requested_pilot_threads=4 requested_pilot_batch_threads=4" : ""}'
       " n_batch=${bindings.sessionMetrics(nativeSessionId)['batch']}"
       ' n_ctx=$actualContext'
       ' top_k=$effectiveTopK'
       ' top_p=$effectiveTopP',
     );
+    if (stockFourThreadPilot && !controller.isClosed) {
+      controller.add(InferenceResponse.notice(
+        'Profilo compatibile: avvio della prova monouso 4 thread.', providerId: 'local'));
+    }
     AndroidFfiRuntimeProvider._logAi('starting inference...');
     final promptNativePtr = prompt.toNativeUtf8(allocator: calloc);
     Pointer<Utf8>? promptNativePtrOrNull = promptNativePtr;
@@ -684,6 +727,7 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
           maxTokens,
           effectiveTemperature,
           cacheScope: sessionId,
+          stockFourThreadPilot: stockFourThreadPilot,
         ),
       );
       AndroidFfiRuntimeProvider._log('[FORENSIC_AFTER_START_GENERATION] sessionId=$sessionId nativeSessionId=$nativeSessionId startResult=$startResult');
