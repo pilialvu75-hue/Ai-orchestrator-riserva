@@ -1222,7 +1222,12 @@ class AivexusStlPreview extends HTMLElement {
           printPanel.open = true;
           updatePrintReport();
         }
-      }, t, projectDescription, () => loadNumber);
+      }, t, projectDescription, () => loadNumber, () => {
+        if (profileDownload.hidden) return;
+        reset();
+        status.textContent = '';
+        root.querySelector('[data-brief-note]').textContent = '';
+      });
       // Local photography remains usable even when revision history is not.
       if (photoDraft && !approvedGeometry) {
         photoMode();
