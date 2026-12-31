@@ -332,14 +332,14 @@ void main() {
       sessionManager: RuntimeSessionManager(),
     );
     for (final prompt in ['Quali sono le ultime notizie?',
-      'Quali treni ci sono domani?', 'Quali sono le leggi attuali in Francia?', 'cerca in internet e conferma l’ultima risposta']) {
+      'Quali treni ci sono domani?', 'Quali sono le leggi attuali in Francia?', 'cerca in internet e conferma l’ultima risposta', 'Recherche sur Internet Quelle est la dernière version de GitHub CLI?']) {
       final result = await service.stream(InferenceRequest(
         sessionId: 'failed-evidence',
         prompt: prompt,
         systemPrompt: '[WEB SEARCH UNAVAILABLE]',
       )).toList();
       expect(result.single.providerId, 'web_verification_unavailable');
-      expect(result.single.text, contains('Non posso confermare'));
+      expect(result.single.text, contains(prompt.startsWith('Recherche') ? 'Je ne peux pas confirmer' : 'Non posso confermare'));
     }
   });
 

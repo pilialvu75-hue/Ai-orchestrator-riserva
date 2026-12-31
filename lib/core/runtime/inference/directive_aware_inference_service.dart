@@ -12,6 +12,7 @@ import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.d
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_official_source_catalogue.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 
 /// Compatibility wrapper that adds explicit route directives without changing
@@ -123,7 +124,9 @@ final class DirectiveAwareInferenceService extends InferenceService {
     // The Assistant Cloud repository records a failed lookup in system context.
     // Do not invoke a generative provider or replay its cache for this case.
     if ((AssistantWebSearchPolicy.requiresFreshEvidence(request.prompt) ||
-            AssistantWebSearchPolicy.isExplicitAnswerVerification(request.prompt)) &&
+            AssistantWebSearchPolicy.isExplicitAnswerVerification(request.prompt) ||
+            (AssistantWebSearchPolicy.isExplicitSearchCommand(request.prompt) &&
+                AssistantOfficialSourceCatalogue.match(request.prompt) != null)) &&
         (request.systemPrompt?.contains('[WEB SEARCH UNAVAILABLE]') ?? false)) {
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_VERIFICATION] outcome=unavailable reason=required_public_evidence',

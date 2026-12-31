@@ -161,7 +161,12 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     bool active() => !consentGatedAssistantCloud &&
         _runtimeMode() == AiRuntimeMode.cloud &&
         (explicitSearch || _automaticPublicWeb());
-    final requiresEvidence = explicitVerification ||
+    final tool = _webSearchTool;
+    // Reuse the reviewed fixed-source route only for an explicitly authorized
+    // exact public question. Ordinary automatic discovery remains unchanged.
+    final official = explicitSearch && query != null && tool is WebSearchTool &&
+        tool.matchOfficialSource(query) != null;
+    final requiresEvidence = official || explicitVerification ||
         AssistantWebSearchPolicy.requiresFreshEvidence(userPrompt);
     if (query == null || !active()) {
       onRuntimeNotice?.call('Public Web search not approved.');
@@ -183,9 +188,10 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
 
     String? enrichedSystemPrompt;
     try {
-      final tool = _webSearchTool;
       final result = tool is WebSearchTool
-          ? await tool.executeApprovedQuery(query: query, isRequestActive: active)
+          ? (official
+              ? await tool.executeOfficialSourceQuery(query: query, isRequestActive: active)
+              : await tool.executeApprovedQuery(query: query, isRequestActive: active))
           : await tool.execute(<String, dynamic>{
               'query': query, 'limit': _maxResults,
             });
