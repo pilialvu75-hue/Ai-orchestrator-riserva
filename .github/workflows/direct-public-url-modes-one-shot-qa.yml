@@ -1,0 +1,78 @@
+name: Direct public URL modes hosted QA (one-shot)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+    paths:
+      - '.github/workflows/direct-public-url-modes-one-shot-qa.yml'
+
+permissions:
+  contents: read
+
+# Temporary QA-only draft. Never merge this workflow to main.
+jobs:
+  direct-url-one-shot:
+    if: >-
+      github.event.action == 'synchronize' &&
+      github.event.before == '839c4388ed8146a23b2b0ba8633aab93a6b573a9' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'qa/direct-public-url-modes-one-shot-20261231' &&
+      github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
+    steps:
+      - name: Checkout the exact test-only candidate (not the workflow-changing commit)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 839c4388ed8146a23b2b0ba8633aab93a6b573a9
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 1
+      - name: Verify fixed source and test blob
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -ne '839c4388ed8146a23b2b0ba8633aab93a6b573a9') { throw 'Unexpected source SHA' }
+          if ((git hash-object test/core/orchestrator/assistant_direct_public_url_modes_test.dart).Trim() -ne 'b66aa21936726878ee715a8fb1fcd8b4a6168290') { throw 'Unexpected test blob' }
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+      - name: Setup pinned Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Resolve locked dependencies and require exact tracked source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          flutter pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Locked dependency restore failed' }
+          # Known Flutter-generated edits were observed in prior hosted QA.
+          git restore --source=HEAD -- analysis_options.yaml macos/Flutter/GeneratedPluginRegistrant.swift
+          if ($LASTEXITCODE -ne 0) { throw 'Known generated file restoration failed' }
+          git diff --quiet HEAD --
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked source changed' }
+          if ((git rev-parse HEAD).Trim() -ne '839c4388ed8146a23b2b0ba8633aab93a6b573a9') { throw 'Unexpected source SHA' }
+          if ((git hash-object test/core/orchestrator/assistant_direct_public_url_modes_test.dart).Trim() -ne 'b66aa21936726878ee715a8fb1fcd8b4a6168290') { throw 'Unexpected test blob' }
+      - name: One fixed public URL, each mode once, no model or discovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $receipt = Join-Path $env:RUNNER_TEMP 'direct-url-mode-receipt.txt'
+          flutter test --no-pub --dart-define=AIVEXUS_DIRECT_URL_MODE_SMOKE=true --plain-name 'hosted direct public URL modes real reader one shot' test/core/orchestrator/assistant_direct_public_url_modes_test.dart --reporter expanded | Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { throw 'Direct URL hosted qualification failed; do not retry' }
+          $rows = @(Get-Content -LiteralPath $receipt | Where-Object { $_ -match '^DIRECT_URL_ACTUAL_RECEIPT ' } | ForEach-Object { ($_ -replace '^DIRECT_URL_ACTUAL_RECEIPT ', '') | ConvertFrom-Json })
+          if ($rows.Count -ne 3) { throw 'Expected exactly three mode receipts' }
+          if ((@($rows.mode | Sort-Object) -join ',') -ne 'cloud,hybrid,local') { throw 'Unexpected mode receipt set' }
+          foreach ($row in $rows) {
+            if ($row.source_url -ne 'https://example.com/' -or $row.reader_calls -ne 1 -or $row.http_gets -ne 1 -or !$row.source_marker_present -or $row.discovery_calls -ne 0 -or $row.model_calls -ne 0 -or $row.opened_chars -le 0 -or $row.opened_chars -gt 8000 -or $row.sha256 -notmatch '^[a-f0-9]{64}$') { throw 'Direct URL evidence receipt invalid' }
+            if (($row.mode -eq 'cloud') -ne $row.cloud_delegate_synthetic) { throw 'Unexpected Cloud delegate' }
+            if ($row.reviews -ne $(if ($row.mode -eq 'hybrid') { 1 } else { 0 })) { throw 'Unexpected direct-link review count' }
+          }
+          Write-Output 'DIRECT_URL_ONE_SHOT_3_MODE_RECEIPTS_OK'
