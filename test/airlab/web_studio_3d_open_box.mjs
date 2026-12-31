@@ -1277,6 +1277,11 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
           if (!report.includes('Controllo dei bordi superato') || !report.includes('0 bordi aperti') ||
               !report.includes('Spessori minimi, vertici non-manifold e autointersezioni non verificati'))
             throw Error('Print report missing exact topology and limitations');
+          const height=root.querySelector('[data-height]');
+          height.value='119';
+          height.dispatchEvent(new Event('input'));
+          if (!generate.disabled || !link.hidden || link.hasAttribute('href') ||
+              !root.querySelector('[data-fdm]').hidden) throw Error('Stale STL after scale change');
           out.textContent='Closed STL ready, no external request';
         }
       }).observe(status,{childList:true});

@@ -854,7 +854,7 @@ export function extrudePhotoProfile(points, widthMm, thicknessMm) {
   return `solid sagoma\n${faces.join('\n')}\nendsolid sagoma\n`;
 }
 
-export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile, t = text => text, description = '', currentVersion = () => 0) {
+export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoaded, onProfile, t = text => text, description = '', currentVersion = () => 0, onDraftChange = () => {}) {
   const input = panel.querySelector('[data-photo-file]');
   const canvas = panel.querySelector('canvas');
   const status = panel.querySelector('[data-photo-status]');
@@ -894,7 +894,8 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
   let prepared = null;
   let preparationVersion = 0;
   let catalogMeasurement = null;
-  function invalidate() {
+  function invalidate(changed = true) {
+    if (changed) onDraftChange();
     preparationVersion++;
     prepared = null;
     generate.disabled = true;
@@ -1119,7 +1120,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
     }
     const plan = prepared;
     const {profiles, originals, dimensions, sources, revolved} = plan;
-    invalidate();
+    invalidate(false);
     const generationVersion = preparationVersion;
     message.textContent = t('Generazione STL in corso…');
     // Give the browser a turn to display progress; geometry is still local.
