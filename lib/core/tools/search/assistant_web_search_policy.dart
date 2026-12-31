@@ -50,12 +50,23 @@ abstract final class AssistantWebSearchPolicy {
   static bool requiresFreshEvidence(String prompt) {
     final value = prompt.trim().toLowerCase();
     if (value.isEmpty || _assignedValueRecall(value)) return false;
-    return _timeSensitiveIntent(value) ||
+    return isPluralReleaseListQuery(prompt) || _timeSensitiveIntent(value) ||
         isPresentOfficeHolderQuery(value) ||
         isSportsResultQuery(value) ||
         isSportsScheduleQuery(value) ||
         isUpcomingEpisodeQuery(value) ||
         _changingPublicFacts(value);
+  }
+
+  /// Historical Italian plural release-list requests were missed by the
+  /// singular recency vocabulary. Admit only an anchored, single package-like
+  /// name; callers must separately validate the public query and consent.
+  /// A package-shaped name is not proof that the subject is public.
+  static bool isPluralReleaseListQuery(String prompt) {
+    final query = extractQuery(prompt).trim().toLowerCase();
+    return RegExp(
+      r'^(?:quali sono )?le ultime versioni (?:stabili )?di [a-z][a-z0-9._-]{1,39}[?.]?$',
+    ).hasMatch(query);
   }
 
   static bool _changingPublicFacts(String value) {
@@ -85,7 +96,7 @@ abstract final class AssistantWebSearchPolicy {
   /// A generic failure must not be presented as a verified factual answer.
   static String unavailableEvidenceMessage(String prompt) {
     if (isSportsScheduleQuery(prompt)) return unavailableScheduleMessage(prompt);
-    if (isExplicitAnswerVerification(prompt)) {
+    if (isExplicitAnswerVerification(prompt) || isPluralReleaseListQuery(prompt)) {
       return 'Non posso confermare questa informazione senza fonti aggiornate. La verifica Web non è disponibile.';
     }
     final value = prompt.toLowerCase();

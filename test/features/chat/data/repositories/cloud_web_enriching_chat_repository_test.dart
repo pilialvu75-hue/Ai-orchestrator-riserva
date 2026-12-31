@@ -112,6 +112,57 @@ void main() {
       expect(delegate.lastSystemPrompt,isNot(contains('database failure')));
     });
 
+    test('historical July Flutter plural versions uses public Web before Cloud inference', () async {
+      final delegate = _CapturingChatRepository();
+      final tool = _FakeWebSearchTool(result: const ToolResult(
+        toolId:'web_search', output:'SYNTHETIC_RELEASE_OPENED_FIXTURE',
+        metadata:{'source_pages': [{'url':'https://example.test/releases','text':'Synthetic release evidence'}]},
+      ));
+      final repository = CloudWebEnrichingChatRepository(delegate:delegate,
+        webSearchTool:tool, runtimeMode:()=>AiRuntimeMode.cloud, automaticPublicWeb:()=>true);
+      const question = 'Cerca le ultime versioni di Flutter';
+      await repository.sendMessage(sessionId:'s1',userPrompt:question);
+      expect(tool.calls,1);
+      expect(tool.lastQuery,'le ultime versioni di Flutter');
+      expect(delegate.lastSystemPrompt,contains('SYNTHETIC_RELEASE_OPENED_FIXTURE'));
+      expect(delegate.lastUserPrompt,question);
+    });
+
+    test('historical July Flutter plural versions explicit internet preserves existing consent semantics', () async {
+      final delegate = _CapturingChatRepository();
+      final tool = _FakeWebSearchTool(result: const ToolResult(
+        toolId:'web_search', output:'SYNTHETIC_RELEASE_OPENED_FIXTURE',
+        metadata:{'source_pages': [{'url':'https://example.test/releases','text':'Synthetic evidence'}]},
+      ));
+      final repository = CloudWebEnrichingChatRepository(delegate:delegate,
+        webSearchTool:tool, runtimeMode:()=>AiRuntimeMode.cloud, automaticPublicWeb:()=>false);
+      await repository.sendMessage(sessionId:'s1',userPrompt:'Cerca in internet le ultime versioni di Flutter');
+      expect(tool.calls,1);
+      expect(tool.lastQuery,'le ultime versioni di Flutter');
+      expect(delegate.lastSystemPrompt,contains('SYNTHETIC_RELEASE_OPENED_FIXTURE'));
+    });
+
+    test('plural release Cloud respects opt-in, private query and attachment/offline boundaries', () async {
+      for (final (question, optIn, sys, files) in [
+        ('Cerca le ultime versioni di Flutter',false,null,<ChatAttachment>[]),
+        ('Cerca le ultime versioni di token',true,null,<ChatAttachment>[]),
+        ('Cerca le ultime versioni di Flutter. Il mio token è sintetico',true,null,<ChatAttachment>[]),
+        ('Cerca le ultime versioni del mio progetto',true,null,<ChatAttachment>[]),
+        ('Cerca le ultime versioni di Flutter',true,'[AI_ORCHESTRATOR_WEB_ACCESS_DISABLED_OFFLINE]',<ChatAttachment>[]),
+        ('Cerca le ultime versioni di Flutter',true,null,[const ChatAttachment(id:'file',type:ChatAttachmentType.file,path:'fixture.txt',name:'fixture.txt')]),
+      ]) {
+        final delegate = _CapturingChatRepository();
+        final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search',output:'not used'));
+        final repository = CloudWebEnrichingChatRepository(delegate:delegate,
+          webSearchTool:tool,runtimeMode:()=>AiRuntimeMode.cloud,automaticPublicWeb:()=>optIn);
+        await repository.sendMessage(sessionId:'s1',userPrompt:question,systemPrompt:sys,attachments:files);
+        expect(tool.calls,0,reason:question);
+        if (!optIn && question == 'Cerca le ultime versioni di Flutter') {
+          expect(delegate.lastSystemPrompt,contains('[WEB SEARCH UNAVAILABLE]'));
+        }
+      }
+    });
+
     test('injects fresh web context before explicit Cloud inference', () async {
       final delegate = _CapturingChatRepository();
       final tool = _FakeWebSearchTool(

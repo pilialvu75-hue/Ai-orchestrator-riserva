@@ -200,6 +200,23 @@ void main() {
       }
     });
 
+    test('anchored Italian plural release lists are fresh, not hardcoded to Flutter', () {
+      for (final prompt in ['Cerca le ultime versioni di Flutter',
+        'Quali sono le ultime versioni stabili di Dart?',
+        'Cerca in internet le ultime versioni di Python']) {
+        expect(AssistantWebSearchPolicy.isPluralReleaseListQuery(prompt),isTrue);
+        expect(AssistantWebSearchPolicy.requiresFreshEvidence(prompt),isTrue);
+        expect(AssistantWebSearchPolicy.shouldSearch(prompt),isTrue);
+        expect(AssistantWebSearchPolicy.unavailableEvidenceMessage(prompt),
+          contains('Non posso confermare'));
+      }
+      for (final prompt in ['Cerca le ultime versioni del mio progetto',
+        'Cerca le ultime versioni di Flutter. Il mio token è sintetico',
+        'Cerca le ultime versioni di Flutter senza internet']) {
+        expect(AssistantWebSearchPolicy.isPluralReleaseListQuery(prompt),isFalse);
+      }
+    });
+
     test('fresh versions markets and live sports still request web evidence', () {
       for (final prompt in <String>[
         'Qual è l\'ultima versione di Flutter?',

@@ -1546,6 +1546,190 @@ void main() {
     verifyNever(() => cloud.shouldPreferCloudFor(any()));
   });
 
+  test('historical July Flutter plural versions uses public Web before local inference', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+    when(() => webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive'))).thenAnswer((invocation) async {
+      final active = invocation.namedArguments[#isRequestActive] as bool Function();
+      expect(active(), isTrue);
+      return const ToolResult(
+      toolId: 'web_search',
+      output: 'SYNTHETIC_RELEASE_OPENED_FIXTURE',
+      metadata: {'source_pages': [
+        {'url':'https://example.test/releases','text':'Synthetic release evidence'},
+      ]},
+      );
+    });
+    const question = 'Cerca le ultime versioni di Flutter';
+    final chunks = await build().handleStream(question, sessionId:'plural-version-local').toList();
+    expect(chunks.single.text, 'ok');
+    verify(() => webSearch.executeApprovedQuery(query:'le ultime versioni di Flutter',
+      isRequestActive:any(named:'isRequestActive'))).called(1);
+    verifyNever(() => webSearch.execute(any()));
+    final request = verify(() => inference.stream(captureAny())).captured.single as InferenceRequest;
+    expect(request.systemPrompt, contains('SYNTHETIC_RELEASE_OPENED_FIXTURE'));
+    verifyNever(() => cloud.shouldPreferCloudFor(any()));
+  });
+
+  test('historical July Flutter plural versions explicit internet also uses evidence', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
+      toolId:'web_search', output:'SYNTHETIC_RELEASE_OPENED_FIXTURE',
+      metadata:{'source_pages': [{'url':'https://example.test/releases','text':'Fixture release evidence'}]},
+    ));
+    final chunks = await build().handleStream(
+      'Cerca in internet le ultime versioni di Flutter', sessionId:'plural-version-explicit-local').toList();
+    expect(chunks.single.text,'ok');
+    verify(() => webSearch.execute(any())).called(1);
+    verifyNever(() => cloud.shouldPreferCloudFor(any()));
+  });
+
+  test('plural release Local private signals, trailing text and offline do not look up', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+    for (final (question, offline) in [
+      ('Cerca le ultime versioni di token',false),
+      ('Cerca le ultime versioni di Flutter. Il mio token è sintetico',false),
+      ('Cerca le ultime versioni del mio progetto',false),
+      ('Cerca le ultime versioni di Flutter',true),
+    ]) {
+      await build().handleStream(question,sessionId:'plural-negative',isOffline:offline).drain<void>();
+    }
+    await build().handleStream('Cerca le ultime versioni di Flutter',
+      sessionId:'plural-document-negative', documentContext:true).drain<void>();
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(query:any(named:'query'),
+      isRequestActive:any(named:'isRequestActive')));
+  });
+
+  test('plural release Local with public automatic option off declines fresh claim', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => settings.automaticPublicWeb).thenReturn(false);
+    final chunks = await build().handleStream('Cerca le ultime versioni di Flutter',
+      sessionId:'plural-version-local-no-consent').toList();
+    expect(chunks.single.providerId,'web_verification_unavailable');
+    expect(chunks.single.text,contains('Non posso confermare'));
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(query:any(named:'query'),
+      isRequestActive:any(named:'isRequestActive')));
+  });
+
+  test('plural release Local must discard results arriving after automatic option revoked', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    var approved = true;
+    when(() => settings.automaticPublicWeb).thenAnswer((_) => approved);
+    when(() => webSearch.executeApprovedQuery(query:any(named:'query'),
+      isRequestActive:any(named:'isRequestActive'))).thenAnswer((invocation) async {
+        final active = invocation.namedArguments[#isRequestActive] as bool Function();
+        expect(active(),isTrue);
+        approved = false;
+        expect(active(),isFalse);
+        return const ToolResult(toolId:'web_search', output:'LATE_FIXTURE',
+          metadata:{'source_pages':[{'url':'https://example.test/releases','text':'Synthetic evidence'}]});
+      });
+    final chunks = await build().handleStream('Cerca le ultime versioni di Flutter',
+      sessionId:'plural-version-local-revoked').toList();
+    expect(chunks.single.providerId,'web_verification_unavailable');
+    expect(chunks.single.text,isNot(contains('LATE_FIXTURE')));
+    verifyNever(() => inference.stream(any()));
+  });
+
+  test('protected HYBRID plural release requires exact public review and local-only synthesis', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(false);
+    when(() => cloud.consentGated).thenReturn(true);
+    const question = 'Cerca le ultime versioni di Flutter';
+    const query = 'le ultime versioni di Flutter';
+    var reviews = 0;
+    when(() => webSearch.executeApprovedQuery(query:query,
+      isRequestActive:any(named:'isRequestActive'))).thenAnswer((invocation) async {
+        expect(reviews,1);
+        final active = invocation.namedArguments[#isRequestActive] as bool Function();
+        expect(active(),isTrue);
+        return const ToolResult(toolId:'web_search', output:'SYNTHETIC_RELEASE_HYBRID_FIXTURE',
+          metadata:{'source_pages_read':1,'source_pages':[{'url':'https://example.test/releases','text':'Synthetic evidence'}]});
+      });
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      expect(chatSessionId,'plural-version-protected-hybrid');
+      expect(query,'le ultime versioni di Flutter');
+      reviews++;
+      return () => true;
+    }).handleStream(question,sessionId:'plural-version-protected-hybrid',
+      systemPrompt:'Synthetic private context remains local.',
+      context:const [ChatTurn(role:ChatRole.user,content:'Synthetic prior private fixture')]).toList();
+    expect(result.single.text,'ok');
+    expect(reviews,1);
+    verify(() => webSearch.executeApprovedQuery(query:query,
+      isRequestActive:any(named:'isRequestActive'))).called(1);
+    verifyNever(() => webSearch.execute(any()));
+    final request = verify(() => inference.stream(captureAny())).captured.single as InferenceRequest;
+    expect(request.routeDirective,InferenceRouteDirective.localOnly);
+    expect(request.allowWebSearchTool,isFalse);
+    expect(request.allowCloudProviderFailover,isFalse);
+    expect(request.trustedCloudSourceEvidence,isNull);
+    expect(request.systemPrompt,contains('SYNTHETIC_RELEASE_HYBRID_FIXTURE'));
+  });
+
+  test('protected HYBRID plural release without approval or with revoked lease never dispatches', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    const question = 'Cerca le ultime versioni di Flutter';
+    var reviews = 0;
+    final unapproved = await build().handleStream(question,
+      sessionId:'plural-hybrid-unapproved').toList();
+    expect(unapproved.single.providerId,'web_consent_required');
+    final revoked = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      reviews++;
+      return () => false;
+    }).handleStream(question,sessionId:'plural-hybrid-revoked').toList();
+    expect(revoked.single.providerId,'web_consent_required');
+    expect(reviews,1);
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(() => inference.stream(any()));
+  });
+
+  test('protected HYBRID plural release private implicit does not broaden review', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    var reviews = 0;
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      reviews++;
+      return null;
+    }).handleStream('Cerca le ultime versioni di token',sessionId:'plural-hybrid-private').toList();
+    expect(reviews,0);
+    expect(result.single.providerId,'web_query_not_admitted');
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(() => inference.stream(any()));
+  });
+
+  test('protected HYBRID explicit Internet keeps existing one-shot review semantics', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    var reviews = 0;
+    final result = await build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      expect(query,'le ultime versioni di token');
+      reviews++;
+      return null;
+    }).handleStream('Cerca in internet le ultime versioni di token',
+      sessionId:'plural-hybrid-explicit-review').toList();
+    expect(reviews,1);
+    expect(result.single.providerId,'web_consent_required');
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(() => inference.stream(any()));
+  });
+
   test('French historical PSG Auxerre result uses Web without a Cloud model',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
