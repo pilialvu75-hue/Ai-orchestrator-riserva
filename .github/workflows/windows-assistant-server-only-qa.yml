@@ -1,0 +1,627 @@
+name: Server-only Windows assistant QA (one-shot)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-assistant-server-only-qa.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: assistant-server-only-qa-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  qualify-server-build:
+    # One reviewed source revision and one owner-requested branch. No release
+    # workflow, deployment, desktop executor, installer, signing or artifact.
+    if: >-
+      github.event.action == 'opened' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'qa/windows-assistant-server-only-20261231' &&
+      github.event.pull_request.base.sha == 'b533b28db5d37372f7bb64063b016cb1fe4c89b3'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      AI_ORCHESTRATOR_EXPECTED_SHA: b533b28db5d37372f7bb64063b016cb1fe4c89b3
+
+    steps:
+      - name: Checkout exact reviewed assistant source
+        uses: actions/checkout@v6
+        with:
+          ref: b533b28db5d37372f7bb64063b016cb1fe4c89b3
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify source and stamp non-distributable server QA version
+        id: stamp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -cne $env:AI_ORCHESTRATOR_EXPECTED_SHA) {
+            throw 'Unexpected source SHA; refusing server QA.'
+          }
+          $versionLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+\d+)?\s*$' | Select-Object -First 1
+          if (-not $versionLine) { throw 'Invalid pubspec version' }
+          # This version exists only inside this ephemeral runner. Never release it.
+          $version = "$($versionLine.Matches[0].Groups[1].Value)+$(900000 + 100 * [int]$env:GITHUB_RUN_NUMBER + [int]$env:GITHUB_RUN_ATTEMPT)"
+          $pubspec = Get-Content 'pubspec.yaml' -Raw
+          $updated = $pubspec -replace '(?m)^version:\s*.*$', "version: $version"
+          if ($updated -eq $pubspec) { throw 'QA version stamp failed.' }
+          Set-Content -Path 'pubspec.yaml' -Value $updated -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "Source: $sha; server QA version: $version (NOT FOR DISTRIBUTION)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Assistant response, web evidence and Live STT regression tests
+        run: >-
+          flutter test --reporter expanded
+          test/core/config/ai/system_prompt_config_test.dart
+          test/features/chat/data/repositories/prompt_resolving_chat_repository_test.dart
+          test/core/orchestrator/assistant_web_aware_orchestrator_test.dart
+          test/core/tools/assistant_web_retrieval_pipeline_test.dart
+          test/core/runtime/inference/assistant_web_continuation_local_runtime_provider_test.dart
+          test/core/voice/stt_language_prompt_test.dart
+          test/core/voice/live_asr_record_config_test.dart
+          test/core/voice/live_desktop_pcm_submission_test.dart
+          test/core/voice/live_next_turn_gate_test.dart
+          test/core/voice/live_local_runtime_provider_test.dart
+          test/core/voice/live_response_text_assembler_test.dart
+          test/core/voice/live_voice_latency_test.dart
+
+      - name: Verify Computer Use QA flag and existing tests
+        run: >-
+          flutter test --reporter expanded
+          --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
+          --dart-define=AIVEXUS_EXPECT_COMPUTER_USE_QA_ENABLED=true
+          test/features/computer_use
+
+      - name: Verify resident profile and CUDA device selection contracts
+        run: >-
+          flutter test --reporter expanded
+          test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart
+          test/native/runtime/windows/windows_cuda_device_test.dart
+
+      - name: Verify HYBRID consent and CPU route (no cloud credentials)
+        run: >-
+          flutter test --reporter expanded
+          --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true
+          --dart-define=AIVEXUS_EXPECT_HYBRID_QA_ENABLED=true
+          test/core/runtime/inference/assistant_resident_windows_profile_route_test.dart
+          test/app/runtime_bootstrap_cloud_consent_flag_test.dart
+
+      - name: Compile full flagged Windows assistant on server
+        run: >-
+          flutter build windows --release
+          --dart-define=AIVEXUS_EXPERIMENTAL_HYBRID_CONSENT_QA=true
+          --dart-define=AIVEXUS_EXPERIMENTAL_COMPUTER_USE_QA=true
+          --dart-define=AIVEXUS_WINDOWS_CUDA_QA=true
+          --dart-define=AIVEXUS_LOCAL_TEST_BRIDGE=true
+          --dart-define=AI_ORCHESTRATOR_COMMIT_SHA=${{ steps.stamp.outputs.sha }}
+
+      - name: Bundle and audit pinned CPU, Vulkan and CUDA engines
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          & (Join-Path $PWD 'tool\bundle_windows_modern_runtime.ps1') -ReleaseDir $dir
+          & (Join-Path $PWD 'tool\bundle_windows_cuda_runtime.ps1') -ReleaseDir $dir
+          & (Join-Path $PWD 'tool\test_windows_cuda_bundle.ps1') -ReleaseDir $dir
+          if (-not (Test-Path -LiteralPath (Join-Path $dir 'runtime-modern\llama-server.exe') -PathType Leaf)) {
+            throw 'Modern CPU resident server is missing.'
+          }
+
+      - name: Real classic and modern CPU resident GGUF inference on runner
+        shell: pwsh
+        env:
+          AI_ORCHESTRATOR_WINDOWS_SMOKE_MODERN: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          & (Join-Path $PWD 'tool\test_windows_llama_bundle.ps1') -ReleaseDir $dir
+
+      - name: Record actual runner capabilities and compiled build identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $PWD 'build\windows\x64\runner\Release'
+          $app = Get-Item -LiteralPath (Join-Path $dir 'ai_orchestrator.exe')
+          if ($app.VersionInfo.FileVersion -cne '${{ steps.stamp.outputs.version }}') {
+            throw 'Compiled app file version does not match server QA identity.'
+          }
+          $appData = Get-Item -LiteralPath (Join-Path $dir 'data\app.so')
+          # Drivers on a standard hosted runner are not evidence of RTX inference.
+          $deviceResult = 'NVIDIA driver capability not established'
+          $nvidia = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+          if ($nvidia) {
+            $deviceCount = @(& $nvidia.Source --query-gpu=name --format=csv,noheader 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $deviceCount.Count -gt 0) {
+              $deviceResult = "$($deviceCount.Count) NVIDIA device(s) listed; no CUDA inference benchmark performed"
+            }
+          }
+          @(
+            "Application PE version: $($app.VersionInfo.FileVersion)"
+            "Application PE SHA256: $((Get-FileHash -LiteralPath $app.FullName -Algorithm SHA256).Hash)"
+            "Dart app.so SHA256: $((Get-FileHash -LiteralPath $appData.FullName -Algorithm SHA256).Hash)"
+            "CUDA dependency closure audited; $deviceResult."
+            "Classic and modern CPU GGUF tests passed on hosted runner."
+            "Live/STT and response contracts tested with fixtures, no microphone, audio call, or provider keys."
+            "No app launched, installer built, raw artifact uploaded, release, OTA, or device deployment."
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+  qualify-public-web:
+    # Separate targeted run on this branch update; never rebuild the successful
+    # full server QA job merely to exercise the opt-in public network fixture.
+    if: >-
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.head.sha == '40852d402d2362d599d1ae6755d65079905b78fe' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'qa/windows-assistant-server-only-20261231' &&
+      github.event.pull_request.base.sha == 'b533b28db5d37372f7bb64063b016cb1fe4c89b3'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact reviewed web source
+        uses: actions/checkout@v6
+        with:
+          ref: b533b28db5d37372f7bb64063b016cb1fe4c89b3
+          persist-credentials: false
+
+      - name: Verify source and direct DNS capability
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -cne 'b533b28db5d37372f7bb64063b016cb1fe4c89b3') {
+            throw 'Unexpected source SHA; refusing public network smoke.'
+          }
+          # Do not log addresses or alter resolver/proxy/SSRF protections.
+          try {
+            $count = @([System.Net.Dns]::GetHostAddresses('github.com')).Count
+            Write-Host "Direct configured DNS resolved public GitHub hostname: $($count -gt 0)"
+          } catch {
+            Write-Host 'Direct configured DNS could not resolve public GitHub hostname.'
+          }
+
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prepare bounded diagnostic assertions in ephemeral test copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testPath = 'test/core/tools/assistant_web_retrieval_pipeline_test.dart'
+          # Flutter pub get refreshes the generated macOS registrant and
+          # upgrades analysis_options.yaml (observed in the previous guard run).
+          # In this disposable hosted checkout restore just these known files
+          # to HEAD. Never accept or restore an unexpected source mutation.
+          $beforePaths = @(& git diff --name-only)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot audit initial tracked diff.' }
+          $knownFlutterChanges = @('analysis_options.yaml', 'macos/Flutter/GeneratedPluginRegistrant.swift')
+          foreach ($path in $beforePaths) {
+            if ($path -cnotin $knownFlutterChanges) {
+              throw "Unexpected pre-existing tracked change: $path"
+            }
+          }
+          if ($beforePaths.Count -gt 0) {
+            & git restore --source HEAD --worktree -- @beforePaths
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot restore Flutter-generated tracked changes to pinned source.' }
+          }
+          & git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned tracked source is not clean after known Flutter file restoration.' }
+          Write-Host "Restored known Flutter-generated/lint file count to exact HEAD: $($beforePaths.Count)"
+          $outsideBefore = (& git diff --binary -- . ":(exclude)$testPath" | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read initial tracked diff.' }
+          & git diff --quiet -- $testPath
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned test source changed before diagnostic instrumentation.' }
+          $content = Get-Content -LiteralPath $testPath -Raw
+          $importAnchor = "import 'dart:io';"
+          $assertAnchor = "      expect(result.success, isTrue, reason: 'Public discovery must succeed');"
+          if ([regex]::Matches($content, [regex]::Escape($importAnchor)).Count -ne 1 -or
+              [regex]::Matches($content, [regex]::Escape($assertAnchor)).Count -ne 1) {
+            throw 'Unexpected pinned fixture; refusing diagnostic instrumentation.'
+          }
+          $diagnostics = @'
+                // Server-only bounded diagnostics: no query, URL, body, raw exception or key.
+                final safeReasons = const <String>{
+                  'provider_challenge', 'provider_nonterminal', 'provider_rate_limit',
+                  'provider_quota_exhausted', 'provider_access_denied', 'no_results',
+                  'timeout', 'failure', 'cancelled', 'primary_error', 'primary_empty',
+                };
+                final rawReason = result.metadata['failure_reason'];
+                final reason = safeReasons.contains(rawReason) ? rawReason : 'other_or_absent';
+                final status = result.metadata['status_code'];
+                final pagesValue = result.metadata['source_pages'];
+                print('PUBLIC_SEARCH_DIAGNOSTIC success=${result.success} reason=$reason '
+                    'status=${status is int && status >= 0 && status <= 599 ? status : 'absent'} '
+                    'opened_count=${pagesValue is List ? pagesValue.length : 0}');
+                const safeTags = <String>{
+                  'WEBSEARCH_PROVIDER_SELECTED', 'WEBSEARCH_PROVIDER_RESULT',
+                  'WEBSEARCH_PROVIDER_FAILURE', 'WEBSEARCH_PROVIDER_FALLBACK',
+                  'WEBSEARCH_HTTP_FAILURE', 'WEBSEARCH_HTTP_TIMEOUT', 'WEBSEARCH_HTTP_EMPTY',
+                  'WEBSEARCH_HTTP_SUCCESS', 'WEBSEARCH_RESULTS_RECEIVED', 'WEBSEARCH_EXIT',
+                };
+                final safeNumeric = RegExp(r'\b(status|results|count)=(\d{1,4})\b');
+                final safeProvider = RegExp(r'\bprovider=(duckduckgo_lite|duckduckgo)\b');
+                final safeRoute = RegExp(r'\broute=(primary|fallback)\b');
+                final safeReason = RegExp(r'\breason=([a-z_]+)\b');
+                final safeAction = RegExp(r'\baction=(stop)\b');
+                for (final event in RuntimeEventLog.instance.entries) {
+                  if (!safeTags.contains(event.tag)) continue;
+                  final fields = <String>[
+                    for (final match in safeNumeric.allMatches(event.message)) match.group(0)!,
+                    for (final match in safeProvider.allMatches(event.message)) match.group(0)!,
+                    for (final match in safeRoute.allMatches(event.message)) match.group(0)!,
+                    for (final match in safeReason.allMatches(event.message))
+                      if (safeReasons.contains(match.group(1))) match.group(0)!,
+                    for (final match in safeAction.allMatches(event.message)) match.group(0)!,
+                  ];
+                  print('PUBLIC_SEARCH_EVENT ${event.tag} ${fields.join(' ')}');
+                }
+          
+          '@
+          # YAML block indentation is removed by the runner. This single-quoted
+          # here-string preserves Dart interpolation and logs only safe fields.
+          $content = $content.Replace($importAnchor, $importAnchor + "`nimport 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';")
+          $content = $content.Replace($assertAnchor, $diagnostics + "`n" + $assertAnchor)
+          Set-Content -LiteralPath $testPath -Value $content -Encoding utf8
+          $outsideAfter = (& git diff --binary -- . ":(exclude)$testPath" | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $outsideAfter -cne $outsideBefore) {
+            throw 'Diagnostic run changed a tracked file other than the fixture.'
+          }
+          $changedTest = @(& git diff --name-only -- $testPath)
+          if ($LASTEXITCODE -ne 0 -or $changedTest.Count -ne 1 -or $changedTest[0] -cne $testPath) {
+            throw 'Expected diagnostic-only tracked fixture change.'
+          }
+          Write-Host 'Only ephemeral test fixture changed; all other tracked files match pinned HEAD.'
+
+      - name: Real public source and DuckDuckGo discovery evidence (synthetic query, no AI)
+        shell: pwsh
+        run: |
+          # Existing opt-in test only; real DNS-pinned production reader and
+          # actual DuckDuckGo Lite/fallback. Fixed public GitHub CLI query only.
+          flutter test --no-pub --reporter expanded --dart-define=AIVEXUS_PUBLIC_WEB_SMOKE=true --plain-name 'live public-only source and discovery match the current release' test/core/tools/assistant_web_retrieval_pipeline_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Public network smoke did not qualify; inspect exact failing assertion. Do not retry blindly.' }
+          & {
+            'Public source reader and actual discovery opened official current GitHub CLI evidence.'
+            'Only one fixed public query; no AI request, user data or credentials.'
+            'Not a response-quality or physical-device test. No binary or report artifact uploaded.'
+          } | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+  qualify-tavily-once:
+    # Owner explicitly approved ONE fixed synthetic keyless query on a server.
+    # Only this exact PR synchronization transition can run; manual retries
+    # and later branch updates cannot reuse that one-time approval.
+    if: >-
+      github.event.action == 'synchronize' &&
+      github.event.before == '40852d402d2362d599d1ae6755d65079905b78fe' &&
+      github.run_attempt == '1' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'qa/windows-assistant-server-only-20261231' &&
+      github.event.pull_request.base.sha == 'b533b28db5d37372f7bb64063b016cb1fe4c89b3'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact reviewed keyless candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: b533b28db5d37372f7bb64063b016cb1fe4c89b3
+          persist-credentials: false
+
+      - name: Verify source and direct DNS capability
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -cne 'b533b28db5d37372f7bb64063b016cb1fe4c89b3') {
+            throw 'Unexpected source SHA; refusing keyless QA.'
+          }
+          # No addresses, resolver settings or credentials in logs.
+          try {
+            $count = @([System.Net.Dns]::GetHostAddresses('github.com')).Count
+            Write-Host "Direct configured DNS resolved public GitHub hostname: $($count -gt 0)"
+          } catch {
+            Write-Host 'Direct configured DNS could not resolve public GitHub hostname.'
+          }
+
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Restore pinned tracked source and install vetted ephemeral QA fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $paths = @(& git diff --name-only)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot audit initial tracked diff.' }
+          $knownFlutterChanges = @('analysis_options.yaml', 'macos/Flutter/GeneratedPluginRegistrant.swift')
+          foreach ($path in $paths) {
+            if ($path -cnotin $knownFlutterChanges) { throw "Unexpected tracked change: $path" }
+          }
+          if ($paths.Count -gt 0) {
+            & git restore --source HEAD --worktree -- @paths
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot restore Flutter files to pinned source.' }
+          }
+          & git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned tracked source is not clean.' }
+          $testPath = 'test/core/tools/tavily_keyless_qualification_test.dart'
+          if (Test-Path -LiteralPath $testPath) { throw 'QA fixture path already exists.' }
+          $fixture = @'
+          import 'dart:convert';
+          
+          import 'package:ai_orchestrator/app/integrations/assistant_workshop_public_web_reader.dart';
+          import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
+          import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
+          import 'package:ai_orchestrator/core/tools/search/tavily_search_provider.dart';
+          import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:http/http.dart' as http;
+          import 'package:http/testing.dart';
+          
+          const _question = 'What is the latest stable GitHub CLI release version?';
+          const _latestUrl = 'https://github.com/cli/cli/releases/latest';
+          
+          // QA-only one-request transport boundary; no production provider wiring.
+          // Even if the provider regresses, it cannot issue a second request.
+          final class _SinglePublicRequestClient extends http.BaseClient {
+            _SinglePublicRequestClient(this._delegate);
+            final http.Client _delegate;
+            int attempts = 0;
+            int sent = 0;
+            int? status;
+          
+            @override
+            Future<http.StreamedResponse> send(http.BaseRequest request) async {
+              attempts++;
+              final headers = request.headers.map((key, value) =>
+                  MapEntry(key.toLowerCase(), value));
+              final body = request is http.Request
+                  ? jsonDecode(request.body)
+                  : null;
+              if (attempts != 1 ||
+                  request.method != 'POST' ||
+                  request.url.toString() != 'https://api.tavily.com/search' ||
+                  request.followRedirects || request.maxRedirects != 0 ||
+                  headers['x-tavily-access-mode'] != 'keyless' ||
+                  headers.containsKey('authorization') ||
+                  body is! Map ||
+                  body['query'] != _question ||
+                  body['search_depth'] != 'basic' ||
+                  body['max_results'] != 8 ||
+                  body['topic'] != 'general' ||
+                  body['auto_parameters'] != false ||
+                  body['include_answer'] != false ||
+                  body['include_raw_content'] != false ||
+                  body['include_images'] != false ||
+                  body['include_usage'] != true ||
+                  body.length != 9) {
+                throw StateError('QA transport refused unexpected or repeated request.');
+              }
+              sent++;
+              final response = await _delegate.send(request);
+              status = response.statusCode;
+              return response;
+            }
+          
+            @override
+            void close() => _delegate.close();
+          }
+          
+          final class _FixturePublicReader implements AssistantPublicWebReader {
+            @override
+            Future<AssistantPublicWebExcerpt?> read(AssistantPublicWebLink link) async =>
+                AssistantPublicWebExcerpt(
+                  host: 'github.com',
+                  text: 'Official fixture release 2.123.4',
+                  sourceUrl: Uri.parse('https://github.com/cli/cli/releases/tag/v2.123.4'),
+                );
+          }
+          
+          void main() {
+            test('fixed synthetic factual question is admitted without transformation', () {
+              expect(AssistantPublicQueryPolicy.admit(_question), _question);
+            });
+          
+            test('exact keyless one-request transport opens separate fixture evidence', () async {
+              final client = _SinglePublicRequestClient(MockClient((request) async =>
+                  http.Response(jsonEncode({
+                    'answer': 'Not an opened source',
+                    'results': [
+                      {'title': 'Official release', 'url': _latestUrl,
+                       'content': 'Fixture discovery only'},
+                    ],
+                  }), 200)));
+              var authorized = true;
+              try {
+                final provider = TavilySearchProvider(client: client,
+                    mode: TavilySearchMode.keyless,
+                    isSelectedAndAuthorized: () => authorized);
+                final tool = WebSearchTool(searchProvider: provider,
+                    publicSourceReader: _FixturePublicReader(),
+                    includeErrorDetailsInDiagnostics: false);
+                final result = await tool.executeApprovedQuery(query: _question,
+                    isRequestActive: () => authorized);
+                expect(client.attempts, 1);
+                expect(client.sent, 1);
+                expect(client.status, 200);
+                expect(result.success, isTrue);
+                expect(result.metadata['source_pages_read'], 1);
+                expect(result.output, contains('Official fixture release 2.123.4'));
+                expect(result.output, isNot(contains('Not an opened source')));
+              } finally {
+                authorized = false;
+                client.close();
+              }
+            });
+          
+            test('revoked explicit approval prevents keyless POST', () async {
+              final client = _SinglePublicRequestClient(MockClient((_) async {
+                fail('No outbound request allowed');
+              }));
+              final provider = TavilySearchProvider(client: client,
+                  mode: TavilySearchMode.keyless, isSelectedAndAuthorized: () => false);
+              final tool = WebSearchTool(searchProvider: provider,
+                  includeErrorDetailsInDiagnostics: false);
+              try {
+                final result = await tool.executeApprovedQuery(
+                    query: _question, isRequestActive: () => false);
+                expect(result.success, isFalse);
+                expect(client.attempts, 0);
+                expect(client.sent, 0);
+              } finally {
+                client.close();
+              }
+            });
+          
+            test('typed access/rate response does not trigger a second request', () async {
+              final client = _SinglePublicRequestClient(
+                  MockClient((_) async => http.Response('Untrusted body', 429)));
+              final provider = TavilySearchProvider(client: client,
+                  mode: TavilySearchMode.keyless, isSelectedAndAuthorized: () => true);
+              final tool = WebSearchTool(searchProvider: provider,
+                  includeErrorDetailsInDiagnostics: false);
+              try {
+                final first = await tool.executeApprovedQuery(
+                    query: _question, isRequestActive: () => true);
+                expect(first.success, isFalse);
+                expect(first.metadata['failure_reason'], 'provider_rate_limit');
+                expect(first.metadata['status_code'], 429);
+                // This second logical fixture operation must not be a second POST.
+                final second = await tool.executeApprovedQuery(
+                    query: _question, isRequestActive: () => true);
+                expect(second.success, isFalse);
+                expect(second.metadata['failure_reason'], 'provider_rate_limit');
+                expect(client.attempts, 1);
+                expect(client.sent, 1);
+              } finally {
+                client.close();
+              }
+            });
+          
+            const live = bool.fromEnvironment('AIVEXUS_TAVILY_KEYLESS_QA_OPT_IN');
+            test('one explicitly approved Tavily keyless public query opens current release evidence',
+                () async {
+              final reader = const AssistantWorkshopPublicWebReader();
+              final direct = await reader.read(
+                  AssistantPublicWebLink.fromUserMessage(_latestUrl)!);
+              // If direct public DNS cannot be qualified, do not send the search query.
+              expect(direct, isNotNull, reason: 'Official public source must open first');
+              final opened = direct!;
+              final official = opened.sourceUrl!;
+              expect(official.host, 'github.com');
+              expect(official.path, startsWith('/cli/cli/releases/tag/'));
+              final tag = official.pathSegments.last;
+              expect(tag, matches(RegExp(r'^v\d+\.\d+\.\d+$')));
+              final version = tag.substring(1);
+              expect(opened.text, contains(version));
+              final client = _SinglePublicRequestClient(http.Client());
+              var authorized = live;
+              try {
+                expect(AssistantPublicQueryPolicy.admit(_question), _question);
+                final provider = TavilySearchProvider(client: client,
+                    mode: TavilySearchMode.keyless,
+                    isSelectedAndAuthorized: () => authorized);
+                final tool = WebSearchTool(searchProvider: provider,
+                    publicSourceReader: reader, includeErrorDetailsInDiagnostics: false);
+                final result = await tool.executeApprovedQuery(query: _question,
+                    isRequestActive: () => authorized);
+                authorized = false;
+                final allowedReasons = const <String>{
+                  'provider_challenge', 'provider_nonterminal', 'provider_rate_limit',
+                  'provider_quota_exhausted', 'provider_access_denied', 'no_results',
+                  'timeout', 'failure', 'cancelled',
+                };
+                final rawReason = result.metadata['failure_reason'];
+                final reason = allowedReasons.contains(rawReason) ? rawReason : 'other_or_absent';
+                final rawResults = result.metadata['results'];
+                final rawPages = result.metadata['source_pages'];
+                final pages = rawPages is List ? rawPages.whereType<Map>().toList() : <Map>[];
+                final reachesOfficialEvidence = pages.any((page) {
+                  final url = Uri.tryParse(page['url']?.toString() ?? '');
+                  return url?.host == 'github.com' &&
+                      url!.path.startsWith('/cli/cli/releases') &&
+                      (page['text']?.toString().contains(version) ?? false);
+                });
+                // Report only categorical status/counts. Never dump returned content,
+                // URL, snippet, query, credentials, or raw exception to CI.
+                print('TAVILY_KEYLESS_QA sent=${client.sent} attempts=${client.attempts} '
+                    'status=${client.status ?? 'absent'} reason=$reason '
+                    'success=${result.success} count=${rawResults is List ? rawResults.length : 0} '
+                    'opened_count=${pages.length} official_evidence=$reachesOfficialEvidence');
+                expect(client.attempts, 1);
+                expect(client.sent, 1);
+                expect(result.success, isTrue, reason: 'Keyless discovery did not qualify');
+                expect(reachesOfficialEvidence, isTrue,
+                    reason: 'Discovery must open official evidence matching direct current release');
+              } finally {
+                authorized = false;
+                client.close();
+              }
+            }, skip: live ? false : 'Requires explicit one-query keyless QA authorization',
+                timeout: const Timeout(Duration(seconds: 60)));
+          }
+          '@
+          $fixture = $fixture.Replace("`r`n", "`n")
+          $digest = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($fixture))).ToLowerInvariant()
+          if ($digest -cne '28266048d2a2d8bcb364aa9bd98d84f63c59dcc5f55785daa8c532dfb990de9e') {
+            throw 'Unexpected ephemeral QA fixture digest.'
+          }
+          Set-Content -LiteralPath $testPath -Value $fixture -Encoding utf8 -NoNewline
+          if ((Get-FileHash -LiteralPath $testPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) {
+            throw 'Written fixture SHA256 mismatch.'
+          }
+          & git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked production source changed.' }
+          Write-Host 'Pinned production source clean; offline-tested QA fixture verified.'
+
+      - name: One explicitly approved keyless public search and source-evidence check
+        shell: pwsh
+        run: |
+          # Single fixed public synthetic query. The test transport will refuse
+          # a second POST, any authorization header or unexpected destination.
+          flutter test --no-pub --reporter expanded --dart-define=AIVEXUS_TAVILY_KEYLESS_QA_OPT_IN=true --plain-name 'one explicitly approved Tavily keyless public query opens current release evidence' test/core/tools/tavily_keyless_qualification_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'One-time keyless QA did not qualify; stop. Review bounded diagnostic, do not repeat.' }
+          @(
+            'One explicitly approved keyless public query returned results and opened official current evidence.'
+            'No raw user content, provider account, keys, paid request, AI inference or physical device test.'
+            'No activation, default provider change, artifact upload, release, installer or deployment.'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
