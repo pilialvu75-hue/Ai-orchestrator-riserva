@@ -19,6 +19,8 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_forensics.dart'
 import 'package:ai_orchestrator/core/runtime/inference/inference_lifecycle_policy.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/tool_interceptor_transformer.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_source_fallback.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 import 'package:flutter/foundation.dart';
@@ -1175,6 +1177,60 @@ class InferenceService {
           throw StateError('Public Web search unavailable');
         }
 
+        // Only the Assistant-owned source-reader contract distinguishes
+        // discovery from opened evidence. Keep legacy Workshop/global tools
+        // (which do not expose source_pages) on their existing path.
+        final hasReaderContract =
+            searchResult.metadata.containsKey('source_pages_read') ||
+                searchResult.metadata.containsKey('source_pages');
+        if (hasReaderContract &&
+            !AssistantWebSourceFallback.hasOpenedPublicSource(searchResult)) {
+          _log('[TOOL_EXECUTION_END] tool=web_search '
+              'session=${localRequest.sessionId} status=discovery_only');
+          if (localRequest.trustedDocumentWebQuery != null) {
+            yield InferenceResponse.notice(
+              'Verifica online non disponibile: continuo con il PDF locale.',
+            );
+            yield* _recoverLocalDocumentWithoutTools(
+              request: localRequest, cancellationToken: cancellationToken,
+            );
+            return;
+          }
+          final mandatoryEvidence =
+              AssistantWebSearchPolicy.requiresFreshEvidence(localRequest.prompt) ||
+                  AssistantWebSearchPolicy.isAnswerVerification(localRequest.prompt);
+          if (mandatoryEvidence) {
+            yield InferenceResponse.finalChunk(
+              text: AssistantWebSearchPolicy.unavailableEvidenceMessage(
+                  localRequest.prompt),
+              tokensGenerated: 0,
+              providerId: 'web_verification_unavailable',
+            );
+            return;
+          }
+
+          if (AssistantWebSearchPolicy.isExplicitSearchCommand(
+              localRequest.prompt)) {
+            final leads = AssistantWebSourceFallback.renderDiscoveryLeads(
+                localRequest.prompt, searchResult);
+            if (leads != null) {
+              yield InferenceResponse.finalChunk(
+                text: leads, tokensGenerated: 0,
+                providerId: 'web_search_discovery_only',
+              );
+              return;
+            }
+          }
+
+          // Discovery-only is not evidence. An ordinary question still gets
+          // one local answer, without unconsulted snippets or URLs in its
+          // prompt and without another external tool attempt.
+          yield* _recoverDiscoveryOnlyWithoutTools(
+            request: localRequest, cancellationToken: cancellationToken,
+          );
+          return;
+        }
+
         _log(
           '[INTERCEPTOR] '
           'Search completed successfully. '
@@ -1265,6 +1321,48 @@ class InferenceService {
       'emittedLocalToken=$emittedLocalToken '
       'chunks=$localChunkCount',
     );
+  }
+
+  TokenStream _recoverDiscoveryOnlyWithoutTools({
+    required InferenceRequest request,
+    required CancellationToken cancellationToken,
+  }) async* {
+    yield InferenceResponse.notice(
+      'Discovery results only: no public source page was opened. '
+      'Continuing with local knowledge.',
+    );
+    final token = CancellationToken();
+    cancellationToken.onCancel(token.cancel);
+    final retryRequest = request.copyWith(
+      sessionId: '${request.sessionId}::search-discovery-only',
+      systemPrompt: [
+        if (request.systemPrompt?.trim().isNotEmpty ?? false)
+          request.systemPrompt!.trim(),
+        AssistantWebSourceFallback.discoveryOnlyInstruction,
+        'No search snippets or candidate links are supplied to this continuation. '
+            'Answer the original question using local knowledge only. '
+            'Do not claim web verification or request another web lookup.',
+      ].join('\n\n'),
+      allowWebSearchTool: false,
+      allowCloudProviderFailover: false,
+    );
+    final recovered = _runtimeProvider
+        .streamInference(request: retryRequest, cancellationToken: token)
+        .transform(ToolInterceptorTransformer());
+    await for (final chunk in recovered) {
+      final notice = chunk.runtimeNotice;
+      if (notice != null && notice.startsWith(_searchNoticePrefix)) {
+        token.cancel();
+        yield InferenceResponse.finalChunk(
+          text: 'No public source page was opened, and the local model '
+              'requested another Web lookup. No further search was attempted.',
+          tokensGenerated: 0,
+          providerId: 'web_search_discovery_only',
+        );
+        return;
+      }
+      yield chunk;
+    }
   }
 
   TokenStream _recoverLocalDocumentWithoutTools({

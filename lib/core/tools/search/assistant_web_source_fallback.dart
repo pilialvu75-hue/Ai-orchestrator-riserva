@@ -24,6 +24,31 @@ abstract final class AssistantWebSourceFallback {
       'Do not claim to have visited a page or verified a factual claim. '
       'You may provide search leads explicitly labeled as unverified.';
 
+  /// Unconsulted public links are only search leads, never citations or
+  /// evidence. Do not copy snippets or result titles into the answer.
+  static String? renderDiscoveryLeads(String question, ToolResult result) {
+    final raw = result.metadata['results'];
+    if (!result.success || hasOpenedPublicSource(result) || raw is! List) {
+      return null;
+    }
+    final links = <String>{};
+    for (final item in raw) {
+      if (item is! Map || item['url'] is! String) continue;
+      final link = AssistantPublicWebLink.fromSearchResult(item['url'] as String);
+      if (link == null) continue;
+      links.add(link.url.toString());
+      if (links.length == 3) break;
+    }
+    if (links.isEmpty) return null;
+    final label = switch (_language(question)) {
+      'it' => 'Collegamenti candidati non verificati: nessuna pagina fonte è stata aperta.',
+      'fr' => 'Liens candidats non vérifiés : aucune page source n’a été ouverte.',
+      'es' => 'Enlaces candidatos sin verificar: no se abrió ninguna página fuente.',
+      _ => 'Unverified candidate links: no source page was opened.',
+    };
+    return '$label\n\n${links.join('\n\n')}';
+  }
+
   static String? render(String question, ToolResult result) {
     final raw = result.metadata['source_pages'];
     if (!result.success || raw is! List) return null;
@@ -36,18 +61,20 @@ abstract final class AssistantWebSourceFallback {
       if (url is! String || text is! String) continue;
       final link = AssistantPublicWebLink.fromSearchResult(url);
       if (link == null || text.trim().isEmpty ||
-          !seen.add(link.url.toString())) continue;
+          !seen.add(link.url.toString())) {
+        continue;
+      }
       final plain = text.trim().replaceAll(RegExp(r'[\r\n\t]+'), ' ')
           .replaceAll(RegExp(r'[<>\[\]\x60]'), ' ');
-      final excerpt = plain.length > 1000 ? plain.substring(0, 1000) + '…' : plain;
+      final excerpt = plain.length > 1000 ? '${plain.substring(0, 1000)}…' : plain;
       blocks.add('> $excerpt\n\n${link.url}');
       if (blocks.length == 2) break;
     }
     if (blocks.isEmpty) return null;
-    final value = question.toLowerCase();
-    final italian = RegExp(r'\b(?:chi|cosa|quale|quali|quanto|come|cerca|oggi|domani|stasera|notizie|perch[eé])\b').hasMatch(value);
-    final french = RegExp(r'\b(?:qui|quel|quelle|quels|quelles|cherche|combien|comment|demain|ce soir|pourquoi)\b').hasMatch(value);
-    final spanish = RegExp(r'\b(?:qu[eé]|qui[eé]n|cu[aá]l|cu[aá]nto|busca|ma[ñn]ana|c[oó]mo)\b').hasMatch(value);
+    final language = _language(question);
+    final italian = language == 'it';
+    final french = language == 'fr';
+    final spanish = language == 'es';
     final intro = italian
         ? 'Il modello locale non è disponibile. Ecco gli estratti realmente recuperati dalle fonti pubbliche. Non sono una risposta verificata o una sintesi.'
         : french
@@ -56,5 +83,12 @@ abstract final class AssistantWebSourceFallback {
                 ? 'El modelo local no está disponible. Estos son extractos recuperados de fuentes públicas, no una respuesta verificada ni un resumen.'
                 : 'The local model is unavailable. These are retrieved public source excerpts, not a verified answer or a synthesis.';
     return '$intro\n\n${blocks.join('\n\n')}';
+  }
+  static String _language(String question) {
+    final value = question.toLowerCase();
+    final italian = RegExp(r'\b(?:chi|cosa|quale|quali|quanto|come|cerca|oggi|domani|stasera|notizie|perch[eé])\b').hasMatch(value);
+    final french = RegExp(r'\b(?:qui|quel|quelle|quels|quelles|cherche|combien|comment|demain|ce soir|pourquoi)\b').hasMatch(value);
+    final spanish = RegExp(r'\b(?:qu[eé]|qui[eé]n|cu[aá]l|cu[aá]nto|busca|ma[ñn]ana|c[oó]mo)\b').hasMatch(value);
+    return italian ? 'it' : french ? 'fr' : spanish ? 'es' : 'en';
   }
 }
