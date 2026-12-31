@@ -12,6 +12,14 @@ void main() {
       expect(SystemPromptConfig.defaultPrompt, isNot(contains('running locally on Android')));
     });
 
+    test('explicit user length and format constraints take priority over default style', () {
+      expect(SystemPromptConfig.defaultPrompt,
+          contains('Obey requested length/format exactly'));
+      expect(SystemPromptConfig.defaultPrompt, contains('word/sentence limits'));
+      expect(SystemPromptConfig.defaultPrompt, contains('Be concise by default but complete'));
+      expect(SystemPromptConfig.defaultPrompt, contains('Answer first, stop when done'));
+    });
+
     test('default prompt stays compact enough for small local-model context', () {
       expect(SystemPromptConfig.defaultPrompt.length, lessThanOrEqualTo(1500));
       expect(
