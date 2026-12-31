@@ -1,0 +1,385 @@
+name: QA only - private unsigned iPhone archive
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: ['.github/workflows/qa-ios-private-unsigned-once.yml']
+permissions:
+  contents: read
+jobs:
+  unsigned-archive:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' &&
+      github.repository == 'pilialvu75-hue/Ai-orchestrator-riserva' && github.repository_id == '1235011890' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'qa/ios-private-unsigned-once-20261231' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == '68701574fc38cebf4b06fa3c04fd4e36cfe21433' && github.run_attempt == 1
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify isolated QA change and pin qualified source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYGUARD'
+          import os, json, subprocess
+          from pathlib import Path
+          SRC = '21ff22cf865bcf8dee2300016ca9946091cc41e1'
+          MAIN = '68701574fc38cebf4b06fa3c04fd4e36cfe21433'
+          REPO='pilialvu75-hue/Ai-orchestrator-riserva'
+          BRANCH='qa/ios-private-unsigned-once-20261231'
+          WORKFLOW='.github/workflows/qa-ios-private-unsigned-once.yml'
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+          def guard(event, env):
+              pr=event.get('pull_request', {})
+              return (env.get('RUNNER_OS')=='macOS' and env.get('RUNNER_ARCH')=='ARM64' and
+                      env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_EVENT_NAME')=='pull_request' and
+                      env.get('GITHUB_REPOSITORY')==REPO and env.get('GITHUB_REPOSITORY_ID')=='1235011890' and
+                      env.get('GITHUB_RUN_ATTEMPT')=='1' and event.get('action')=='opened' and
+                      pr.get('head',{}).get('repo',{}).get('full_name')==REPO and pr.get('head',{}).get('ref')==BRANCH and
+                      pr.get('base',{}).get('ref')=='main' and pr.get('base',{}).get('sha')==MAIN)
+          event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+          assert guard(event,os.environ), 'QA scope refused'
+          head=event['pull_request']['head']['sha']
+          assert git('rev-parse','HEAD')==head and git('rev-list','--parents','-n1','HEAD').split()==[head,SRC]
+          assert git('diff','--name-status',SRC,head)==('A\t'+WORKFLOW), 'Unexpected change beyond QA workflow'
+          assert git('rev-parse', SRC+':.github/workflows/ios-simulator-qualification.yml')=='2252347be2c080449b7a3c3b797e715a3f187f6e'
+          assert not git('status','--porcelain','--untracked-files=all')
+          subprocess.run(['git','checkout','--detach',SRC],check=True)
+          assert git('rev-parse','HEAD')==SRC and not git('status','--porcelain','--untracked-files=all')
+          print('IOS_UNSIGNED_SOURCE qualified_source_pinned=1 qa_only=1 run_attempt=1')
+          PYGUARD
+          test "$(uname -m)" = arm64
+          test "$(xcodebuild -version | tr '\n' ' ')" = 'Xcode 16.4 Build version 16F6 '
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 18.5
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Qualify, validate and encrypt private unsigned archive
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = 21ff22cf865bcf8dee2300016ca9946091cc41e1
+          test "$(git hash-object .github/workflows/ios-simulator-qualification.yml)" = 2252347be2c080449b7a3c3b797e715a3f187f6e
+          script="$(mktemp "$RUNNER_TEMP/ios-qualify-script.XXXXXX")"
+          python3 - "$script" <<'PYEXTRACT'
+          import hashlib, pathlib, sys
+          source=pathlib.Path('.github/workflows/ios-simulator-qualification.yml').read_text()
+          marker='      - name: Qualify physical device compile in a disposable exact-commit worktree\n        shell: bash\n        run: |\n'
+          assert source.count(marker)==1
+          body=source.split(marker,1)[1]
+          lines=body.splitlines(keepends=True)
+          assert all(line.startswith('          ') or not line.strip() for line in lines), 'Unexpected physical job shape'
+          script=''.join(line[10:] if line.startswith('          ') else line for line in lines).rstrip('\n')+'\n'
+          assert hashlib.sha256(script.encode()).hexdigest()=='18f83b125ba3c36ac3f2dfb4bea40d7ab0eae20c47bdb4cdc0ee08773ba62272'
+          pathlib.Path(sys.argv[1]).write_text(script)
+          PYEXTRACT
+          # Source the already-reviewed identical qualification, including its worktree and EXIT guard.
+          source "$script"
+          test "$(git rev-parse HEAD)" = 21ff22cf865bcf8dee2300016ca9946091cc41e1
+          assert_qualification_sources
+          transport="$(mktemp -d "$RUNNER_TEMP/ios-unsigned-private.XXXXXX")"
+          export AIVEXUS_PRIVATE_TRANSPORT="$transport"
+          recipient="$transport/recipient.pem"
+          cat > "$recipient" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIERzCCAq+gAwIBAgIUDG4yqeagEy0Ozv6ZF/D15F4l8ekwDQYJKoZIhvcNAQEL
+          BQAwMzExMC8GA1UEAwwoQUlWRVhVUyB1bnNpZ25lZCBhcnRpZmFjdCB0cmFuc3Bv
+          cnQgb25seTAeFw0yNjEyMzEyMjI0MDJaFw0yNzAxMDIyMjI0MDJaMDMxMTAvBgNV
+          BAMMKEFJVkVYVVMgdW5zaWduZWQgYXJ0aWZhY3QgdHJhbnNwb3J0IG9ubHkwggGi
+          MA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQDWbHHr5RqapVs7qQ+lpGC0Tl6/
+          UtmUsOslVcm+0GS0YK1/Z0aDCIuMRDnGDLh54ou1+BDhYBYDqqBuWUElyGxDYBT7
+          84dojPiZ5sfiqa2zpBl1GdNrE6o6X0toyUUJYMypaoIebPifyfEgoJ1boci/ip43
+          dTQbZIW2sK+MW+6vU4dj825safKVBTTdo191NXdV7FgpdM+pqAHAL7JAJl7C37nJ
+          xuW9AX0tz+WgkmKqysSyEJOPTz39CE1CZcphZ3l/2q71TA74vzl/uawh6FO5d5Tc
+          qdeXqkezStGjSLyg8oNjDKFuyiEfXNIEHtazMNIfm0AGUA4j8XEHiF+4NiVRuBS3
+          obCpaVLwtIRkYa8Y9YeieQMYxRHlBMnLSeTPHh6R7CqXWHhku9IORV1cPC0L9Xu3
+          qFO+Cx5LGBJRywdWIZsnXBOXJz1kxUo8xxJfMYUTgddVIFbGSmJHbZGfBlVa6rqy
+          D/zgSzplJXp1vZiEEUlETTI5NiWKsil6soUIIikCAwEAAaNTMFEwHQYDVR0OBBYE
+          FHZE5uTfQXV6kpabfgj6Xafe/Ji5MB8GA1UdIwQYMBaAFHZE5uTfQXV6kpabfgj6
+          Xafe/Ji5MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAHz1ax5Q
+          UhvOakDefqfOJiO8hP6mFzEQUQno1mDP6DvJT6Qg/Kvq+ESYcy6PRLveY2AX++md
+          PZidIjmcb85bqz7kZ3riIYWNa5389eCpJVG4jtL5WKJVG+oUVXuosh5KGFTwzKiV
+          Jw4S1uZhxhPtz8S+/wnxlP2Ly5/AIQwpwuw8BNseMCajUeM7Z/itBW/g4zXvW02Y
+          bMnYUQD8eWJuBZ5db8Y0jttFjWDUseeNcXmt/v1Zq6yKGHhKInGfZcAXp2MVNWoC
+          l88iJYDK50Ozv+ai3Zlu1FjbtOjQCXNoudKWjR8I7PjBBoa/cRySrE+eZpycz3TN
+          y5z+ew2a7NzyvsVQiXZjIXdpa+3d9ubrGMK0BC9Y2q40UaPx6FinTR8ueCAbmj/c
+          6B9SKuQrRmBNxPBfMKTw3nk5wrv6+YVmqVld5N/552rt+ewZ+QSDw5ZiytOxXPHr
+          1c5xhwAf660yx1WGAGBtTWslaD6T5PN7ehCtYB52aIG457Wxv2a5hfpFNA==
+          -----END CERTIFICATE-----
+          CERT
+          crypt=/opt/homebrew/opt/openssl@3/bin/openssl
+          test -x "$crypt"
+          "$crypt" version | grep -Eq '^OpenSSL 3\.'
+          test "$("$crypt" x509 -in "$recipient" -noout -fingerprint -sha256 | cut -d= -f2)" = '83:48:33:70:4F:46:AF:FC:A2:B8:92:95:EF:0B:C9:A8:FE:27:29:33:1C:DF:FC:70:DD:8F:41:C3:5C:30:7E:AA'
+          python3 - <<'PYPACK'
+          import hashlib, json, os, pathlib, plistlib, stat, subprocess, zipfile
+          def require(x, text):
+              if not x: raise RuntimeError(text)
+          def digest(path):
+              with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def pack(app, out):
+              require(app.is_dir() and not app.is_symlink(),'Unexpected bundle directory')
+              entries={}
+              total=0
+              for p in sorted(app.rglob('*')):
+                  m=p.lstat(); rel=p.relative_to(app)
+                  require(not any(x in ('.','..') for x in rel.parts),'Unsafe bundle path')
+                  require(not p.is_symlink() and (stat.S_ISREG(m.st_mode) or stat.S_ISDIR(m.st_mode)), 'Unexpected nonregular bundle entry')
+                  require(p.name not in ('embedded.mobileprovision','embedded.provisionprofile'), 'Unexpected provisioning')
+                  arc='Payload/Runner.app/'+rel.as_posix()
+                  if stat.S_ISDIR(m.st_mode): arc+='/'
+                  else: total+=m.st_size
+                  entries[arc]=(p,m.st_mode,m.st_size)
+              require(0<total<=150*1024*1024 and len(entries)<=50000,'Bundle exceeds safety bound')
+              runner=app/'Runner'; plist=plistlib.loads((app/'Info.plist').read_bytes())
+              require(plist['CFBundleExecutable']=='Runner' and plist['CFBundleSupportedPlatforms']==['iPhoneOS'] and plist['DTPlatformName']=='iphoneos','Unexpected IPA platform')
+              require(plist['MinimumOSVersion']=='15.0' or plist['MinimumOSVersion']=='15.0.0','Unexpected deployment')
+              require(runner.stat().st_mode & 0o111,'Runner is not executable')
+              # Read-only metadata; never sign, export, change entitlements or log raw identities.
+              p=subprocess.run(['codesign','-dv','--verbose=4',str(app)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+              require(b'Authority=' not in p.stderr and b'Authority=' not in p.stdout,'Unexpected signing identity')
+              detail=p.stdout+p.stderr
+              unsigned=p.returncode!=0 and b'code object is not signed at all' in detail
+              adhoc=p.returncode==0 and b'Signature=adhoc' in detail
+              require(unsigned or adhoc,'Unexpected signing metadata; no signed-device claims')
+              p=subprocess.run(['codesign','-d','--entitlements',':-',str(app)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+              entitlements={}
+              if unsigned:
+                  require(p.returncode!=0 and b'code object is not signed at all' in p.stdout+p.stderr,'Unexpected unsigned entitlement status')
+              else:
+                  require(p.returncode==0 and b'<plist' not in p.stderr,'Unexpected ad-hoc entitlement status')
+                  if p.stdout.strip():
+                      entitlements=plistlib.loads(p.stdout)
+                      require(isinstance(entitlements,dict),'Invalid entitlements metadata')
+              require(not entitlements,'Unexpected app entitlements; no signed-device claims')
+              before={name:digest(path) for name,(path,mode,_) in entries.items() if stat.S_ISREG(mode)}
+              with zipfile.ZipFile(out,'x',zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=False) as z:
+                  z.writestr('Payload/',''); z.write(app,'Payload/Runner.app/')
+                  for name,(path,mode,_) in entries.items(): z.write(path,name)
+              with zipfile.ZipFile(out) as z:
+                  require(len(set(z.namelist()))==len(z.namelist()) and set(z.namelist())==set(entries)|{'Payload/','Payload/Runner.app/'},'Unexpected archive layout')
+                  require(z.testzip() is None,'IPA CRC mismatch')
+                  for name,(path,mode,size) in entries.items():
+                      info=z.getinfo(name)
+                      require(stat.S_IMODE(info.external_attr>>16)==stat.S_IMODE(mode),'Archive mode drift')
+                      if stat.S_ISREG(mode):
+                          require(info.file_size==size,'Archive byte length mismatch')
+                          with z.open(info) as f: h=hashlib.file_digest(f,'sha256').hexdigest()
+                          require(h==before[name] and digest(path)==h,'Archive data drift')
+              return {'ipa_sha256':digest(out),'ipa_bytes':out.stat().st_size,'entry_count':len(entries),
+                      'minimum_ios':plist['MinimumOSVersion'],'arm64_qualified':True,'signing_state':'no_authority_adhoc' if adhoc else 'not_signed',
+                      'provisioning_present':False,'entitlement_count':len(entitlements),
+                      'permission_key_presence':{k:k in plist for k in ('NSMicrophoneUsageDescription','NSSpeechRecognitionUsageDescription','NSCameraUsageDescription','NSPhotoLibraryUsageDescription')},
+                      'source':'21ff22cf865bcf8dee2300016ca9946091cc41e1','installed':False}
+          app=pathlib.Path('build/ios/iphoneos/Runner.app')
+          transport=pathlib.Path(os.environ['AIVEXUS_PRIVATE_TRANSPORT'])
+          info=pack(app,transport/'AI-Orchestrator-iPhone-UNSIGNED.ipa')
+          (transport/'receipt.json').write_text(json.dumps(info,sort_keys=True)+'\n')
+          # Only encrypted payload with receipt leaves runner; no plaintext upload or release.
+          with zipfile.ZipFile(transport/'private.zip','x',zipfile.ZIP_STORED) as z:
+              for name in ('AI-Orchestrator-iPhone-UNSIGNED.ipa','receipt.json'): z.write(transport/name,name)
+          print('IOS_UNSIGNED_ARCHIVE layout_verified=1 modes_verified=1 arm64_metadata_qualified=1 no_provisioning=1 installed=0')
+          PYPACK
+          "$crypt" cms -encrypt -binary -aes-256-gcm -outform DER -in "$transport/private.zip" -out "$transport/private.cms" -recip "$recipient" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          "$crypt" cms -cmsout -inform DER -in "$transport/private.cms" -noout
+          rm -- "$transport/private.zip" "$transport/AI-Orchestrator-iPhone-UNSIGNED.ipa" "$transport/receipt.json"
+          output="$RUNNER_TEMP/aio-ios-ciphertext-only"
+          test ! -e "$output" && test ! -L "$output"
+          mkdir -m700 "$output"
+          export AIVEXUS_CIPHERTEXT_OUTPUT="$output"
+          python3 - <<'PYSPLIT'
+          import hashlib, json, os, pathlib
+          ROOT=pathlib.Path(os.environ['AIVEXUS_CIPHERTEXT_OUTPUT'])
+          encrypted=pathlib.Path(os.environ['AIVEXUS_PRIVATE_TRANSPORT'])/'private.cms'
+          total=encrypted.stat().st_size
+          assert 0<total<=16*8*1024*1024
+          whole=hashlib.sha256(); parts=[]
+          with encrypted.open('rb') as f:
+              for i in range(1,17):
+                  data=f.read(8*1024*1024)
+                  if not data: break
+                  name=f'ciphertext-{i:02}.part'; (ROOT/name).write_bytes(data)
+                  whole.update(data); parts.append({'name':name,'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data)})
+              assert not f.read(1)
+          assert sum(x['bytes'] for x in parts)==total
+          manifest={'schema':1,'transport':'CMS AES-256-GCM RSA-OAEP-SHA256','bytes':total,'sha256':whole.hexdigest(),'parts':parts,'source':'21ff22cf865bcf8dee2300016ca9946091cc41e1'}
+          (ROOT/'ciphertext-manifest.json').write_text(json.dumps(manifest,sort_keys=True)+'\n')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write(f'parts={len(parts)}\n')
+          print(f'IOS_PRIVATE_TRANSPORT encrypted=1 part_count={len(parts)} ciphertext_bytes={total}')
+          PYSPLIT
+          rm -- "$transport/private.cms" "$recipient"
+          rmdir "$transport"
+          assert_qualification_sources
+      - name: Transfer encrypted part 01
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 1 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-01-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-01.part
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-manifest.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 02
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 2 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-02-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-02.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 03
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 3 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-03-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-03.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 04
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 4 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-04-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-04.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 05
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 5 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-05-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-05.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 06
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 6 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-06-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-06.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 07
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 7 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-07-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-07.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 08
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 8 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-08-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-08.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 09
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 9 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-09-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-09.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 10
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 10 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-10-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-10.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 11
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 11 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-11-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-11.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 12
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 12 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-12-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-12.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 13
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 13 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-13-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-13.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 14
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 14 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-14-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-14.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 15
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 15 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-15-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-15.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Transfer encrypted part 16
+        if: ${{ fromJSON(steps.build.outputs.parts) >= 16 }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ios-unsigned-ciphertext-16-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/aio-ios-ciphertext-only/ciphertext-16.part
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
