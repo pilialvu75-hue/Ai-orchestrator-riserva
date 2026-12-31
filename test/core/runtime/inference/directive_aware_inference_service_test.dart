@@ -332,7 +332,7 @@ void main() {
       sessionManager: RuntimeSessionManager(),
     );
     for (final prompt in ['Quali sono le ultime notizie?',
-      'Quali treni ci sono domani?', 'Quali sono le leggi attuali in Francia?']) {
+      'Quali treni ci sono domani?', 'Quali sono le leggi attuali in Francia?', 'cerca in internet e conferma l’ultima risposta']) {
       final result = await service.stream(InferenceRequest(
         sessionId: 'failed-evidence',
         prompt: prompt,
