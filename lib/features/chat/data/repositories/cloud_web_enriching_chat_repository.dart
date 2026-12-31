@@ -1,4 +1,6 @@
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
+import 'package:ai_orchestrator/core/orchestrator/intent_analyzer.dart';
+import 'package:ai_orchestrator/core/orchestrator/task_type.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
@@ -150,13 +152,17 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
     }
 
     final explicitSearch = AssistantWebSearchPolicy.isExplicitSearchCommand(userPrompt);
-    final query = AssistantPublicQueryPolicy.admit(
-      userPrompt, allowTopicFragment: explicitSearch,
-    );
+    final explicitVerification = AssistantWebSearchPolicy.isExplicitAnswerVerification(userPrompt);
+    final query = explicitVerification
+        ? await _explicitVerificationTopic(sessionId)
+        : AssistantPublicQueryPolicy.admit(
+            userPrompt, allowTopicFragment: explicitSearch,
+          );
     bool active() => !consentGatedAssistantCloud &&
         _runtimeMode() == AiRuntimeMode.cloud &&
         (explicitSearch || _automaticPublicWeb());
-    final requiresEvidence = AssistantWebSearchPolicy.requiresFreshEvidence(userPrompt);
+    final requiresEvidence = explicitVerification ||
+        AssistantWebSearchPolicy.requiresFreshEvidence(userPrompt);
     if (query == null || !active()) {
       onRuntimeNotice?.call('Public Web search not approved.');
       return _delegate.sendMessage(
@@ -232,6 +238,35 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
       onPartialResponse: onPartialResponse,
       onRuntimeNotice: onRuntimeNotice,
     );
+  }
+
+  /// Match the Local/Hybrid rule: only a preceding public user topic can
+  /// authorize an explicit request to check the last answer. DB history is
+  /// private; never transmit assistant text, attachments, or older topics
+  /// across an excluded/ambiguous boundary.
+  Future<String?> _explicitVerificationTopic(String sessionId) async {
+    try {
+      final messages = await _delegate.getMessages(sessionId);
+      var bridges = 0;
+      for (final message in messages.reversed) {
+        if (message.sessionId != sessionId || message.isPending ||
+            message.isDebugLabEntry || message.attachments.isNotEmpty) return null;
+        if (message.role == 'assistant') continue;
+        if (message.role != 'user') return null;
+        final value = message.content.trim();
+        if (AssistantWebSearchPolicy.isAnswerVerification(value) ||
+            AssistantWebSearchPolicy.isContextualWebRequest(value)) {
+          if (++bridges > 3) return null;
+          continue;
+        }
+        final topic = AssistantPublicQueryPolicy.admit(value);
+        if (topic == null || const IntentAnalyzer().analyze(topic) != TaskType.chat) return null;
+        return topic;
+      }
+    } catch (_) {
+      // A history failure must not leak content or broaden the query.
+    }
+    return null;
   }
 
   static String _unavailableEvidence(String? systemPrompt) =>
