@@ -4,6 +4,9 @@ import 'dart:async';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_provider_adapter.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_service_factory.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +33,7 @@ import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.da
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 
 void main() {
@@ -1861,6 +1865,252 @@ void main() {
       expect(response.isError, true);
       expect(cloudCalls, 0);
     });
+
+    group('generic Assistant discovery evidence boundary', () {
+      const discovery = ToolResult(
+        toolId: 'web_search',
+        output: 'Source reading: 0 page excerpt(s) retrieved.\n'
+            'Top results:\nURL: https://example.com/dart\n'
+            'Snippet: UNTRUSTED_DISCOVERY_FIXTURE',
+        success: true,
+        metadata: {
+          // A numeric count alone must never qualify an opened source.
+          'source_pages_read': 2,
+          'source_pages': [],
+          'results': [
+            {'title': 'Candidate Dart tutorial',
+              'url': 'https://example.com/dart', 'snippet': 'UNTRUSTED_DISCOVERY_FIXTURE'},
+            {'title': 'Unsafe candidate',
+              'url': 'https://example.com/?token=synthetic', 'snippet': 'not opened'},
+          ],
+        },
+      );
+
+      for (final prompt in [
+        "Chi è l'attuale presidente degli stati uniti?",
+        "Cerca in internet e verifica l’ultima risposta",
+      ]) {
+        test('fresh or verification refuses discovery-only: $prompt', () async {
+          final tool = _FakeWebSearchTool(discovery);
+          var localCalls = 0;
+          final service = buildService(
+            mode: AiRuntimeMode.local,
+            selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+            localRuntimeProvider: FakeLocalRuntimeProvider(
+              streamBuilder: (_, __) async* {
+                if (++localCalls == 1) {
+                  yield InferenceResponse.token(text: '<search>public topic</search>', model: 'phi3_5_mini');
+                } else {
+                  // A deliberately faked ungrounded model output, not a live model.
+                  yield InferenceResponse.finalChunk(text: 'MOCKED CLAIM https://example.com/dart',
+                    tokensGenerated: 4, model: 'phi3_5_mini');
+                }
+              },
+            ),
+            cloudRuntimeProvider: buildCloudProvider(),
+            webSearchTool: tool,
+          );
+          final response = await service.infer(InferenceRequest(
+            sessionId: 'discovery-evidence-fixture', prompt: prompt));
+          expect(tool.calls, 1);
+          expect(localCalls, 1);
+          expect(response.text, AssistantWebSearchPolicy.unavailableEvidenceMessage(prompt));
+          expect(response.text, isNot(contains('MOCKED CLAIM')));
+          expect(response.text, isNot(contains('example.com')));
+        });
+      }
+
+      test('malformed reader metadata cannot claim opened evidence or throw', () async {
+        const toolResult = ToolResult(
+          toolId: 'web_search', success: true,
+          output: 'MALFORMED_UNOPENED_FIXTURE',
+          metadata: {'source_pages_read': 'one', 'source_pages': {'url': 'https://example.test/invalid'}},
+        );
+        final tool = _FakeWebSearchTool(toolResult);
+        var calls = 0;
+        final service = buildService(
+          mode: AiRuntimeMode.local, selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+          localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (_, __) async* {
+            calls++;
+            yield InferenceResponse.token(text: '<search>synthetic public query</search>', model: 'phi3_5_mini');
+          }),
+          cloudRuntimeProvider: buildCloudProvider(), webSearchTool: tool,
+        );
+        const prompt = "Chi è l'attuale presidente degli stati uniti?";
+        final response = await service.infer(const InferenceRequest(
+          sessionId: 'malformed-reader-fixture', prompt: prompt));
+        expect(tool.calls, 1);
+        expect(calls, 1);
+        expect(response.isError, isFalse);
+        expect(response.text, AssistantWebSearchPolicy.unavailableEvidenceMessage(prompt));
+      });
+
+      test('canonical Workshop no-reader tool still continues with discovery', () async {
+        final urls = <String>[];
+        final client = MockClient((request) async {
+          urls.add(request.url.host);
+          expect(request.method, 'POST');
+          expect(request.bodyFields['q'], 'best recipe apps features');
+          return http.Response(
+            '<html><body><table><tr><td>1.</td><td><a class="result-link" href="https://example.test/recipe-apps">Fixture recipe apps</a></td></tr>'
+            '<tr><td class="result-snippet">SYNTHETIC_WORKSHOP_DISCOVERY</td></tr></table></body></html>', 200);
+        });
+        final tool = WorkshopInferenceServiceFactory.createWorkshopWebSearchTool(client: client);
+        final calls = <InferenceRequest>[];
+        final service = buildService(
+          mode: AiRuntimeMode.local, selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+          localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+            calls.add(request);
+            if (calls.length == 1) {
+              yield InferenceResponse.token(text: '<search>best recipe apps features</search>', model: 'phi3_5_mini');
+            } else {
+              yield InferenceResponse.finalChunk(text: 'Workshop fixture response', tokensGenerated: 3);
+            }
+          }),
+          cloudRuntimeProvider: buildCloudProvider(), webSearchTool: tool,
+        );
+        final response = await service.infer(const InferenceRequest(
+          sessionId: 'workshop-no-reader-fixture', prompt: 'Best recipe apps features'));
+        expect(urls, ['lite.duckduckgo.com']);
+        expect(calls, hasLength(2));
+        expect(calls.last.prompt, contains('SYNTHETIC_WORKSHOP_DISCOVERY'));
+        expect(calls.last.prompt, contains('[INTERNET SEARCH RESULTS]'));
+        expect(response.text, 'Workshop fixture response');
+      });
+
+      test('explicit non-fresh search retains clearly unverified candidate links', () async {
+        final tool = _FakeWebSearchTool(discovery);
+        var localCalls = 0;
+        final service = buildService(
+          mode: AiRuntimeMode.local,
+          selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+          localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (_, __) async* {
+            if (++localCalls == 1) {
+              yield InferenceResponse.token(text: '<search>Dart tutorial links</search>', model: 'phi3_5_mini');
+            } else {
+              yield InferenceResponse.finalChunk(text: 'MOCKED CLAIM', tokensGenerated: 2);
+            }
+          }),
+          cloudRuntimeProvider: buildCloudProvider(),
+          webSearchTool: tool,
+        );
+        final response = await service.infer(const InferenceRequest(
+          sessionId: 'discovery-links-fixture', prompt: 'Cerca in internet link per un tutorial Dart'));
+        expect(localCalls, 1);
+        expect(tool.calls, 1);
+        expect(response.text, contains('non verificati'));
+        expect(response.text, contains('https://example.com/dart'));
+        expect(response.text, isNot(contains('token=synthetic')));
+        expect(response.text, isNot(contains('UNTRUSTED_DISCOVERY_FIXTURE')));
+        expect(response.text, isNot(contains('MOCKED CLAIM')));
+      });
+
+      test('ordinary discovery-only continues locally without unconsulted evidence', () async {
+        final tool = _FakeWebSearchTool(discovery);
+        final captured = <InferenceRequest>[];
+        final service = buildService(
+          mode: AiRuntimeMode.local,
+          selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+          localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+            captured.add(request);
+            if (captured.length == 1) {
+              yield InferenceResponse.token(text: '<search>photosynthesis explanation</search>', model: 'phi3_5_mini');
+            } else {
+              yield InferenceResponse.finalChunk(text: 'Local explanation fixture', tokensGenerated: 3);
+            }
+          }),
+          cloudRuntimeProvider: buildCloudProvider(),
+          webSearchTool: tool,
+        );
+        const prompt = 'Spiega come funziona la fotosintesi.';
+        final chunks = await service.stream(const InferenceRequest(
+          sessionId: 'ordinary-discovery-fixture', prompt: prompt)).toList();
+        expect(tool.calls, 1);
+        expect(captured, hasLength(2));
+        final resumed = captured.last;
+        expect(resumed.prompt, prompt);
+        expect(resumed.allowWebSearchTool, isFalse);
+        expect(resumed.systemPrompt, contains('Discovery results only: no public source page was opened.'));
+        expect(resumed.prompt, isNot(contains('UNTRUSTED_DISCOVERY_FIXTURE')));
+        expect(resumed.systemPrompt, isNot(contains('https://example.com/dart')));
+        expect(resumed.systemPrompt, isNot(contains('[INTERNET SEARCH RESULTS]')));
+        expect(chunks.any((c) => (c.runtimeNotice ?? '').contains('no public source page was opened')), isTrue);
+        expect(chunks.last.text, 'Local explanation fixture');
+      });
+
+      test('ordinary repeated search tag cannot trigger another external lookup', () async {
+        final tool = _FakeWebSearchTool(discovery);
+        var localCalls = 0;
+        final service = buildService(
+          mode: AiRuntimeMode.local,
+          selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+          localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (_, __) async* {
+            localCalls++;
+            yield InferenceResponse.token(text: '<search>public topic</search>', model: 'phi3_5_mini');
+          }),
+          cloudRuntimeProvider: buildCloudProvider(), webSearchTool: tool);
+        final response = await service.infer(const InferenceRequest(
+          sessionId: 'repeated-discovery', prompt: 'Spiega la fotosintesi.'));
+        expect(localCalls, 2);
+        expect(tool.calls, 1);
+        expect(response.text, contains('No further search was attempted'));
+      });
+
+      test('trusted PDF Web query with no opened evidence recovers on-device', () async {
+        final tool = _FakeWebSearchTool(discovery);
+        final captured = <InferenceRequest>[];
+        final service = buildService(
+          mode: AiRuntimeMode.local,
+          selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+          localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (request, _) async* {
+            captured.add(request);
+            if(captured.length==1) {
+              yield InferenceResponse.token(text: '<search>untrusted document text</search>', model: 'phi3_5_mini');
+            } else {
+              yield InferenceResponse.finalChunk(text: 'On-device document fixture', tokensGenerated: 4);
+            }
+          }),
+          cloudRuntimeProvider: buildCloudProvider(), webSearchTool: tool);
+        final response = await service.infer(const InferenceRequest(
+          sessionId: 'pdf-discovery-only', prompt: 'Documento locale: fixture.',
+          trustedDocumentWebQuery: 'Cerca in internet la fonte pubblica',
+          routeDirective: InferenceRouteDirective.localOnly,
+        ));
+        expect(tool.calls, 1);
+        expect(captured, hasLength(2));
+        expect(captured.last.sessionId, endsWith('::document-no-tools'));
+        expect(captured.last.allowWebSearchTool, isFalse);
+        expect(captured.last.prompt, isNot(contains('UNTRUSTED_DISCOVERY_FIXTURE')));
+        expect(response.text, 'On-device document fixture');
+      });
+
+      test('opened source still continues with evidence', () async {
+        const toolResult = ToolResult(toolId: 'web_search', success: true,
+          output: 'Source URL: https://example.com/dart\nRetrieved page text: OPENED_FIXTURE',
+          metadata: {'source_pages_read': 1, 'source_pages': [
+            {'url': 'https://example.com/dart', 'text': 'OPENED_FIXTURE'},
+          ]});
+        final tool = _FakeWebSearchTool(toolResult);
+        final captured = <InferenceRequest>[];
+        final service = buildService(mode: AiRuntimeMode.local,
+          selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+          localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (request, _) async*{
+            captured.add(request);
+            if(captured.length==1) {
+              yield InferenceResponse.token(text: '<search>public topic</search>', model: 'phi3_5_mini');
+            } else {
+              yield InferenceResponse.finalChunk(text: 'Grounded fixture answer', tokensGenerated: 3);
+            }
+          }),
+          cloudRuntimeProvider: buildCloudProvider(), webSearchTool: tool);
+        final response = await service.infer(const InferenceRequest(
+          sessionId: 'opened-evidence-fixture', prompt: "Chi è l'attuale presidente degli stati uniti?"));
+        expect(captured, hasLength(2));
+        expect(captured.last.prompt, contains('OPENED_FIXTURE'));
+        expect(response.text, 'Grounded fixture answer');
+      });
+    });
+
 
     test('local search continuation uses a fresh cancellation token', () async {
       final searchTool = _FakeWebSearchTool(
