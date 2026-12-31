@@ -122,7 +122,8 @@ final class DirectiveAwareInferenceService extends InferenceService {
   TokenStream stream(InferenceRequest request) {
     // The Assistant Cloud repository records a failed lookup in system context.
     // Do not invoke a generative provider or replay its cache for this case.
-    if (AssistantWebSearchPolicy.requiresFreshEvidence(request.prompt) &&
+    if ((AssistantWebSearchPolicy.requiresFreshEvidence(request.prompt) ||
+            AssistantWebSearchPolicy.isExplicitAnswerVerification(request.prompt)) &&
         (request.systemPrompt?.contains('[WEB SEARCH UNAVAILABLE]') ?? false)) {
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_VERIFICATION] outcome=unavailable reason=required_public_evidence',
