@@ -7,6 +7,7 @@ final class AssistantPublicWebLink {
   const AssistantPublicWebLink._(this.url, {
     this.isRankedSearchResult = false,
     this.requestActivity,
+    this.destinationPolicy,
   });
 
   final Uri url;
@@ -15,11 +16,19 @@ final class AssistantPublicWebLink {
   /// Transient approval/activity lease for bounded ranked-source retrieval.
   /// Never serialized into the tool contract or sent to a destination.
   final bool Function()? requestActivity;
+  /// Additional request-local constraint, enforced on every redirect before DNS.
+  final bool Function(Uri)? destinationPolicy;
+
+  AssistantPublicWebLink withDestinationPolicy(bool Function(Uri) admit) =>
+      AssistantPublicWebLink._(url, isRankedSearchResult: isRankedSearchResult,
+        requestActivity: requestActivity, destinationPolicy: admit);
+
 
   AssistantPublicWebLink withRequestActivity(bool Function() isActive) =>
       AssistantPublicWebLink._(url,
         isRankedSearchResult: isRankedSearchResult,
         requestActivity: isActive,
+        destinationPolicy: destinationPolicy,
       );
 
   /// Ranked public search destinations have a separate, stricter boundary.

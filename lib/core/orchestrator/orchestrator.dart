@@ -63,12 +63,22 @@ class Orchestrator {
   final CloudRuntimeProvider? _cloudRuntimeProvider;
   final HybridLocalMemoryPromptEnricher? _hybridLocalMemoryPromptEnricher;
 
+  TaskType _assistantTaskType(String input) {
+    final type = _analyzer.analyze(input);
+    if (type == TaskType.chat &&
+        AssistantWebSearchPolicy.isExplicitSearchCommand(input) &&
+        _webSearchTool?.matchOfficialSource(AssistantWebSearchPolicy.extractQuery(input)) != null) {
+      return TaskType.webSearch;
+    }
+    return type;
+  }
+
   Future<InferenceResponse> handle(
     String input, {
     String? systemPrompt,
     bool isOffline = false,
   }) async {
-    final type = _analyzer.analyze(input);
+    final type = _assistantTaskType(input);
     _logForensic(
       '[WEBSEARCH_INTENT_DETECTED] input_chars=${input.length} task_type=${type.name}',
     );
@@ -128,7 +138,7 @@ class Orchestrator {
 
     // Extracted document text is untrusted data, not a user command.
     // Never route it to planner, command execution or web search.
-    final type = documentContext ? TaskType.chat : _analyzer.analyze(input);
+    final type = documentContext ? TaskType.chat : _assistantTaskType(input);
 
     _logForensic(
       '[ORCHESTRATOR_ROUTE] session=$sessionId'
@@ -489,13 +499,15 @@ class Orchestrator {
     return query.isEmpty ? input : query;
   }
 
-  static bool _explicitSearchNeedsEvidence(String input) =>
+  bool _explicitSearchNeedsEvidence(String input) =>
+      (AssistantWebSearchPolicy.isExplicitSearchCommand(input) &&
+          _webSearchTool?.matchOfficialSource(AssistantWebSearchPolicy.extractQuery(input)) != null) ||
       AssistantWebSearchPolicy.requiresFreshEvidence(input) ||
       AssistantWebSearchPolicy.requiresFreshEvidence(
         AssistantWebSearchPolicy.extractQuery(input),
       );
 
-  static InferenceResponse? _unavailableExplicitSearch(InferenceRequest request) {
+  InferenceResponse? _unavailableExplicitSearch(InferenceRequest request) {
     if (!_explicitSearchNeedsEvidence(request.prompt) ||
         !(request.systemPrompt?.contains('[WEB SEARCH UNAVAILABLE]') ?? false)) {
       return null;
@@ -554,7 +566,11 @@ class Orchestrator {
         '[WEBSEARCH_PROVIDER_SELECTED] session=$sessionId provider=${webSearchTool.runtimeType}',
       );
 
-      final search = await webSearchTool.execute(<String, dynamic>{
+      final official = AssistantWebSearchPolicy.isExplicitSearchCommand(input) &&
+          webSearchTool.matchOfficialSource(query) != null;
+      final search = official
+          ? await webSearchTool.executeOfficialSourceQuery(query: query)
+          : await webSearchTool.execute(<String, dynamic>{
         'query': query,
         'limit': _maxWebSearchResults,
       });
@@ -580,6 +596,7 @@ class Orchestrator {
           requiresEvidence: needsEvidence,
         ),
         context: context,
+        allowWebSearchTool: !official,
         isOffline: isOffline,
         maxTokens: maxTokens ?? InferenceRequest.defaultMaxTokens,
         temperature: temperature ?? InferenceRequest.defaultTemperature,

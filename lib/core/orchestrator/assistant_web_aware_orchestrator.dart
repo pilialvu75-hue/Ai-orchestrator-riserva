@@ -530,9 +530,14 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     RuntimeEventLog.instance.emit(
       '[ASSISTANT_PROTECTED_WEB] status=approved query_chars=${query.length}',
     );
+    final official = (requireEvidence || AssistantWebSearchPolicy.isExplicitSearchCommand(input)) &&
+        _webSearchTool.matchOfficialSource(query) != null;
     ToolResult result;
     try {
-      result = await _webSearchTool.executeApprovedQuery(
+      result = official
+          ? await _webSearchTool.executeOfficialSourceQuery(
+              query: query, isRequestActive: requestActive)
+          : await _webSearchTool.executeApprovedQuery(
         query: query, isRequestActive: requestActive,
       );
     } catch (_) {
@@ -541,7 +546,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     }
     if (!requestActive()) return;
     final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
-    final mandatoryEvidence = requireEvidence || AssistantWebSearchPolicy.requiresFreshEvidence(topic) ||
+    final mandatoryEvidence = official || requireEvidence || AssistantWebSearchPolicy.requiresFreshEvidence(topic) ||
         AssistantWebSearchPolicy.isAnswerVerification(input);
     if (!result.success || result.output.trim().isEmpty ||
         (mandatoryEvidence && !opened)) {
@@ -720,7 +725,9 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     // Orchestrator. Only enrich ordinary chat/system prompts whose freshness
     // requirement would otherwise be invisible to the legacy IntentAnalyzer.
     final type = _intentAnalyzer.analyze(input);
-    if (type == TaskType.webSearch ||
+    if ((!forceVerification && AssistantWebSearchPolicy.isExplicitSearchCommand(input) &&
+          _webSearchTool.matchOfficialSource(AssistantWebSearchPolicy.extractQuery(input)) != null) ||
+        type == TaskType.webSearch ||
         type == TaskType.command ||
         type == TaskType.plan ||
         type == TaskType.coding) {
@@ -757,11 +764,14 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       'action=search query_chars=${query.length}',
     );
 
+    final official = forceVerification && _webSearchTool.matchOfficialSource(query) != null;
     final mandatoryEvidence = forceVerification || AssistantWebSearchPolicy.requiresFreshEvidence(input) ||
         AssistantWebSearchPolicy.requiresFreshEvidence(query) ||
         verificationQuery != null || sportsFollowUpQuery != null;
     try {
-      final result = await _webSearchTool.execute(<String, dynamic>{
+      final result = official
+          ? await _webSearchTool.executeOfficialSourceQuery(query: query)
+          : await _webSearchTool.execute(<String, dynamic>{
         'query': query,
         'limit': _maxResults,
       });
