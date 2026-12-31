@@ -1,0 +1,102 @@
+name: Purili personal-use discovery one-shot QA
+
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - '.github/workflows/purili-one-shot-qa.yml'
+
+permissions: {}
+
+jobs:
+  public-discovery:
+    if: >-
+      github.run_attempt == '1' &&
+      github.event.action == 'opened' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.sha == 'ad6d14a248bbd91fe77cf77e9cdbd85c7ba4b13a' &&
+      github.head_ref == 'qa/purili-personal-discovery-once-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: At most two public synthetic searches without retry
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import http.client
+          import json
+          import ssl
+          import time
+          from urllib.parse import urlsplit
+
+          MAX_BYTES = 262144
+          QUERIES = ("photosynthesis explanation", "Flutter stable release notes")
+          def emit(**fields):
+              print("PURILI_QA_RECEIPT " + json.dumps(fields, ensure_ascii=True), flush=True)
+
+          def search(index, query):
+              start = time.monotonic()
+              timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+              c = http.client.HTTPSConnection("puri.li", 443, timeout=10,
+                                                context=ssl.create_default_context())
+              try:
+                  body = json.dumps({"q": query, "page": 1, "exact": True})
+                  c.request("POST", "/api/search", body=body,
+                            headers={"Content-Type": "application/json",
+                                     "Accept": "application/json",
+                                     "User-Agent": "AIVEXUS-personal-discovery-qualification/1"})
+                  r = c.getresponse()
+                  status = r.status
+                  content_type = r.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+                  if status != 200 or content_type != "application/json":
+                      emit(attempt=index, query=query, timestamp_utc=timestamp,
+                           status=status, content_type=content_type,
+                           elapsed_ms=round((time.monotonic()-start)*1000),
+                           outcome="stopped_http_or_media_type")
+                      return False
+                  raw = r.read(MAX_BYTES + 1)
+                  if len(raw) > MAX_BYTES:
+                      emit(attempt=index, query=query, timestamp_utc=timestamp,
+                           status=status, outcome="stopped_size",
+                           elapsed_ms=round((time.monotonic()-start)*1000))
+                      return False
+                  data = json.loads(raw)
+                  if not isinstance(data, dict) or not isinstance(data.get("results"), list) or "error" in data:
+                      raise ValueError("unexpected schema")
+                  matches = []
+                  for row in data["results"]:
+                      if not isinstance(row, dict):
+                          raise ValueError("unexpected result")
+                      url = row.get("url")
+                      title = row.get("title")
+                      if not isinstance(url, str) or not isinstance(title, str):
+                          raise ValueError("unexpected result fields")
+                      u = urlsplit(url)
+                      if u.scheme != "https" or not u.hostname or u.username or u.password:
+                          continue
+                      matches.append({
+                          "host": u.hostname[:180],
+                          "path": u.path[:180],
+                          "title": title[:140]
+                      })
+                  emit(attempt=index, query=query, timestamp_utc=timestamp,
+                       status=status, observed_results=len(data["results"]),
+                       eligible_https=len(matches), top5=matches[:5],
+                       body_sha256=hashlib.sha256(raw).hexdigest(),
+                       elapsed_ms=round((time.monotonic()-start)*1000),
+                       outcome="results" if matches else "empty_or_no_https")
+                  return bool(matches)
+              except (OSError, http.client.HTTPException, ValueError, UnicodeError) as e:
+                  emit(attempt=index, query=query, timestamp_utc=timestamp,
+                       elapsed_ms=round((time.monotonic()-start)*1000),
+                       outcome="stopped_error", error_type=type(e).__name__)
+                  return False
+              finally:
+                  c.close()
+
+          for index, query in enumerate(QUERIES, 1):
+              if not search(index, query):
+                  raise SystemExit(1)
+          PY
