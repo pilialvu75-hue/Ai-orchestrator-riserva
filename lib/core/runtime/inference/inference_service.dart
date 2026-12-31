@@ -1058,13 +1058,12 @@ class InferenceService {
             _log(
               '[INTERCEPTOR] '
               'Detected internet search tool-call. '
-              'Query: "$detectedQuery"',
+              'query_chars=${detectedQuery.length}',
             );
 
             yield InferenceResponse.notice(
               '\n\n'
-              '🔍 *Searching the web for: '
-              '"$detectedQuery"...*'
+              '🔍 *Searching the web...*'
               '\n\n',
             );
           }
@@ -1166,7 +1165,7 @@ class InferenceService {
           '[TOOL_EXECUTION_BEGIN] '
           'tool=web_search '
           'session=${localRequest.sessionId} '
-          'query="$detectedQuery"',
+          'query_chars=${detectedQuery.length}',
         );
 
         final searchResult =
@@ -1293,7 +1292,7 @@ class InferenceService {
         _log(
           '[INTERCEPTOR_ERROR] '
           'code=WEB_SEARCH_RECOVERY_FAILED '
-          'error=$e',
+          'error_type=${e.runtimeType}',
         );
 
         if (localRequest.trustedDocumentWebQuery != null) {
