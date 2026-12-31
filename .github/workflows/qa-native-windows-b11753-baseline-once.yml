@@ -1,0 +1,206 @@
+name: QA only - native Windows b11753 baseline
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: ['.github/workflows/qa-native-windows-b11753-baseline-once.yml']
+permissions: {}
+jobs:
+  native-baseline:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'opened' &&
+      github.repository == 'pilialvu75-hue/Ai-orchestrator-riserva' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'qa/native-windows-b11753-baseline-once-20261231' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == 'ad6d14a248bbd91fe77cf77e9cdbd85c7ba4b13a' &&
+      github.run_attempt == 1
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Pinned public native baseline (one shot, no application)
+        shell: python
+        run: |
+          import hashlib, json, os, platform, shutil, stat, subprocess, tempfile, time, urllib.parse, urllib.request, zipfile
+          from pathlib import Path, PurePosixPath
+          from threading import Thread
+
+          REPO = 'pilialvu75-hue/Ai-orchestrator-riserva'
+          BRANCH = 'qa/native-windows-b11753-baseline-once-20261231'
+          BASE = 'ad6d14a248bbd91fe77cf77e9cdbd85c7ba4b13a'
+          ARCHIVE_URL = 'https://github.com/ggml-org/llama.cpp/releases/download/b11753/llama-b11753-bin-win-cpu-x64.zip'
+          ARCHIVE_SHA = '1a88a6a6b7dc18b3b0b064239cfc2d03a3b74e4f565a9b875dadc9cedbc73285'
+          MODEL_URL = 'https://huggingface.co/ggml-org/tiny-llamas/resolve/def3e2dd70df35ecbf6403ea347de4c5977220c1/stories15M-q8_0.gguf?download=true'
+          MODEL_SHA = '2eda49203f2f044f3dddf29a7dd7cc861ef5a0340f518a19613d73ba6d9c06b6'
+          REQUIRED = {'llama-completion.exe','llama-completion-impl.dll','llama-server.exe','llama-server-impl.dll','mtmd.dll','llama-common.dll','llama.dll','ggml.dll','ggml-base.dll','ggml-cpu-x64.dll','libomp.dll'}
+          SELECT = REQUIRED | {'LICENSE-LLVM-OpenMP'}
+          HOSTS = {'github.com','release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com','huggingface.co','cas-bridge.xethub.hf.co','cdn-lfs.huggingface.co','cdn-lfs-us-1.huggingface.co'}
+          PROMPT = '<|system|>\nYou are a helpful assistant. Give complete answers when appropriate.\n</s>\n<|user|>\nOnce upon a time\n</s>\n<|assistant|>\n'
+
+          def permitted_url(url):
+              u = urllib.parse.urlsplit(url)
+              return u.scheme == 'https' and u.hostname in HOSTS and u.port in (None,443) and u.username is None and u.password is None
+
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              max_redirections = 5
+              max_repeats = 1
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  if not permitted_url(newurl):
+                      raise ValueError('unexpected redirect')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+          def guard(event, env):
+              pr = event.get('pull_request', {})
+              return (env.get('GITHUB_ACTIONS') == 'true' and env.get('RUNNER_OS') == 'Windows' and
+                      env.get('GITHUB_EVENT_NAME') == 'pull_request' and env.get('GITHUB_REPOSITORY') == REPO and
+                      env.get('GITHUB_RUN_ATTEMPT') == '1' and event.get('action') == 'opened' and
+                      pr.get('head',{}).get('repo',{}).get('full_name') == REPO and
+                      pr.get('head',{}).get('ref') == BRANCH and pr.get('base',{}).get('ref') == 'main' and
+                      pr.get('base',{}).get('sha') == BASE)
+
+          def digest(path):
+              h = hashlib.sha256()
+              with path.open('rb') as stream:
+                  for chunk in iter(lambda: stream.read(1024*1024), b''):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          def download(url, out, expected, limit):
+              if not permitted_url(url):
+                  raise ValueError('unexpected source')
+              opener = urllib.request.build_opener(Redirect())
+              start = time.monotonic()
+              h = hashlib.sha256()
+              size = 0
+              with opener.open(url, timeout=15) as response, out.open('xb') as target:
+                  if response.status != 200 or not permitted_url(response.geturl()):
+                      raise ValueError('unexpected response')
+                  while True:
+                      if time.monotonic()-start > 70:
+                          raise TimeoutError('download deadline')
+                      chunk = response.read(1024*1024)
+                      if not chunk:
+                          break
+                      size += len(chunk)
+                      if size > limit:
+                          raise ValueError('download size exceeded')
+                      h.update(chunk)
+                      target.write(chunk)
+              if not size or h.hexdigest() != expected or digest(out) != expected:
+                  raise ValueError('pinned asset hash mismatch')
+              return size
+
+          def extract(archive, target):
+              with zipfile.ZipFile(archive) as z:
+                  members = z.infolist()
+                  if len(members) > 1024 or sum(f.file_size for f in members) > 1024*1024*1024:
+                      raise ValueError('archive bound')
+                  for f in members:
+                      p = PurePosixPath(f.filename)
+                      if (not p.parts or p.is_absolute() or '..' in p.parts or
+                          '\\' in f.filename or any(':' in v for v in p.parts) or
+                          stat.S_ISLNK(f.external_attr >> 16)):
+                          raise ValueError('archive member rejected')
+                  z.extractall(target)
+
+          def allowed(name):
+              return name in SELECT or (name.startswith('ggml') and name.endswith('.dll'))
+
+          def files_for(folder):
+              files = {f.name:f for f in folder.iterdir() if f.is_file() and allowed(f.name)}
+              if not REQUIRED.issubset(files) or len(files) > 128:
+                  raise ValueError('missing or ambiguous native dependencies')
+              return files
+
+          def receipt(obj):
+              print('NATIVE_BASELINE_RECEIPT '+json.dumps(obj,sort_keys=True),flush=True)
+
+          def native(folder, scratch, model, stage):
+              exe = folder/'llama-completion.exe'
+              args = [str(exe),'-m',str(model),'-p',PROMPT,'-n','8','--temp','0.0','--top-p','0.9','--top-k','40','--repeat-penalty','1.1','--no-conversation','--simple-io','--color','off','--verbosity','0','-c','4096','-t','2','-ngl','0','--no-display-prompt']
+              # Fresh server subprocess only; no GitHub credentials or app env.
+              child_env = {k:v for k,v in os.environ.items() if k.upper() in {'SYSTEMROOT','WINDIR','PATH','PATHEXT','TEMP','TMP','SYSTEMDRIVE','COMSPEC','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS'}}
+              counts = [0,0]
+              nonblank = [False,False]
+              saturated = [False,False]
+              start = time.monotonic()
+              with subprocess.Popen(args,cwd=scratch,env=child_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False) as p:
+                  def drain(stream,i):
+                      try:
+                          while True:
+                              chunk = stream.read(4096)
+                              if not chunk:
+                                  break
+                              counts[i] += len(chunk)
+                              nonblank[i] |= bool(chunk.strip())
+                              if counts[i] > 1024*1024:
+                                  saturated[i] = True
+                                  p.kill()
+                                  break
+                      except OSError:
+                          saturated[i] = True
+                  drains = [Thread(target=drain,args=(p.stdout,0),daemon=True),Thread(target=drain,args=(p.stderr,1),daemon=True)]
+                  for t in drains:
+                      t.start()
+                  timed_out = False
+                  try:
+                      code = p.wait(timeout=30)
+                  except subprocess.TimeoutExpired:
+                      timed_out = True
+                      p.kill()
+                      code = p.wait(timeout=5)
+                  for t in drains:
+                      t.join(timeout=3)
+                  if any(t.is_alive() for t in drains):
+                      raise RuntimeError('output drain unconfirmed')
+                  status = 'timeout' if timed_out else ('output_bound' if any(saturated) else ('success' if code == 0 and nonblank[0] else 'failure'))
+                  receipt({'stage':stage,'status':status,'exit_signed': (code & 0xffffffff) - (0x100000000 if code & 0x80000000 else 0),'exit_hex':format(code & 0xffffffff,'08x'),'elapsed_ms':round((time.monotonic()-start)*1000),'stdout_bytes':counts[0],'stderr_bytes':counts[1],'stdout_nonblank':nonblank[0]})
+                  return status == 'success'
+
+          def main():
+              with open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8') as event_file:
+                  if not guard(json.load(event_file),os.environ):
+                      raise ValueError('one shot guard rejected')
+              with tempfile.TemporaryDirectory(prefix='native-baseline-',dir=os.environ['RUNNER_TEMP']) as root:
+                  root=Path(root)
+                  archive=root/'runtime.zip'
+                  model=root/'model.gguf'
+                  a=download(ARCHIVE_URL,archive,ARCHIVE_SHA,512*1024*1024)
+                  m=download(MODEL_URL,model,MODEL_SHA,64*1024*1024)
+                  with model.open('rb') as f:
+                      if f.read(4)!=b'GGUF':
+                          raise ValueError('model magic rejected')
+                  receipt({'stage':'verified','archive_sha256':ARCHIVE_SHA,'archive_bytes':a,'model_sha256':MODEL_SHA,'model_bytes':m,'os_build':platform.version(),'processor_count':os.cpu_count()})
+                  extracted=root/'raw'
+                  extracted.mkdir()
+                  extract(archive,extracted)
+                  matches=list(extracted.rglob('llama-completion.exe'))
+                  if len(matches)!=1:
+                      raise ValueError('native helper ambiguity')
+                  raw=matches[0].parent
+                  files=files_for(raw)
+                  hashes={name:digest(path) for name,path in sorted(files.items())}
+                  receipt({'stage':'raw-fingerprints','sha256':hashes})
+                  scratch=root/'cwd'
+                  scratch.mkdir()
+                  if not native(raw,scratch,model,'raw-official'):
+                      return 1
+                  filtered=root/'filtered'
+                  filtered.mkdir()
+                  for name,source in files.items():
+                      shutil.copyfile(source,filtered/name)
+                  copied=files_for(filtered)
+                  if {name:digest(path) for name,path in sorted(copied.items())} != hashes:
+                      raise ValueError('filtered copy hash mismatch')
+                  receipt({'stage':'filtered-fingerprints','match_raw':True,'file_count':len(copied)})
+                  scratch2=root/'filtered-cwd'
+                  scratch2.mkdir()
+                  return 0 if native(filtered,scratch2,model,'filtered-bundler') else 1
+
+          try:
+              raise SystemExit(main())
+          except Exception as exc:
+              # No URL, signed redirect query, stack, environment, paths or model output.
+              receipt({'stage':'aborted','error_type':type(exc).__name__})
+              raise SystemExit(1)
