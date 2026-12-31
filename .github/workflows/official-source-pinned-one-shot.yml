@@ -1,0 +1,65 @@
+name: Official sources hosted evidence (one-shot)
+
+on:
+  push:
+    branches:
+      - qa/official-source-pinned-20261231
+    paths:
+      - '.github/workflows/official-source-pinned-one-shot.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  qualify-official-source:
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/qa/official-source-pinned-20261231' &&
+      github.event.before == 'e37d05569440d62fb0b0343ac93a1f3ac7fd7e63' &&
+      github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact candidate, not workflow branch
+        uses: actions/checkout@v6
+        with:
+          ref: e37d05569440d62fb0b0343ac93a1f3ac7fd7e63
+          persist-credentials: false
+          submodules: false
+      - name: Verify commit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD).Trim() -cne 'e37d05569440d62fb0b0343ac93a1f3ac7fd7e63') { throw 'Wrong candidate' }
+          git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Dirty checkout' }
+      - name: Prepare Windows Flutter ZIP
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+      - name: Setup pinned Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+      - name: Resolve lockfile
+        run: flutter pub get --enforce-lockfile
+      - name: Verify source and inject one nonproduction test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git restore --source=HEAD -- analysis_options.yaml macos/Flutter/GeneratedPluginRegistrant.swift
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot restore known generated files' }
+          git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected tracked changes' }
+          if ((git rev-parse HEAD).Trim() -cne 'e37d05569440d62fb0b0343ac93a1f3ac7fd7e63') { throw 'Wrong candidate' }
+          $testFile = 'test/official_source_hosted_one_shot_test.dart'
+          if (Test-Path $testFile) { throw 'Fixture path already exists' }
+          $payload = 'aW1wb3J0ICdkYXJ0OmNvbnZlcnQnOwppbXBvcnQgJ3BhY2thZ2U6Y3J5cHRvL2NyeXB0by5kYXJ0JzsKaW1wb3J0ICdwYWNrYWdlOmZsdXR0ZXJfdGVzdC9mbHV0dGVyX3Rlc3QuZGFydCc7CmltcG9ydCAncGFja2FnZTphaV9vcmNoZXN0cmF0b3IvYXBwL2ludGVncmF0aW9ucy9hc3Npc3RhbnRfd29ya3Nob3BfcHVibGljX3dlYl9yZWFkZXIuZGFydCc7CmltcG9ydCAncGFja2FnZTphaV9vcmNoZXN0cmF0b3IvY29yZS9ydW50aW1lL2luZmVyZW5jZS9ydW50aW1lX2V2ZW50X2xvZy5kYXJ0JzsKaW1wb3J0ICdwYWNrYWdlOmFpX29yY2hlc3RyYXRvci9jb3JlL3Rvb2xzL3NlYXJjaC9zZWFyY2hfcHJvdmlkZXIuZGFydCc7CmltcG9ydCAncGFja2FnZTphaV9vcmNoZXN0cmF0b3IvY29yZS90b29scy93ZWJfc2VhcmNoX3Rvb2wuZGFydCc7CgpjbGFzcyBOZXZlclNlYXJjaCBpbXBsZW1lbnRzIFNlYXJjaFByb3ZpZGVyIHsKICBpbnQgY2FsbHMgPSAwOwogIEBvdmVycmlkZSBEdXJhdGlvbiBnZXQgdGltZW91dCA9PiBjb25zdCBEdXJhdGlvbihzZWNvbmRzOiAxKTsKICBAb3ZlcnJpZGUgRnV0dXJlPExpc3Q8U2VhcmNoUmVzdWx0Pj4gc2VhcmNoKFN0cmluZyBxdWVyeSwge2ludCBsaW1pdD01fSkgYXN5bmMgewogICAgY2FsbHMrKzsKICAgIHRocm93IFN0YXRlRXJyb3IoJ1VuZXhwZWN0ZWQgZ2VuZXJhbCBzZWFyY2gnKTsKICB9Cn0Kdm9pZCBtYWluKCkgewogIHRlc3QoJ2hvc3RlZCBvZmZpY2lhbCBjYXRhbG9ndWUgcmVhbCBldmlkZW5jZSBvbmUgc2hvdCcsICgpIGFzeW5jIHsKICAgIGZpbmFsIGRpc2NvdmVyeT1OZXZlclNlYXJjaCgpOwogICAgZmluYWwgdG9vbD1XZWJTZWFyY2hUb29sKHNlYXJjaFByb3ZpZGVyOmRpc2NvdmVyeSwKICAgICAgcHVibGljU291cmNlUmVhZGVyOmNvbnN0IEFzc2lzdGFudFdvcmtzaG9wUHVibGljV2ViUmVhZGVyKCksCiAgICAgIGVuYWJsZU9mZmljaWFsU291cmNlQ2F0YWxvZ3VlOnRydWUsIGluY2x1ZGVFcnJvckRldGFpbHNJbkRpYWdub3N0aWNzOmZhbHNlKTsKICAgIHZhciBxdWFsaWZpZWQ9MDsKICAgIGZvcihmaW5hbCBxIGluIFsKICAgICAgJ1dobyBpcyB0aGUgY3VycmVudCBwcmVzaWRlbnQgb2YgdGhlIFVuaXRlZCBTdGF0ZXM/JywKICAgICAgJ1doYXQgaXMgdGhlIGxhdGVzdCB2ZXJzaW9uIG9mIEdpdEh1YiBDTEk/JywKICAgIF0pIHsKICAgICAgZmluYWwgc3RhcnRlZD1EYXRlVGltZS5ub3coKS50b1V0YygpOwogICAgICBmaW5hbCBiZWZvcmU9UnVudGltZUV2ZW50TG9nLmluc3RhbmNlLmVudHJpZXMubGVuZ3RoOwogICAgICBmaW5hbCByZXN1bHQ9YXdhaXQgdG9vbC5leGVjdXRlT2ZmaWNpYWxTb3VyY2VRdWVyeShxdWVyeTpxKTsKICAgICAgZmluYWwgZmluaXNoZWQ9RGF0ZVRpbWUubm93KCkudG9VdGMoKTsKICAgICAgZmluYWwgcGFnZXM9KHJlc3VsdC5tZXRhZGF0YVsnc291cmNlX3BhZ2VzJ10gYXMgTGlzdD8pPz9bXTsKICAgICAgZmluYWwgcmVjZWlwdD08U3RyaW5nLE9iamVjdD8+ewogICAgICAgICd0ZXN0X3RvcGljJzpxLnN0YXJ0c1dpdGgoJ1dobycpPydjdXJyZW50X3VzX29mZmljZSc6J2xhdGVzdF9jbGlfcmVsZWFzZScsCiAgICAgICAgJ3JldHJpZXZhbF9zdGFydGVkX3V0Yyc6c3RhcnRlZC50b0lzbzg2MDFTdHJpbmcoKSwKICAgICAgICAncmV0cmlldmFsX2ZpbmlzaGVkX3V0Yyc6ZmluaXNoZWQudG9Jc284NjAxU3RyaW5nKCksCiAgICAgICAgJ3N1Y2Nlc3MnOnJlc3VsdC5zdWNjZXNzLAogICAgICAgICdmYWlsdXJlX3JlYXNvbic6cmVzdWx0Lm1ldGFkYXRhWydmYWlsdXJlX3JlYXNvbiddLAogICAgICAgICdzb3VyY2VfcGFnZXMnOnBhZ2VzLm1hcCgocmF3KSB7CiAgICAgICAgICBmaW5hbCBwPU1hcDxTdHJpbmcsT2JqZWN0Pz4uZnJvbShyYXcgYXMgTWFwKTsKICAgICAgICAgIGZpbmFsIHRleHQ9cFsndGV4dCddLnRvU3RyaW5nKCk7CiAgICAgICAgICBmaW5hbCB1cmw9cFsndXJsJ10udG9TdHJpbmcoKTsKICAgICAgICAgIGZpbmFsIHRhZz1SZWdFeHAocicvdGFnLyhbXi9dKykkJykuZmlyc3RNYXRjaCh1cmwpPy5ncm91cCgxKTsKICAgICAgICAgIGZpbmFsIG9mZmljZT1SZWdFeHAocidQcmVzaWRlbnRccytEb25hbGRccysoPzpKXC5ccyspP1RydW1wJywKICAgICAgICAgICAgY2FzZVNlbnNpdGl2ZTpmYWxzZSkuaGFzTWF0Y2godGV4dCk7CiAgICAgICAgICBmaW5hbCB2ZXJzaW9uPXRhZyE9bnVsbCAmJiB0ZXh0LmNvbnRhaW5zKHRhZy5yZXBsYWNlRmlyc3QoUmVnRXhwKHInXnYnKSwnJykpOwogICAgICAgICAgaWYocS5zdGFydHNXaXRoKCdXaG8nKSAmJiBvZmZpY2UgJiYKICAgICAgICAgICAgICB1cmw9PSdodHRwczovL3d3dy53aGl0ZWhvdXNlLmdvdi9BZG1pbmlzdHJhdGlvbi8nKSBxdWFsaWZpZWQrKzsKICAgICAgICAgIGlmKHEuc3RhcnRzV2l0aCgnV2hhdCcpICYmIHRhZz09J3YyLjEwOC4wJyAmJiB2ZXJzaW9uKSBxdWFsaWZpZWQrKzsKICAgICAgICAgIHJldHVybiB7J3NvdXJjZV91cmwnOnVybCwnY2hhcmFjdGVycyc6dGV4dC5sZW5ndGgsCiAgICAgICAgICAgICdzaGEyNTYnOnNoYTI1Ni5jb252ZXJ0KHV0ZjguZW5jb2RlKHRleHQpKS50b1N0cmluZygpLAogICAgICAgICAgICAnb2ZmaWNlX25hbWVfYW5kX3JvbGVfcHJlc2VudCc6b2ZmaWNlLAogICAgICAgICAgICAncmVsZWFzZV90YWcnOnRhZywncmVsZWFzZV92ZXJzaW9uX3ByZXNlbnQnOnZlcnNpb259OwogICAgICAgIH0pLnRvTGlzdCgpLAogICAgICAgICdldmVudHMnOlJ1bnRpbWVFdmVudExvZy5pbnN0YW5jZS5lbnRyaWVzLnNraXAoYmVmb3JlKQogICAgICAgICAgICAubWFwKChlKT0+ZS5tZXNzYWdlKS53aGVyZSgobSk9Pm0uc3RhcnRzV2l0aCgnW1dPUktTSE9QX1dFQl9QQUdFX0ZFVENIXScpfHwKICAgICAgICAgICAgICAgIG0uc3RhcnRzV2l0aCgnW1dFQlNFQVJDSF8nKSkudG9MaXN0KCksCiAgICAgIH07CiAgICAgIHByaW50KCdPRkZJQ0lBTF9BQ1RVQUxfUkVDRUlQVCAnK2pzb25FbmNvZGUocmVjZWlwdCkpOwogICAgfQogICAgZXhwZWN0KGRpc2NvdmVyeS5jYWxscywwKTsKICAgIGV4cGVjdChxdWFsaWZpZWQsMixyZWFzb246J0JvdGggZml4ZWQgc291cmNlcyBtdXN0IHN1cHBseSBjdXJyZW50IG1hdGNoaW5nIGV2aWRlbmNlLicpOwogIH0pOwp9Cg=='
+          [IO.File]::WriteAllBytes((Join-Path (Get-Location) $testFile), [Convert]::FromBase64String($payload))
+          if ((Get-FileHash $testFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd4950917ca3637a735313fa1e755ed6f50d0d952d9ed067003ec8082f45eeeb2') { throw 'Fixture hash mismatch' }
+      - name: One fixed public-source read each, no discovery providers
+        shell: pwsh
+        run: |
+          flutter test --no-pub test/official_source_hosted_one_shot_test.dart --plain-name 'hosted official catalogue real evidence one shot' --reporter expanded
+          exit $LASTEXITCODE
