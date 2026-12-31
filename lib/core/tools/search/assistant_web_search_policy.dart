@@ -115,8 +115,20 @@ abstract final class AssistantWebSearchPolicy {
     return patterns.any((pattern) => RegExp(pattern).hasMatch(normalized));
   }
 
+  /// An explicit Web command whose *only* object is the preceding answer.
+  /// Anchored throughout: independent searches with actual query terms must
+  /// retain those terms rather than accidentally reusing conversation history.
+  static bool isExplicitAnswerVerification(String prompt) {
+    final value = prompt.trim().toLowerCase().replaceAll('’', "'")
+        .replaceAll(RegExp(r'[.!?]+$'), '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    return RegExp(
+      r"^cerca (?:in internet|su internet|sul web|online) e (?:conferma|verifica) (?:l'ultima risposta|la tua risposta|la risposta precedente)$",
+    ).hasMatch(value);
+  }
+
   /// Explicit verification of the preceding answer; not generic proofreading.
   static bool isAnswerVerification(String prompt) {
+    if (isExplicitAnswerVerification(prompt)) return true;
     final value = prompt.trim().toLowerCase().replaceAll('’', "'")
         .replaceAll(RegExp(r'[.!?]+$'), '').trim();
     return const <String>{
