@@ -1,4 +1,5 @@
 import 'package:ai_orchestrator/core/config/app/app_constants.dart';
+import 'package:ai_orchestrator/core/error/failures.dart';
 import 'package:ai_orchestrator/core/orchestrator/intent_analyzer.dart';
 import 'package:ai_orchestrator/core/orchestrator/task_type.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
@@ -105,10 +106,18 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
           r"(?:non |do not |don't |ne pas |no )(?:aprire|consultare|visitare|seguire|open|fetch|visit|follow|ouvrir|consulter|abrir|visitar)",
           caseSensitive: false,
         ).hasMatch(userPrompt.replaceAll('’', "'"))) {
+      // Direct URL approval belongs to this Cloud turn. Check the same
+      // request-local lifetime before DNS/GET and after asynchronous reading.
+      var linkStillActive = true;
+      bool linkActive() {
+        linkStillActive = linkStillActive &&
+            !consentGatedAssistantCloud && _runtimeMode() == AiRuntimeMode.cloud;
+        return linkStillActive;
+      }
       String? evidence;
       try {
-        final page = await publicWebReader!.read(link);
-        if (page != null && page.text.trim().isNotEmpty) {
+        final page = await publicWebReader!.read(link.withRequestActivity(linkActive));
+        if (linkActive() && page != null && page.text.trim().isNotEmpty) {
           evidence = _mergeSystemPrompt(
             systemPrompt,
             'Public page excerpt from ${page.host} (not a complete site or repository inspection):\n${page.text}',
@@ -117,6 +126,16 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
         }
       } catch (_) {
         // Never expose exception text, which can include a URL.
+      }
+      if (!linkActive()) {
+        RuntimeEventLog.instance.emit(
+          '[ASSISTANT_PUBLIC_LINK] mode=cloud status=cancelled reason=mode_changed',
+        );
+        // The delegate resolves the current mode when it sends the message.
+        // Do not re-enter LOCAL/HYBRID with the revoked URL or persist a reply.
+        throw const ValidationFailure(
+          'Web request cancelled because the AI mode changed. Please resend.',
+        );
       }
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_PUBLIC_LINK] mode=cloud status=${evidence == null ? 'unavailable' : 'success'}',
