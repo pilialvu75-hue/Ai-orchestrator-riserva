@@ -219,6 +219,21 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $testPath = 'test/core/tools/assistant_web_retrieval_pipeline_test.dart'
+          # Pub may refresh the tracked macOS generated registrant even on
+          # Windows. No other pre-existing tracked change is permitted.
+          $beforePaths = @(& git diff --name-only)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot audit initial tracked diff.' }
+          $allowedGenerated = @('macos/Flutter/GeneratedPluginRegistrant.swift')
+          foreach ($path in $beforePaths) {
+            if ($path -cnotin $allowedGenerated) {
+              throw "Unexpected pre-existing tracked change: $path"
+            }
+          }
+          Write-Host "Pre-existing allowlisted generated file count: $($beforePaths.Count)"
+          $outsideBefore = (& git diff --binary -- . ":(exclude)$testPath" | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read initial tracked diff.' }
+          & git diff --quiet -- $testPath
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned test source changed before diagnostic instrumentation.' }
           $content = Get-Content -LiteralPath $testPath -Raw
           $importAnchor = "import 'dart:io';"
           $assertAnchor = "      expect(result.success, isTrue, reason: 'Public discovery must succeed');"
@@ -270,10 +285,15 @@ jobs:
           $content = $content.Replace($importAnchor, $importAnchor + "`nimport 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';")
           $content = $content.Replace($assertAnchor, $diagnostics + "`n" + $assertAnchor)
           Set-Content -LiteralPath $testPath -Value $content -Encoding utf8
-          $changed = @(git diff --name-only)
-          if ($changed.Count -ne 1 -or $changed[0] -cne $testPath) {
-            throw 'Diagnostic run must not change production source.'
+          $outsideAfter = (& git diff --binary -- . ":(exclude)$testPath" | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $outsideAfter -cne $outsideBefore) {
+            throw 'Diagnostic run changed a tracked file other than the fixture.'
           }
+          $changedTest = @(& git diff --name-only -- $testPath)
+          if ($LASTEXITCODE -ne 0 -or $changedTest.Count -ne 1 -or $changedTest[0] -cne $testPath) {
+            throw 'Expected diagnostic-only tracked fixture change.'
+          }
+          Write-Host 'Only ephemeral test fixture changed; prior generated diff preserved.'
 
       - name: Real public source and DuckDuckGo discovery evidence (synthetic query, no AI)
         shell: pwsh
