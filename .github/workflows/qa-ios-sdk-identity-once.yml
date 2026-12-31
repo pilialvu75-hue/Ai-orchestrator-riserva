@@ -1,0 +1,140 @@
+name: QA only - iOS SDK identity
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths: ['.github/workflows/qa-ios-sdk-identity-once.yml']
+permissions: {}
+jobs:
+  sdk-identity:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'opened' &&
+      github.repository == 'pilialvu75-hue/Ai-orchestrator-riserva' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'qa/ios-sdk-identity-once-20261231' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == 'ad6d14a248bbd91fe77cf77e9cdbd85c7ba4b13a' &&
+      github.run_attempt == 1
+    runs-on: macos-15
+    timeout-minutes: 3
+    steps:
+      - name: Observe installed SDK identity only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import contextlib, json, os, pathlib, re, stat, subprocess
+
+          REPO = "pilialvu75-hue/Ai-orchestrator-riserva"
+          BASE = "ad6d14a248bbd91fe77cf77e9cdbd85c7ba4b13a"
+          BRANCH = "qa/ios-sdk-identity-once-20261231"
+          SUFFIX = ("iPhoneOS.platform", "Developer", "SDKs")
+          MODULES = ("posthog_flutter", "record_darwin")
+
+          def guard(event, env):
+              pr = event.get("pull_request", {})
+              return (env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_OS") == "macOS" and
+                      env.get("RUNNER_ARCH") == "ARM64" and env.get("GITHUB_EVENT_NAME") == "pull_request" and
+                      env.get("GITHUB_REPOSITORY") == REPO and env.get("GITHUB_RUN_ATTEMPT") == "1" and
+                      event.get("action") == "opened" and pr.get("head", {}).get("repo", {}).get("full_name") == REPO and
+                      pr.get("head", {}).get("ref") == BRANCH and pr.get("base", {}).get("ref") == "main" and
+                      pr.get("base", {}).get("sha") == BASE)
+
+          def command(*args):
+              result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, check=True, timeout=15)
+              if not 0 < len(result.stdout) <= 4096:
+                  raise ValueError("unexpected command output size")
+              return result.stdout.decode("utf-8", errors="strict").strip()
+
+          def name_class(name):
+              if name == "iPhoneOS.sdk":
+                  return "exact_unversioned"
+              if re.fullmatch(r"iPhoneOS[0-9]+(?:\.[0-9]+)*\.sdk", name):
+                  return "versioned"
+              return "unknown"
+
+          def classify(path):
+              return {"basename": name_class(path.name),
+                      "suffix_ok": path.parts[-4:-1] == SUFFIX,
+                      "absolute": path.is_absolute(),
+                      "parent_traversal": ".." in path.parts}
+
+          def file_class(parent, name):
+              try:
+                  info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+              except FileNotFoundError:
+                  return "absent"
+              if stat.S_ISLNK(info.st_mode):
+                  return "symlink"
+              if stat.S_ISDIR(info.st_mode):
+                  return "directory"
+              if stat.S_ISREG(info.st_mode):
+                  return "regular"
+              return "other"
+
+          def inspect_swift(sdk):
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              result = {"sdk_nofollow": False, "swift": "unavailable", "alternate": {}}
+              with contextlib.ExitStack() as stack:
+                  parent = os.open("/", flags)
+                  stack.callback(os.close, parent)
+                  for part in sdk.parts[1:]:
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  result["sdk_nofollow"] = True
+                  for part in ("usr", "lib", "swift"):
+                      kind = file_class(parent, part)
+                      if kind != "directory":
+                          result["swift"] = kind
+                          return result
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  result["swift"] = "directory"
+                  result["alternate"] = {m: file_class(parent, m + ".framework") for m in MODULES}
+                  return result
+
+          def main():
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+                  if not guard(json.load(file), os.environ):
+                      raise ValueError("guard")
+              raw = pathlib.Path(command("xcrun", "--sdk", "iphoneos", "--show-sdk-path"))
+              raw_class = classify(raw)
+              if not raw_class["absolute"] or raw_class["parent_traversal"]:
+                  raise ValueError("unsafe sdk path")
+              sdk = raw.resolve(strict=True)
+              canonical = classify(sdk)
+              active = pathlib.Path(command("xcode-select", "--print-path")).resolve(strict=True)
+              active_suffix = active.parts[-2:] == ("Contents", "Developer")
+              expected = active / "Platforms" / "iPhoneOS.platform" / "Developer" / "SDKs"
+              linked_to_active = active_suffix and sdk.parent == expected
+              version = command("xcrun", "--sdk", "iphoneos", "--show-sdk-version")
+              if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}", version):
+                  raise ValueError("unexpected sdk version")
+              xcode = command("xcodebuild", "-version").splitlines()
+              if (len(xcode) != 2 or not re.fullmatch(r"Xcode [0-9]+(?:\.[0-9]+){1,2}", xcode[0])
+                  or not re.fullmatch(r"Build version [A-Za-z0-9]+", xcode[1])):
+                  raise ValueError("unexpected xcode identity")
+              result = {"raw": raw_class, "canonical": canonical,
+                        "raw_final_symlink": raw.is_symlink(), "changed_on_resolve": raw != sdk,
+                        "active_developer_suffix_ok": active_suffix, "canonical_parent_matches_active_sdk": linked_to_active,
+                        "sdk_version": version, "xcode_version": xcode[0].removeprefix("Xcode "),
+                        "xcode_build": xcode[1].removeprefix("Build version ")}
+              print("IOS_SDK_IDENTITY_RECEIPT " + json.dumps(result, sort_keys=True), flush=True)
+              if canonical["basename"] == "unknown" or not canonical["suffix_ok"] or not linked_to_active:
+                  print("IOS_SDK_SWIFT_RECEIPT " + json.dumps({"status":"identity_unqualified"}), flush=True)
+                  return 0
+              try:
+                  evidence = inspect_swift(sdk)
+              except OSError:
+                  evidence = {"status":"nofollow_path_unavailable"}
+              print("IOS_SDK_SWIFT_RECEIPT " + json.dumps(evidence, sort_keys=True), flush=True)
+              return 0
+
+          try:
+              raise SystemExit(main())
+          except Exception as exc:
+              print("IOS_SDK_DIAGNOSTIC_ABORT " + json.dumps({"error_type":type(exc).__name__}), flush=True)
+              raise SystemExit(1)
+          PY
