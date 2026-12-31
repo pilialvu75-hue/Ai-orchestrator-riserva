@@ -980,20 +980,59 @@ jobs:
                       "Missing or ambiguous exact two-level plugin import origin")
               return 1
           
+          def app_framework_rpath_values(output):
+              return [load_command_path(block, "path") for block in load_command_blocks(output)
+                      if load_command_type(block) == "LC_RPATH"]
+
           def exact_app_framework_rpaths(output):
               valid = {"@executable_path/Frameworks", "@loader_path/Frameworks"}
-              paths = []
-              for block in load_command_blocks(output):
-                  if load_command_type(block) != "LC_RPATH":
-                      continue
-                  value = load_command_path(block, "path")
-                  require(value in valid, "Unqualified or ambiguous app framework RPATH")
-                  paths.append(value)
+              paths = app_framework_rpath_values(output)
+              require(all(value in valid for value in paths),
+                      "Unqualified or ambiguous app framework RPATH")
               require(len(paths) == len(set(paths)), "Duplicate app framework RPATH")
-              # Both allowed spellings resolve to the *same* shallow app Frameworks
-              # directory because the only allowed loaders are Runner/debug dylib.
+              # Both allowed spellings resolve to the same shallow app Frameworks.
               return len(paths)
-          
+
+          def sdk_swift_framework_directory_absent(module, tool):
+              # SDK evidence only. A matching SDK framework or unsafe path fails
+              # closed; absence does not prove a specific device's dyld behavior.
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unexpected Swift SDK evidence module")
+              raw = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-path", limit=4096).strip()
+              sdk = pathlib.Path(raw)
+              require(sdk.is_absolute() and ".." not in sdk.parts,
+                      "Unexpected iPhoneOS SDK path")
+              sdk = sdk.resolve(strict=True)
+              require(re.fullmatch(r"iPhoneOS[0-9]+(?:\.[0-9]+)*\.sdk", sdk.name) is not None and
+                      sdk.parts[-4:-1] == ("iPhoneOS.platform", "Developer", "SDKs"),
+                      "Unexpected iPhoneOS SDK identity")
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              with contextlib.ExitStack() as stack:
+                  parent = os.open("/", flags)
+                  stack.callback(os.close, parent)
+                  for part in sdk.parts[1:] + ("usr", "lib", "swift"):
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  try:
+                      os.stat(module + ".framework", dir_fd=parent, follow_symlinks=False)
+                  except FileNotFoundError:
+                      return True
+                  return False
+
+          def qualified_release_app_framework_rpaths(output, module, minimum, tool):
+              paths = app_framework_rpath_values(output)
+              if "/usr/lib/swift" not in paths:
+                  return exact_app_framework_rpaths(output), False
+              # Exact Release receipt observed under Xcode; no generic absolute
+              # paths, suffixes, reordering, duplicates or root alternatives.
+              require((15, 0, 0) <= minimum <= (18, 0, 0) and
+                      paths == ["/usr/lib/swift", "@executable_path/Frameworks",
+                                "@loader_path/Frameworks"],
+                      "Unqualified or ambiguous app framework RPATH")
+              require(sdk_swift_framework_directory_absent(module, tool),
+                      "Potential alternate plugin framework in Swift SDK path")
+              return 2, True
+
           def default_toolchain_swift_iphoneos(tool):
               # Exact host compiler path, not a heuristic match on redacted RPATHs.
               try:
@@ -1295,10 +1334,11 @@ jobs:
               loader, commands = exact_external_import_context(module, cls, symbol, app_images, tool)
               # Require the importing image's own exact RPATH. No inherited assumption.
               try:
-                  require(exact_app_framework_rpaths(commands[loader]) > 0,
-                          "Missing exact app Frameworks RPATH on importing image")
-                  if loader != app_images[0]:
-                      exact_app_framework_rpaths(commands[app_images[0]])
+                  require(loader == app_images[0] and len(app_images) == 1,
+                          "Unexpected non-release plugin importing image")
+                  count, swift_system_path = qualified_release_app_framework_rpaths(
+                      commands[loader], module, minimum, tool)
+                  require(count > 0, "Missing exact app Frameworks RPATH on importing image")
               except Exception:
                   try:
                       diagnose_external_after_rpath_failure(
@@ -1312,7 +1352,10 @@ jobs:
                                          entries, staging, minimum, tool)
               print(f"IOS_DEVICE_PLUGIN_EXTERNAL module={module} class={cls} "
                     "twolevel_import=1 same_image_strong_load=1 exact_app_rpath=1 "
-                    "arm64_ios=1 exact_global_definition=1", flush=True)
+                    "arm64_ios=1 exact_global_definition=1 "
+                    f"system_swift_rpath={int(swift_system_path)} "
+                    f"sdk_swift_alternate_absent={int(swift_system_path)} "
+                    "device_dyld_unverified=1", flush=True)
           
           def qualify_plugins(source, images, tool=None, external=None):
               tool = tool or command
