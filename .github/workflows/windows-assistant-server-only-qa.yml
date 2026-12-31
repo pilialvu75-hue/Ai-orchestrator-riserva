@@ -219,17 +219,25 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $testPath = 'test/core/tools/assistant_web_retrieval_pipeline_test.dart'
-          # Pub may refresh the tracked macOS generated registrant even on
-          # Windows. No other pre-existing tracked change is permitted.
+          # Flutter pub get refreshes the generated macOS registrant and
+          # upgrades analysis_options.yaml (observed in the previous guard run).
+          # In this disposable hosted checkout restore just these known files
+          # to HEAD. Never accept or restore an unexpected source mutation.
           $beforePaths = @(& git diff --name-only)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot audit initial tracked diff.' }
-          $allowedGenerated = @('macos/Flutter/GeneratedPluginRegistrant.swift')
+          $knownFlutterChanges = @('analysis_options.yaml', 'macos/Flutter/GeneratedPluginRegistrant.swift')
           foreach ($path in $beforePaths) {
-            if ($path -cnotin $allowedGenerated) {
+            if ($path -cnotin $knownFlutterChanges) {
               throw "Unexpected pre-existing tracked change: $path"
             }
           }
-          Write-Host "Pre-existing allowlisted generated file count: $($beforePaths.Count)"
+          if ($beforePaths.Count -gt 0) {
+            & git restore --source HEAD --worktree -- @beforePaths
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot restore Flutter-generated tracked changes to pinned source.' }
+          }
+          & git diff --quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned tracked source is not clean after known Flutter file restoration.' }
+          Write-Host "Restored known Flutter-generated/lint file count to exact HEAD: $($beforePaths.Count)"
           $outsideBefore = (& git diff --binary -- . ":(exclude)$testPath" | Out-String)
           if ($LASTEXITCODE -ne 0) { throw 'Cannot read initial tracked diff.' }
           & git diff --quiet -- $testPath
@@ -293,7 +301,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $changedTest.Count -ne 1 -or $changedTest[0] -cne $testPath) {
             throw 'Expected diagnostic-only tracked fixture change.'
           }
-          Write-Host 'Only ephemeral test fixture changed; prior generated diff preserved.'
+          Write-Host 'Only ephemeral test fixture changed; all other tracked files match pinned HEAD.'
 
       - name: Real public source and DuckDuckGo discovery evidence (synthetic query, no AI)
         shell: pwsh
