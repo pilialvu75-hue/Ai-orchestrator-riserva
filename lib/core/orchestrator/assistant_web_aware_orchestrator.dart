@@ -509,6 +509,15 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       return;
     }
     final query = AssistantWebSearchPolicy.extractQuery(topic).trim();
+    // Newly recognized implicit plural release queries must also pass the
+    // conservative public gate before protected HYBRID offers a Web review.
+    // Preserve the established review path for explicit Internet commands.
+    if (AssistantWebSearchPolicy.isPluralReleaseListQuery(topic) &&
+        !AssistantWebSearchPolicy.isExplicitSearchCommand(input) &&
+        AssistantPublicQueryPolicy.admit(query) != query) {
+      yield _webUnavailable(topic, 'web_query_not_admitted');
+      return;
+    }
     final review = _hybridWebQueryReview;
     if (query.isEmpty || query.length > 500 || review == null) {
       yield _webUnavailable(topic, 'web_consent_required');
@@ -759,6 +768,21 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     // Only prior user-supplied public sports topics may resolve short follow-ups.
     final query = verificationQuery ?? sportsFollowUpQuery ??
         AssistantWebSearchPolicy.extractQuery(input);
+    // The newly recognized plural-release list must satisfy the existing
+    // conservative public-query gate before any previously absent lookup.
+    // Other Local questions keep the existing policy; protected HYBRID already
+    // has its own source-specific approval path and cannot arrive here.
+    final pluralRelease = AssistantWebSearchPolicy.isPluralReleaseListQuery(input);
+    final pluralMode = _runtimeSettingsService.runtimeMode;
+    bool pluralRequestActive() => _runtimeSettingsService.runtimeMode == pluralMode &&
+        !_gatedHybrid && (AssistantWebSearchPolicy.isExplicitSearchCommand(input) ||
+          _runtimeSettingsService.automaticPublicWeb);
+    String pluralUnavailable() => '${systemPrompt ?? ''}\n\n[WEB SEARCH UNAVAILABLE]\n'
+        'Public Web search was not approved. Do not invent current facts.';
+    if (pluralRelease &&
+        (AssistantPublicQueryPolicy.admit(query) != query || !pluralRequestActive())) {
+      return pluralUnavailable();
+    }
     RuntimeEventLog.instance.emit(
       '[ASSISTANT_WEB_ENRICH] session=$sessionId mode=${local ? 'local' : 'hybrid'} '
       'action=search query_chars=${query.length}',
@@ -771,11 +795,14 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     try {
       final result = official
           ? await _webSearchTool.executeOfficialSourceQuery(query: query)
-          : await _webSearchTool.execute(<String, dynamic>{
-        'query': query,
-        'limit': _maxResults,
-      });
+          : pluralRelease
+              ? await _webSearchTool.executeApprovedQuery(
+                  query: query, isRequestActive: pluralRequestActive)
+              : await _webSearchTool.execute(<String, dynamic>{
+                  'query': query, 'limit': _maxResults,
+                });
 
+      if (pluralRelease && !pluralRequestActive()) return pluralUnavailable();
       final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
       if (!result.success || result.output.trim().isEmpty ||
           (mandatoryEvidence && !opened)) {
