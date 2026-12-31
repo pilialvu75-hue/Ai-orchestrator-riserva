@@ -208,15 +208,16 @@ function extrusionSettings(text) {
         nozzle>=0.1 && nozzle<=1 && Number(config.get('z_offset'))===0 &&
         ['0','1'].includes(config.get('use_relative_e_distances')) && Number(config.get('extrusion_multiplier'))===1))
     throw Error('profile');
-  return {automatic:config.get('support_material')==='1' && config.get('support_material_auto')==='1',
+  return {supportDeclared:['0','1'].includes(config.get('support_material')),
+    automatic:config.get('support_material')==='1' && config.get('support_material_auto')==='1',
     first,layer,filament,nozzle,relative:config.get('use_relative_e_distances')==='1'};
 }
 
 // Absolute XYZ, single-tool PrusaSlicer G-code. Never execute machine commands.
 export function auditPaths(text,review,centre) {
-  const {first,layer,filament,nozzle,relative,automatic}=extrusionSettings(text);
+  const {first,layer,filament,nozzle,relative,automatic,supportDeclared}=extrusionSettings(text);
   const {dimensions_mm:size,nozzle_mm}=review.intended_print;
-  if ((!review.defects.length && !automatic && !text.startsWith('; AIVEXUS FDM preview v1\n')) || Math.abs(nozzle-nozzle_mm)>1e-6 || centre.length!==2 ||
+  if ((!review.defects.length && !supportDeclared && !text.startsWith('; AIVEXUS FDM preview v1\n')) || Math.abs(nozzle-nozzle_mm)>1e-6 || centre.length!==2 ||
       centre.some(n=>!Number.isFinite(n))) throw Error('profile');
   // The local fine profile absorbs a short tip in the preceding layer.
   // Verify the exact top, bead height and printer limits before using it.

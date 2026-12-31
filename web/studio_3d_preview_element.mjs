@@ -366,7 +366,7 @@ class AivexusStlPreview extends HTMLElement {
           <a data-path-copy hidden download="studio-3d-fdm.stl">${language==='fr'?'Télécharger le STL renforcé':'Scarica STL rinforzato'}</a>
           <p>${language==='fr'?'Après découpage, ajoutez le G-code texte PrusaSlicer 2.x du même objet. Un seul objet non pivoté, couches constantes, extrusion absolue ou relative. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta o relativa. Indica il centro XY in mm.'}</p>
           <p>${language==='fr'?'Pour les surplombs, activez les supports automatiques dans PrusaSlicer. Contrôlez les contacts avant impression.':'Per gli sbalzi attiva i supporti automatici in PrusaSlicer. Verifica i punti di contatto prima della stampa.'}
-            <a download="supporti-automatici.ini" href="data:text/plain;charset=utf-8,support_material%20%3D%201%0Asupport_material_auto%20%3D%201%0Asupport_material_buildplate_only%20%3D%200%0Asupport_material_threshold%20%3D%2045%0Asupport_material_interface_layers%20%3D%203%0A">${language==='fr'?'Télécharger les réglages de support PrusaSlicer':'Scarica impostazioni supporti PrusaSlicer'}</a>
+            <a download="supporti-automatici.ini" data-support-preset>${language==='fr'?'Télécharger les réglages de support PrusaSlicer':'Scarica impostazioni supporti PrusaSlicer'}</a>
           </p>
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
@@ -425,6 +425,18 @@ class AivexusStlPreview extends HTMLElement {
     // Each selection owns one worker. Changing the mesh also clears the old
     // slice, so a report from another scale cannot be mistaken for this one.
     const auditPanel=root.querySelector('[data-path-check]');
+    // Match the STL download flow: embedded browsers can ignore data links.
+    const preset=auditPanel.querySelector('[data-support-preset]');
+    const settings=[
+      'support_material = 1',
+      'support_material_auto = 1',
+      'support_material_buildplate_only = 0',
+      'support_material_threshold = 45',
+      'support_material_interface_layers = 3'
+    ].join('\n')+'\n';
+    const presetUrl=URL.createObjectURL(new Blob([settings],{type:'text/plain;charset=utf-8'}));
+    preset.href=presetUrl;
+    requests.signal.addEventListener('abort',()=>URL.revokeObjectURL(presetUrl),{once:true});
     const auditStl=auditPanel.querySelector('[data-input-mesh]');
     const auditCode=auditPanel.querySelector('[data-input-path]');
     const auditResult=auditPanel.querySelector('[data-path-status]');
