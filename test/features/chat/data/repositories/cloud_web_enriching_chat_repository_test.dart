@@ -11,6 +11,107 @@ import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repositor
 
 void main() {
   group('CloudWebEnrichingChatRepository', () {
+    const verification = 'cerca in internet e conferma l’ultima risposta';
+    const topic = 'Chi è il presidente attuale degli Stati Uniti?';
+    List<ChatMessage> history(String user, {List<ChatAttachment> attachments = const []}) => [
+      ChatMessage(id:'user1',sessionId:'s1',role:'user',content:user,timestamp:1,attachments:attachments),
+      const ChatMessage(id:'assistant1',sessionId:'s1',role:'assistant',content:'Fixture WRONG assistant answer',timestamp:2),
+    ];
+    for (final (label, messages, expectedQuery) in [
+      ('prior public topic', history(topic), topic),
+      ('no prior topic', <ChatMessage>[], null),
+      ('private previous question', history('Qual è il mio indirizzo?'), null),
+      ('attached previous question', history(topic, attachments: const [ChatAttachment(id:'file',type:ChatAttachmentType.file,path:'fixture.txt',name:'fixture.txt')]), null),
+      ('ambiguous latest user turn', [...history(topic), ...history('ciao')], null),
+      ('verification bridge', [...history(topic), ...history('fonti')], topic),
+      ('already persisted identical verification bridge', [...history(topic), ...history(verification)], topic),
+      ('exactly three bridges', [...history(topic), ...history('fonti'), ...history(verification), ...history('cerca in internet')], topic),
+      ('four bridges refuse stale topic', [...history(topic), ...history('fonti'), ...history(verification), ...history('cerca in internet'), ...history('fonti')], null),
+      ('pending UI row is not a trusted persisted topic', [...history(topic), const ChatMessage(id:'pending-user-fixture',sessionId:'s1',role:'user',content:verification,timestamp:3)], null),
+      ('foreign session row is a boundary', [...history(topic), const ChatMessage(id:'foreign',sessionId:'s2',role:'user',content:topic,timestamp:3)], null),
+      ('debug row is a boundary', [...history(topic), const ChatMessage(id:'debug-lab-fixture',sessionId:'s1',role:'user',content:topic,timestamp:3)], null),
+    ]) {
+      test('cloud explicit verification $label rejects bare discovery', () async {
+        final delegate = _CapturingChatRepository(messages:messages);
+        final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'Unopened fixture snippet'));
+        final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>AiRuntimeMode.cloud);
+        await repository.sendMessage(sessionId:'s1',userPrompt:verification);
+        expect(tool.lastQuery,expectedQuery);
+        expect(tool.calls,expectedQuery==null?0:1);
+        expect(delegate.lastSystemPrompt,contains('[WEB SEARCH UNAVAILABLE]'));
+        expect(delegate.lastSystemPrompt,isNot(contains('Fixture WRONG assistant answer')));
+        expect(delegate.lastUserPrompt,verification);
+      });
+    }
+
+    test('cloud explicit verification accepts opened synthetic source only', () async {
+      final delegate = _CapturingChatRepository(messages:history(topic));
+      final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'Synthetic opened receipt', metadata:{'source_pages':[{'url':'https://example.test/office','text':'Synthetic evidence'}]}));
+      final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>AiRuntimeMode.cloud);
+      await repository.sendMessage(sessionId:'s1',userPrompt:verification);
+      expect(tool.lastQuery,topic);
+      expect(delegate.lastSystemPrompt,contains('[WEB SEARCH RESULTS]'));
+      expect(delegate.lastSystemPrompt,isNot(contains('[WEB SEARCH UNAVAILABLE]')));
+      expect(delegate.lastUserPrompt,verification);
+    });
+
+    test('cloud explicit verification respects existing consent and mode gates', () async {
+      for (final (mode, gated) in [(AiRuntimeMode.cloud,true),(AiRuntimeMode.local,false),(AiRuntimeMode.hybrid,false)]) {
+        final delegate = _CapturingChatRepository(messages:history(topic));
+        final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'not used'));
+        final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>mode,consentGatedAssistantCloud:gated);
+        await repository.sendMessage(sessionId:'s1',userPrompt:verification);
+        expect(tool.calls,0);
+        expect(delegate.historyReads,0);
+        expect(delegate.lastUserPrompt,verification);
+      }
+    });
+
+    test('cloud explicit verification mode revoked while history is pending', () async {
+      var mode = AiRuntimeMode.cloud;
+      final pendingHistory = Completer<List<ChatMessage>>();
+      final delegate = _CapturingChatRepository(historyFuture:pendingHistory.future);
+      final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'not used'));
+      final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>mode);
+      final send = repository.sendMessage(sessionId:'s1',userPrompt:verification);
+      expect(delegate.historyReads,1);
+      expect(delegate.sendCalls,0);
+      mode = AiRuntimeMode.hybrid;
+      pendingHistory.complete(history(topic));
+      await send;
+      expect(tool.calls,0);
+      expect(delegate.lastSystemPrompt,contains('[WEB SEARCH UNAVAILABLE]'));
+    });
+
+    test('cloud explicit verification mode revoked during source lookup', () async {
+      var mode = AiRuntimeMode.cloud;
+      final delegate = _CapturingChatRepository(messages:history(topic));
+      final tool = _LeaseSearchTool();
+      final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>mode);
+      final send = repository.sendMessage(sessionId:'s1',userPrompt:verification);
+      await tool.started.future;
+      expect(tool.active!(),true);
+      mode = AiRuntimeMode.local;
+      expect(tool.active!(),false);
+      tool.result.complete(const ToolResult(toolId:'web_search', output:'Late source must not be used', metadata:{'source_pages':[{'url':'https://example.test/office','text':'Synthetic evidence'}]}));
+      await send;
+      expect(delegate.lastSystemPrompt,contains('[WEB SEARCH UNAVAILABLE]'));
+      expect(delegate.lastSystemPrompt,isNot(contains('Late source')));
+    });
+
+    test('cloud explicit verification DB lookup failure is fail closed', () async {
+      final pendingHistory = Completer<List<ChatMessage>>();
+      final delegate = _CapturingChatRepository(historyFuture:pendingHistory.future);
+      final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'not used'));
+      final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>AiRuntimeMode.cloud);
+      final send = repository.sendMessage(sessionId:'s1',userPrompt:verification);
+      pendingHistory.completeError(StateError('Synthetic database failure'));
+      await send;
+      expect(tool.calls,0);
+      expect(delegate.lastSystemPrompt,contains('[WEB SEARCH UNAVAILABLE]'));
+      expect(delegate.lastSystemPrompt,isNot(contains('database failure')));
+    });
+
     test('injects fresh web context before explicit Cloud inference', () async {
       final delegate = _CapturingChatRepository();
       final tool = _FakeWebSearchTool(
@@ -320,12 +421,18 @@ final class _FakeWebSearchTool implements Tool {
 }
 
 final class _CapturingChatRepository implements ChatRepository {
+  _CapturingChatRepository({this.messages = const [], this.historyFuture});
+  final List<ChatMessage> messages;
+  final Future<List<ChatMessage>>? historyFuture;
   int sendCalls = 0;
+  int historyReads = 0;
+  String? lastUserPrompt;
   String? lastSystemPrompt;
 
   @override
   Future<List<ChatMessage>> getMessages(String sessionId) async {
-    return const <ChatMessage>[];
+    historyReads++;
+    return historyFuture == null ? messages : await historyFuture!;
   }
 
   @override
@@ -338,6 +445,7 @@ final class _CapturingChatRepository implements ChatRepository {
     void Function(String notice)? onRuntimeNotice,
   }) async {
     sendCalls++;
+    lastUserPrompt = userPrompt;
     lastSystemPrompt = systemPrompt;
     return ChatMessage(
       id: 'assistant-$sendCalls',
