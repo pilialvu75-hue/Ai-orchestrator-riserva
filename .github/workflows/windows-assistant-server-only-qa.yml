@@ -18,6 +18,7 @@ jobs:
     # One reviewed source revision and one owner-requested branch. No release
     # workflow, deployment, desktop executor, installer, signing or artifact.
     if: >-
+      github.event.action == 'opened' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.head_ref == 'qa/windows-assistant-server-only-20261231' &&
       github.event.pull_request.base.sha == 'b533b28db5d37372f7bb64063b016cb1fe4c89b3'
@@ -165,3 +166,63 @@ jobs:
             "Live/STT and response contracts tested with fixtures, no microphone, audio call, or provider keys."
             "No app launched, installer built, raw artifact uploaded, release, OTA, or device deployment."
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+  qualify-public-web:
+    # Separate targeted run on this branch update; never rebuild the successful
+    # full server QA job merely to exercise the opt-in public network fixture.
+    if: >-
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'qa/windows-assistant-server-only-20261231' &&
+      github.event.pull_request.base.sha == 'b533b28db5d37372f7bb64063b016cb1fe4c89b3'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact reviewed web source
+        uses: actions/checkout@v6
+        with:
+          ref: b533b28db5d37372f7bb64063b016cb1fe4c89b3
+          persist-credentials: false
+
+      - name: Verify source and direct DNS capability
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $sha -cne 'b533b28db5d37372f7bb64063b016cb1fe4c89b3') {
+            throw 'Unexpected source SHA; refusing public network smoke.'
+          }
+          # Do not log addresses or alter resolver/proxy/SSRF protections.
+          try {
+            $count = @([System.Net.Dns]::GetHostAddresses('github.com')).Count
+            Write-Host "Direct configured DNS resolved public GitHub hostname: $($count -gt 0)"
+          } catch {
+            Write-Host 'Direct configured DNS could not resolve public GitHub hostname.'
+          }
+
+      - name: Qualify Windows ZIP extraction for Flutter
+        shell: bash
+        run: bash tool/prepare_windows_flutter_zip.sh
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Real public source and DuckDuckGo discovery evidence (synthetic query, no AI)
+        shell: pwsh
+        run: |
+          # Existing opt-in test only; real DNS-pinned production reader and
+          # actual DuckDuckGo Lite/fallback. Fixed public GitHub CLI query only.
+          flutter test --no-pub --reporter expanded --dart-define=AIVEXUS_PUBLIC_WEB_SMOKE=true --plain-name 'live public-only source and discovery match the current release' test/core/tools/assistant_web_retrieval_pipeline_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Public network smoke did not qualify; inspect exact failing assertion. Do not retry blindly.' }
+          & {
+            'Public source reader and actual discovery opened official current GitHub CLI evidence.'
+            'Only one fixed public query; no AI request, user data or credentials.'
+            'Not a response-quality or physical-device test. No binary or report artifact uploaded.'
+          } | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
