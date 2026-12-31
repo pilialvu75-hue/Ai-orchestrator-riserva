@@ -1002,10 +1002,30 @@ jobs:
               sdk = pathlib.Path(raw)
               require(sdk.is_absolute() and ".." not in sdk.parts,
                       "Unexpected iPhoneOS SDK path")
-              sdk = sdk.resolve(strict=True)
-              require(re.fullmatch(r"iPhoneOS[0-9]+(?:\.[0-9]+)*\.sdk", sdk.name) is not None and
-                      sdk.parts[-4:-1] == ("iPhoneOS.platform", "Developer", "SDKs"),
-                      "Unexpected iPhoneOS SDK identity")
+              raw_sdk = sdk
+              sdk = raw_sdk.resolve(strict=True)
+              suffix = ("iPhoneOS.platform", "Developer", "SDKs")
+              require(sdk.parts[-4:-1] == suffix, "Unexpected iPhoneOS SDK identity")
+              versioned = re.fullmatch(r"iPhoneOS[0-9]+(?:\.[0-9]+)*\.sdk", sdk.name) is not None
+              if not versioned:
+                  # Observed Xcode 16.4/SDK18.5 runner: versioned SDK alias is
+                  # a final symlink to canonical iPhoneOS.sdk in the same SDKs.
+                  # Verify exact active developer directory and reported SDK
+                  # version before admitting this single alternative identity.
+                  reported = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-version",
+                                  limit=1024).strip()
+                  active = pathlib.Path(tool("xcode-select", "--print-path", limit=4096).strip())
+                  require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}", reported) is not None and
+                          active.is_absolute() and ".." not in active.parts,
+                          "Unexpected active iPhoneOS SDK identity")
+                  active = active.resolve(strict=True)
+                  require(active.parts[-2:] == ("Contents", "Developer") and
+                          sdk.name == "iPhoneOS.sdk" and
+                          raw_sdk.name == "iPhoneOS" + reported + ".sdk" and
+                          raw_sdk.parts[-4:-1] == suffix and raw_sdk.is_symlink() and
+                          raw_sdk.parent.resolve(strict=True) == sdk.parent and
+                          sdk.parent == active / "Platforms" / "iPhoneOS.platform" / "Developer" / "SDKs",
+                          "Unexpected iPhoneOS SDK alias identity")
               flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
               with contextlib.ExitStack() as stack:
                   parent = os.open("/", flags)
@@ -1016,6 +1036,10 @@ jobs:
                   try:
                       os.stat(module + ".framework", dir_fd=parent, follow_symlinks=False)
                   except FileNotFoundError:
+                      identity = "versioned" if versioned else "verified_version_alias"
+                      print(f"IOS_DEVICE_SDK_SWIFT_ALTERNATE module={module} "
+                            f"sdk_identity={identity} alternate_absent=1 device_dyld_unverified=1",
+                            flush=True)
                       return True
                   return False
 
