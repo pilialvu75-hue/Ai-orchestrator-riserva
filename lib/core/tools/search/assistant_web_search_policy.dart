@@ -85,6 +85,9 @@ abstract final class AssistantWebSearchPolicy {
   /// A generic failure must not be presented as a verified factual answer.
   static String unavailableEvidenceMessage(String prompt) {
     if (isSportsScheduleQuery(prompt)) return unavailableScheduleMessage(prompt);
+    if (isExplicitAnswerVerification(prompt)) {
+      return 'Non posso confermare questa informazione senza fonti aggiornate. La verifica Web non è disponibile.';
+    }
     final value = prompt.toLowerCase();
     if (RegExp(r'\b(?:qual[ei]?|chi|oggi|domani|quanto|prezzo|meteo|notizie|leggi|treni|voli|come|cosa)\b').hasMatch(value)) {
       return 'Non posso confermare questa informazione senza fonti aggiornate. La verifica Web non è disponibile.';
