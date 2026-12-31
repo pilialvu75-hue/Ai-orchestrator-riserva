@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_official_source_catalogue.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/fallback_search_provider.dart';
 import 'package:ai_orchestrator/core/tools/search/search_cache.dart';
@@ -16,6 +17,7 @@ class WebSearchTool implements Tool {
     SearchProvider? searchProvider,
     SearchCache? searchCache,
     AssistantPublicWebReader? publicSourceReader,
+    this.enableOfficialSourceCatalogue = false,
     this.maxResults = 5,
     this.includeErrorDetailsInDiagnostics = true,
     Duration timeout = const Duration(seconds: 5),
@@ -34,6 +36,7 @@ class WebSearchTool implements Tool {
   static const int _maxAttemptedPages = 4;
   static const int _maxPageChars = 2400;
   final int maxResults;
+  final bool enableOfficialSourceCatalogue;
 
   /// Existing callers keep detailed diagnostics by default. Assistant can turn
   /// this off so provider exceptions cannot copy a query-bearing URL into the
@@ -61,9 +64,29 @@ class WebSearchTool implements Tool {
     required bool Function() isRequestActive,
   }) => _execute({'query': query}, isRequestActive: isRequestActive);
 
+  /// Call only from the Assistant's explicit public-query path, after any
+  /// required Web review. Model-authored JSON cannot select this route.
+  SearchResult? matchOfficialSource(String query) =>
+      enableOfficialSourceCatalogue && _publicSourceReader != null
+          ? AssistantOfficialSourceCatalogue.match(query) : null;
+
+  Future<ToolResult> executeOfficialSourceQuery({
+    required String query,
+    bool Function()? isRequestActive,
+  }) async {
+    final source = matchOfficialSource(query);
+    if (source == null) {
+      return const ToolResult(toolId: 'web_search', output: '', success: false,
+        metadata: {'failure_reason': 'official_source_not_matched'});
+    }
+    return _execute({'query': query}, isRequestActive: isRequestActive,
+      officialSource: source);
+  }
+
   Future<ToolResult> _execute(
     Map<String, dynamic> params, {
     bool Function()? isRequestActive,
+    SearchResult? officialSource,
   }) async {
     if (isRequestActive?.call() == false) return _cancelled();
     final query = (params['query'] as String?)?.trim() ?? '';
@@ -87,17 +110,17 @@ class WebSearchTool implements Tool {
     }
 
     try {
-      final cachedEntry = _searchCache?.get(query);
+      final cachedEntry = officialSource == null ? _searchCache?.get(query) : null;
       final cached = cachedEntry != null && cachedEntry.isNotEmpty
           ? cachedEntry : null;
       RuntimeEventLog.instance.emit(
-        cached != null
+        officialSource != null ? '[WEBSEARCH_DIRECT_OFFICIAL_SOURCE]' : cached != null
             ? '[WEBSEARCH_CACHE_HIT] query_chars=${query.length}'
             : '[WEBSEARCH_CACHE_MISS] query_chars=${query.length}',
       );
       final provider = _searchProvider;
       var withinBudget = true;
-      final results = cached ??
+      final results = officialSource != null ? [officialSource] : cached ??
           await (provider is FallbackSearchProvider
               ? provider.searchWhileActive(query, limit: searchResultsLimit,
                   isActive: () => withinBudget && isRequestActive?.call() != false)
@@ -111,7 +134,7 @@ class WebSearchTool implements Tool {
             },
           );
       if (isRequestActive?.call() == false) return _cancelled();
-      if (_searchCache != null && cached == null && results.isNotEmpty) {
+      if (officialSource == null && _searchCache != null && cached == null && results.isNotEmpty) {
         _searchCache.put(query, results);
       }
 
@@ -138,8 +161,20 @@ class WebSearchTool implements Tool {
       // Only the Assistant-owned tool is configured with a reader. Search
       // results are discovery, not verified claims. Read a bounded number of
       // distinct public destinations using the existing hardened transport.
-      final pages = await _readRankedPages(limited, isRequestActive: isRequestActive);
+      final fetched = await _readRankedPages(limited, isRequestActive: isRequestActive, officialSource: officialSource);
+      final pages = officialSource == null ? fetched : fetched.where(
+        (page) => AssistantOfficialSourceCatalogue.acceptsDestination(
+          officialSource, page['url'] ?? ''),
+      ).toList(growable: false);
       if (isRequestActive?.call() == false) return _cancelled();
+      if (officialSource != null && pages.isEmpty) {
+        RuntimeEventLog.instance.emit(
+          '[WEBSEARCH_EXIT] success=false reason=official_source_unavailable',
+        );
+        return const ToolResult(toolId: 'web_search', output: '', success: false,
+          metadata: {'failure_reason': 'official_source_unavailable',
+            'discovery_route': 'official_catalogue', 'source_pages_read': 0});
+      }
       final buffer = StringBuffer()..writeln('Query: $query');
       if (_publicSourceReader != null) {
         buffer.writeln('Source reading: ${pages.length} page excerpt(s) retrieved; '
@@ -170,6 +205,7 @@ class WebSearchTool implements Tool {
         output: buffer.toString().trimRight(),
         success: true,
         metadata: <String, Object?>{
+          if (officialSource != null) 'discovery_route': 'official_catalogue',
           if (_publicSourceReader != null) 'source_pages_read': pages.length,
           if (_publicSourceReader != null) 'source_pages': pages,
           'results': limited
@@ -243,6 +279,7 @@ class WebSearchTool implements Tool {
   Future<List<Map<String, String>>> _readRankedPages(
     List<SearchResult> results, {
     bool Function()? isRequestActive,
+    SearchResult? officialSource,
   }) async {
     final reader = _publicSourceReader;
     if (reader == null) return const [];
@@ -254,7 +291,10 @@ class WebSearchTool implements Tool {
       if (link == null) continue;
       final host = link.url.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
       if (!hosts.add(host)) continue;
-      selected.add(link);
+      selected.add(officialSource == null ? link : link.withDestinationPolicy(
+        (destination) => AssistantOfficialSourceCatalogue.acceptsDestination(
+          officialSource, destination.toString()),
+      ));
       if (selected.length >= _maxAttemptedPages) break;
     }
     var attempted = 0;
