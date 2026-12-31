@@ -1,7 +1,17 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:ai_orchestrator/app/integrations/assistant_workshop_public_web_reader.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_pinned_dns_resolver.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_public_web_page_fetcher.dart';
+import 'package:ai_orchestrator/core/error/failures.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
+import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_event.dart';
+import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_state.dart';
+import 'package:ai_orchestrator/core/orchestrator/state_engine/orchestrator_state_engine.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
@@ -11,6 +21,131 @@ import 'package:ai_orchestrator/features/chat/domain/repositories/chat_repositor
 
 void main() {
   group('CloudWebEnrichingChatRepository', () {
+    for (final revokeDuringDns in [true, false]) {
+      test('revoked explicit Cloud direct URL stops before second route (DNS=$revokeDuringDns)', () async {
+        var mode = AiRuntimeMode.cloud;
+        final pending = Completer<void>();
+        final started = Completer<void>();
+        var gets = 0;
+        final client = MockClient((req) async {
+          gets++;
+          expect(req.url.toString(), 'https://example.com/');
+          expect(req.method, 'GET');
+          if (!revokeDuringDns) {
+            started.complete();
+            await pending.future;
+          }
+          return http.Response('<main>Late public fixture content</main>', 200,
+              headers: {'content-type':'text/html'});
+        });
+        addTearDown(client.close);
+        final dns = WorkshopPinnedDnsResolver(lookup: (_) async {
+          if (revokeDuringDns) {
+            started.complete();
+            await pending.future;
+          }
+          return [InternetAddress('93.184.216.34')];
+        });
+        final reader = AssistantWorkshopPublicWebReader.forTesting(
+          WorkshopPublicWebPageFetcher(client:client, resolver:dns.resolve,
+            timeout:const Duration(seconds:2), preferMainContent:true));
+        final delegate = _CapturingChatRepository();
+        final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'unused'));
+        final repository = CloudWebEnrichingChatRepository(delegate:delegate,
+          webSearchTool:tool, runtimeMode:() => mode, publicWebReader:reader);
+        final send = repository.sendMessage(sessionId:'direct-url-revoked',
+          userPrompt:'Leggi https://example.com/');
+        final outcome = send.then<Object>((value) => value, onError: (Object error) => error);
+        await started.future;
+        mode = AiRuntimeMode.hybrid;
+        pending.complete();
+        final result = await outcome;
+        expect(gets, revokeDuringDns ? 0 : 1, reason:'Revocation during DNS must stop the initial GET');
+        expect(delegate.sendCalls,0,reason:'Do not re-enter the newly selected mode with the old URL');
+        expect(delegate.lastSystemPrompt,isNull);
+        expect(tool.calls,0);
+        expect(result, isA<Failure>().having((f) => f.message, 'message', contains('AI mode changed')));
+      });
+    }
+
+    for (final status in [200, 503]) {
+      test('active explicit Cloud direct URL preserves existing delegate path ($status)', () async {
+        var gets = 0;
+        final client = MockClient((req) async {
+          gets++;
+          expect(req.url.toString(),'https://example.com/');
+          expect(req.method,'GET');
+          return http.Response('<main>Active public fixture content</main>',status,
+              headers:{'content-type':'text/html'});
+        });
+        addTearDown(client.close);
+        final dns = WorkshopPinnedDnsResolver(lookup: (_) async =>
+            [InternetAddress('93.184.216.34')]);
+        final reader = AssistantWorkshopPublicWebReader.forTesting(
+          WorkshopPublicWebPageFetcher(client:client,resolver:dns.resolve,
+            timeout:const Duration(seconds:2), preferMainContent:true));
+        final delegate = _CapturingChatRepository();
+        final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'unused'));
+        final repository = CloudWebEnrichingChatRepository(delegate:delegate,
+          webSearchTool:tool, runtimeMode:() => AiRuntimeMode.cloud, publicWebReader:reader);
+        await repository.sendMessage(sessionId:'direct-url-active',
+          userPrompt:'Leggi https://example.com/');
+        expect(gets,1);
+        expect(delegate.sendCalls,1);
+        expect(tool.calls,0);
+        if (status == 200) {
+          expect(delegate.lastSystemPrompt,contains('Active public fixture content'));
+        } else {
+          expect(delegate.lastSystemPrompt,contains('could not be read'));
+          expect(delegate.lastSystemPrompt,isNot(contains('Active public fixture content')));
+        }
+      });
+    }
+
+    test('actual state engine exposes cancelled direct URL and recovers persisted history', () async {
+      var mode = AiRuntimeMode.cloud;
+      final pending = Completer<void>();
+      final started = Completer<void>();
+      final client = MockClient((req) async {
+        started.complete();
+        await pending.future;
+        return http.Response('<main>Late public fixture content</main>',200,
+            headers:{'content-type':'text/html'});
+      });
+      addTearDown(client.close);
+      final dns = WorkshopPinnedDnsResolver(lookup: (_) async =>
+          [InternetAddress('93.184.216.34')]);
+      final reader = AssistantWorkshopPublicWebReader.forTesting(
+        WorkshopPublicWebPageFetcher(client:client,resolver:dns.resolve,
+          timeout:const Duration(seconds:2), preferMainContent:true));
+      const earlier = ChatMessage(id:'old',sessionId:'direct-url-ui',role:'assistant',content:'Earlier saved answer',timestamp:1);
+      final delegate = _CapturingChatRepository(messages:const [earlier]);
+      final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'unused'));
+      final repository = CloudWebEnrichingChatRepository(delegate:delegate,
+        webSearchTool:tool, runtimeMode:() => mode, publicWebReader:reader);
+      final engine = OrchestratorStateEngine(chatRepository:repository);
+      addTearDown(engine.close);
+      final initial = engine.stream.firstWhere((s) => s is ChatLoaded);
+      engine.add(const LoadMessagesEvent(sessionId:'direct-url-ui'));
+      await initial;
+      final recovered = engine.stream.firstWhere((s) => s is ChatLoaded &&
+          (s.runtimeMessage?.contains('AI mode changed') ?? false) &&
+          s.messages.length == 1 && s.messages.single.id == earlier.id);
+      engine.add(const SendMessageEvent(sessionId:'direct-url-ui',
+        userPrompt:'Leggi https://example.com/'));
+      await started.future;
+      mode = AiRuntimeMode.hybrid;
+      pending.complete();
+      final terminal = await recovered.timeout(const Duration(seconds:3)) as ChatLoaded;
+      expect(terminal.messages, [earlier]);
+      expect(terminal.messages.any((m)=>m.isPending), isFalse);
+      expect(terminal.runtimeMessage, 'Web request cancelled because the AI mode changed. Please resend.');
+      expect(terminal.suggestOpeningSettings,isFalse);
+      expect(delegate.sendCalls,0);
+      expect(delegate.lastSystemPrompt,isNull);
+      expect(tool.calls,0);
+    });
+
     const verification = 'cerca in internet e conferma l’ultima risposta';
     const topic = 'Chi è il presidente attuale degli Stati Uniti?';
     List<ChatMessage> history(String user, {List<ChatAttachment> attachments = const []}) => [
