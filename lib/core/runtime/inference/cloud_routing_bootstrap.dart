@@ -117,6 +117,7 @@ abstract final class CloudRoutingBootstrap {
       ),
       searchCache: ExpiringSearchCache(),
       publicSourceReader: publicWebReader,
+      enableOfficialSourceCatalogue: true,
       includeErrorDetailsInDiagnostics: false,
     );
 
