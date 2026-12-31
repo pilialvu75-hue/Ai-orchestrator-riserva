@@ -485,3 +485,1003 @@ jobs:
           PY
           assert_qualification_sources
           echo 'Simulator process smoke completed; no UI interaction, inference request, signing, upload or release.'
+
+  physical-device-build:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: false
+      - name: Verify identical simulator and physical setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          
+          def split_once(text, marker):
+              if text.count(marker) != 1:
+                  raise RuntimeError("Unexpected iOS job parity marker")
+              return text.split(marker, 1)
+          
+          def verify_parity(text):
+              _, jobs = split_once(text, "\n  simulator-build:\n")
+              simulator, physical = split_once(jobs, "\n  physical-device-build:\n")
+              sim_step = "      - name: Qualify unsigned simulator in a disposable exact-commit worktree\n"
+              physical_step = "      - name: Qualify physical device compile in a disposable exact-commit worktree\n"
+              parity_step = "      - name: Verify identical simulator and physical setup\n"
+              shared_end = "          run_ios_only flutter test test/native/runtime/ios_local_runtime_factory_test.dart\n"
+              sim_setup, sim_body = split_once(simulator, sim_step)
+              physical_setup, _ = split_once(physical, parity_step)
+              _, physical_body = split_once(physical, physical_step)
+              sim_shared, _ = split_once(sim_body, shared_end)
+              physical_shared, _ = split_once(physical_body, shared_end)
+              if sim_setup != physical_setup or sim_shared != physical_shared:
+                  raise RuntimeError("Simulator/physical setup drift")
+              print("iOS job setup and isolated source/lockfile guard parity verified")
+          
+          verify_parity(pathlib.Path(".github/workflows/ios-simulator-qualification.yml").read_text())
+          PY
+      - name: Qualify physical device compile in a disposable exact-commit worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="$(pwd -P)"
+          checked_commit="$(git rev-parse HEAD)"
+          assert_original_clean() {
+            test "$(git -C "$original" rev-parse HEAD)" = "$checked_commit" || return 1
+            git -C "$original" diff --exit-code HEAD -- . || return 1
+            test -z "$(git -C "$original" status --porcelain --untracked-files=all)" || return 1
+          }
+          assert_original_clean
+          trap 'status=$?; assert_original_clean || status=1; exit "$status"' EXIT
+          flutter --version --machine | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["frameworkRevision"] == "6a19cca56475dbfba1478ee68d7bd0c2ef891da1", "Unexpected Flutter revision"; print("Flutter framework revision verified")'
+          xcodebuild -version
+          staging="$(mktemp -d "$RUNNER_TEMP/aio-ios-qualification.XXXXXX")"
+          qualification="$staging/checkout"
+          git worktree add --detach "$qualification" "$checked_commit"
+          cd "$qualification"
+          test "$(git rev-parse HEAD)" = "$checked_commit"
+          # The original checkout uses default (non-recursive) submodule checkout.
+          # Preserve its exact pinned initialization state; do not fetch more sources.
+          test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+          git diff --exit-code HEAD -- .
+          if [[ -e ios || -L ios ]]; then
+            test -d ios && test ! -L ios
+          else
+            template="$(mktemp -d "$RUNNER_TEMP/aio-ios-template.XXXXXX")"
+            flutter create --no-pub --platforms ios --org com.aiorchestrator --project-name ai_orchestrator "$template/ai_orchestrator"
+            test -f "$template/ai_orchestrator/ios/Runner.xcodeproj/project.pbxproj"
+            test -f "$template/ai_orchestrator/ios/Runner/Info.plist"
+            cp -R "$template/ai_orchestrator/ios" ios
+          fi
+          test -f ios/Runner.xcodeproj/project.pbxproj
+          plutil -lint ios/Runner/Info.plist
+          git diff --exit-code HEAD -- .
+          assert_original_clean
+          assert_qualification_sources() {
+            test "$(git rev-parse HEAD)" = "$checked_commit"
+            test "$(git submodule status --recursive)" = "$(git -C "$original" submodule status --recursive)"
+            # Only the iOS projection's exact analyzer migration is allowed.
+            # The url_launcher hash quote change leaves its YAML value intact.
+            python3 - <<'PY'
+          import pathlib
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          changed = set(git("diff", "--name-only", "-z", "HEAD", "--", ".").split(b"\0")) - {b""}
+          allowed = {b"analysis_options.yaml", b"pubspec.lock"}
+          if changed - allowed:
+              raise SystemExit("Unexpected tracked source drift: " + repr(changed - allowed))
+          untracked = set(git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
+          unexpected = {path for path in untracked if not path.startswith(b"ios/")}
+          if unexpected:
+              raise SystemExit("Unexpected untracked source drift: " + repr(unexpected))
+          if git("diff", "--summary", "HEAD", "--", "."):
+              raise SystemExit("Unexpected tracked mode, type, or path change")
+          generated_blobs = {
+              b"analysis_options.yaml": (
+                  b"a0667d095180de6141b5be90968433d7810745b2",
+                  b"c26af78d5cc3e3a2ce4c4f521d66aacdf69a1bc2"),
+          }
+          for path, (baseline_blob, observed_blob) in generated_blobs.items():
+              if path in changed:
+                  name = path.decode("ascii")
+                  if (git("rev-parse", "HEAD:" + name).strip() != baseline_blob or
+                          git("hash-object", "--no-filters", "--", name).strip() != observed_blob):
+                      raise SystemExit("Unexpected generated content drift: " + name)
+          if b"pubspec.lock" in changed:
+              baseline = git("show", "HEAD:pubspec.lock")
+              actual = pathlib.Path("pubspec.lock").read_bytes()
+              quoted = b'      sha256: "e8cc955c97e06df9879140a1fe301f3d493f01b7c62dec7f46834be31d7e9fda"\n'
+              plain = quoted.replace(b'"', b'')
+              # No dependency, version, URL, checksum, or other byte changes.
+              if baseline.count(quoted) != 1 or actual != baseline.replace(quoted, plain, 1):
+                  raise SystemExit("Unexpected dependency lock drift")
+          print("Isolated tracked source guard passed")
+          PY
+            assert_original_clean
+          }
+          # Flutter's pinned project.regeneratePlatformSpecificTooling enables
+          # registrants according to existing host directories. Project only
+          # the iOS host for each command; restore the untouched other hosts
+          # before checking Git. These five directories are host scaffolds,
+          # not shared lib/, assets/, packages/ or a different app entrypoint.
+          # Unexpected recreation (even ignored or a symlink) fails closed;
+          # never overwrite it or weaken the untracked-source guard.
+          run_ios_only() {
+            assert_qualification_sources
+            local hidden="$staging/non-ios-hosts" platform outcome=0
+            test ! -e "$hidden"
+            test ! -L "$hidden"
+            mkdir "$hidden"
+            for platform in android linux macos windows web; do
+              test -d "$platform"
+              test ! -L "$platform"
+              test "$(git cat-file -t "HEAD:$platform")" = tree
+            done
+            for platform in android linux macos windows web; do
+              mv "$platform" "$hidden/$platform"
+            done
+            "$@" || outcome=$?
+            test -d "$hidden"
+            test ! -L "$hidden"
+            for platform in android linux macos windows web; do
+              if [[ -e "$platform" || -L "$platform" ]]; then
+                echo "Unexpected recreation of excluded host: $platform" >&2
+                return 1
+              fi
+              test -d "$hidden/$platform"
+              test ! -L "$hidden/$platform"
+            done
+            for platform in android linux macos windows web; do
+              mv "$hidden/$platform" "$platform"
+            done
+            rmdir "$hidden"
+            assert_qualification_sources
+            return "$outcome"
+          }
+          run_ios_only flutter pub get --enforce-lockfile
+          run_ios_only flutter test test/native/runtime/ios_local_runtime_factory_test.dart
+
+          # Independent physical-device build; simulator remains a separate
+          # mandatory job. Reuse the exact shared source/lockfile guards.
+          run_ios_only flutter build ios --release --no-codesign --no-pub --target lib/main.dart
+          assert_qualification_sources
+          AIVEXUS_IOS_QUALIFICATION_ROOT="$qualification" python3 - <<'PY'
+          import contextlib
+          import functools
+          import json
+          import os
+          import pathlib
+          import plistlib
+          import re
+          import selectors
+          import shlex
+          import stat
+          import subprocess
+          import tempfile
+          import time
+          
+          def require(condition, message):
+              if not condition:
+                  raise RuntimeError(message)
+          
+          def command(*args, limit=16777216):
+              # Bound bytes while streaming, not after unbounded spool or allocation.
+              # Report no tool stdout/stderr, paths or symbol inventories.
+              deadline = time.monotonic() + 30
+              child = subprocess.Popen(args, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+              data = bytearray()
+              try:
+                  with selectors.DefaultSelector() as selector:
+                      selector.register(child.stdout, selectors.EVENT_READ)
+                      while True:
+                          left = deadline - time.monotonic()
+                          require(left > 0 and selector.select(left),
+                                  "Device build metadata timeout")
+                          chunk = os.read(child.stdout.fileno(), min(65536, limit-len(data)+1))
+                          if not chunk:
+                              break
+                          require(len(data)+len(chunk) <= limit, "Device build metadata limit")
+                          data.extend(chunk)
+                  left = deadline - time.monotonic()
+                  require(left > 0, "Device build metadata timeout")
+                  try:
+                      status = child.wait(timeout=left)
+                  except subprocess.TimeoutExpired:
+                      raise RuntimeError("Device build metadata timeout") from None
+                  require(status == 0, "Device build metadata tool failed")
+                  return data.decode("utf-8", errors="strict")
+              finally:
+                  try:
+                      if child.poll() is None:
+                          try:
+                              child.kill()
+                          except ProcessLookupError:
+                              pass
+                          try:
+                              child.wait(timeout=2)
+                          except subprocess.TimeoutExpired:
+                              raise RuntimeError("Device metadata child did not stop") from None
+                  finally:
+                      child.stdout.close()
+          
+          def checked_path(root, relative, *, directory=False, optional=False):
+              # Root is canonical and tied to the already verified disposable worktree.
+              # Reject every intermediate symlink, not only the final leaf.
+              relative = pathlib.Path(relative)
+              require(not relative.is_absolute() and relative.parts and
+                      ".." not in relative.parts and root.resolve(strict=True) == root,
+                      "Unexpected qualification path")
+              path = root
+              for index, name in enumerate(relative.parts):
+                  path /= name
+                  final = index == len(relative.parts)-1
+                  try:
+                      st = path.lstat()
+                  except FileNotFoundError:
+                      if final and optional:
+                          return None
+                      raise RuntimeError("Qualification path missing") from None
+                  expected = stat.S_ISDIR if (directory or not final) else stat.S_ISREG
+                  require(expected(st.st_mode), "Unexpected qualification path type")
+              require(path.resolve(strict=True) == path and path.is_relative_to(root),
+                      "Qualification path escapes worktree")
+              return path
+          
+          @contextlib.contextmanager
+          def opened_regular(root, relative):
+              # Retain parent directory descriptors throughout the read.
+              checked_path(root, relative)
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              parts = pathlib.Path(relative).parts
+              with contextlib.ExitStack() as stack:
+                  parent = os.open(root, flags)
+                  stack.callback(os.close, parent)
+                  for part in parts[:-1]:
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                               dir_fd=parent)
+                  with os.fdopen(fd, "rb") as file:
+                      require(stat.S_ISREG(os.fstat(file.fileno()).st_mode),
+                              "Unexpected qualification file type")
+                      yield file
+          
+          def bounded_regular(root, relative, cap):
+              with opened_regular(root, relative) as file:
+                  st = os.fstat(file.fileno())
+                  require(st.st_size <= cap, "Unexpected qualification file size")
+                  data = file.read(cap+1)
+              require(len(data) <= cap, "Qualification file limit")
+              return data
+          
+          def identity(st):
+              # Identity and both metadata times detect in-place or name replacement.
+              require(stat.S_ISREG(st.st_mode), "Unexpected device image type")
+              return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns,
+                      stat.S_IMODE(st.st_mode))
+          
+          def snapshot_image(root, relative, source, staging, cap=536870912):
+              before = identity(os.fstat(source.fileno()))
+              require(0 < before[2] <= cap, "Device image exceeds snapshot size limit")
+              # Staging is a private 0700 newly created directory outside the worktree.
+              # O_EXCL/no-follow, fixed basename, read-only after bounded streaming.
+              destination = staging / pathlib.Path(relative).name
+              fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+              total = 0
+              source.seek(0)
+              with os.fdopen(fd, "wb") as target:
+                  while True:
+                      chunk = source.read(min(1048576, cap+1-total))
+                      if not chunk:
+                          break
+                      total += len(chunk)
+                      require(total <= cap, "Device image exceeds snapshot size limit")
+                      target.write(chunk)
+                  target.flush()
+                  os.fchmod(target.fileno(), 0o400)
+              require(total == before[2] and identity(os.fstat(source.fileno())) == before,
+                      "Device image changed during copy")
+              entry = (relative, source, before, destination, identity(destination.lstat()))
+              verify_snapshot(root, entry)
+              return entry
+          
+          def verify_snapshot(root, entry):
+              relative, source, before, destination, snapshot_identity = entry
+              require(identity(os.fstat(source.fileno())) == before,
+                      "Retained device image changed")
+              with opened_regular(root, relative) as current:
+                  require(identity(os.fstat(current.fileno())) == before,
+                          "Device image path identity changed")
+              require(identity(destination.lstat()) == snapshot_identity and
+                      snapshot_identity[2] == before[2] and snapshot_identity[5] == 0o400,
+                      "Private device image snapshot changed")
+          
+          def checked_tool(root, entries, tool, *args, **kwargs):
+              # External tools must inspect only private snapshots, never reopen the
+              # mutable source image by name. Check all source and copy identities
+              # before/after each invocation.
+              for entry in entries:
+                  verify_snapshot(root, entry)
+              result = tool(*args, **kwargs)
+              for entry in entries:
+                  verify_snapshot(root, entry)
+              return result
+          
+          def version(value):
+              require(isinstance(value, str) and
+                      re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}", value) is not None,
+                      "Invalid device OS version")
+              return tuple(map(int, value.split("."))) + (0,) * (2-value.count("."))
+          
+          def require_device_image(image, minimum, tool=None):
+              tool = tool or command
+              require(image.is_file() and not image.is_symlink(),
+                      "Missing or unexpected device Mach-O")
+              arch = tool("xcrun", "lipo", "-archs", str(image), limit=1024).split()
+              require(arch == ["arm64"], "Device Mach-O is not exclusively arm64")
+              build = tool("xcrun", "vtool", "-show-build", str(image), limit=16384)
+              platforms = re.findall(r"^\s*platform\s+(\S+)\s*$", build, re.MULTILINE)
+              minimums = re.findall(r"^\s*minos\s+(\S+)\s*$", build, re.MULTILINE)
+              require(platforms == ["IOS"] and len(minimums) == 1,
+                      "Mach-O does not have one physical iOS build platform")
+              require(version(minimums[0]) <= minimum,
+                      "Embedded device image requires a newer OS than app metadata")
+          
+          def registered_classes(source):
+              registrations = re.findall(
+                  r'^\s*\[([A-Za-z_][A-Za-z0-9_]*) registerWithRegistrar:'
+                  r'\[registry registrarForPlugin:@"\1"\]\];\s*$',
+                  source, re.MULTILINE)
+              imports = re.findall(
+                  r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                  source, re.MULTILINE)
+              require(0 < len(registrations) <= 64 and
+                      len(set(registrations)) == len(registrations) and
+                      len(imports) == len(registrations),
+                      "Unexpected generated method-channel registration shape")
+              required = {"sqflite_darwin", "flutter_secure_storage_darwin",
+                          "image_picker_ios", "url_launcher_ios",
+                          "permission_handler_apple", "record_darwin"}
+              require(required.issubset({name for name, _ in imports}),
+                      "Required method-channel plugin registration missing")
+              require({cls for _, cls in imports} == set(registrations),
+                      "Plugin registration/import identity mismatch")
+              return set(registrations)
+          
+          def diagnose_plugin_symbols(source, expected, symbols, definitions):
+              # Diagnostic only. Generated registrar identifiers are bounded code
+              # metadata; never print raw symbol tables, paths, output, or credentials.
+              imports = re.findall(
+                  r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                  source, re.MULTILINE)
+              require(0 < len(imports) <= 64, "Unexpected diagnostic registration count")
+              prefix = "_OBJC_CLASS_$_"
+              trimmed = {symbol.strip() for symbol in symbols}
+              for module, cls in imports:
+                  if cls not in expected or len(module) > 80 or len(cls) > 80:
+                      print("IOS_DEVICE_PLUGIN_SYMBOL identity=unavailable", flush=True)
+                      continue
+                  direct = prefix + cls
+                  # A narrowly enumerated Swift runtime spelling is only an evidence
+                  # probe. It does not satisfy the existing required direct-symbol gate.
+                  swift = prefix + "_TtC" + str(len(module)) + module + str(len(cls)) + cls
+                  print(f"IOS_DEVICE_PLUGIN_SYMBOL module={module} class={cls} "
+                        f"direct_ref={int(direct in symbols)} direct_def={int(direct in definitions)} "
+                        f"direct_trimmed_ref={int(direct in trimmed)} "
+                        f"swift_candidate_ref={int(swift in symbols)} "
+                        f"swift_candidate_def={int(swift in definitions)}", flush=True)
+          
+          def evidenced_swift_symbol(module, cls):
+              # These four exact module/class pairs had Swift candidate references in
+              # actual job 161826086273; three were defined in app-linked code. No
+              # heuristic or generic Swift spelling is accepted for other registrations.
+              allowed = {
+                  ("flutter_secure_storage_darwin", "FlutterSecureStorageDarwinPlugin"),
+                  ("shared_preferences_foundation", "SharedPreferencesPlugin"),
+                  ("url_launcher_ios", "URLLauncherPlugin"),
+                  ("posthog_flutter", "PosthogFlutterPlugin"),
+              }
+              if (module, cls) not in allowed:
+                  return None
+              return "_OBJC_CLASS_$__TtC" + str(len(module)) + module + str(len(cls)) + cls
+          
+          def observed_external_pair(module, cls):
+              # Actual job 161826086273 observed these required references without a
+              # definition in the app images. They need a separately verified strong
+              # load command and definition in the corresponding embedded image.
+              return (module, cls) in {
+                  ("posthog_flutter", "PosthogFlutterPlugin"),
+                  ("record_darwin", "RecordPlugin"),
+              }
+          
+          def load_command_blocks(output):
+              # A complete otool -l listing numbers load commands from zero in order.
+              # Reject malformed, duplicate or omitted command boundaries.
+              markers = list(re.finditer(r"^Load command ([0-9]+)[ \t]*$", output, re.MULTILINE))
+              require(0 < len(markers) <= 8192 and
+                      len(re.findall(r"^Load command\b", output, re.MULTILINE)) == len(markers) and
+                      [int(m.group(1)) for m in markers] == list(range(len(markers))),
+                      "Malformed or duplicate load command ordinal")
+              return [output[m.end():markers[i+1].start() if i+1 < len(markers) else len(output)]
+                      for i, m in enumerate(markers)]
+          
+          def load_command_type(block):
+              rows = re.findall(r"^[ \t]*cmd[ \t]+([^\r\n]+?)[ \t]*$", block, re.MULTILINE)
+              require(len(rows) == 1 and re.fullmatch(r"LC_[A-Z0-9_]+", rows[0]) is not None,
+                      "Malformed or duplicate load command type")
+              return rows[0]
+          
+          def load_command_path(block, field):
+              # Paths may contain spaces. Parse the field and its numeric offset exactly;
+              # reject duplicate/malformed fields rather than omit a competing dylib.
+              require(field in {"name", "path"}, "Unexpected load command field")
+              rows = re.findall(r"^[ \t]*" + field + r"(?=[ \t]|$)[^\r\n]*$",
+                                block, re.MULTILINE)
+              require(len(rows) == 1, "Missing or duplicate load command path")
+              value = re.fullmatch(r"[ \t]*" + field +
+                                   r"[ \t]+(.+?)[ \t]+\(offset[ \t]+([0-9]+)\)[ \t]*",
+                                   rows[0])
+              require(value is not None, "Malformed load command path")
+              path = value.group(1)
+              require(0 < len(path) <= 1024 and path == path.strip() and
+                      all(ord(ch) >= 32 and ord(ch) != 127 for ch in path) and
+                      0 < int(value.group(2)) <= 4096,
+                      "Invalid load command path or offset")
+              return path
+          
+          def strong_framework_dependency_count(output, module):
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unqualified external plugin module")
+              target = f"@rpath/{module}.framework/{module}"
+              count = 0
+              # Darwin nm -m reports the library ordinal's short name, not full path.
+              # Parse all recognized dylib commands (including names with spaces) so no
+              # competing shortened name can be hidden by malformed or duplicate fields.
+              dylib_commands = {"LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_LAZY_LOAD_DYLIB",
+                                "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB"}
+              for block in load_command_blocks(output):
+                  command_type = load_command_type(block)
+                  if command_type not in dylib_commands:
+                      continue
+                  name = load_command_path(block, "name")
+                  if module not in name:
+                      continue
+                  require(command_type == "LC_LOAD_DYLIB" and name == target,
+                          "Ambiguous or non-strong external framework load")
+                  count += 1
+                  require(count == 1, "Duplicate strong external framework load")
+              return count
+          
+          def exact_undefined_origin(output, symbol, module):
+              # Apple cctools nm -m prints an ordinal's shortened library name as
+              # "(from NAME)" only for two-level undefined symbols. Do not accept
+              # weak, flat lookup, bad ordinal, another module, or multiple rows.
+              pattern = re.compile(r"(?<!\S)" + re.escape(symbol) + r"(?!\S)")
+              rows = [line for line in output.splitlines() if pattern.search(line)]
+              if not rows:
+                  return 0
+              expected = re.compile(r"^\s*(?:0{8,16}\s+)?\(undefined\)\s+external\s+" +
+                                    re.escape(symbol) + r"\s+\(from " +
+                                    re.escape(module) + r"\)\s*$")
+              require(len(rows) == 1 and expected.fullmatch(rows[0]) is not None,
+                      "Missing or ambiguous exact two-level plugin import origin")
+              return 1
+          
+          def app_framework_rpath_values(output):
+              return [load_command_path(block, "path") for block in load_command_blocks(output)
+                      if load_command_type(block) == "LC_RPATH"]
+
+          def exact_app_framework_rpaths(output):
+              valid = {"@executable_path/Frameworks", "@loader_path/Frameworks"}
+              paths = app_framework_rpath_values(output)
+              require(all(value in valid for value in paths),
+                      "Unqualified or ambiguous app framework RPATH")
+              require(len(paths) == len(set(paths)), "Duplicate app framework RPATH")
+              # Both allowed spellings resolve to the same shallow app Frameworks.
+              return len(paths)
+
+          def sdk_swift_framework_directory_absent(module, tool):
+              # SDK evidence only. A matching SDK framework or unsafe path fails
+              # closed; absence does not prove a specific device's dyld behavior.
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unexpected Swift SDK evidence module")
+              raw = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-path", limit=4096).strip()
+              sdk = pathlib.Path(raw)
+              require(sdk.is_absolute() and ".." not in sdk.parts,
+                      "Unexpected iPhoneOS SDK path")
+              raw_sdk = sdk
+              sdk = raw_sdk.resolve(strict=True)
+              suffix = ("iPhoneOS.platform", "Developer", "SDKs")
+              require(sdk.parts[-4:-1] == suffix, "Unexpected iPhoneOS SDK identity")
+              versioned = re.fullmatch(r"iPhoneOS[0-9]+(?:\.[0-9]+)*\.sdk", sdk.name) is not None
+              if not versioned:
+                  # Observed Xcode 16.4/SDK18.5 runner: versioned SDK alias is
+                  # a final symlink to canonical iPhoneOS.sdk in the same SDKs.
+                  # Verify exact active developer directory and reported SDK
+                  # version before admitting this single alternative identity.
+                  reported = tool("xcrun", "--sdk", "iphoneos", "--show-sdk-version",
+                                  limit=1024).strip()
+                  active = pathlib.Path(tool("xcode-select", "--print-path", limit=4096).strip())
+                  require(re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}", reported) is not None and
+                          active.is_absolute() and ".." not in active.parts,
+                          "Unexpected active iPhoneOS SDK identity")
+                  active = active.resolve(strict=True)
+                  require(active.parts[-2:] == ("Contents", "Developer") and
+                          sdk.name == "iPhoneOS.sdk" and
+                          raw_sdk.name == "iPhoneOS" + reported + ".sdk" and
+                          raw_sdk.parts[-4:-1] == suffix and raw_sdk.is_symlink() and
+                          raw_sdk.parent.resolve(strict=True) == sdk.parent and
+                          sdk.parent == active / "Platforms" / "iPhoneOS.platform" / "Developer" / "SDKs",
+                          "Unexpected iPhoneOS SDK alias identity")
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              with contextlib.ExitStack() as stack:
+                  parent = os.open("/", flags)
+                  stack.callback(os.close, parent)
+                  for part in sdk.parts[1:] + ("usr", "lib", "swift"):
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  try:
+                      os.stat(module + ".framework", dir_fd=parent, follow_symlinks=False)
+                  except FileNotFoundError:
+                      identity = "versioned" if versioned else "verified_version_alias"
+                      print(f"IOS_DEVICE_SDK_SWIFT_ALTERNATE module={module} "
+                            f"sdk_identity={identity} alternate_absent=1 device_dyld_unverified=1",
+                            flush=True)
+                      return True
+                  return False
+
+          def qualified_release_app_framework_rpaths(output, module, minimum, tool):
+              paths = app_framework_rpath_values(output)
+              if "/usr/lib/swift" not in paths:
+                  return exact_app_framework_rpaths(output), False
+              # Exact Release receipt observed under Xcode; no generic absolute
+              # paths, suffixes, reordering, duplicates or root alternatives.
+              require((15, 0, 0) <= minimum <= (18, 0, 0) and
+                      paths == ["/usr/lib/swift", "@executable_path/Frameworks",
+                                "@loader_path/Frameworks"],
+                      "Unqualified or ambiguous app framework RPATH")
+              require(sdk_swift_framework_directory_absent(module, tool),
+                      "Potential alternate plugin framework in Swift SDK path")
+              return 2, True
+
+          def default_toolchain_swift_iphoneos(tool):
+              # Exact host compiler path, not a heuristic match on redacted RPATHs.
+              try:
+                  swift = pathlib.Path(tool("xcrun", "--find", "swift", limit=4096).strip())
+                  expected = ("Toolchains", "XcodeDefault.xctoolchain", "usr", "bin", "swift")
+                  if not swift.is_absolute() or swift.parts[-len(expected):] != expected or ".." in swift.parts:
+                      return None
+                  return swift.parent.parent / "lib" / "swift" / "iphoneos"
+              except Exception:
+                  return None
+          
+          def toolchain_candidate_status(directory, module):
+              # Host runner evidence only, not device resolution proof. Do not follow
+              # symlinks or enumerate directories, and never print absolute paths.
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unexpected toolchain diagnostic module")
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              try:
+                  with contextlib.ExitStack() as stack:
+                      parent = os.open("/", flags)
+                      stack.callback(os.close, parent)
+                      for part in directory.parts[1:]:
+                          parent = os.open(part, flags, dir_fd=parent)
+                          stack.callback(os.close, parent)
+                      try:
+                          framework = os.open(module + ".framework", flags, dir_fd=parent)
+                      except FileNotFoundError:
+                          return "framework_directory_absent"
+                      stack.callback(os.close, framework)
+                      try:
+                          candidate = os.stat(module, dir_fd=framework, follow_symlinks=False)
+                      except FileNotFoundError:
+                          return "binary_absent"
+                      return "binary_present" if stat.S_ISREG(candidate.st_mode) else "unsafe_type_or_path"
+              except Exception:
+                  return "unavailable"
+          
+          def rpath_category(value, toolchain_directory=None):
+              if toolchain_directory is not None and value == str(toolchain_directory):
+                  return "exact_default_toolchain_swift_iphoneos"
+              # Fixed categories only: unknown relative/absolute paths are redacted.
+              known = {
+                  "@executable_path/Frameworks": "executable_frameworks",
+                  "@loader_path/Frameworks": "loader_frameworks",
+                  "@executable_path/Frameworks/": "executable_frameworks_trailing_slash",
+                  "@loader_path/Frameworks/": "loader_frameworks_trailing_slash",
+                  "@executable_path": "executable_root",
+                  "@executable_path/": "executable_root_trailing_slash",
+                  "@loader_path": "loader_root",
+                  "@loader_path/": "loader_root_trailing_slash",
+                  "/usr/lib/swift": "system_swift",
+                  "/usr/lib/swift/": "system_swift_trailing_slash",
+                  "/System/Library/Frameworks": "system_frameworks",
+                  "/System/Library/Frameworks/": "system_frameworks_trailing_slash",
+              }
+              if value in known:
+                  return known[value]
+              if value.startswith("/"):
+                  return "other_absolute_redacted"
+              anchor = None
+              for name in ("executable", "loader"):
+                  if value.startswith("@" + name + "_path/"):
+                      anchor = name
+                      break
+              if anchor:
+                  return (anchor + "_parent_traversal_redacted" if ".." in value.split("/")
+                          else anchor + "_other_relative_redacted")
+              if value.startswith("@rpath"):
+                  return "nested_rpath_redacted"
+              return "other_relative_redacted"
+          
+          def probe_app_root_alternate(root, app_relative, module):
+              # Diagnostic-only exact alternate at the shallow app/loader root. No
+              # alternate path is used for qualification and no binary data is read.
+              require(module in {"posthog_flutter", "record_darwin"},
+                      "Unexpected alternate diagnostic module")
+              checked_path(root, app_relative, directory=True)
+              flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+              with contextlib.ExitStack() as stack:
+                  parent = os.open(root, flags)
+                  stack.callback(os.close, parent)
+                  for part in app_relative.parts:
+                      parent = os.open(part, flags, dir_fd=parent)
+                      stack.callback(os.close, parent)
+                  framework = module + ".framework"
+                  try:
+                      candidate = os.stat(framework, dir_fd=parent, follow_symlinks=False)
+                  except FileNotFoundError:
+                      return "framework_directory_absent"
+                  if not stat.S_ISDIR(candidate.st_mode):
+                      return "unsafe_type_or_path"
+                  child = os.open(framework, flags, dir_fd=parent)
+                  stack.callback(os.close, child)
+                  try:
+                      binary = os.stat(module, dir_fd=child, follow_symlinks=False)
+                  except FileNotFoundError:
+                      return "binary_absent"
+                  return "binary_present" if stat.S_ISREG(binary.st_mode) else "unsafe_type_or_path"
+          
+          @functools.lru_cache(maxsize=1)
+          def runner_rpath_settings(tool):
+              # Only the existing built workspace, same Release device configuration.
+              # Do not resolve new package versions; no project or setting is changed.
+              try:
+                  output = tool(
+                      "xcodebuild", "-workspace", "ios/Runner.xcworkspace",
+                      "-scheme", "Runner", "-configuration", "Release", "-sdk", "iphoneos",
+                      "-disableAutomaticPackageResolution", "-onlyUsePackageVersionsFromResolvedFile",
+                      "-showBuildSettings", "-json", limit=2097152)
+                  rows = json.loads(output)
+                  require(isinstance(rows, list) and len(rows) <= 64,
+                          "Unexpected Xcode build settings shape")
+                  matches = [row["buildSettings"] for row in rows
+                             if isinstance(row, dict) and row.get("target") == "Runner"]
+                  require(len(matches) == 1 and isinstance(matches[0], dict),
+                          "Missing or ambiguous Runner build settings")
+                  settings = matches[0]
+                  require(settings.get("TARGET_NAME") == "Runner" and
+                          settings.get("CONFIGURATION") == "Release" and
+                          settings.get("PLATFORM_NAME") == "iphoneos",
+                          "Unexpected Runner build settings identity")
+                  raw = settings.get("LD_RUNPATH_SEARCH_PATHS")
+                  require(isinstance(raw, str) and len(raw) <= 32768,
+                          "Unexpected Runner RPATH settings")
+                  declared = shlex.split(raw)
+                  require(len(declared) <= 64, "Too many Runner RPATH settings")
+                  roots = {}
+                  for key in ("TOOLCHAIN_DIR", "SDKROOT"):
+                      value = settings.get(key)
+                      if not isinstance(value, str) or len(value) > 4096:
+                          continue
+                      path = pathlib.Path(value)
+                      if not path.is_absolute() or ".." in path.parts:
+                          continue
+                      if key == "TOOLCHAIN_DIR" and path.name == "XcodeDefault.xctoolchain":
+                          roots["toolchain_swift_iphoneos"] = str(path / "usr/lib/swift/iphoneos")
+                          roots["toolchain_legacy_swift_iphoneos"] = str(path / "usr/lib/swift-5.0/iphoneos")
+                      elif key == "SDKROOT" and re.fullmatch(r"iPhoneOS[0-9.]+\.sdk", path.name):
+                          roots["sdk_swift"] = str(path / "usr/lib/swift")
+                  return frozenset(declared), roots
+              except Exception:
+                  return None
+          
+          def classify_runner_rpath_origin(value, settings):
+              if settings is None:
+                  return "settings_unavailable", "unknown"
+              declared, roots = settings
+              matches = [name for name, path in roots.items() if value == path]
+              return ("declared" if value in declared else "not_declared",
+                      matches[0] if len(matches) == 1 else "unknown")
+          
+          def diagnose_rpath_failure(output, module, cls, role, root, app_relative, tool):
+              # Already validated exact two-level origin/same-image strong load before
+              # reaching this diagnostic. Never emit raw paths or metadata tool output.
+              require(observed_external_pair(module, cls) and
+                      role in {"importing_runner", "importing_debug", "runner_context"},
+                      "Unexpected RPATH diagnostic context")
+              paths = []
+              for block in load_command_blocks(output):
+                  if load_command_type(block) == "LC_RPATH":
+                      paths.append(load_command_path(block, "path"))
+              alternate = "not_applicable"
+              if any(value in {"@executable_path", "@loader_path",
+                               "@executable_path/", "@loader_path/"} for value in paths):
+                  try:
+                      alternate = probe_app_root_alternate(root, app_relative, module)
+                  except Exception:
+                      alternate = "unavailable"
+              print(f"IOS_DEVICE_PLUGIN_RPATH_SUMMARY module={module} class={cls} role={role} "
+                    f"origin={'context_only' if role == 'runner_context' else 'twolevel_same_image_verified'} "
+                    f"count={len(paths)} app_root_alternate={alternate}", flush=True)
+              if len(paths) > 16:
+                  print("IOS_DEVICE_PLUGIN_RPATH observation=limit", flush=True)
+                  return
+              toolchain_directory = default_toolchain_swift_iphoneos(tool)
+              for position, value in enumerate(paths):
+                  category = rpath_category(value, toolchain_directory)
+                  print(f"IOS_DEVICE_PLUGIN_RPATH module={module} class={cls} role={role} "
+                        f"position={position} category={category}", flush=True)
+                  if category == "other_absolute_redacted":
+                      declared, provenance = classify_runner_rpath_origin(value, runner_rpath_settings(tool))
+                      print(f"IOS_DEVICE_PLUGIN_BUILD_RPATH module={module} class={cls} role={role} "
+                            f"position={position} setting={declared} exact_root={provenance} "
+                            "diagnostic_only=1", flush=True)
+                  if category == "exact_default_toolchain_swift_iphoneos":
+                      status = toolchain_candidate_status(toolchain_directory, module)
+                      print(f"IOS_DEVICE_PLUGIN_HOST_RPATH module={module} class={cls} "
+                            f"role={role} candidate={status} diagnostic_only=1", flush=True)
+          
+          def require_framework_install_identity(output, module):
+              target = f"@rpath/{module}.framework/{module}"
+              ids = []
+              for block in load_command_blocks(output):
+                  if load_command_type(block) == "LC_ID_DYLIB":
+                      ids.append(load_command_path(block, "name"))
+              require(ids == [target], "Embedded framework install identity mismatch")
+          
+          def exact_external_import_context(module, cls, symbol, app_images, tool):
+              require(observed_external_pair(module, cls), "Unqualified external plugin class")
+              prefix = "_OBJC_CLASS_$_"
+              allowed = {prefix + cls, evidenced_swift_symbol(module, cls)}
+              require(symbol is not None and symbol in allowed,
+                      "Unqualified external plugin symbol")
+              require(0 < len(app_images) <= 2 and
+                      [image.name for image in app_images] in
+                      (["Runner"], ["Runner", "Runner.debug.dylib"]),
+                      "Unexpected plugin loading image chain")
+              imports = []
+              commands = {}
+              for image in app_images:
+                  commands[image] = tool("xcrun", "otool", "-l", str(image), limit=1048576)
+                  undefined = tool("xcrun", "nm", "-m", "-u", str(image))
+                  if exact_undefined_origin(undefined, symbol, module):
+                      imports.append(image)
+              require(len(imports) == 1, "Missing or duplicate exact plugin import image")
+              loader = imports[0]
+              # The strong load must belong to the same image containing the exact
+              # two-level undefined class import, never an unrelated app image.
+              require(strong_framework_dependency_count(commands[loader], module) == 1,
+                      "Missing or duplicate same-image strong external framework load")
+              for image in app_images:
+                  if image != loader:
+                      require(strong_framework_dependency_count(commands[image], module) == 0,
+                              "Ambiguous external framework load across images")
+              return loader, commands
+          
+          def verify_embedded_definition(root, app_relative, module, symbol, retained,
+                                         entries, staging, minimum, tool, progress=None):
+              relative = app_relative / "Frameworks" / (module + ".framework") / module
+              # Exact embedded binary only. Rooted open and private read-only snapshot
+              # are the same bounded identity-guarded operations used for Runner.
+              existing = [entry for entry in entries if entry[0] == relative]
+              require(len(existing) <= 1, "Duplicate embedded framework snapshot")
+              if existing:
+                  entry = existing[0]
+                  verify_snapshot(root, entry)
+              else:
+                  source = retained.enter_context(opened_regular(root, relative))
+                  entry = snapshot_image(root, relative, source, staging)
+                  entries.append(entry)
+              image = entry[3]
+              if progress is not None:
+                  progress.add("snapshot")
+              require_device_image(image, minimum, tool)
+              if progress is not None:
+                  progress.add("arm64_ios_minos")
+              require_framework_install_identity(
+                  tool("xcrun", "otool", "-l", str(image), limit=1048576), module)
+              if progress is not None:
+                  progress.add("install_identity")
+              definitions = set(tool("xcrun", "nm", "-g", "-U", "-j", str(image)).splitlines())
+              require(symbol in definitions, "External framework global class definition missing")
+              verify_snapshot(root, entry)
+              if progress is not None:
+                  progress.add("global_definition")
+          
+          def diagnose_external_after_rpath_failure(root, app_relative, module, cls, symbol,
+                                                   app_images, retained, entries, staging,
+                                                   minimum, tool, registered_pairs):
+              # At most the two previously observed unresolved pairs, and only if
+              # registered in the current generated source. No success is returned to
+              # the qualification gate; independent static checks are evidence only.
+              expected = [
+                  ("posthog_flutter", "PosthogFlutterPlugin",
+                   evidenced_swift_symbol("posthog_flutter", "PosthogFlutterPlugin")),
+                  ("record_darwin", "RecordPlugin", "_OBJC_CLASS_$_RecordPlugin"),
+              ]
+              for candidate_module, candidate_cls, candidate_symbol in expected:
+                  if (candidate_module, candidate_cls) == (module, cls):
+                      candidate_symbol = symbol
+                  elif (candidate_module, candidate_cls) not in registered_pairs:
+                      continue
+                  progress = set()
+                  try:
+                      loader, commands = exact_external_import_context(
+                          candidate_module, candidate_cls, candidate_symbol, app_images, tool)
+                      role = "importing_runner" if loader == app_images[0] else "importing_debug"
+                      diagnose_rpath_failure(commands[loader], candidate_module, candidate_cls,
+                                             role, root, app_relative, tool)
+                      if loader != app_images[0]:
+                          diagnose_rpath_failure(commands[app_images[0]], candidate_module,
+                                                 candidate_cls, "runner_context", root, app_relative, tool)
+                      verify_embedded_definition(root, app_relative, candidate_module,
+                                                 candidate_symbol, retained, entries, staging,
+                                                 minimum, tool, progress=progress)
+                  except Exception:
+                      # One candidate's failure doesn't suppress evidence for the other.
+                      pass
+                  print(f"IOS_DEVICE_PLUGIN_EMBEDDED module={candidate_module} class={candidate_cls} "
+                        f"snapshot={int('snapshot' in progress)} "
+                        f"arm64_ios_minos={int('arm64_ios_minos' in progress)} "
+                        f"install_identity={int('install_identity' in progress)} "
+                        f"global_definition={int('global_definition' in progress)} "
+                        "diagnostic_only=1 rpath_gate_failed=1", flush=True)
+          
+          def qualify_external_definition(root, app_relative, module, cls, symbol, app_images,
+                                          retained, entries, staging, minimum, tool,
+                                          registered_pairs=()):
+              loader, commands = exact_external_import_context(module, cls, symbol, app_images, tool)
+              # Require the importing image's own exact RPATH. No inherited assumption.
+              try:
+                  require(loader == app_images[0] and len(app_images) == 1,
+                          "Unexpected non-release plugin importing image")
+                  count, swift_system_path = qualified_release_app_framework_rpaths(
+                      commands[loader], module, minimum, tool)
+                  require(count > 0, "Missing exact app Frameworks RPATH on importing image")
+              except Exception:
+                  try:
+                      diagnose_external_after_rpath_failure(
+                          root, app_relative, module, cls, symbol, app_images, retained,
+                          entries, staging, minimum, tool, registered_pairs)
+                  except Exception:
+                      # Evidence collection must never replace or relax the real gate.
+                      print("IOS_DEVICE_PLUGIN_RPATH observation=unavailable", flush=True)
+                  raise
+              verify_embedded_definition(root, app_relative, module, symbol, retained,
+                                         entries, staging, minimum, tool)
+              print(f"IOS_DEVICE_PLUGIN_EXTERNAL module={module} class={cls} "
+                    "twolevel_import=1 same_image_strong_load=1 exact_app_rpath=1 "
+                    "arm64_ios=1 exact_global_definition=1 "
+                    f"system_swift_rpath={int(swift_system_path)} "
+                    f"sdk_swift_alternate_absent={int(swift_system_path)} "
+                    "device_dyld_unverified=1", flush=True)
+          
+          def qualify_plugins(source, images, tool=None, external=None):
+              tool = tool or command
+              expected = registered_classes(source)
+              imports = re.findall(
+                  r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                  source, re.MULTILINE)
+              symbols = set()
+              definitions = set()
+              for image in images:
+                  symbols.update(tool("xcrun", "nm", "-j", str(image)).splitlines())
+                  definitions.update(tool("xcrun", "nm", "-U", "-j", str(image)).splitlines())
+              prefix = "_OBJC_CLASS_$_"
+              require(prefix + "GeneratedPluginRegistrant" in definitions,
+                      "Generated registrant is not defined in linked device code")
+              direct_count = swift_count = external_count = 0
+              try:
+                  for module, cls in imports:
+                      direct = prefix + cls
+                      swift = evidenced_swift_symbol(module, cls)
+                      candidates = {direct} if swift is None else {direct, swift}
+                      matches = candidates & symbols
+                      require(len(matches) == 1, "Missing or ambiguous evidenced registration class reference")
+                      symbol = next(iter(matches))
+                      if symbol not in definitions:
+                          require(external is not None and observed_external_pair(module, cls),
+                                  "Registration class reference lacks an evidenced definition")
+                          external(module, cls, symbol)
+                          external_count += 1
+                      if symbol == direct:
+                          direct_count += 1
+                      else:
+                          swift_count += 1
+              except Exception:
+                  try:
+                      diagnose_plugin_symbols(source, expected, symbols, definitions)
+                  except Exception:
+                      # Evidence collection must never replace or relax the real gate.
+                      print("IOS_DEVICE_PLUGIN_SYMBOL observation=unavailable", flush=True)
+                  raise
+              require(direct_count + swift_count == len(expected),
+                      "Registration verification count mismatch")
+              return len(expected), direct_count, swift_count, external_count
+          
+          root = pathlib.Path.cwd().resolve(strict=True)
+          expected = pathlib.Path(os.environ["AIVEXUS_IOS_QUALIFICATION_ROOT"]).resolve(strict=True)
+          require(root == expected and root.is_dir(), "Not the verified disposable worktree")
+          app_relative = pathlib.Path("build/ios/iphoneos/Runner.app")
+          checked_path(root, app_relative, directory=True)
+          plist = plistlib.loads(bounded_regular(root, app_relative / "Info.plist", 131072))
+          require(plist.get("CFBundleSupportedPlatforms") == ["iPhoneOS"] and
+                  plist.get("DTPlatformName") == "iphoneos",
+                  "Built app does not target physical iOS")
+          require(plist.get("CFBundleExecutable") == "Runner",
+                  "Unexpected device bundle executable")
+          require(re.fullmatch(r"com\.aiorchestrator\.[A-Za-z0-9.-]+",
+                               plist.get("CFBundleIdentifier", "")) is not None,
+                  "Unexpected device bundle identity")
+          minimum = version(plist.get("MinimumOSVersion"))
+          sdk = version(command("xcrun", "--sdk", "iphoneos", "--show-sdk-version",
+                                limit=1024).strip())
+          require((15, 0, 0) <= minimum <= min(sdk, (18, 0, 0)),
+                  "Unexpected physical-device deployment target for iPhone 16 Pro baseline")
+          relative_images = [app_relative / "Runner"]
+          checked_path(root, relative_images[0])
+          # Release qualification must not accept Xcode debug loader artifacts.
+          debug_relative = app_relative / "Runner.debug.dylib"
+          require(checked_path(root, debug_relative, optional=True) is None,
+                  "Unexpected debug dylib in physical release build")
+          data = bounded_regular(root, "ios/Runner/GeneratedPluginRegistrant.m", 131072)
+          with tempfile.TemporaryDirectory(prefix="aio-ios-device-images-") as directory, contextlib.ExitStack() as retained:
+              staging = pathlib.Path(directory).resolve(strict=True)
+              metadata = staging.lstat()
+              require(stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == os.getuid() and
+                      stat.S_IMODE(metadata.st_mode) == 0o700,
+                      "Device snapshot directory is not private")
+              entries = []
+              for relative in relative_images:
+                  source = retained.enter_context(opened_regular(root, relative))
+                  entries.append(snapshot_image(root, relative, source, staging))
+              images = [entry[3] for entry in entries]
+              def image_tool(*args, **kwargs):
+                  return checked_tool(root, entries, command, *args, **kwargs)
+              for image in images:
+                  require_device_image(image, minimum, image_tool)
+              def external_definition(module, cls, symbol):
+                  registered_pairs = set(re.findall(
+                      r"^#if __has_include\(<([a-z0-9_]+)/([A-Za-z_][A-Za-z0-9_]*)\.h>\)\s*$",
+                      data.decode("utf-8", errors="strict"), re.MULTILINE))
+                  qualify_external_definition(root, app_relative, module, cls, symbol, images,
+                                              retained, entries, staging, minimum, image_tool,
+                                              registered_pairs=registered_pairs)
+              count, direct_count, swift_count, external_count = qualify_plugins(
+                  data.decode("utf-8", errors="strict"), images, image_tool, external_definition)
+              for entry in entries:
+                  verify_snapshot(root, entry)
+          print("IOS_DEVICE_BUILD arch=arm64 platform=iPhoneOS minimum=" +
+                ".".join(map(str, minimum)) + " sdk=" + ".".join(map(str, sdk)) +
+                f" method_channel_symbol_refs_and_defs={count} direct={direct_count} swift={swift_count}"
+                f" verified_embedded_defs={external_count} registrant_definition=true"
+                " no_codesign_requested=true signing_state=unverified installed=false",
+                flush=True)
+          PY
+          assert_qualification_sources
+          echo 'ARM64 release device compile/link metadata qualified with no-codesign requested; signing state unverified; no installation, plugin runtime test, artifact upload or release.'
