@@ -1,3 +1,8 @@
+import 'dart:io';
+import 'package:ai_orchestrator/app/integrations/assistant_workshop_public_web_reader.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_pinned_dns_resolver.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_public_web_page_fetcher.dart';
+import 'package:ai_orchestrator/core/tools/search/search_provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ai_orchestrator/core/tools/search/duckduckgo_lite_provider.dart';
@@ -53,6 +58,55 @@ class _TestPublicWebReader implements AssistantPublicWebReader {
     lastUrl = link.url.toString();
     return result;
   }
+}
+
+const _officeQuestion = 'Chi è l’attuale presidente degli stati uniti?';
+const _officeUrl = 'https://www.whitehouse.gov/Administration/';
+const _cliUrl = 'https://github.com/cli/cli/releases/latest';
+const _fixtureTag = 'https://github.com/cli/cli/releases/tag/fixture';
+final class _CatalogueDiscovery implements SearchProvider {
+  int calls = 0;
+  @override Duration get timeout => const Duration(seconds: 1);
+  @override Future<List<SearchResult>> search(String query, {int limit = 5}) async {
+    calls++;
+    throw const SearchDiscoveryUnavailable(
+      SearchDiscoveryUnavailableReason.rateLimited, statusCode: 429);
+  }
+}
+final class _CatalogueFixture {
+  _CatalogueFixture({this.status = 200, this.redirectOutside = false}) {
+    final client = MockClient((req) async {
+      calls.add(req.url.toString());
+      expect(req.url.hasQuery, isFalse);
+      expect(req.headers['cookie'], isNull);
+      expect(req.headers['authorization'], isNull);
+      if (redirectOutside && req.url.toString() == _officeUrl) {
+        return http.Response('', 302, headers: {'location':'https://example.test/other'});
+      }
+      if (req.url.toString() == _cliUrl) {
+        return http.Response('', 302, headers: {'location':_fixtureTag});
+      }
+      if (status != 200) return http.Response('fixture unavailable', status);
+      return http.Response(
+        '<html><body><main><h1>Fixture content only</h1><p>Synthetic official page text.</p></main></body></html>', 200,
+        headers: {'content-type':'text/html; charset=utf-8'});
+    });
+    final resolver = WorkshopPinnedDnsResolver(lookup: (host) async {
+      return [InternetAddress('93.184.216.34')]; // no physical DNS or HTTP
+    });
+    final reader = AssistantWorkshopPublicWebReader.forTesting(
+      WorkshopPublicWebPageFetcher(client:client, resolver:resolver.resolve,
+        preferMainContent:true, maxBytes:512*1024, maxTextChars:8000,
+        maxRedirects:2, timeout:const Duration(seconds:1)));
+    tool = WebSearchTool(searchProvider: discovery, publicSourceReader: reader,
+      enableOfficialSourceCatalogue: true,
+      includeErrorDetailsInDiagnostics:false);
+  }
+  final int status;
+  final bool redirectOutside;
+  final discovery = _CatalogueDiscovery();
+  final calls = <String>[];
+  late final WebSearchTool tool;
 }
 
 void main() {
@@ -115,6 +169,149 @@ void main() {
     );
   }
 
+
+  group('direct official catalogue', () {
+    for (final question in [
+      _officeQuestion,
+      'Qui est le président actuel des États-Unis ?',
+      'Who is the current US president?',
+    ]) {
+      test('explicit office question skips discovery: $question', () async {
+        when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+        final fixture = _CatalogueFixture();
+        final prefix = question.startsWith('Qui ') ? 'Cherche sur internet' :
+            question.startsWith('Who ') ? 'Search the web for' : 'Cerca in internet';
+        await build(actualTool: fixture.tool).handleStream(
+          '$prefix $question', sessionId: 'official').drain<void>();
+        expect(fixture.discovery.calls, 0);
+        expect(fixture.calls, [_officeUrl]);
+        final request = verify(() => inference.stream(captureAny())).captured.single as InferenceRequest;
+        expect(request.systemPrompt, contains('Synthetic official page text'));
+        expect(request.systemPrompt, contains(_officeUrl));
+        expect(request.routeDirective, InferenceRouteDirective.localOnly);
+        expect(request.allowWebSearchTool, isFalse);
+      });
+    }
+    test('explicit GitHub CLI follows official release redirect, not search', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final fixture = _CatalogueFixture();
+      await build(actualTool: fixture.tool).handleStream(
+        'Cerca in internet qual è l’ultima versione di GitHub CLI?',
+        sessionId:'official-cli').drain<void>();
+      expect(fixture.discovery.calls, 0);
+      expect(fixture.calls, [_cliUrl,_fixtureTag]);
+      final request = verify(() => inference.stream(captureAny())).captured.single as InferenceRequest;
+      expect(request.systemPrompt, contains(_fixtureTag));
+      expect(request.systemPrompt, contains('Synthetic official page text'));
+    });
+    for (final status in [403,429]) {
+      test('official page HTTP $status fails closed without DDG', () async {
+        when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+        final fixture = _CatalogueFixture(status:status);
+        final result=await build(actualTool:fixture.tool).handleStream(
+          'Cerca in internet $_officeQuestion',sessionId:'failure').toList();
+        expect(result.single.providerId,'web_verification_unavailable');
+        expect(fixture.discovery.calls,0);
+        expect(fixture.calls,[_officeUrl]);
+        verifyNever(()=>inference.stream(any()));
+      });
+    }
+    test('different redirect is not official evidence', () async {
+      when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final fixture=_CatalogueFixture(redirectOutside:true);
+      final result=await build(actualTool:fixture.tool).handleStream(
+        'Cerca in internet $_officeQuestion',sessionId:'redirect').toList();
+      expect(result.single.providerId,'web_verification_unavailable');
+      expect(fixture.discovery.calls,0);
+      expect(fixture.calls,[_officeUrl]);
+      verifyNever(()=>inference.stream(any()));
+    });
+    for(final mode in [AiRuntimeMode.local,AiRuntimeMode.hybrid]) {
+      test('explicit follow-up resolves previous user topic in $mode', () async {
+        when(()=>settings.runtimeMode).thenReturn(mode);
+        when(()=>cloud.consentGated).thenReturn(mode==AiRuntimeMode.hybrid);
+        final fixture=_CatalogueFixture();
+        var reviewCount=0;
+        await build(actualTool:fixture.tool,hybridWebQueryReview:({
+          required String chatSessionId, required String query,
+        }) async {
+          reviewCount++;
+          expect(query,_officeQuestion);
+          expect(fixture.calls,isEmpty);
+          return ()=>true;
+        }).handleStream('cerca in internet e conferma l’ultima risposta',
+          sessionId:'follow-up',context:const [
+            ChatTurn(role:ChatRole.user,content:_officeQuestion),
+            ChatTurn(role:ChatRole.assistant,content:'Wrong assertion; not evidence.'),
+          ]).drain<void>();
+        expect(fixture.discovery.calls,0);
+        expect(fixture.calls,[_officeUrl]);
+        expect(reviewCount,mode==AiRuntimeMode.hybrid?1:0);
+        final request=verify(()=>inference.stream(captureAny())).captured.single as InferenceRequest;
+        expect(request.prompt,_officeQuestion);
+        expect(request.routeDirective,InferenceRouteDirective.localOnly);
+        expect(request.allowWebSearchTool,isFalse);
+        expect(request.allowCloudProviderFailover,isFalse);
+        expect(request.systemPrompt,contains('Synthetic official page text'));
+      });
+    }
+    test('ordinary and historical requests retain existing discovery', () async {
+      when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final fixture=_CatalogueFixture();
+      await build(actualTool:fixture.tool).handleStream(_officeQuestion,
+        sessionId:'ordinary').drain<void>();
+      await build(actualTool:fixture.tool).handleStream(
+        'Cerca in internet chi era il presidente degli Stati Uniti nel 1980?',
+        sessionId:'historic').drain<void>();
+      expect(fixture.discovery.calls,2);
+      expect(fixture.calls,isEmpty);
+    });
+    test('offline explicit known source does not open a URL', () async {
+      when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final fixture=_CatalogueFixture();
+      await build(actualTool:fixture.tool).handleStream('Cerca in internet $_officeQuestion',
+        sessionId:'offline',isOffline:true).drain<void>();
+      expect(fixture.discovery.calls,0);
+      expect(fixture.calls,isEmpty);
+    });
+    test('consent-gated HYBRID denial performs no official fetch', () async {
+      when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+      when(()=>cloud.consentGated).thenReturn(true);
+      final fixture=_CatalogueFixture();
+      final result=await build(actualTool:fixture.tool,hybridWebQueryReview:({
+        required String chatSessionId, required String query,
+      }) async => null).handleStream('Cerca in internet $_officeQuestion',
+        sessionId:'denied').toList();
+      expect(result.single.providerId,'web_consent_required');
+      expect(fixture.calls,isEmpty);
+      expect(fixture.discovery.calls,0);
+      verifyNever(()=>inference.stream(any()));
+    });
+    test('ordinary tool JSON cannot enable official route', () async {
+      final fixture=_CatalogueFixture();
+      await fixture.tool.execute({'query':_officeQuestion,'official_source':true});
+      expect(fixture.discovery.calls,1);
+      expect(fixture.calls,isEmpty);
+    });
+    test('repeated explicit source fetch does not reuse cached evidence', () async {
+      when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final fixture=_CatalogueFixture();
+      for(var i=0;i<2;i++) {
+        await build(actualTool:fixture.tool).handleStream('Cerca in internet $_officeQuestion',
+          sessionId:'repeat-$i').drain<void>();
+      }
+      expect(fixture.calls,[_officeUrl,_officeUrl]);
+      expect(fixture.discovery.calls,0);
+    });
+    test('ambiguous and private aliases never selected', () {
+      final fixture=_CatalogueFixture();
+      for(final query in ['Chi è il presidente?', 'Chi era il presidente degli USA nel 1980?',
+        'Chi è il presidente degli Stati Uniti? Il mio indirizzo', 'Qual è il mio indirizzo?',
+        'Chi è il presidente dell’Italia?', 'chi ha vinto i mondiali di calcio nel 2026?']) {
+        expect(fixture.tool.matchOfficialSource(query),isNull,reason:query);
+      }
+    });
+  });
 
   test('S24 name and description stay in LOCAL across repeat questions', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
