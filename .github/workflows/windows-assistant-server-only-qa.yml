@@ -214,6 +214,67 @@ jobs:
       - name: Resolve locked dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Prepare bounded diagnostic assertions in ephemeral test copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testPath = 'test/core/tools/assistant_web_retrieval_pipeline_test.dart'
+          $content = Get-Content -LiteralPath $testPath -Raw
+          $importAnchor = "import 'dart:io';"
+          $assertAnchor = "      expect(result.success, isTrue, reason: 'Public discovery must succeed');"
+          if ([regex]::Matches($content, [regex]::Escape($importAnchor)).Count -ne 1 -or
+              [regex]::Matches($content, [regex]::Escape($assertAnchor)).Count -ne 1) {
+            throw 'Unexpected pinned fixture; refusing diagnostic instrumentation.'
+          }
+          $diagnostics = @'
+                // Server-only bounded diagnostics: no query, URL, body, raw exception or key.
+                final safeReasons = const <String>{
+                  'provider_challenge', 'provider_nonterminal', 'provider_rate_limit',
+                  'provider_quota_exhausted', 'provider_access_denied', 'no_results',
+                  'timeout', 'failure', 'cancelled', 'primary_error', 'primary_empty',
+                };
+                final rawReason = result.metadata['failure_reason'];
+                final reason = safeReasons.contains(rawReason) ? rawReason : 'other_or_absent';
+                final status = result.metadata['status_code'];
+                final pagesValue = result.metadata['source_pages'];
+                print('PUBLIC_SEARCH_DIAGNOSTIC success=${result.success} reason=$reason '
+                    'status=${status is int && status >= 0 && status <= 599 ? status : 'absent'} '
+                    'opened_count=${pagesValue is List ? pagesValue.length : 0}');
+                const safeTags = <String>{
+                  'WEBSEARCH_PROVIDER_SELECTED', 'WEBSEARCH_PROVIDER_RESULT',
+                  'WEBSEARCH_PROVIDER_FAILURE', 'WEBSEARCH_PROVIDER_FALLBACK',
+                  'WEBSEARCH_HTTP_FAILURE', 'WEBSEARCH_HTTP_TIMEOUT', 'WEBSEARCH_HTTP_EMPTY',
+                  'WEBSEARCH_HTTP_SUCCESS', 'WEBSEARCH_RESULTS_RECEIVED', 'WEBSEARCH_EXIT',
+                };
+                final safeNumeric = RegExp(r'\b(status|results|count)=(\d{1,4})\b');
+                final safeProvider = RegExp(r'\bprovider=(duckduckgo_lite|duckduckgo)\b');
+                final safeRoute = RegExp(r'\broute=(primary|fallback)\b');
+                final safeReason = RegExp(r'\breason=([a-z_]+)\b');
+                final safeAction = RegExp(r'\baction=(stop)\b');
+                for (final event in RuntimeEventLog.instance.entries) {
+                  if (!safeTags.contains(event.tag)) continue;
+                  final fields = <String>[
+                    for (final match in safeNumeric.allMatches(event.message)) match.group(0)!,
+                    for (final match in safeProvider.allMatches(event.message)) match.group(0)!,
+                    for (final match in safeRoute.allMatches(event.message)) match.group(0)!,
+                    for (final match in safeReason.allMatches(event.message))
+                      if (safeReasons.contains(match.group(1))) match.group(0)!,
+                    for (final match in safeAction.allMatches(event.message)) match.group(0)!,
+                  ];
+                  print('PUBLIC_SEARCH_EVENT ${event.tag} ${fields.join(' ')}');
+                }
+          
+          '@
+          # YAML block indentation is removed by the runner. This single-quoted
+          # here-string preserves Dart interpolation and logs only safe fields.
+          $content = $content.Replace($importAnchor, $importAnchor + "`nimport 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';")
+          $content = $content.Replace($assertAnchor, $diagnostics + "`n" + $assertAnchor)
+          Set-Content -LiteralPath $testPath -Value $content -Encoding utf8
+          $changed = @(git diff --name-only)
+          if ($changed.Count -ne 1 -or $changed[0] -cne $testPath) {
+            throw 'Diagnostic run must not change production source.'
+          }
+
       - name: Real public source and DuckDuckGo discovery evidence (synthetic query, no AI)
         shell: pwsh
         run: |
