@@ -2112,6 +2112,70 @@ void main() {
     });
 
 
+    group('generic web search query diagnostic privacy', () {
+      for (final fails in [false, true]) {
+        test('query stays out of debug, diagnostic and notice text; fails=$fails', () async {
+          const marker = 'SYNTHETIC_QUERY_MARKER_86';
+          const exceptionMarker = 'SYNTHETIC_EXCEPTION_MARKER_87';
+          final tool = _FakeWebSearchTool(
+            const ToolResult(toolId: 'web_search', output: 'Fixture',
+              success: true),
+            failure: fails ? StateError('Fixture error $exceptionMarker') : null,
+          );
+          var calls = 0;
+          final service = buildService(
+            mode: AiRuntimeMode.local,
+            selectedModel: validModel.copyWith(id: 'phi3_5_mini', localPath: '/tmp/phi.gguf'),
+            localRuntimeProvider: FakeLocalRuntimeProvider(streamBuilder: (_, __) async* {
+              if (++calls == 1) {
+                yield InferenceResponse.token(text: '<search>$marker</search>', model: 'phi3_5_mini');
+              } else {
+                yield InferenceResponse.finalChunk(text: 'Fixture response', tokensGenerated: 2);
+              }
+            }),
+            cloudRuntimeProvider: buildCloudProvider(),
+            webSearchTool: tool,
+          );
+          final messages = <String>[];
+          final original = debugPrint;
+          RuntimeEventLog.instance.clear();
+          debugPrint = (String? message, {int? wrapWidth}) {
+            if (message != null) messages.add(message);
+          };
+          try {
+            final chunks = await service.stream(const InferenceRequest(
+              sessionId: 'privacy-fixture', prompt: 'A synthetic public topic',
+            )).toList();
+            expect(tool.lastQuery, marker);
+            expect(tool.calls, 1);
+            final surfaces = <String,String>{
+              'debug': messages.join('\n'),
+              'diagnostic': RuntimeEventLog.instance.entries.map((e) => e.message).join('\n'),
+              'notice': chunks.map((c) => c.runtimeNotice ?? '').join('\n'),
+              'error': chunks.map((c) => c.errorMessage ?? '').join('\n'),
+            };
+            final leaks = <String>[
+              for (final entry in surfaces.entries)
+                for (final value in [marker, exceptionMarker])
+                  if (entry.value.contains(value)) '${entry.key}:$value',
+            ];
+            expect(leaks,isEmpty);
+            expect(surfaces['debug'],contains('query_chars=${marker.length}'));
+            if (fails) {
+              expect(surfaces['debug'],contains('error_type=StateError'));
+              expect(chunks.last.isError,isTrue);
+            } else {
+              expect(chunks.last.isError,isFalse);
+              expect(chunks.last.isFinal,isTrue);
+            }
+          } finally {
+            debugPrint = original;
+            RuntimeEventLog.instance.clear();
+          }
+        });
+      }
+    });
+
     test('local search continuation uses a fresh cancellation token', () async {
       final searchTool = _FakeWebSearchTool(
         const ToolResult(
@@ -2543,7 +2607,9 @@ class FakeLocalRuntimeProvider extends LocalRuntimeProvider {
 }
 
 class _FakeWebSearchTool implements Tool {
-  _FakeWebSearchTool(this._result);
+  _FakeWebSearchTool(this._result, {this.failure});
+
+  final Object? failure;
 
   final ToolResult _result;
   var calls = 0;
@@ -2563,6 +2629,7 @@ class _FakeWebSearchTool implements Tool {
     calls += 1;
     lastQuery = params['query'] as String?;
     expect(params['query'], isNotEmpty);
+    if (failure != null) throw failure!;
     return _result;
   }
 }

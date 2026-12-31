@@ -97,7 +97,7 @@ class ToolInterceptorTransformer
             '[TOOL_INTERCEPTOR] '
             'target=search '
             'status=extracted '
-            'query="$query"',
+            'query_chars=${query.length}',
           );
 
           controller.add(
