@@ -365,6 +365,9 @@ class AivexusStlPreview extends HTMLElement {
           <p data-path-result></p>
           <a data-path-copy hidden download="studio-3d-fdm.stl">${language==='fr'?'Télécharger le STL renforcé':'Scarica STL rinforzato'}</a>
           <p>${language==='fr'?'Après découpage, ajoutez le G-code texte PrusaSlicer 2.x du même objet. Un seul objet non pivoté, couches constantes, extrusion absolue ou relative. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta o relativa. Indica il centro XY in mm.'}</p>
+          <p>${language==='fr'?'Pour les surplombs, activez les supports automatiques dans PrusaSlicer. Contrôlez les contacts avant impression.':'Per gli sbalzi attiva i supporti automatici in PrusaSlicer. Verifica i punti di contatto prima della stampa.'}
+            <a download="supporti-automatici.ini" href="data:text/plain;charset=utf-8,support_material%20%3D%201%0Asupport_material_auto%20%3D%201%0Asupport_material_buildplate_only%20%3D%200%0Asupport_material_threshold%20%3D%2045%0Asupport_material_interface_layers%20%3D%203%0A">${language==='fr'?'Télécharger les réglages de support PrusaSlicer':'Scarica impostazioni supporti PrusaSlicer'}</a>
+          </p>
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
           <button type="button" data-local-cancel hidden>${language==='fr'?'Annuler le calcul':'Annulla calcolo'}</button>
@@ -599,7 +602,7 @@ class AivexusStlPreview extends HTMLElement {
                 simulation.hidden=false;
               }
               stop();
-            } else if(!before || !gcode) {
+            } else if(!gcode) {
               auditResult.textContent=!before
                 ?local('Nessuna sezione critica campionata.','Aucune section critique échantillonnée.')
                 :local('Affetta lo STL e carica il G-code per controllare i percorsi.','Découpez le STL et chargez le G-code pour vérifier les trajectoires.');
@@ -607,9 +610,17 @@ class AivexusStlPreview extends HTMLElement {
             } else auditResult.textContent=local('Verifica delle estrusioni…','Contrôle des extrusions…');
           } else if(data.paths) {
             const {covered,total,missing}=data.paths;
-            auditResult.textContent=local('Copertura stimata: ','Couverture estimée : ')+covered+'/'+total+
+            const {automatic,layers,supportMoves,interfaceMoves}=data.paths.supports;
+            const coverage=total?local('Copertura stimata: ','Couverture estimée : ')+covered+'/'+total:
+              local('Nessuna sezione critica campionata','Aucune section critique échantillonnée');
+            auditResult.textContent=coverage+
               (missing.length ? local('. Rivedi nello slicer le quote Z (mm): ','. Revoyez dans le trancheur les hauteurs Z (mm) : ')+
                 [...new Set(missing.map(p=>p.z.toFixed(2)))].join(', ') : '.');
+            auditResult.textContent+=' '+(automatic?local('Supporti automatici attivi. ','Supports automatiques actifs. '):
+              local('Supporti automatici non confermati. ','Supports automatiques non confirmés. '))+
+              (layers?layers+local(' strati con supporti. Percorsi di supporto e interfaccia: ',' couches avec supports. Trajectoires de support et d’interface : ')+
+                supportMoves+' / '+interfaceMoves+'. ':local('Nessuna estrusione di supporto rilevata. ','Aucune extrusion de support détectée. '))+
+              local('Verifica gli sbalzi nello slicer.','Vérifiez les surplombs dans le trancheur.');
             stop();
           }
         };
