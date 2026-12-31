@@ -410,6 +410,8 @@ class Orchestrator {
       ),
     );
 
+    final unavailable = _unavailableExplicitSearch(request);
+    if (unavailable != null) return unavailable;
     final response = await _inferenceService.infer(request);
     _logForensic(
       '[WEBSEARCH_MODEL_RESPONSE] session=default isError=${response.isError} text_chars=${response.text.length}',
@@ -442,6 +444,11 @@ class Orchestrator {
       ),
     ).copyWith(callerCancellationToken: callerCancellationToken);
 
+    final unavailable = _unavailableExplicitSearch(request);
+    if (unavailable != null) {
+      yield unavailable;
+      return;
+    }
     yield* _inferenceService.stream(request);
     _logForensic(
       '[WEBSEARCH_MODEL_RESPONSE] session=$sessionId stream_complete=true',
@@ -452,6 +459,9 @@ class Orchestrator {
   }
 
   String _extractSearchQuery(String input) {
+    if (AssistantWebSearchPolicy.isExplicitSearchCommand(input)) {
+      return AssistantWebSearchPolicy.extractQuery(input);
+    }
     var query = input.trim();
 
     const prefixes = [
@@ -479,6 +489,24 @@ class Orchestrator {
     return query.isEmpty ? input : query;
   }
 
+  static bool _explicitSearchNeedsEvidence(String input) =>
+      AssistantWebSearchPolicy.requiresFreshEvidence(input) ||
+      AssistantWebSearchPolicy.requiresFreshEvidence(
+        AssistantWebSearchPolicy.extractQuery(input),
+      );
+
+  static InferenceResponse? _unavailableExplicitSearch(InferenceRequest request) {
+    if (!_explicitSearchNeedsEvidence(request.prompt) ||
+        !(request.systemPrompt?.contains('[WEB SEARCH UNAVAILABLE]') ?? false)) {
+      return null;
+    }
+    return InferenceResponse.finalChunk(
+      text: AssistantWebSearchPolicy.unavailableEvidenceMessage(request.prompt),
+      tokensGenerated: 0,
+      providerId: 'web_verification_unavailable',
+    );
+  }
+
   Future<InferenceRequest> _buildWebSearchRequest({
     required String input,
     required String sessionId,
@@ -494,15 +522,22 @@ class Orchestrator {
       '[WEBSEARCH_ENTER] session=$sessionId offline_flag=$isOffline hasTool=${webSearchTool != null}',
     );
 
-    if (isOffline || webSearchTool == null) {
+    final webDisabled = isOffline ||
+        AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) ||
+        AssistantWebSearchPolicy.isExplicitlyOfflineRequest(input);
+    final needsEvidence = _explicitSearchNeedsEvidence(input);
+    String? unavailablePrompt() => needsEvidence
+        ? '${systemPrompt ?? ''}\n\n[WEB SEARCH UNAVAILABLE]\nNo public source page was opened.'
+        : systemPrompt;
+    if (webDisabled || webSearchTool == null) {
       _logForensic(
         '[WEBSEARCH_EXIT] session=$sessionId success=false '
-        'reason=${isOffline ? 'offline' : 'tool_missing'}',
+        'reason=${webDisabled ? 'offline' : 'tool_missing'}',
       );
       return InferenceRequest(
         sessionId: sessionId,
         prompt: input,
-        systemPrompt: systemPrompt,
+        systemPrompt: unavailablePrompt(),
         context: context,
         isOffline: isOffline,
         maxTokens: maxTokens ?? InferenceRequest.defaultMaxTokens,
@@ -542,7 +577,7 @@ class Orchestrator {
           searchContext: searchContext,
           hasResults: hasSearchResults,
           opened: opened,
-          requiresEvidence: AssistantWebSearchPolicy.requiresFreshEvidence(input),
+          requiresEvidence: needsEvidence,
         ),
         context: context,
         isOffline: isOffline,
@@ -556,7 +591,7 @@ class Orchestrator {
       return InferenceRequest(
         sessionId: sessionId,
         prompt: input,
-        systemPrompt: systemPrompt,
+        systemPrompt: unavailablePrompt(),
         context: context,
         isOffline: isOffline,
         maxTokens: maxTokens ?? InferenceRequest.defaultMaxTokens,
@@ -589,7 +624,7 @@ class Orchestrator {
         cleanedContext.isNotEmpty &&
         !cleanedContext.toLowerCase().contains('no search results found');
 
-    if (requiresEvidence && !opened) {
+    if (requiresEvidence && (!opened || !isUsableResult)) {
       sections.add('[WEB SEARCH UNAVAILABLE]\nNo public source page was opened. '
           'Do not invent current facts.');
     }

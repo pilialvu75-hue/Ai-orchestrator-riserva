@@ -14,6 +14,7 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_youtube_link_metadata.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_device_clock.dart';
@@ -102,6 +103,9 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
           providerId: 'device_clock');
     }
     // Non-streaming callers have no visible chat approval lifetime.
+    if (AssistantWebSearchPolicy.isExplicitAnswerVerification(input)) {
+      return _verificationTopicRequired();
+    }
     if (_gatedHybrid && _requiresWebReview(input)) {
       return _webUnavailable(input, 'web_consent_required');
     }
@@ -306,9 +310,23 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       }
     }
 
+    final explicitVerification = AssistantWebSearchPolicy.isExplicitAnswerVerification(input);
+    final verificationTopic = explicitVerification
+        ? _explicitVerificationTopic(context) : null;
+    if (explicitVerification && verificationTopic == null) {
+      yield _verificationTopicRequired();
+      return;
+    }
+    if (explicitVerification && (isOffline ||
+        AssistantWebSearchPolicy.isOfflineOnly(systemPrompt))) {
+      yield _webUnavailable(verificationTopic!, 'web_offline');
+      return;
+    }
+
     if (_gatedHybrid && _requiresWebReview(input)) {
       yield* _handleProtectedWeb(
-        input: input, sessionId: sessionId, context: context,
+        input: verificationTopic ?? input, sessionId: sessionId, context: context,
+        requireEvidence: explicitVerification,
         systemPrompt: systemPrompt, isOffline: isOffline,
         maxTokens: maxTokens, temperature: temperature,
         callerCancellationToken: callerCancellationToken,
@@ -337,7 +355,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
             _runtimeSettingsService.runtimeMode == AiRuntimeMode.local
         ? _contextualSportsTopic(input, context)
         : null;
-    final inferenceTopic = previousSportsQuestion ?? input;
+    final inferenceTopic = verificationTopic ?? previousSportsQuestion ?? input;
     if (previousSportsQuestion != null) {
       RuntimeEventLog.instance.emit(
         '[ASSISTANT_WEB_CONTEXTUAL] mode=local action=resolve_user_sports_topic',
@@ -356,13 +374,45 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       isOffline: safeOffline,
       maxTokens: maxTokens,
       temperature: temperature,
+      forceVerification: explicitVerification,
       onRetrieved: (result) => retrieved = result,
     );
 
-    final unavailable =
-        _unverifiedFreshFact(inferenceTopic, effectiveSystemPrompt, safeOffline);
+    final unavailable = explicitVerification && retrieved == null
+        ? _webUnavailable(inferenceTopic, 'web_verification_unavailable')
+        : _unverifiedFreshFact(inferenceTopic, effectiveSystemPrompt, safeOffline);
     if (unavailable != null) {
       yield unavailable;
+      return;
+    }
+
+    if (explicitVerification && retrieved != null) {
+      // Explicit disclosure for a public Web query does not authorize Cloud
+      // synthesis from the preceding conversation. As in protected HYBRID,
+      // keep the answer local and disallow subsequent model-generated queries.
+      final mode = _runtimeSettingsService.runtimeMode;
+      if (mode == AiRuntimeMode.local || mode == AiRuntimeMode.hybrid) {
+        final request = InferenceRequest(
+          sessionId: sessionId,
+          prompt: inferenceTopic,
+          systemPrompt: effectiveSystemPrompt,
+          context: List<ChatTurn>.unmodifiable(context),
+          isOffline: false,
+          callerCancellationToken: callerCancellationToken,
+          allowWebSearchTool: false,
+          routeDirective: InferenceRouteDirective.localOnly,
+          allowCloudProviderFailover: false,
+          maxTokens: maxTokens ?? InferenceRequest.defaultMaxTokens,
+          temperature: temperature ?? InferenceRequest.defaultTemperature,
+        );
+        yield* _withLocalSourceFallback(
+          _approvedWebInference.stream(request), inferenceTopic, retrieved!,
+          () => _runtimeSettingsService.runtimeMode == mode &&
+              !(callerCancellationToken?.isCancelled ?? false),
+        );
+        return;
+      }
+      yield _webUnavailable(inferenceTopic, 'web_verification_unavailable');
       return;
     }
 
@@ -408,6 +458,13 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
         AssistantWebSearchPolicy.isContextualWebRequest(input);
   }
 
+  InferenceResponse _verificationTopicRequired() => InferenceResponse.finalChunk(
+    text: 'Non riesco a identificare una domanda pubblica da verificare. '
+        'Ripeti la domanda esatta che vuoi controllare su Internet.',
+    tokensGenerated: 0,
+    providerId: 'web_verification_topic_required',
+  );
+
   InferenceResponse _webUnavailable(String topic, String reason) {
     RuntimeEventLog.instance.emit(
       '[ASSISTANT_PROTECTED_WEB] status=unavailable reason=$reason',
@@ -426,6 +483,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     required bool isOffline,
     int? maxTokens,
     double? temperature,
+    bool requireEvidence = false,
     CancellationToken? callerCancellationToken,
   }) async* {
     var topic = input.trim();
@@ -483,7 +541,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     }
     if (!requestActive()) return;
     final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
-    final mandatoryEvidence = AssistantWebSearchPolicy.requiresFreshEvidence(topic) ||
+    final mandatoryEvidence = requireEvidence || AssistantWebSearchPolicy.requiresFreshEvidence(topic) ||
         AssistantWebSearchPolicy.isAnswerVerification(input);
     if (!result.success || result.output.trim().isEmpty ||
         (mandatoryEvidence && !opened)) {
@@ -582,6 +640,26 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     return null;
   }
 
+  /// Unambiguous preceding user topic only. No assistant assertions, hidden
+  /// turns, private context, or search commands as external queries.
+  String? _explicitVerificationTopic(List<ChatTurn> context) {
+    var bridges = 0;
+    for (final turn in context.reversed) {
+      if (turn.excludeFromContext) return null;
+      if (turn.role != ChatRole.user) continue;
+      final value = turn.content.trim();
+      if (AssistantWebSearchPolicy.isAnswerVerification(value) ||
+          AssistantWebSearchPolicy.isContextualWebRequest(value)) {
+        if (++bridges > 3) return null;
+        continue;
+      }
+      final topic = AssistantPublicQueryPolicy.admit(value);
+      if (topic == null || _intentAnalyzer.analyze(topic) != TaskType.chat) return null;
+      return topic;
+    }
+    return null;
+  }
+
   Future<String?> _enrichIfNeeded({
     required String input,
     required String sessionId,
@@ -591,6 +669,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     int? maxTokens,
     double? temperature,
     void Function(ToolResult)? onRetrieved,
+    bool forceVerification = false,
   }) async {
     final local = _runtimeSettingsService.runtimeMode == AiRuntimeMode.local;
     if (_gatedHybrid) {
@@ -631,8 +710,8 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     );
     if (isOffline || AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) ||
         (!local && _runtimeSettingsService.runtimeMode != AiRuntimeMode.hybrid) ||
-        AssistantWebSearchPolicy.hasInjectedContext(prompt: input, systemPrompt: systemPrompt) ||
-        (!AssistantWebSearchPolicy.shouldSearch(input) &&
+        (!forceVerification && AssistantWebSearchPolicy.hasInjectedContext(prompt: input, systemPrompt: systemPrompt)) ||
+        (!forceVerification && !AssistantWebSearchPolicy.shouldSearch(input) &&
             verificationQuery == null && sportsFollowUpQuery == null)) {
       return systemPrompt;
     }
@@ -658,7 +737,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       temperature: temperature ?? InferenceRequest.defaultTemperature,
     );
 
-    if (!local && !AssistantWebSearchPolicy.requiresFreshEvidence(input) &&
+    if (!forceVerification && !local && !AssistantWebSearchPolicy.requiresFreshEvidence(input) &&
         (!_cloudRuntimeProvider.shouldPreferCloudFor(probe) ||
         _cloudRuntimeProvider.recommendProviderFor(
               probe,
@@ -678,7 +757,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       'action=search query_chars=${query.length}',
     );
 
-    final mandatoryEvidence = AssistantWebSearchPolicy.requiresFreshEvidence(input) ||
+    final mandatoryEvidence = forceVerification || AssistantWebSearchPolicy.requiresFreshEvidence(input) ||
         AssistantWebSearchPolicy.requiresFreshEvidence(query) ||
         verificationQuery != null || sportsFollowUpQuery != null;
     try {

@@ -208,6 +208,149 @@ void main() {
     verifyNever(() => webSearch.execute(any()));
   });
 
+  const explicitVerification = 'cerca in internet e conferma l’ultima risposta';
+  const currentOffice = 'Chi è l’attuale presidente degli stati uniti?';
+  const wrongHistory = [
+    ChatTurn(role: ChatRole.user, content: 'Chi ha vinto i mondiali di calcio nel 2026?'),
+    ChatTurn(role: ChatRole.assistant, content: 'A fabricated tournament result.'),
+    ChatTurn(role: ChatRole.user, content: currentOffice),
+    ChatTurn(role: ChatRole.assistant, content: 'Joe Biden.'),
+  ];
+  const officeEvidence = ToolResult(toolId: 'web_search',
+    output: 'Fixture evidence: Donald Trump. https://example.test/office',
+    metadata: {'source_pages': [
+      {'url': 'https://example.test/office', 'text': 'Synthetic opened page evidence: Donald Trump.'},
+    ]});
+
+  test('LOCAL exact owner Web confirmation searches previous user topic and not model answer', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => webSearch.execute(any())).thenAnswer((_) async => officeEvidence);
+    await build().handleStream(explicitVerification, sessionId: 'verify-owner-local',
+      context: wrongHistory).drain<void>();
+    final args = verify(() => webSearch.execute(captureAny())).captured.single
+        as Map<String, dynamic>;
+    expect(args['query'], currentOffice);
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.prompt, currentOffice);
+    expect(request.routeDirective, InferenceRouteDirective.localOnly);
+    expect(request.allowCloudProviderFailover, isFalse);
+    expect(request.systemPrompt, contains('https://example.test/office'));
+    expect(request.systemPrompt, contains('not verified facts'));
+  });
+
+  test('LOCAL direct explicit current office request preserves independent query', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => webSearch.execute(any())).thenAnswer((_) async => officeEvidence);
+    const command = 'Cerca in internet $currentOffice';
+    await build().handleStream(command, sessionId: 'verify-owner-direct',
+      context: wrongHistory.take(2).toList()).drain<void>();
+    final args = verify(() => webSearch.execute(captureAny())).captured.single
+        as Map<String, dynamic>;
+    expect(args['query'], currentOffice);
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.systemPrompt, contains('https://example.test/office'));
+  });
+
+  for (final prompt in [explicitVerification, 'Cerca in internet $currentOffice']) {
+    test('LOCAL mandatory explicit search fails closed on snippets: $prompt', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
+        toolId: 'web_search', output: 'Unverified Joe Biden snippet.'));
+      final result = await build().handleStream(prompt, sessionId: 'verify-no-evidence',
+        context: wrongHistory).toList();
+      expect(result.single.providerId, 'web_verification_unavailable');
+      verifyNever(() => inference.stream(any()));
+      verify(() => webSearch.execute(any())).called(1);
+    });
+  }
+
+  test('LOCAL direct current fact search does not generate when offline or tool throws', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => webSearch.execute(any())).thenThrow(StateError('fixture search unavailable'));
+    final assistant = build();
+    const prompt = 'Cerca in internet $currentOffice';
+    final offline = await assistant.handleStream(prompt, sessionId: 'direct-offline',
+      isOffline: true).toList();
+    expect(offline.single.providerId, 'web_verification_unavailable');
+    verifyNever(() => webSearch.execute(any()));
+    final failed = await assistant.handleStream(prompt, sessionId: 'direct-failed').toList();
+    expect(failed.single.providerId, 'web_verification_unavailable');
+    verify(() => webSearch.execute(any())).called(1);
+    verifyNever(() => inference.stream(any()));
+  });
+
+  test('legacy HYBRID explicit confirmation cannot send unreviewed history to cloud', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
+    when(() => cloud.recommendProviderFor(any(), enforceAutomaticPolicy: true))
+        .thenReturn('gemini');
+    when(() => webSearch.execute(any())).thenAnswer((_) async => officeEvidence);
+    await build().handleStream(explicitVerification, sessionId: 'legacy-hybrid-verify',
+      context: wrongHistory).drain<void>();
+    final args = verify(() => webSearch.execute(captureAny())).captured.single
+        as Map<String, dynamic>;
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.routeDirective, InferenceRouteDirective.localOnly);
+    expect(args['query'], currentOffice);
+    expect(request.allowWebSearchTool, isFalse);
+    expect(request.allowCloudProviderFailover, isFalse);
+    verifyNever(() => cloud.shouldPreferCloudFor(any()));
+  });
+
+  test('LOCAL explicit confirmation rejects hidden, private, missing or offline topics', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => webSearch.execute(any())).thenAnswer((_) async => officeEvidence);
+    final assistant = build();
+    for (final history in <List<ChatTurn>>[
+      [],
+      [const ChatTurn(role: ChatRole.assistant, content: 'Joe Biden')],
+      [...wrongHistory, const ChatTurn(role: ChatRole.user,
+        content: 'Qual è il mio indirizzo?')],
+      [...wrongHistory, const ChatTurn(role: ChatRole.user,
+        content: 'Private omitted topic', excludeFromContext: true)],
+    ]) {
+      final result = await assistant.handleStream(explicitVerification,
+        sessionId: 'verify-rejected-topic', context: history).toList();
+      expect(result.single.providerId, 'web_verification_topic_required');
+    }
+    final result = await assistant.handleStream(explicitVerification,
+      sessionId: 'verify-offline', context: wrongHistory, isOffline: true).toList();
+    expect(result.single.providerId, 'web_offline');
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => inference.stream(any()));
+  });
+
+  test('protected HYBRID exact confirmation reviews the preceding user topic', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => cloud.consentGated).thenReturn(true);
+    when(() => webSearch.executeApprovedQuery(
+      query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+    )).thenAnswer((_) async => officeEvidence);
+    String? reviewedQuery;
+    final assistant = build(hybridWebQueryReview: ({
+      required String chatSessionId, required String query,
+    }) async {
+      reviewedQuery = query;
+      return () => true;
+    });
+    await assistant.handleStream(explicitVerification, sessionId: 'verify-owner-hybrid',
+      context: wrongHistory).drain<void>();
+    expect(reviewedQuery, currentOffice);
+    verify(() => webSearch.executeApprovedQuery(
+      query: currentOffice, isRequestActive: any(named: 'isRequestActive'),
+    )).called(1);
+    verifyNever(() => webSearch.execute(any()));
+    final request = verify(() => inference.stream(captureAny())).captured.single
+        as InferenceRequest;
+    expect(request.prompt, currentOffice);
+    expect(request.routeDirective, InferenceRouteDirective.localOnly);
+    expect(request.allowWebSearchTool, isFalse);
+    expect(request.allowCloudProviderFailover, isFalse);
+  });
+
   test('verification uses user topic, preserves history and cites fresh evidence', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
     when(() => webSearch.execute(any())).thenAnswer(
