@@ -52,6 +52,21 @@ test('offline STL uses real print size, winding and closed surfaces',()=>{
 test('five critical locations are checked at the intended layer, excluding travel and support',()=>{
   const verify=s=>auditPaths(settings+s,review,[110,110]);
   assert.equal(verify(path).covered,5);
+  const automatic=settings+'; support_material = 1\n; support_material_auto = 1\n';
+  const empty={...review,defects:[]};
+  const travel=path+';TYPE:Support material\nG1 X109 Y110\nG1 E4\n';
+  assert.deepEqual(auditPaths(automatic+travel,empty,[110,110]).supports,
+    {automatic:true,layers:0,supportMoves:0,interfaceMoves:0});
+  const printed=travel+'G1 X110 E5\n;TYPE:Support material interface\nG1 X111 E6\n';
+  const result=auditPaths(automatic+printed,empty,[110,110]);
+  assert.equal(result.total,0);
+  assert.deepEqual(result.supports,{automatic:true,layers:1,supportMoves:1,interfaceMoves:1});
+  assert.equal(verify(printed).supports.automatic,false);
+  const manual=automatic.replace('support_material_auto = 1','support_material_auto = 0');
+  assert.equal(auditPaths(manual+printed,review,[110,110]).supports.automatic,false);
+  const second=printed+';Z:1.12345\nG1 Z1.123\nG1 X110 E7\n';
+  assert.equal(auditPaths(automatic+second,review,[110,110]).supports.layers,2);
+  assert.equal(verify(path.replace('External perimeter','Support material interface')).covered,0);
   for(const changed of [path.replace('External perimeter','Support material'),
       path.replace('E2','E1'),path.replace('E2','E1.001')]) {
     assert.equal(verify(changed).covered,0);
