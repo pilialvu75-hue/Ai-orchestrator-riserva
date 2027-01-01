@@ -354,8 +354,9 @@ export async function automaticSlice(input,nozzle,wall,centre) {
     if(fill && (!best || !best.paths.missing.length)) continue;
     const fine=shift==='fine';
     if(fine && (!best || nozzle<.25 || !original.before)) continue;
+    let current;
     try {
-      const current=shift===0||fine||fill?original:printReview(input,nozzle,wall,shift);
+      current=shift===0||fine||fill?original:printReview(input,nozzle,wall,shift);
       if(current.remaining) throw Error('thin');
       const mesh=normalizePrintMesh(current.copy||input).buffer;
       const {code,count,segments,unresolved,reinforced}=sliceFdm(mesh,nozzle,centre,fine?[]:best?.paths.missing,fine,fill);
@@ -366,6 +367,12 @@ export async function automaticSlice(input,nozzle,wall,centre) {
       }
       if((!paths.missing.length && !unresolved.length) || !original.before) break;
     } catch(error) {
+      // A complex model may exceed the local projection or toolpath limit.
+      // Return the reviewed part only, never a partial or unverified G-code.
+      if(!best && error.message==='budget' && current && !current.remaining && current.samples) {
+        const {copy,defects,...summary}=current;
+        return {summary,copy:copy||normalizePrintMesh(input).buffer,handoff:true};
+      }
       if(!best && (error.message==='budget'||error.message==='bed'||!original.before)) throw error;
       if(best && !fine && !fill && error.message!=='thin') break;
       if(!best && shift===.60) throw error;
