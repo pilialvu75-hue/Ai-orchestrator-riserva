@@ -100,4 +100,47 @@ void main() {
     expect(selected, isEmpty);
     expect(find.byTooltip('Revoca accesso'), findsOneWidget);
   });
+
+  testWidgets('new tester menu defaults and explicit invitation selection',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    Map<String, dynamic>? submitted;
+    final client = MockClient((request) async {
+      if (request.method == 'POST') {
+        expect(request.url.path, '/api/cantiere/access/invitations');
+        submitted = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response('{"ok":true}', 200);
+      }
+      if (request.url.path == '/api/cantiere/access/studio-pilot') {
+        return http.Response('{"ok":true,"enabled":true,"invitationIds":[],"comicEnabled":false,"comicInvitationIds":[]}', 200);
+      }
+      return http.Response('{"ok":true,"menuProfilesEnabled":true,"menuProfileSchema":true,"invitations":[]}', 200);
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: WorkshopWebAccessAdminPage(client: client),
+    ));
+    await tester.pumpAndSettle();
+    Finder chip(String key) => find.byKey(ValueKey('tester_menu_$key'));
+    for (final key in ['app','cad','game','image','comic']) {
+      await tester.ensureVisible(chip(key));
+      expect(tester.widget<CheckboxListTile>(chip(key)).value,
+        ['cad','image','comic'].contains(key));
+    }
+    await tester.ensureVisible(chip('cad'));
+    await tester.tap(chip('cad'));
+    await tester.pumpAndSettle();
+    final email = find.byType(TextField);
+    await tester.ensureVisible(email);
+    await tester.enterText(email, 'tester@example.test');
+    final create = find.text('Crea invito');
+    await tester.ensureVisible(create);
+    await tester.tap(create);
+    await tester.pumpAndSettle();
+    expect(submitted, {
+      'email':'tester@example.test', 'expiresDays':7, 'menus':['image','comic'],
+    });
+  });
 }

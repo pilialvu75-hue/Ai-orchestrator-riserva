@@ -24,6 +24,7 @@ import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.d
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_conversation_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_projects_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_type_status.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_shell.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:flutter/material.dart';
@@ -217,11 +218,15 @@ class _ProfiledTesterHomeState extends State<_ProfiledTesterHome> {
             builder: (_) => const WorkshopWebAccountPage()))),
       ]),
       body: ListView(padding: const EdgeInsets.all(20), children: [
+        const WorkshopWebProjectTypeStatusLegend(),
+        const SizedBox(height: 12),
         for (final entry in const {
           'app': 'App', 'cad': 'Stampa 3D', 'game': 'Game',
           'image': 'Immagini', 'comic': 'Fumetti',
         }.entries)
-          ListTile(
+          WorkshopWebProjectTypeStatusFrame(
+            readiness: ['app','game'].contains(entry.key) ? WorkshopWebProjectTypeReadiness.notWorking : WorkshopWebProjectTypeReadiness.inProgress,
+            child: ListTile(
             key: ValueKey('tester_studio_${entry.key}'),
             title: Text(tr(context, entry.value)),
             subtitle: Text(!menus.contains(entry.key) ? 'Non autorizzato'
@@ -235,6 +240,7 @@ class _ProfiledTesterHomeState extends State<_ProfiledTesterHome> {
                     body: WorkshopWebProjectsPage(controller: widget.controller,
                       storage: widget.storage, testerCadOnly: true))));
             },
+            ),
           ),
       ]),
     );

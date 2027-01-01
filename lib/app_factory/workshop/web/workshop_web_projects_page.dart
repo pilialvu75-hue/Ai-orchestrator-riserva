@@ -6,6 +6,7 @@ import 'workshop_web_cad_preview_page.dart';
 import 'workshop_web_cloud_broker.dart' show retiredProposalError;
 import 'workshop_web_image_page.dart';
 import 'workshop_web_comic_page.dart';
+import 'workshop_web_project_type_status.dart';
 
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
@@ -798,13 +799,25 @@ proposta breve, concreta e approvabile.
                 ),
               ),
               const SizedBox(height: 18),
-              Text(
-                _tr('Tipo progetto'),
-                style: Theme.of(context).textTheme.titleMedium,
+              Wrap(
+                spacing: 16,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    _tr('Tipo progetto'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  if (_editingProject == null)
+                    const WorkshopWebProjectTypeStatusLegend(),
+                ],
               ),
               const SizedBox(height: 8),
               if (widget.testerCadOnly)
-                Text(_tr('Stampa 3D'))
+                WorkshopWebProjectTypeStatusFrame(
+                  readiness: WorkshopWebProjectTypeReadiness.inProgress,
+                  child: Chip(label: Text(_tr('Stampa 3D'))),
+                )
               else if (_editingProject != null)
                 // Project kinds on existing drafts are immutable.
                 SegmentedButton<AivexusProjectKind>(
@@ -842,30 +855,45 @@ proposta breve, concreta e approvabile.
                       (kind: AivexusProjectKind.cad, title: '3D', icon: Icons.view_in_ar_outlined),
                       (kind: AivexusProjectKind.game, title: 'Game', icon: Icons.sports_esports_outlined),
                     ])
-                      ChoiceChip(
-                        key: Key('web_project_type_${option.kind.name}'),
-                        avatar: Icon(option.icon, size: 19),
-                        label: Text(option.title),
-                        selected: _newProjectKind == option.kind,
-                        onSelected: _busy
-                            ? null
-                            : (_) => setState(() {
-                                _newProjectKind = option.kind;
-                                _cadFromPhoto = false;
-                                _selectedPlatforms.clear();
-                              }),
+                      WorkshopWebProjectTypeStatusFrame(
+                        readiness: option.kind == AivexusProjectKind.cad
+                            ? WorkshopWebProjectTypeReadiness.inProgress
+                            : WorkshopWebProjectTypeReadiness.notWorking,
+                        child: ChoiceChip(
+                          key: Key('web_project_type_${option.kind.name}'),
+                          avatar: Icon(option.icon, size: 19),
+                          label: Text(option.title),
+                          selected: _newProjectKind == option.kind,
+                          onSelected: _busy
+                              ? null
+                              : (_) => setState(() {
+                                  _newProjectKind = option.kind;
+                                  _cadFromPhoto = false;
+                                  _selectedPlatforms.clear();
+                                }),
+                        ),
                       ),
-                    ActionChip(
-                      key: const Key('web_project_type_images'),
-                      avatar: const Icon(Icons.image_outlined, size: 19),
-                      label: Text(_tr('Immagini')),
-                      onPressed: _busy ? null : () => _openCreativeStudio(comic: false),
+                    WorkshopWebProjectTypeStatusFrame(
+                      readiness: WorkshopWebProjectTypeReadiness.inProgress,
+                      child: ActionChip(
+                        key: const Key('web_project_type_images'),
+                        avatar: const Icon(Icons.image_outlined, size: 19),
+                        label: Text(_tr('Immagini')),
+                        onPressed: _busy
+                            ? null
+                            : () => _openCreativeStudio(comic: false),
+                      ),
                     ),
-                    ActionChip(
-                      key: const Key('web_project_type_comics'),
-                      avatar: const Icon(Icons.auto_stories_outlined, size: 19),
-                      label: Text(_tr('Fumetti')),
-                      onPressed: _busy ? null : () => _openCreativeStudio(comic: true),
+                    WorkshopWebProjectTypeStatusFrame(
+                      readiness: WorkshopWebProjectTypeReadiness.inProgress,
+                      child: ActionChip(
+                        key: const Key('web_project_type_comics'),
+                        avatar: const Icon(Icons.auto_stories_outlined, size: 19),
+                        label: Text(_tr('Fumetti')),
+                        onPressed: _busy
+                            ? null
+                            : () => _openCreativeStudio(comic: true),
+                      ),
                     ),
                   ],
                 ),

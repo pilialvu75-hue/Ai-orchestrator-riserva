@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cloud_broker.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_comic_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_image_page.dart';
@@ -9,6 +11,7 @@ import 'package:ai_orchestrator/app_factory/workshop/domains/shared/aivexus_proj
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_cad_preview_page.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_storage.dart';
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_projects_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_project_type_status.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_chat_controller.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_inference_gateway.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
@@ -21,6 +24,56 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('readiness labels are localized in every supported language', () {
+    const expected = <String, String>{
+      'it': 'Non funzionante',
+      'fr': 'Hors service',
+      'en': 'Not working',
+      'es': 'No funciona',
+    };
+    for (final entry in expected.entries) {
+      final language = WorkshopWebLanguage(initialCode: entry.key);
+      expect(
+        language.text(WorkshopWebProjectTypeReadiness.notWorking.label),
+        entry.value,
+      );
+      language.dispose();
+    }
+  });
+
+  testWidgets('readiness stripes paint only the frame', (tester) async {
+    const width = 96;
+    const height = 40;
+    const readinessColors = <WorkshopWebProjectTypeReadiness, int>{
+      WorkshopWebProjectTypeReadiness.inProgress: 0xFFFFCF32,
+      WorkshopWebProjectTypeReadiness.notWorking: 0xFFFF5656,
+    };
+    for (final entry in readinessColors.entries) {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      WorkshopWebProjectTypeStatusPainter(entry.key).paint(
+        canvas,
+        Size(width.toDouble(), height.toDouble()),
+      );
+      final picture = recorder.endRecording();
+      final bytes = (await tester.runAsync(() async {
+        final image = await picture.toImage(width, height);
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return data!;
+      }))!;
+      picture.dispose();
+      int rgbaAt(int x, int y) => bytes.getUint32((y * width + x) * 4);
+      final expectedRgba = ((entry.value & 0x00FFFFFF) << 8) | 0xFF;
+      final colors = <int>{
+        for (var x = 16; x < width - 16; ++x) rgbaAt(x, 1),
+      };
+      expect(colors, contains(expectedRgba));
+      expect(colors, contains(0x000000FF));
+      expect(rgbaAt(width ~/ 2, height ~/ 2), 0);
+    }
+  });
+
   testWidgets('Costruttore mobile uses the real Web home and existing workflows',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
@@ -98,6 +151,13 @@ void main() {
           .selected,
       isTrue,
     );
+    // The real narrow layout retains all five original chip entry points.
+    expect(find.byType(WorkshopWebProjectTypeStatusFrame), findsNWidgets(5));
+    for (final frame in find.byType(WorkshopWebProjectTypeStatusFrame).evaluate()) {
+      final rect = tester.getRect(find.byWidget(frame.widget));
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(390));
+    }
     final goal = find.byKey(const Key('web_project_goal'));
     expect(tester.widget<TextField>(goal).controller!.text, brief);
     expect(await storage.loadAll(), isEmpty);
@@ -381,6 +441,36 @@ void main() {
     expect(find.text('Game'), findsOneWidget);
     expect(find.text('Immagini'), findsOneWidget);
     expect(find.text('Fumetti'), findsOneWidget);
+    const expectedReadiness = <String, WorkshopWebProjectTypeReadiness>{
+      'software': WorkshopWebProjectTypeReadiness.notWorking,
+      'cad': WorkshopWebProjectTypeReadiness.inProgress,
+      'game': WorkshopWebProjectTypeReadiness.notWorking,
+      'images': WorkshopWebProjectTypeReadiness.inProgress,
+      'comics': WorkshopWebProjectTypeReadiness.inProgress,
+    };
+    for (final entry in expectedReadiness.entries) {
+      final chip = find.byKey(Key('web_project_type_${entry.key}'));
+      final frame = find.ancestor(
+        of: chip,
+        matching: find.byType(WorkshopWebProjectTypeStatusFrame),
+      );
+      expect(frame, findsOneWidget);
+      expect(
+        tester.widget<WorkshopWebProjectTypeStatusFrame>(frame).readiness,
+        entry.value,
+        reason: entry.key,
+      );
+    }
+    expect(find.byTooltip('Non funzionante'), findsNWidgets(2));
+    expect(find.byTooltip('Lavori in corso'), findsNWidgets(3));
+    expect(find.text('Lavori in corso'), findsOneWidget);
+    expect(find.text('Non funzionante'), findsOneWidget);
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('web_project_type_software')))
+          .selected,
+      isTrue,
+      reason: 'readiness framing must not change the default selection',
+    );
     // Creative workflows navigate to their existing editor, without
     // inserting a fake project or charging an inference quota.
     await tester.ensureVisible(find.byKey(const Key('web_project_type_comics')));
