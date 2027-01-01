@@ -1,3 +1,5 @@
+import { TESTER_MENUS } from './web_tester_menu_registry.mjs';
+
 // Operator controls are server-only. Capacity must be verified independently
 // for both services; a positive cap is not itself a billing limit.
 export const STUDIO_TESTER_DAILY_LIMIT = 10;
@@ -19,18 +21,26 @@ export function studioTesterGlobalLimit(env, studio) {
     validStudioGlobalLimit(Number(raw)) ? Number(raw) : 0;
 }
 
-const eligibleGrant = (subject, email) => `SELECT 1
-  FROM web_tester_studio_grants g JOIN web_client_invitations i ON i.invitation_id = g.invitation_id
-  WHERE i.customer_subject = ${subject} AND i.recipient_email = ${email}
-    AND i.status = 'accepted' AND i.expires_at > unixepoch()`;
-export const studioTesterGrantExists = (subject, email) => `EXISTS (${eligibleGrant(subject, email)})`;
+const eligibleGrant = (subject, email, studio, menuProfilesEnabled) => {
+  const identity = `i.customer_subject = ${subject} AND i.recipient_email = ${email}
+    AND i.status = 'accepted'`;
+  const legacy = `SELECT 1 FROM web_client_invitations i WHERE ${identity}
+    AND i.expires_at > unixepoch() AND EXISTS
+    (SELECT 1 FROM web_tester_studio_grants g WHERE g.invitation_id=i.invitation_id)`;
+  if (!menuProfilesEnabled) return legacy;
+  if (!['image', 'cad'].includes(studio)) throw new Error('Unsupported tester studio');
+  return `${legacy} UNION ALL SELECT 1 FROM web_tester_profile_invitations i
+    WHERE ${identity} AND (i.tester_menu_mask & ${TESTER_MENUS[studio]}) != 0`;
+};
+export const studioTesterGrantExists = (subject, email, studio = 'image', menuProfilesEnabled = false) =>
+  `EXISTS (${eligibleGrant(subject, email, studio, menuProfilesEnabled)})`;
 export const studioTesterEmail = principal => principal?.verifiedBy === 'cloudflare-access-jwt' &&
   typeof principal.email === 'string' ? principal.email.trim().toLowerCase() : '';
 
-export async function authorizedStudioTester({ db, principal, enabled }) {
+export async function authorizedStudioTester({ db, principal, enabled, studio = 'image', menuProfilesEnabled = false }) {
   const email = studioTesterEmail(principal);
   if (enabled !== true || typeof principal?.subject !== 'string' || !principal.subject || !email) return false;
-  const row = await db.prepare(`SELECT ${studioTesterGrantExists('?1', '?2')} AS permitted`)
+  const row = await db.prepare(`SELECT ${studioTesterGrantExists('?1', '?2', studio, menuProfilesEnabled)} AS permitted`)
     .bind(principal.subject, email).first();
   return row?.permitted === 1;
 }
@@ -74,7 +84,7 @@ export const validStudioImageRequestId = id => typeof id === 'string' && /^[A-Za
 
 // Single atomic write enforces the active grant, personal cap, global cap and
 // idempotency before any provider dispatch, even under concurrent requests.
-export async function reserveStudioImage({ db, principal, requestId, globalLimit, now = new Date() }) {
+export async function reserveStudioImage({ db, principal, requestId, globalLimit, now = new Date(), menuProfilesEnabled = false }) {
   const subject = principal?.subject;
   const email = studioTesterEmail(principal);
   if (!subject || !email || !validStudioImageRequestId(requestId)) return 'invalid';
@@ -82,7 +92,7 @@ export async function reserveStudioImage({ db, principal, requestId, globalLimit
   const day = studioQuotaDay(now);
   const row = await db.prepare(`INSERT INTO web_tester_image_usage (quota_day, subject, request_id)
     SELECT ?1, ?2, ?3
-    WHERE ${studioTesterGrantExists('?2', '?4')}
+    WHERE ${studioTesterGrantExists('?2', '?4', 'image', menuProfilesEnabled)}
       AND (SELECT COUNT(*) FROM web_tester_image_usage AS u
         WHERE u.subject = ?2 AND u.quota_day = ?1
         AND NOT EXISTS (SELECT 1 FROM web_tester_image_failures AS f
@@ -91,7 +101,7 @@ export async function reserveStudioImage({ db, principal, requestId, globalLimit
     ON CONFLICT(subject, request_id) DO NOTHING RETURNING request_id`)
     .bind(day, subject, requestId, email, STUDIO_TESTER_DAILY_LIMIT, globalLimit).first();
   if (row?.request_id === requestId) return 'reserved';
-  if (!await authorizedStudioTester({ db, principal, enabled: true })) return 'denied';
+  if (!await authorizedStudioTester({ db, principal, enabled: true, studio: 'image', menuProfilesEnabled })) return 'denied';
   const existing = await db.prepare('SELECT 1 AS seen FROM web_tester_image_usage WHERE subject = ?1 AND request_id = ?2')
     .bind(subject, requestId).first();
   return existing?.seen === 1 ? 'duplicate' : 'quota';

@@ -22,6 +22,10 @@ on:
       - 'scripts/web/sql/*.sql'
       - 'test/airlab/fixtures/ai_coder_provider_cooldown.sql' # Verify offline schema stays outside migration folder
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/web_tester_menu_registry.mjs'
+      - 'scripts/web/web_tester_comic_access.mjs'
+      - 'scripts/web/sql/020_web_tester_menu_permissions.sql'
+      - 'test/airlab/web_tester_menu_permissions.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
       - 'test/airlab/web_studio_3d_owner_planner.mjs'
@@ -100,6 +104,10 @@ on:
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/web_tester_menu_registry.mjs'
+      - 'scripts/web/web_tester_comic_access.mjs'
+      - 'scripts/web/sql/020_web_tester_menu_permissions.sql'
+      - 'test/airlab/web_tester_menu_permissions.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
       - 'test/airlab/web_studio_3d_owner_planner.mjs'
@@ -176,7 +184,7 @@ jobs:
       - name: Verify authenticated HTTP-to-D1 operation contract
         run: |
           node --test test/airlab/web_authenticated_project_operation.mjs test/airlab/web_studio_3d_owner_planner.mjs
-          node --test test/airlab/web_customer_invitations.mjs
+          node --test test/airlab/web_customer_invitations.mjs test/airlab/web_tester_menu_permissions.mjs
           node --test test/airlab/web_tester_studio_access.mjs test/airlab/web_image_edit.mjs
           node --test test/airlab/web_counter_runner_envelope.mjs test/airlab/web_github_counter_runner_client.mjs
       - name: Verify protected migration preflight without production access
@@ -230,8 +238,11 @@ jobs:
               (SELECT COUNT(*) FROM web_cad_jobs) AS cad_jobs,
               (SELECT COUNT(*) FROM web_tester_studio_grants) AS tester_studio_grants,
               (SELECT COUNT(*) FROM web_tester_image_failures) AS tester_image_failures,
+              (SELECT COUNT(*) FROM web_tester_profile_invitations) AS tester_profiles,
+              (SELECT COUNT(*) FROM web_tester_legacy_comic_grants) AS tester_legacy_comic_grants,
+              (SELECT COUNT(*) FROM web_tester_comic_usage) AS tester_comic_usage,
               (SELECT COUNT(*) FROM web_ai_coder_pilot_jobs) AS ai_coder_pilot_jobs' \
-            | jq -e '.[0] | .success and (.results == [{"migrations":19,"approvals":0,"reservations":0,"journal":0,"receipts":0,"artifacts":0,"dispatches":0,"generations":0,"verifications":0,"client_invitations":0,"selected_versions":0,"app_records":0,"app_invites":0,"app_release_events":0,"cad_revisions":0,"cad_selection":0,"cad_jobs":0,"tester_studio_grants":0,"tester_image_failures":0,"ai_coder_pilot_jobs":0}])'
+            | jq -e '.[0] | .success and (.results == [{"migrations":20,"approvals":0,"reservations":0,"journal":0,"receipts":0,"artifacts":0,"dispatches":0,"generations":0,"verifications":0,"client_invitations":0,"selected_versions":0,"app_records":0,"app_invites":0,"app_release_events":0,"cad_revisions":0,"cad_selection":0,"cad_jobs":0,"tester_studio_grants":0,"tester_image_failures":0,"tester_profiles":0,"tester_legacy_comic_grants":0,"tester_comic_usage":0,"ai_coder_pilot_jobs":0}])'
       - name: Regression for verified Access JWT and D1 reservations
         run: |
           node --test test/airlab/web_access_jwt_verifier.mjs

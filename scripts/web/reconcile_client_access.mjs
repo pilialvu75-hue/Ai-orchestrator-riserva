@@ -90,7 +90,19 @@ async function readInvites(fetcher,c) {
   const metadata=(await request(fetcher,c,'/d1/database/'+c.db,c.readToken)).result;
   checked(metadata?.uuid === c.db && metadata.name === 'aivexus-web','wrong_database');
   // No invitation IDs, customer subjects, content, or other owner records leave D1.
-  const body={sql:"SELECT recipient_email AS email, MAX(CASE WHEN status IN ('pending','accepted') AND expires_at > unixepoch() THEN 1 ELSE 0 END) AS active FROM web_client_invitations WHERE owner_subject = ? GROUP BY recipient_email ORDER BY recipient_email LIMIT 10001",params:[c.owner]};
+  // Discover the additive profile table before building the snapshot. No
+  // fallback on a malformed/error response: that could remove live testers.
+  const schema=(await request(fetcher,c,'/d1/database/'+c.db+'/query',c.readToken,{
+    sql:"SELECT COUNT(*) AS profile_schema FROM sqlite_master WHERE type='table' AND name='web_tester_profile_invitations'",
+    params:[],
+  })).result;
+  checked(Array.isArray(schema)&&schema.length===1&&schema[0].success===true&&
+    schema[0].results?.length===1&&[0,1].includes(schema[0].results[0]?.profile_schema)&&
+    Number(schema[0].meta?.changes??-1)===0,'invitation_snapshot_invalid');
+  const modern=schema[0].results[0].profile_schema===1;
+  const legacyQuery="SELECT recipient_email AS email, MAX(CASE WHEN status IN ('pending','accepted') AND expires_at > unixepoch() THEN 1 ELSE 0 END) AS active FROM web_client_invitations WHERE owner_subject = ? GROUP BY recipient_email ORDER BY recipient_email LIMIT 10001";
+  const unionQuery="SELECT recipient_email AS email, MAX(active) AS active FROM (SELECT recipient_email, CASE WHEN status IN ('pending','accepted') AND expires_at>unixepoch() THEN 1 ELSE 0 END AS active FROM web_client_invitations WHERE owner_subject=?1 UNION ALL SELECT recipient_email, CASE WHEN status='accepted' OR (status='pending' AND expires_at>unixepoch()) THEN 1 ELSE 0 END AS active FROM web_tester_profile_invitations WHERE owner_subject=?1) GROUP BY recipient_email ORDER BY recipient_email LIMIT 10001";
+  const body={sql:modern?unionQuery:legacyQuery,params:[c.owner]};
   const result=(await request(fetcher,c,'/d1/database/'+c.db+'/query',c.readToken,body)).result;
   checked(Array.isArray(result) && result.length===1 && result[0].success===true &&
     Array.isArray(result[0].results) && result[0].results.length<=MAX_HISTORY &&

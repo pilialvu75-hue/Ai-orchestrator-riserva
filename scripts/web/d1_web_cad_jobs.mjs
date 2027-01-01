@@ -97,7 +97,7 @@ export async function startWebCadJob({ db, ownerSubject, request, runner,
         SELECT 1 FROM web_cad_revisions
         WHERE owner_subject = ?1 AND project_id = ?2 AND revision_id = ?4
       )))
-      ${testerQuota ? `AND ${studioTesterGrantExists('?1', '?10')}
+      ${testerQuota ? `AND ${studioTesterGrantExists('?1', '?10', 'cad', testerQuota.menuProfilesEnabled === true)}
         AND (SELECT COUNT(*) FROM web_cad_jobs WHERE owner_subject = ?1 AND tester_quota_day = ?9) < ?11
         AND (SELECT COUNT(*) FROM web_cad_jobs WHERE tester_quota_day = ?9) < ?12` : ''}
     ON CONFLICT DO NOTHING RETURNING revision_id
@@ -105,7 +105,7 @@ export async function startWebCadJob({ db, ownerSubject, request, runner,
     ...(testerQuota ? [day, testerQuota.email, STUDIO_TESTER_DAILY_LIMIT, testerQuota.globalLimit] : [])).first();
   if (!claim) {
     if (testerQuota) {
-      const row = await db.prepare(`SELECT ${studioTesterGrantExists('?2', '?3')} AS permitted,
+      const row = await db.prepare(`SELECT ${studioTesterGrantExists('?2', '?3', 'cad', testerQuota.menuProfilesEnabled === true)} AS permitted,
         COUNT(*) AS total, COUNT(CASE WHEN owner_subject = ?2 THEN 1 END) AS personal
         FROM web_cad_jobs WHERE tester_quota_day = ?1`).bind(day, ownerSubject, testerQuota.email).first();
       if (row?.permitted !== 1) return fail('owner_required');

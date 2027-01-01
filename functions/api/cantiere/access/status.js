@@ -1,3 +1,5 @@
+import { comicTesterGlobalLimit } from '../../../../scripts/web/web_tester_comic_access.mjs';
+import { studioTesterGlobalLimit } from '../../../../scripts/web/web_tester_studio_access.mjs';
 import { createWebCustomerAccessHandler } from
   '../../../../scripts/web/web_client_invitations.mjs';
 
@@ -13,6 +15,11 @@ export function onRequest({ request, env }) {
     configuredOwnerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     enrollmentPaused: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
+    availableTesterMenus: [
+      ...['image', 'cad'].filter(menu => studioTesterGlobalLimit(env, menu) > 0),
+      ...(comicTesterGlobalLimit(env, 'story') > 0 && comicTesterGlobalLimit(env, 'visual') > 0 ? ['comic'] : []),
+    ],
     db: env.AIVEXUS_WEB_D1,
   })(request);
 }

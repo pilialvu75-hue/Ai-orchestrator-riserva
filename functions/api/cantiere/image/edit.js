@@ -1,3 +1,4 @@
+import { authorizedComicTester, comicTesterGlobalLimit, reserveComicAttempt } from '../../../../scripts/web/web_tester_comic_access.mjs';
 import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
@@ -100,13 +101,13 @@ function providerFailureMetadata(error, upstreamStatus) {
   return { reason, code, providerStatus: status ?? null };
 }
 
-export async function editReferenceImage(ai, input, { reserve, recordFailure, requestId } = {}) {
+export async function editReferenceImage(ai, input, { reserve, recordFailure, requestId, allowComicCanvas = false } = {}) {
   const prompt = typeof input?.prompt === 'string' ? input.prompt.trim() : '';
   const comicCanvas = input?.comicCanvas;
   const validSide = side => Number.isInteger(side) && side >= 256 &&
     side <= 480 && side % 16 === 0;
   if (comicCanvas !== undefined &&
-      (reserve || !comicCanvas || !validSide(comicCanvas.width) ||
+      ((reserve && !allowComicCanvas) || !comicCanvas || !validSide(comicCanvas.width) ||
        !validSide(comicCanvas.height))) {
     return json({ error: 'invalid_image_request' }, 400);
   }
@@ -154,6 +155,7 @@ export async function editReferenceImage(ai, input, { reserve, recordFailure, re
       const reservation = await reserve();
       if (reservation === 'duplicate') return json({ error: 'studio_request_already_submitted' }, 409);
       if (reservation === 'disabled') return json({ error: 'free_image_route_disabled' }, 503);
+      if (reservation === 'invalid') return json({ error: 'invalid_image_request' }, 400);
       if (reservation === 'denied') return json({ error: 'owner_required' }, 403);
       if (reservation !== 'reserved') return json({ error: 'studio_daily_quota_exceeded' }, 429);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
@@ -230,22 +232,47 @@ async function handleImageRequest({ request, env }, studioOnly) {
     configuredEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
   });
   const rawId = request.headers.get('x-aivexus-image-request-id');
-  const requestId = validStudioImageRequestId(rawId) ? rawId : undefined;
+  let requestId = validStudioImageRequestId(rawId) ? rawId : undefined;
+  let comicKind = null;
+  let comicTester = false;
   let reserve;
   let recordFailure;
   if (!owner) {
-    if (!studioOnly) return json({ error: 'owner_required' }, 403);
+    if (!studioOnly) {
+      // Dedicated tester comic bucket: portrait before story; panel with a
+      // confirmed same-principal storyboard and bounded slot. Never reuse
+      // the general Image Studio quota or its one-reference permission.
+      const globalLimit = comicTesterGlobalLimit(env, 'visual');
+      try {
+        if (!await authorizedComicTester({ db: env.AIVEXUS_WEB_D1, principal: verified.principal,
+          enabled: globalLimit > 0 && comicTesterGlobalLimit(env, 'story') > 0 })) return json({error:'owner_required'},403);
+      } catch { return json({error:'storage_unavailable'},503); }
+      comicKind = request.headers.get('x-aivexus-comic-kind');
+      requestId = request.headers.get('x-aivexus-comic-request-id');
+      const storyId = request.headers.get('x-aivexus-comic-story-id');
+      const rawIndex = request.headers.get('x-aivexus-comic-panel-index');
+      const panelIndex = typeof rawIndex === 'string' && /^[0-7]$/.test(rawIndex) ? Number(rawIndex) : null;
+      if (!validStudioImageRequestId(requestId) || !['portrait','panel'].includes(comicKind) ||
+          comicKind === 'panel' && (!validStudioImageRequestId(storyId) || panelIndex === null) ||
+          comicKind === 'portrait' && (storyId !== null || rawIndex !== null)) return json({error:'invalid_image_request'},400);
+      comicTester = true;
+      reserve = () => reserveComicAttempt({db:env.AIVEXUS_WEB_D1, principal:verified.principal,
+        requestId, kind:comicKind, globalLimit, storyId, panelIndex});
+    } else {
     const globalLimit = studioTesterGlobalLimit(env, 'image');
     try {
       if (!await authorizedStudioTester({
         db: env.AIVEXUS_WEB_D1, principal: verified.principal,
-        enabled: globalLimit > 0,
+        enabled: globalLimit > 0, studio: 'image',
+        menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
       })) return json({ error: 'owner_required' }, 403);
     } catch { return json({ error: 'storage_unavailable' }, 503); }
     if (!requestId) return json({ error: 'invalid_image_request' }, 400);
-    const reservation = { db: env.AIVEXUS_WEB_D1, principal: verified.principal, requestId, globalLimit };
+    const reservation = { db: env.AIVEXUS_WEB_D1, principal: verified.principal, requestId, globalLimit,
+      menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true', };
     reserve = () => reserveStudioImage(reservation);
     recordFailure = () => recordStudioImageFailure(reservation);
+    }
   }
   const ai = env.AIVEXUS_WEB_BUILDER_AI;
   if (env.AIVEXUS_WEB_IMAGE_FREE_ENABLED !== 'true' || typeof ai?.run !== 'function') {
@@ -259,6 +286,8 @@ async function handleImageRequest({ request, env }, studioOnly) {
   catch { return json({ error: 'invalid_image_request' }, 400); }
   // The pilot is limited to Image Studio's single-reference operation.
   if ((studioOnly && input?.comicCanvas !== undefined) ||
-      (reserve && input?.references !== undefined)) return json({ error: 'invalid_image_request' }, 400);
-  return editReferenceImage(ai, input, { reserve, recordFailure, requestId });
+      (reserve && !comicTester && input?.references !== undefined) ||
+      (comicTester && comicKind === 'portrait' && (input?.comicCanvas !== undefined || input?.references !== undefined)) ||
+      (comicTester && comicKind === 'panel' && input?.comicCanvas === undefined)) return json({ error: 'invalid_image_request' }, 400);
+  return editReferenceImage(ai, input, { reserve, recordFailure, requestId, allowComicCanvas: comicTester && comicKind === 'panel' });
 }

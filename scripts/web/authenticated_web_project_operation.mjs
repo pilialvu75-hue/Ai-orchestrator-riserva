@@ -8,7 +8,7 @@
 import { createCloudflareAccessPrincipalResolver } from './cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from './web_owner_role.mjs';
 import { authorizedStudioTester, studioTesterEmail } from './web_tester_studio_access.mjs';
-import { activeWebCustomerGrant } from './web_client_invitations.mjs';
+import { activeWebCustomerGrant, activeWebTesterProfile } from './web_client_invitations.mjs';
 import { createWebD1ReservationStore } from './d1_approval_reservation_store.mjs';
 import { approveTrustedWebProposal, revokeTrustedWebApproval, stageTrustedWebCounterProposal } from
   './d1_web_proposal_approval_writer.mjs';
@@ -180,7 +180,7 @@ function zipResponse(bytes, filename) {
 export function createAuthenticatedWebProjectOperation({
   operation, expectedOrigin, accessIssuer, accessAudience, db, bucket, runner,
   infer, integrationConfig, releasesEnabled = false, appMemberInvitesEnabled = false, adminSubject, ownerEmail, clientAccessEnabled = false,
-  ownerOnly = false, cadTesterEnabled = false, cadTesterDailyCap = 0, fetchImpl, nowSeconds,
+  ownerOnly = false, cadTesterEnabled = false, cadTesterDailyCap = 0, menuProfilesEnabled = false, fetchImpl, nowSeconds,
   cadPhoneStandPilotEnabled = false, lookupPhoneStandBrief = resolvePhoneStandBrief,
   planNaturalCadBrief,
 } = {}) {
@@ -256,12 +256,20 @@ export function createAuthenticatedWebProjectOperation({
     if ((operation === 'app_invite' || operation === 'app_join') && !appMemberInvitesEnabled) {
       return reject(404, 'invite_not_found');
     }
+    // New menu profiles never inherit the generic customer or app-member
+    // path. Other separately authorized legacy customers are unchanged.
+    if (!authorizedOwnerSubject && menuProfilesEnabled && !readsCad && operation !== 'cad_job') {
+      try {
+        if (await activeWebTesterProfile({db, principal:verified.principal})) return reject(403,'tester_menu_unavailable');
+      } catch { return reject(503,'storage_unavailable'); }
+    }
     let cadTester = false;
     if ((ownerOnly || readsCad || operation === 'cad_job') && !authorizedOwnerSubject) {
       if ((readsCad || operation === 'cad_job') && cadTesterEnabled) {
         try {
           cadTester = await authorizedStudioTester({
             db, principal: verified.principal, enabled: cadTesterEnabled,
+            studio: 'cad', menuProfilesEnabled,
           });
         } catch { return reject(503, 'storage_unavailable'); }
       }
@@ -530,6 +538,7 @@ export function createAuthenticatedWebProjectOperation({
           allowGeometry: Boolean(authorizedOwnerSubject && typeof planNaturalCadBrief === 'function'),
           ...(cadTester && action === 'start' ? { testerQuota: {
             email: studioTesterEmail(principal), globalLimit: cadTesterDailyCap,
+            menuProfilesEnabled,
           } } : {}),
         });
       } else if (operation === 'verify_app') {

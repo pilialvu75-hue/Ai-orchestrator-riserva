@@ -258,4 +258,25 @@ void main() {
     expect(find.text('Codice di invito'), findsNothing);
   });
 
+
+  test('profiled tester only trusts server-verified menus and usable subset', () async {
+    final payload = <String, Object>{
+      'ok':true, 'role':'client', 'clientEnabled':true, 'canUseStudio':true,
+      'storageScope':List.filled(64,'a').join(),
+      'menus':['image','comic'], 'availableMenus':['image'],
+    };
+    final client = MockClient((_) async => http.Response(jsonEncode(payload),200));
+    final access = await readWorkshopWebAccess(client:client);
+    expect(access.allowed,true);
+    expect(access.owner,false);
+    expect(access.testerMenus,{'image','comic'});
+    expect(access.availableTesterMenus,{'image'});
+    payload['availableMenus']=['game'];
+    expect((await readWorkshopWebAccess(client:client)).allowed,false);
+    payload['menus']=['app'];
+    payload['availableMenus']=['app'];
+    expect((await readWorkshopWebAccess(client:client)).allowed,false);
+    payload['menus']=['owner'];
+    expect((await readWorkshopWebAccess(client:client)).allowed,false);
+  });
 }
