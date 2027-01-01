@@ -179,6 +179,106 @@ void main() {
       });
     }
 
+    for (final command in [
+      'cerca in internet',
+      'search the web',
+      'Recherche sur Internet',
+      'Busca en internet',
+    ]) {
+      test('Cloud bare command resolves preceding public topic: $command', () async {
+        final delegate = _CapturingChatRepository(messages: history(topic));
+        final tool = _FakeWebSearchTool(result: const ToolResult(
+          toolId: 'web_search', output: 'Opened synthetic evidence',
+          metadata: {'source_pages': [
+            {'url': 'https://example.test/office', 'text': 'Synthetic evidence'},
+          ]},
+        ));
+        final repository = CloudWebEnrichingChatRepository(
+          delegate: delegate, webSearchTool: tool,
+          runtimeMode: () => AiRuntimeMode.cloud,
+        );
+        await repository.sendMessage(sessionId: 's1', userPrompt: command);
+        expect(tool.calls, 1);
+        expect(tool.lastQuery, topic);
+        expect(delegate.lastSystemPrompt, contains('[WEB SEARCH RESULTS]'));
+        expect(delegate.lastUserPrompt, command);
+      });
+    }
+
+    for (final (label, messages) in [
+      ('no topic', <ChatMessage>[]),
+      ('private topic', history('Qual è il mio indirizzo?')),
+      ('ambiguous recent turn', [...history(topic), ...history('ciao')]),
+      ('attached topic', history(topic, attachments: const [
+        ChatAttachment(id: 'file', type: ChatAttachmentType.file,
+          path: 'fixture.txt', name: 'fixture.txt'),
+      ])),
+      ('too many bridges', [
+        ...history(topic), ...history('fonti'), ...history('fonti'),
+        ...history(verification), ...history('cerca in internet'),
+      ]),
+    ]) {
+      test('Cloud bare command never transmits literal or unsafe topic ($label)', () async {
+        final delegate = _CapturingChatRepository(messages: messages);
+        final tool = _FakeWebSearchTool(result: const ToolResult(
+          toolId: 'web_search', output: 'Must not search',
+        ));
+        final repository = CloudWebEnrichingChatRepository(
+          delegate: delegate, webSearchTool: tool,
+          runtimeMode: () => AiRuntimeMode.cloud,
+        );
+        await repository.sendMessage(sessionId: 's1', userPrompt: 'cerca in internet');
+        expect(tool.calls, 0);
+        expect(delegate.lastSystemPrompt, contains('[WEB SEARCH UNAVAILABLE]'));
+        expect(delegate.lastSystemPrompt, isNot(contains('Must not search')));
+      });
+    }
+
+    test('Cloud contextual search retains original consent, attachment and offline gates', () async {
+      for (final (mode, gated, systemPrompt, attachments) in [
+        (AiRuntimeMode.cloud, true, null, <ChatAttachment>[]),
+        (AiRuntimeMode.local, false, null, <ChatAttachment>[]),
+        (AiRuntimeMode.hybrid, false, null, <ChatAttachment>[]),
+        (AiRuntimeMode.cloud, false,
+          '[AI_ORCHESTRATOR_WEB_ACCESS_DISABLED_OFFLINE]', <ChatAttachment>[]),
+        (AiRuntimeMode.cloud, false, null, [
+          const ChatAttachment(id: 'file', type: ChatAttachmentType.file,
+            path: 'input.txt', name: 'input.txt'),
+        ]),
+      ]) {
+        final delegate = _CapturingChatRepository(messages: history(topic));
+        final tool = _FakeWebSearchTool(result: const ToolResult(
+          toolId: 'web_search', output: 'Must not search',
+        ));
+        final repository = CloudWebEnrichingChatRepository(
+          delegate: delegate, webSearchTool: tool,
+          runtimeMode: () => mode, consentGatedAssistantCloud: gated,
+          automaticPublicWeb: () => true,
+        );
+        await repository.sendMessage(sessionId: 's1',
+          userPrompt: 'cerca in internet', systemPrompt: systemPrompt,
+          attachments: attachments);
+        expect(tool.calls, 0);
+        expect(delegate.historyReads, 0);
+        expect(delegate.sendCalls, 1);
+      }
+    });
+
+    test('Cloud contextual current fact does not use a bare discovery snippet', () async {
+      final delegate = _CapturingChatRepository(messages: history(topic));
+      final tool = _FakeWebSearchTool(result: const ToolResult(
+        toolId: 'web_search', output: 'Unopened synthetic claim',
+      ));
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate, webSearchTool: tool,
+        runtimeMode: () => AiRuntimeMode.cloud,
+      );
+      await repository.sendMessage(sessionId: 's1', userPrompt: 'cerca in internet');
+      expect(tool.lastQuery, topic);
+      expect(delegate.lastSystemPrompt, contains('[WEB SEARCH UNAVAILABLE]'));
+      expect(delegate.lastSystemPrompt, isNot(contains('Unopened synthetic claim')));
+    });
+
     test('cloud explicit verification accepts opened synthetic source only', () async {
       final delegate = _CapturingChatRepository(messages:history(topic));
       final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'Synthetic opened receipt', metadata:{'source_pages':[{'url':'https://example.test/office','text':'Synthetic evidence'}]}));
@@ -209,13 +309,16 @@ void main() {
       final tool = _FakeWebSearchTool(result: const ToolResult(toolId:'web_search', output:'not used'));
       final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>mode);
       final send = repository.sendMessage(sessionId:'s1',userPrompt:verification);
+      final outcome = expectLater(send, throwsA(isA<Failure>().having(
+        (f) => f.message, 'message', contains('AI mode changed'))));
       expect(delegate.historyReads,1);
       expect(delegate.sendCalls,0);
       mode = AiRuntimeMode.hybrid;
       pendingHistory.complete(history(topic));
-      await send;
+      await outcome;
       expect(tool.calls,0);
-      expect(delegate.lastSystemPrompt,contains('[WEB SEARCH UNAVAILABLE]'));
+      expect(delegate.sendCalls,0);
+      expect(delegate.lastSystemPrompt,isNull);
     });
 
     test('cloud explicit verification mode revoked during source lookup', () async {
@@ -224,14 +327,64 @@ void main() {
       final tool = _LeaseSearchTool();
       final repository = CloudWebEnrichingChatRepository(delegate:delegate, webSearchTool:tool, runtimeMode:()=>mode);
       final send = repository.sendMessage(sessionId:'s1',userPrompt:verification);
+      final outcome = expectLater(send, throwsA(isA<Failure>().having(
+        (f) => f.message, 'message', contains('AI mode changed'))));
       await tool.started.future;
       expect(tool.active!(),true);
       mode = AiRuntimeMode.local;
       expect(tool.active!(),false);
       tool.result.complete(const ToolResult(toolId:'web_search', output:'Late source must not be used', metadata:{'source_pages':[{'url':'https://example.test/office','text':'Synthetic evidence'}]}));
-      await send;
-      expect(delegate.lastSystemPrompt,contains('[WEB SEARCH UNAVAILABLE]'));
-      expect(delegate.lastSystemPrompt,isNot(contains('Late source')));
+      await outcome;
+      expect(delegate.sendCalls,0);
+      expect(delegate.lastSystemPrompt,isNull);
+    });
+
+    test('Cloud observed mode revocation cannot be reactivated', () async {
+      var mode = AiRuntimeMode.cloud;
+      final delegate = _CapturingChatRepository(messages: history(topic));
+      final tool = _LeaseSearchTool();
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate, webSearchTool: tool, runtimeMode: () => mode,
+      );
+      final send = repository.sendMessage(sessionId: 's1', userPrompt: verification);
+      final outcome = expectLater(send, throwsA(isA<Failure>()));
+      await tool.started.future;
+      mode = AiRuntimeMode.hybrid;
+      expect(tool.active!(), isFalse);
+      mode = AiRuntimeMode.cloud;
+      expect(tool.active!(), isFalse, reason: 'Old request must stay revoked');
+      tool.result.complete(const ToolResult(toolId: 'web_search', output: 'Late source'));
+      await outcome;
+      expect(delegate.sendCalls, 0);
+    });
+
+    test('actual state engine recovers history after Cloud search mode switch', () async {
+      var mode = AiRuntimeMode.cloud;
+      const earlier = ChatMessage(id: 'old', sessionId: 'search-ui',
+        role: 'assistant', content: 'Earlier saved answer', timestamp: 1);
+      final delegate = _CapturingChatRepository(messages: const [earlier]);
+      final tool = _LeaseSearchTool();
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate, webSearchTool: tool, runtimeMode: () => mode,
+      );
+      final engine = OrchestratorStateEngine(chatRepository: repository);
+      addTearDown(engine.close);
+      final initial = engine.stream.firstWhere((s) => s is ChatLoaded);
+      engine.add(const LoadMessagesEvent(sessionId: 'search-ui'));
+      await initial;
+      final recovered = engine.stream.firstWhere((s) => s is ChatLoaded &&
+        (s.runtimeMessage?.contains('AI mode changed') ?? false) &&
+        s.messages.length == 1 && s.messages.single.id == earlier.id);
+      engine.add(const SendMessageEvent(sessionId: 'search-ui',
+        userPrompt: 'Cerca in internet le ultime notizie'));
+      await tool.started.future;
+      mode = AiRuntimeMode.hybrid;
+      tool.result.complete(const ToolResult(toolId: 'web_search', output: 'Late source'));
+      final terminal = await recovered.timeout(const Duration(seconds: 3)) as ChatLoaded;
+      expect(terminal.messages, [earlier]);
+      expect(terminal.messages.any((m) => m.isPending), isFalse);
+      expect(terminal.suggestOpeningSettings, isFalse);
+      expect(delegate.sendCalls, 0);
     });
 
     test('cloud explicit verification DB lookup failure is fail closed', () async {
@@ -491,6 +644,32 @@ void main() {
         ]},
       ));
       await done;
+      expect(delegate.lastSystemPrompt, contains('[WEB SEARCH UNAVAILABLE]'));
+      expect(delegate.lastSystemPrompt, isNot(contains('Late source')));
+    });
+
+    test('Observed Cloud automatic Web preference revocation is irreversible for this turn', () async {
+      var allowed = true;
+      final delegate = _CapturingChatRepository();
+      final tool = _LeaseSearchTool();
+      final repository = CloudWebEnrichingChatRepository(
+        delegate: delegate, webSearchTool: tool,
+        runtimeMode: () => AiRuntimeMode.cloud,
+        automaticPublicWeb: () => allowed,
+      );
+      final send = repository.sendMessage(sessionId: 's1',
+        userPrompt: 'Quali notizie ci sono oggi?');
+      await tool.started.future;
+      allowed = false;
+      expect(tool.active!(), isFalse);
+      allowed = true;
+      expect(tool.active!(), isFalse, reason: 'Do not restart the old search');
+      tool.result.complete(const ToolResult(toolId: 'web_search', output: 'Late source',
+        metadata: {'source_pages': [
+          {'url': 'https://example.test/release', 'text': 'Late evidence'},
+        ]}));
+      await send;
+      expect(delegate.sendCalls, 1, reason: 'Same Cloud mode may continue without Web');
       expect(delegate.lastSystemPrompt, contains('[WEB SEARCH UNAVAILABLE]'));
       expect(delegate.lastSystemPrompt, isNot(contains('Late source')));
     });

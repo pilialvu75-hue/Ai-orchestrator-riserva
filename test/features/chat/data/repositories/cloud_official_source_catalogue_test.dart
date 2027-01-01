@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ai_orchestrator/core/error/failures.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
@@ -90,10 +91,12 @@ void main(){
     final tool=WebSearchTool(searchProvider:discovery,publicSourceReader:reader,enableOfficialSourceCatalogue:true);
     final cloud=CloudWebEnrichingChatRepository(delegate:repo,webSearchTool:tool,runtimeMode:()=>mode);
     final send=cloud.sendMessage(sessionId:'fixture',userPrompt:'Search the web for Who is the current president of the United States?');
+    final outcome=expectLater(send,throwsA(isA<Failure>().having(
+      (f)=>f.message,'message',contains('AI mode changed'))));
     final link=await reader.started.future;
     mode=AiRuntimeMode.hybrid;expect(link.requestActivity!(),false);
     pending.complete(AssistantPublicWebExcerpt(host:link.url.host,text:'Late receipt must not be used',sourceUrl:link.url));
-    await send;expect(discovery.calls,0);expect(repo.system,contains('[WEB SEARCH UNAVAILABLE]'));expect(repo.system,isNot(contains('Late receipt')));
+    await outcome;expect(discovery.calls,0);expect(repo.prompt,isNull);expect(repo.system,isNull);
   });
   test('catalogue never opens without existing explicit authorization; ordinary automatic discovery unchanged',()async{
     for(final (mode,gated,auto,prompt,expectedCalls) in [
