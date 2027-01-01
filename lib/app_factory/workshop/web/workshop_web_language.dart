@@ -75,6 +75,7 @@ final class WorkshopWebLanguageScope
 const Map<String, Map<String, String>> _translations = {
   'it': {
     'Lavori in corso': 'Lavori in corso',
+    'Non funzionante': 'Non funzionante',
     'Funzione non disponibile': 'Non disponibile',
     'Browser startup ready': 'Cantiere pronto nel browser',
     'Cantiere shell': 'Interfaccia del Cantiere',
@@ -227,6 +228,7 @@ const Map<String, Map<String, String>> _translations = {
     'Inserisci titolo e descrizione del progetto.': 'Saisissez le titre et la description du projet.',
 
     'Lavori in corso': 'Travaux en cours',
+    'Non funzionante': 'Hors service',
     'Funzione non disponibile': 'Indisponible',
     'Operazione non completata. Controlla la sessione e riprova.': 'Opération non terminée. Vérifiez la session et réessayez.',
     'Approva proposta': 'Approuver la proposition',
@@ -753,6 +755,7 @@ const Map<String, Map<String, String>> _translations = {
     'Il progetto è cambiato. Controlla la versione aggiornata e riprova.': 'The project changed. Check the current version and try again.',
     'Operazione non riuscita. Il progetto non è stato spostato.': 'The project could not be moved.',
     'Lavori in corso': 'Work in progress',
+    'Non funzionante': 'Not working',
     'Funzione non disponibile': 'Unavailable',
     'Operazione non completata. Controlla la sessione e riprova.': 'Operation not completed. Check your session and try again.',
     'Approva proposta': 'Approve proposal',
@@ -1239,6 +1242,7 @@ const Map<String, Map<String, String>> _translations = {
     'Il progetto è cambiato. Controlla la versione aggiornata e riprova.': 'El proyecto ha cambiado. Revisa la versión actual y vuelve a intentarlo.',
     'Operazione non riuscita. Il progetto non è stato spostato.': 'No se ha podido mover el proyecto.',
     'Lavori in corso': 'En pruebas',
+    'Non funzionante': 'No funciona',
     'Funzione non disponibile': 'No disponible',
     'Operazione non completata. Controlla la sessione e riprova.': 'Operación no completada. Comprueba la sesión y vuelve a intentarlo.',
     'Approva proposta': 'Aprobar propuesta',
