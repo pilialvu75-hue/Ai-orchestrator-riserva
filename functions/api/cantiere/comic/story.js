@@ -1,3 +1,5 @@
+import { authorizedComicTester, comicTesterGlobalLimit, reserveComicAttempt, markComicStoryReady } from '../../../../scripts/web/web_tester_comic_access.mjs';
+import { validStudioImageRequestId } from '../../../../scripts/web/web_tester_studio_access.mjs';
 import { createCloudflareAccessPrincipalResolver } from
   '../../../../scripts/web/cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from '../../../../scripts/web/web_owner_role.mjs';
@@ -292,11 +294,20 @@ export async function onRequest({ request, env }) {
   });
   const verified = await resolver.resolve(request).catch(() => null);
   if (!verified?.ok) return json({ error: 'access_denied' }, 401);
-  if (!existingWebOwnerSubject({
+  const owner = existingWebOwnerSubject({
     principal: verified.principal,
     configuredSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     configuredEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
-  })) return json({ error: 'owner_required' }, 403);
+  });
+  const requestId = request.headers.get('x-aivexus-comic-request-id');
+  const cap = comicTesterGlobalLimit(env, 'story');
+  if (!owner) {
+    try {
+      if (!await authorizedComicTester({ db: env.AIVEXUS_WEB_D1, principal: verified.principal,
+        enabled: cap > 0 && comicTesterGlobalLimit(env, 'visual') > 0 })) return json({ error: 'owner_required' }, 403);
+    } catch { return json({ error: 'storage_unavailable' }, 503); }
+    if (!validStudioImageRequestId(requestId)) return json({ error: 'invalid_comic_request' }, 400);
+  }
   const ai = env.AIVEXUS_WEB_BUILDER_AI;
   if (env.AIVEXUS_WEB_BUILDER_FREE_ENABLED !== 'true' ||
       typeof ai?.run !== 'function') {
@@ -314,5 +325,21 @@ export async function onRequest({ request, env }) {
   } catch {
     return json({ error: 'invalid_comic_request' }, 400);
   }
-  return planComicStory(ai, raw);
+  if (owner) return planComicStory(ai, raw);
+  const valid = safeInput(raw);
+  if (!valid) return json({ error: 'invalid_comic_request' }, 400);
+  const attempt = { db: env.AIVEXUS_WEB_D1, principal: verified.principal, requestId };
+  try {
+    const reservation = await reserveComicAttempt({ ...attempt, kind: 'story', panelCount: valid.panelCount, globalLimit: cap });
+    if (reservation !== 'reserved') return json({ error: reservation === 'denied' ? 'owner_required' :
+      reservation === 'duplicate' ? 'studio_request_already_submitted' : 'studio_daily_quota_exceeded' },
+      reservation === 'denied' ? 403 : reservation === 'duplicate' ? 409 : 429);
+  } catch { return json({error:'storage_unavailable'}, 503); }
+  const response = await planComicStory(ai, raw);
+  if (response.ok) {
+    try {
+      if (!await markComicStoryReady(attempt)) return json({ error:'access_denied' }, 403);
+    } catch { return json({error:'storage_unavailable'}, 503); }
+  }
+  return response;
 }

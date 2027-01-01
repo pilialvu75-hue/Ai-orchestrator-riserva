@@ -21,10 +21,13 @@ enum WorkshopWebAccessState {
 /// Only a successful, verified server status can unlock a workspace. Network
 /// failures and access errors are not evidence that the account needs an invite.
 final class WorkshopWebAccessResult {
-  const WorkshopWebAccessResult._(this.state, {this.scope});
+  const WorkshopWebAccessResult._(this.state, {this.scope, this.testerMenus, this.availableTesterMenus});
 
   final WorkshopWebAccessState state;
   final String? scope;
+  /// Null means the established, non-profiled legacy workspace.
+  final Set<String>? testerMenus;
+  final Set<String>? availableTesterMenus;
   bool get owner => state == WorkshopWebAccessState.owner;
   bool get allowed => owner || state == WorkshopWebAccessState.client;
   bool get canClaimInvitation => state == WorkshopWebAccessState.uninvited;
@@ -74,6 +77,16 @@ Future<WorkshopWebAccessResult> readWorkshopWebAccess({
     final scope = data['storageScope'];
     if (role == 'client' && canUseStudio == true &&
         data['clientEnabled'] == true && scope is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(scope)) {
+      if (data.containsKey('menus')) {
+        final rawMenus = data['menus'], rawAvailable = data['availableMenus'];
+        const valid = {'app', 'cad', 'game', 'image', 'comic'};
+        if (rawMenus is! List || rawAvailable is! List ||
+            !rawMenus.every((menu) => menu is String && valid.contains(menu)) ||
+            !rawAvailable.every((menu) => menu is String && rawMenus.contains(menu))) return unavailable;
+        return WorkshopWebAccessResult._(WorkshopWebAccessState.client, scope: scope,
+          testerMenus: Set<String>.unmodifiable(rawMenus.cast<String>()),
+          availableTesterMenus: Set<String>.unmodifiable(rawAvailable.cast<String>()));
+      }
       return WorkshopWebAccessResult._(WorkshopWebAccessState.client, scope: scope);
     }
     if (canUseStudio == false && data['clientEnabled'] == false &&

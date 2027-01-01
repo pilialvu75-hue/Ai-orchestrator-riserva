@@ -17,7 +17,7 @@ const origin = 'https://aivexus.pages.dev';
 
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
-  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql', '019_web_tester_image_failures.sql']) {
+  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql', '019_web_tester_image_failures.sql', '020_web_tester_menu_permissions.sql']) {
     sqlite.exec(readFileSync('scripts/web/sql/' + file, 'utf8'));
   }
   const db = {
@@ -424,4 +424,28 @@ test('signed selected pilot can only use the dedicated one-reference image route
     assert.equal(await activeWebCustomerGrant({ db, principal: { subject: 'tester-subject',
       email: 'tester@example.test', verifiedBy: 'cloudflare-access-jwt' } }), true);
   } finally { sqlite.close(); }
+});
+
+test('profiled testers never inherit generic proposal access, even if App menu is reserved', async () => {
+  const { db }=fixture();
+  const auth=await signedAccess();
+  const owner=await auth.sign({sub:'owner-subject',email:'owner@example.test'});
+  const alice=await auth.sign({sub:'alice-sub',email:'alice@example.test'});
+  const opts={db,accessIssuer:issuer,accessAudience:audience,expectedOrigin:origin,
+    configuredOwnerSubject:'owner-subject',configuredOwnerEmail:'owner@example.test',
+    fetchImpl:auth.fetchImpl,clientAccessEnabled:true,enrollmentPaused:false,menuProfilesEnabled:true};
+  const call=(operation, token, body) => createWebCustomerAccessHandler({...opts,operation})(
+    request({token,path:'/api/cantiere/access/'+operation,method:'POST',body}));
+  const inv=await parse(await call('create',owner,{email:'alice@example.test',expiresDays:1,menus:['app','game','cad']}));
+  assert.equal(inv.http,200);
+  assert.equal((await call('claim',alice,{invitationId:inv.invitationId})).status,200);
+  const gate=createAuthenticatedWebProjectOperation({ operation:'generation_quota',
+    expectedOrigin:origin,accessIssuer:issuer,accessAudience:audience,
+    adminSubject:'owner-subject',ownerEmail:'owner@example.test',
+    clientAccessEnabled:true,fetchImpl:auth.fetchImpl,db });
+  const quotaRequest=token=>request({token,path:'/api/cantiere/proposals/quota'});
+  const response=await parse(await gate(quotaRequest(alice)));
+  assert.equal(response.http,403);
+  assert.equal(response.error,'tester_menu_unavailable');
+  assert.equal((await parse(await gate(quotaRequest(owner)))).tier,'administrator');
 });

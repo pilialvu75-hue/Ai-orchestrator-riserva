@@ -484,6 +484,11 @@ class _ComicState extends State<WorkshopWebComicPage> {
   final _characters = <ComicCharacter>[];
   final _scenes = <ComicScene>[];
   _PendingComicStory? _pendingStory;
+  String? _comicRunId;
+  String _newComicRequestId() {
+    final random = math.Random.secure();
+    return List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
   ComicInputMode _mode = ComicInputMode.photo;
   String _style = 'chibi';
   Uint8List? _uploaded;
@@ -546,7 +551,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
 
   Future<Uint8List> _editWithReferences(
       List<Uint8List> references, String prompt, {Map<String, int>? canvas,
-        bool referencesPrepared = false}) async {
+        bool referencesPrepared = false, int? panelIndex}) async {
     if (references.isEmpty || references.length > 4) {
       throw StateError('Sono supportati da 1 a 4 riferimenti per vignetta.');
     }
@@ -558,10 +563,19 @@ class _ComicState extends State<WorkshopWebComicPage> {
       pngs.add(referencesPrepared ? reference : await ImageStudioRaster.apply(
         reference, ImageStudioRasterOperation.resize, maxSide: 480));
     }
+    if (canvas != null && (_comicRunId == null || panelIndex == null)) {
+      throw StateError('Storyboard non compatibile. Ricrea il fumetto.');
+    }
     final request = http.Request('POST', Uri.base.resolve('/api/cantiere/image/edit'))
       ..followRedirects = false
       ..headers['Content-Type'] = 'application/json'
+      ..headers['x-aivexus-comic-request-id'] = _newComicRequestId()
+      ..headers['x-aivexus-comic-kind'] = canvas == null ? 'portrait' : 'panel'
       ..body = jsonEncode(comicImagePayload(pngs, prompt, canvas: canvas));
+    if (canvas != null) {
+      request.headers['x-aivexus-comic-story-id'] = _comicRunId!;
+      request.headers['x-aivexus-comic-panel-index'] = panelIndex!.toString();
+    }
     final client = widget.client ?? http.Client();
     try {
       final streamed = await client.send(request).timeout(const Duration(seconds: 90));
@@ -649,6 +663,8 @@ class _ComicState extends State<WorkshopWebComicPage> {
       return;
     }
     final ownerLocation = _where.text.trim();
+    final storyId = _newComicRequestId();
+    _comicRunId = null;
     setState(() { _busy = true; _error = null; _notice = null;
       _scenes.clear(); _pendingStory = null; });
     final client = widget.client ?? http.Client();
@@ -656,6 +672,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final request = http.Request('POST', Uri.base.resolve('/api/cantiere/comic/story'))
         ..followRedirects = false
         ..headers['Content-Type'] = 'application/json'
+        ..headers['x-aivexus-comic-request-id'] = storyId
         ..body = jsonEncode({
           'where': ownerLocation,
           'event': _event.text.trim(),
@@ -774,8 +791,11 @@ class _ComicState extends State<WorkshopWebComicPage> {
       final plan = comicContinuityFromJson(json['continuity'], states,
         scenes.map((scene) => scene.castIndices).toList(), _characters.length);
       if (!mounted) return;
-      setState(() => _pendingStory = _PendingComicStory(scenes, plan, ownerLocation,
-        recoveryReason: recoveryReason, recoveryPanel: recoveryPanel));
+      setState(() {
+        _comicRunId = storyId;
+        _pendingStory = _PendingComicStory(scenes, plan, ownerLocation,
+          recoveryReason: recoveryReason, recoveryPanel: recoveryPanel);
+      });
       await _reviewPendingStory();
     } catch (error) {
       if (mounted) setState(() =>
@@ -874,7 +894,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
       if (!mounted) return;
       final scene = _scenes[i];
       try {
-        final image = await _renderPanelRecipe(scene.recipe!);
+        final image = await _renderPanelRecipe(scene.recipe!, i);
         if (!mounted || !_scenes.contains(scene)) return;
         setState(() => scene.replaceIllustration(image));
         if (i == 0 && _offerVisualAnchor) await _offerFirstPanelAnchor(review, scene, image);
@@ -949,9 +969,9 @@ class _ComicState extends State<WorkshopWebComicPage> {
     });
   }
 
-  Future<Uint8List> _renderPanelRecipe(ComicPanelRecipe recipe) =>
+  Future<Uint8List> _renderPanelRecipe(ComicPanelRecipe recipe, int panelIndex) =>
       _editWithReferences(recipe.references, recipe.prompt,
-        canvas: recipe.canvas, referencesPrepared: true);
+        canvas: recipe.canvas, referencesPrepared: true, panelIndex: panelIndex);
 
   Future<void> _regeneratePanel(ComicScene scene) async {
     final recipe = scene.recipe;
@@ -978,7 +998,7 @@ class _ComicState extends State<WorkshopWebComicPage> {
         !_scenes.contains(scene) || !identical(scene.recipe, recipe)) return;
     setState(() { _busy = true; _error = null; _notice = null; });
     try {
-      final image = await _renderPanelRecipe(recipe);
+      final image = await _renderPanelRecipe(recipe, _scenes.indexOf(scene));
       if (!mounted || !_scenes.contains(scene) ||
           !identical(scene.recipe, recipe)) return;
       setState(() {

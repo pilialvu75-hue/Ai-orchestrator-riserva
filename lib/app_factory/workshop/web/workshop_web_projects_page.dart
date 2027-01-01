@@ -24,6 +24,7 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
     this.startWithWeb = false,
     this.newProjectBrief = '',
     this.newProjectKind = AivexusProjectKind.software,
+    this.testerCadOnly = false,
   });
 
   final WorkshopChatController controller;
@@ -38,6 +39,8 @@ final class WorkshopWebProjectsPage extends StatefulWidget {
   /// Optional domain selected in Costruttore. Existing New Project defaults
   /// to software and the original editable chooser remains available.
   final AivexusProjectKind newProjectKind;
+  // New tester profiles expose only the separately authorized CAD workspace.
+  final bool testerCadOnly;
 
   @override
   State<WorkshopWebProjectsPage> createState() =>
@@ -152,8 +155,8 @@ final class _WorkshopWebProjectsPageState
     }
     if (!mounted || !identical(widget.storage, storage)) return;
     setState(() {
-      _projects = lists.active;
-      _trash = lists.trash;
+      _projects = widget.testerCadOnly ? lists.active.where((p) => p.projectKind == AivexusProjectKind.cad).toList() : lists.active;
+      _trash = widget.testerCadOnly ? lists.trash.where((p) => p.projectKind == AivexusProjectKind.cad).toList() : lists.trash;
       _loading = false;
       _loadError = null;
       final selectedId = _selectedProject?.id;
@@ -283,6 +286,7 @@ final class _WorkshopWebProjectsPageState
     _titleController.clear();
     _goalController.text = initialBrief;
     _selectedPlatforms.clear();
+    if (widget.testerCadOnly) kind = AivexusProjectKind.cad;
     _newProjectKind = kind;
     if (kind == AivexusProjectKind.software && webOnly) _selectedPlatforms.add('Web');
     _cadFromPhoto = kind == AivexusProjectKind.cad && fromPhoto;
@@ -294,7 +298,7 @@ final class _WorkshopWebProjectsPageState
   }
 
   void _openCreativeStudio({required bool comic}) {
-    if (_busy || _editingProject != null) return;
+    if (_busy || _editingProject != null || widget.testerCadOnly) return;
     Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => comic
           ? const WorkshopWebComicPage()
@@ -303,6 +307,7 @@ final class _WorkshopWebProjectsPageState
   }
 
   Future<void> _submitNewProject() async {
+    if (widget.testerCadOnly && _newProjectKind != AivexusProjectKind.cad) return;
     if (_newProjectKind == AivexusProjectKind.software) {
       await _prepareProposal();
       return;
@@ -798,7 +803,9 @@ proposta breve, concreta e approvabile.
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
-              if (_editingProject != null)
+              if (widget.testerCadOnly)
+                Text(_tr('Stampa 3D'))
+              else if (_editingProject != null)
                 // Project kinds on existing drafts are immutable.
                 SegmentedButton<AivexusProjectKind>(
                   segments: const <ButtonSegment<AivexusProjectKind>>[
@@ -862,7 +869,7 @@ proposta breve, concreta e approvabile.
                     ),
                   ],
                 ),
-              if (_editingProject == null)
+              if (_editingProject == null && !widget.testerCadOnly)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(

@@ -67,6 +67,7 @@ Future<void> main() async {
       projectStorage: projectStorage,
       language: webLanguage,
       modelPreference: webModelPreference,
+      testerAccess: access.testerMenus == null ? null : access,
       initialCoderPage: access.owner && Uri.base.queryParameters['view'] == 'ai-coder',
     ),
   );
@@ -104,6 +105,7 @@ class WorkshopWebApp extends StatelessWidget {
     this.language,
     required this.modelPreference,
     this.initialCoderPage = false,
+    this.testerAccess,
   });
 
   final Future<WorkshopCheckpointStore> checkpointStore;
@@ -113,6 +115,7 @@ class WorkshopWebApp extends StatelessWidget {
   final WorkshopWebLanguage? language;
   final WorkshopWebModelPreference modelPreference;
   final bool initialCoderPage;
+  final WorkshopWebAccessResult? testerAccess;
 
   @override
   Widget build(BuildContext context) {
@@ -150,7 +153,9 @@ class WorkshopWebApp extends StatelessWidget {
       ),
       home: WorkshopWebLanguageScope(
         language: selectedLanguage,
-        child: WorkshopWebHome(
+        child: testerAccess != null ? _ProfiledTesterHome(
+          access: testerAccess!, controller: chatController, storage: projectStorage,
+        ) : WorkshopWebHome(
           checkpointStore: checkpointStore,
           cloudHealth: cloudHealth,
           chatController: chatController,
@@ -161,6 +166,77 @@ class WorkshopWebApp extends StatelessWidget {
         ),
       ),
     ),
+    );
+  }
+}
+
+/// New invitations get a capability-scoped Studio, not the owner's workspace.
+class _ProfiledTesterHome extends StatefulWidget {
+  const _ProfiledTesterHome({required this.access, required this.controller, required this.storage});
+  final WorkshopWebAccessResult access;
+  final WorkshopChatController controller;
+  final WorkshopWebProjectStorage storage;
+
+  @override
+  State<_ProfiledTesterHome> createState() => _ProfiledTesterHomeState();
+}
+
+class _ProfiledTesterHomeState extends State<_ProfiledTesterHome> {
+  Timer? _timer;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_presence());
+    _timer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(_presence()));
+  }
+  Future<void> _presence() async {
+    try {
+      final result = await http.post(Uri.base.resolve('/api/cantiere/access/presence'),
+        headers: {'Content-Type': 'application/json'}, body: '{}')
+        .timeout(const Duration(seconds: 10));
+      if (mounted && (result.statusCode == 401 || result.statusCode == 403)) {
+        _timer?.cancel();
+        await main();
+      }
+    } catch (_) { /* Every protected backend request still checks access. */ }
+  }
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) {
+    final menus = widget.access.testerMenus ?? const <String>{};
+    final usable = widget.access.availableTesterMenus ?? const <String>{};
+    final tr = WorkshopWebLanguageScope.tr;
+    return Scaffold(
+      appBar: AppBar(title: const Text('AIVEXUS Web · Tester'), actions: [
+        IconButton(tooltip: tr(context, 'Account'), icon: const Icon(Icons.account_circle_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => const WorkshopWebAccountPage()))),
+      ]),
+      body: ListView(padding: const EdgeInsets.all(20), children: [
+        for (final entry in const {
+          'app': 'App', 'cad': 'Stampa 3D', 'game': 'Game',
+          'image': 'Immagini', 'comic': 'Fumetti',
+        }.entries)
+          ListTile(
+            key: ValueKey('tester_studio_${entry.key}'),
+            title: Text(tr(context, entry.value)),
+            subtitle: Text(!menus.contains(entry.key) ? 'Non autorizzato'
+              : !usable.contains(entry.key) ? 'Non ancora disponibile' : 'Disponibile per il collaudo'),
+            enabled: usable.contains(entry.key) && ['cad', 'image', 'comic'].contains(entry.key),
+            onTap: !usable.contains(entry.key) || !['cad', 'image', 'comic'].contains(entry.key) ? null : () {
+              Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
+                entry.key == 'image' ? const WorkshopWebImagePage() :
+                  entry.key == 'comic' ? const WorkshopWebComicPage() :
+                  Scaffold(appBar: AppBar(title: const Text('Studio Stampa 3D')),
+                    body: WorkshopWebProjectsPage(controller: widget.controller,
+                      storage: widget.storage, testerCadOnly: true))));
+            },
+          ),
+      ]),
     );
   }
 }

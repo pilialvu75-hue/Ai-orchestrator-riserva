@@ -180,7 +180,7 @@ function zipResponse(bytes, filename) {
 export function createAuthenticatedWebProjectOperation({
   operation, expectedOrigin, accessIssuer, accessAudience, db, bucket, runner,
   infer, integrationConfig, releasesEnabled = false, appMemberInvitesEnabled = false, adminSubject, ownerEmail, clientAccessEnabled = false,
-  ownerOnly = false, cadTesterEnabled = false, cadTesterDailyCap = 0, fetchImpl, nowSeconds,
+  ownerOnly = false, cadTesterEnabled = false, cadTesterDailyCap = 0, menuProfilesEnabled = false, fetchImpl, nowSeconds,
   cadPhoneStandPilotEnabled = false, lookupPhoneStandBrief = resolvePhoneStandBrief,
   planNaturalCadBrief,
 } = {}) {
@@ -262,6 +262,7 @@ export function createAuthenticatedWebProjectOperation({
         try {
           cadTester = await authorizedStudioTester({
             db, principal: verified.principal, enabled: cadTesterEnabled,
+            studio: 'cad', menuProfilesEnabled,
           });
         } catch { return reject(503, 'storage_unavailable'); }
       }
@@ -274,8 +275,13 @@ export function createAuthenticatedWebProjectOperation({
     let granted = false;
     if (clientAccessEnabled === true && !authorizedOwnerSubject) {
       try {
+        // Profiled testers are not ordinary application customers. Until an
+        // application-specific free/test capability is reviewed, keep all
+        // proposal and application endpoints denied, including joined-app exceptions.
+        if (await activeWebCustomerGrant({ db, principal: verified.principal,
+          persistentOnly: true })) return reject(403, 'tester_menu_unavailable');
         granted = await activeWebCustomerGrant({
-          db, principal: verified.principal,
+          db, principal: verified.principal, includePersistentTesters: false,
         });
       } catch (_) {
         return reject(503, 'storage_unavailable');
@@ -530,6 +536,7 @@ export function createAuthenticatedWebProjectOperation({
           allowGeometry: Boolean(authorizedOwnerSubject && typeof planNaturalCadBrief === 'function'),
           ...(cadTester && action === 'start' ? { testerQuota: {
             email: studioTesterEmail(principal), globalLimit: cadTesterDailyCap,
+            menuProfilesEnabled,
           } } : {}),
         });
       } else if (operation === 'verify_app') {

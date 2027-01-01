@@ -22,6 +22,10 @@ on:
       - 'scripts/web/sql/*.sql'
       - 'test/airlab/fixtures/ai_coder_provider_cooldown.sql' # Verify offline schema stays outside migration folder
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/web_tester_menu_registry.mjs'
+      - 'scripts/web/web_tester_comic_access.mjs'
+      - 'scripts/web/sql/020_web_tester_menu_permissions.sql'
+      - 'test/airlab/web_tester_menu_permissions.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
       - 'test/airlab/web_studio_3d_owner_planner.mjs'
@@ -100,6 +104,10 @@ on:
       - 'scripts/web/d1_execution_journal_store.mjs'
       - 'scripts/web/sql/*.sql'
       - 'scripts/web/web_tester_studio_access.mjs'
+      - 'scripts/web/web_tester_menu_registry.mjs'
+      - 'scripts/web/web_tester_comic_access.mjs'
+      - 'scripts/web/sql/020_web_tester_menu_permissions.sql'
+      - 'test/airlab/web_tester_menu_permissions.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
       - 'test/airlab/web_studio_3d_owner_planner.mjs'
@@ -176,7 +184,7 @@ jobs:
       - name: Verify authenticated HTTP-to-D1 operation contract
         run: |
           node --test test/airlab/web_authenticated_project_operation.mjs test/airlab/web_studio_3d_owner_planner.mjs
-          node --test test/airlab/web_customer_invitations.mjs
+          node --test test/airlab/web_customer_invitations.mjs test/airlab/web_tester_menu_permissions.mjs
           node --test test/airlab/web_tester_studio_access.mjs test/airlab/web_image_edit.mjs
           node --test test/airlab/web_counter_runner_envelope.mjs test/airlab/web_github_counter_runner_client.mjs
       - name: Verify protected migration preflight without production access

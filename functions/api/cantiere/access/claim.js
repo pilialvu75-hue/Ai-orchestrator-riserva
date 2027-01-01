@@ -13,6 +13,7 @@ export function onRequest({ request, env }) {
     configuredOwnerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     enrollmentPaused: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
     db: env.AIVEXUS_WEB_D1,
   })(request);
 }

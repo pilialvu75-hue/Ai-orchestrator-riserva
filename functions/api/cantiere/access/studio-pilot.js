@@ -1,3 +1,4 @@
+import { comicTesterGlobalLimit } from '../../../../scripts/web/web_tester_comic_access.mjs';
 import { createWebCustomerAccessHandler } from '../../../../scripts/web/web_client_invitations.mjs';
 import { studioTesterGlobalLimit } from '../../../../scripts/web/web_tester_studio_access.mjs';
 
@@ -14,6 +15,8 @@ export function onRequest({ request, env }) {
     allowPausedAdministration: true,
     studioPilotEnabled: studioTesterGlobalLimit(env, 'image') > 0 &&
       studioTesterGlobalLimit(env, 'cad') > 0,
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
+    comicPilotEnabled: comicTesterGlobalLimit(env, 'story') > 0 && comicTesterGlobalLimit(env, 'visual') > 0,
     db: env.AIVEXUS_WEB_D1,
   })(request);
 }

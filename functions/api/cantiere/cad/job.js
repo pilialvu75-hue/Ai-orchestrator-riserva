@@ -12,6 +12,7 @@ export function onRequest({ request, env }) {
     ownerOnly: true,
     planNaturalCadBrief: request.method === 'POST' ? createStudio3dOwnerPlanner(env) : null,
     cadPhoneStandPilotEnabled: env.AIVEXUS_WEB_CAD_PHONE_STAND_PILOT === 'true',
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
     cadTesterEnabled: studioTesterGlobalLimit(env, 'cad') > 0,
     cadTesterDailyCap: studioTesterGlobalLimit(env, 'cad'),
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,

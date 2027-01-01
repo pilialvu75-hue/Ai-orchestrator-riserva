@@ -14,6 +14,7 @@ export function onRequest({ request, env }) {
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     enrollmentPaused: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
     allowPausedAdministration: true,
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
     db: env.AIVEXUS_WEB_D1,
   })(request);
 }
