@@ -126,7 +126,57 @@ function patchSection(paths,points,radius,size) {
   return out.length===paths.length && positive(out)===positive(paths)?out:paths;
 }
 
-export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false) {
+// Project unsupported roofs down to the bed or an intervening part surface.
+// One empty contact layer separates the roof from the removable interface.
+// All coordinates are integer microns in the same frame as the part.
+function supportPlan(sections,pitch,step,origin) {
+  const result=new Map();
+  let budget=2500000;
+  function combine(a,b,op) {
+    if(!a.length || !b.length) return op===Clipper.ClipType.ctUnion?(a.length?a:b):a;
+    const c=new Clipper.Clipper(), out=[];
+    const rule=Clipper.PolyFillType.pftNonZero;
+    c.AddPaths(a,Clipper.PolyType.ptSubject,true);
+    c.AddPaths(b,Clipper.PolyType.ptClip,true);
+    if(!c.Execute(op,out,rule,rule)) throw Error('section');
+    return out;
+  }
+  const subtract=(a,b)=>combine(a,b,Clipper.ClipType.ctDifference);
+  const union=(a,b)=>combine(a,b,Clipper.ClipType.ctUnion);
+  const bed=[[[0,0],[220,0],[220,220],[0,220]].map(([x,y])=>({
+    X:Math.round((x-origin[0])*1000),Y:Math.round((y-origin[1])*1000)
+  }))];
+  let columns=[],gap=[],contacts=[];
+  for(let i=sections.length-2;i>=0;i--) {
+    const part=sections[i], above=sections[i+1];
+    // Allow a 45 degree slope, and keep the deposited bead off the part.
+    const clearance=part.length?inset(part,-Math.max(step,pitch/2)):[];
+    const exposed=subtract(above,clearance);
+    // A sub-bead ledge still needs a printable column below. Expand only
+    // support, never the object's geometry, and stay inside the bed.
+    const roof=exposed.length?combine(inset(exposed,-pitch),bed,Clipper.ClipType.ctIntersection):[];
+    const fresh=subtract(gap,clearance);
+    columns=subtract(union(columns,fresh),clearance);
+    contacts=[fresh,...contacts.slice(0,2)].map(paths=>subtract(paths,clearance));
+    gap=roof;
+    if(!columns.length) continue;
+    const skin=contacts.reduce(union,[]);
+    // Limit rounding noise as the same support spans many hundreds of layers.
+    columns=Clipper.Clipper.CleanPolygons(columns,Math.max(2,pitch/16)).filter(r=>r.length>=3);
+    const rows=inset(columns,pitch/2);
+    if(!rows.length) continue;
+    const inside=subtract(rows,skin);
+    const face=subtract(rows,inside);
+    for(const ring of [...inside,...face]) {
+      budget-=ring.length;
+      if(budget<0) throw Error('budget');
+    }
+    result.set(i,{inside,face});
+  }
+  return result;
+}
+
+export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false,allowDense=false) {
   const {faces,bounds}=readStudioStl(mesh,true);
   const size=bounds.map(([lo,hi])=>hi-lo);
   if(nozzle<0.2 || nozzle>1 || !Number.isFinite(nozzle) || centre.length!==2 ||
@@ -159,15 +209,27 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false) {
   const pitch=Math.round(nozzle*1000);
   const origin=centre.map((v,i)=>v-size[i]/2-bounds[i][0]);
   const patches=new Map();
-  if(gaps.length>500) throw Error('budget');
+  // Dense gaps cannot be patched by thousands of overlapping circles.
+  // Limit them to one extra internal contour per affected layer instead.
+  const dense=gaps.length>500;
+  if((dense && !allowDense) || gaps.length>50000) throw Error('budget');
   for(const p of gaps) {
     const layer=Math.max(0,Math.min(count-1,Math.ceil(p.z/h-1e-7)-1));
     if(!patches.has(layer)) patches.set(layer,[]);
-    patches.get(layer).push({X:1000*(p.x-origin[0]),Y:1000*(p.y-origin[1])});
+    if(!dense) patches.get(layer).push({X:1000*(p.x-origin[0]),Y:1000*(p.y-origin[1])});
   }
+  // Calculate supports after any local reinforcement. A repaired overhang
+  // must use the new footprint, not the footprint before the repair.
+  const unresolved=[],reinforced=[];
+  for(const [i,active] of bins.entries()) {
+    const section=contours(active,bounds[2][0]+middle(i));
+    const polygons=!dense && patches.has(i)?reinforceSection(section,patches.get(i),pitch,size):section;
+    if(polygons!==section) reinforced.push(plane(i).toFixed(3));
+    bins[i]=polygons;
+  }
+  const plan=supportPlan(bins,pitch,Math.round(h*1000),origin);
   const lines=['; AIVEXUS FDM preview v1','; Simulation only - no machine startup or shutdown','G21','G90','M83'];
   let last,width,segments=0,thickness=h;
-  const unresolved=[],reinforced=[];
   function move(p,deposit) {
     if(lines.length>1500000) throw Error('budget');
     const x=p.X/1000+origin[0],y=p.Y/1000+origin[1];
@@ -175,18 +237,35 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false) {
     if(deposit) {
       const length=Math.hypot(p.X-last.X,p.Y-last.Y)/1000;
       const volume=length*thickness*(width-thickness*(1-Math.PI/4));
-      cmd+=' E'+(volume/(Math.PI*.875**2)).toFixed(7)+' F1200';
+      // Quantise up one E tick at most. Rounding down could leave a gap
+      // between tangent lines. The independent audit still caps width.
+      const extrusion=Math.ceil(volume*1e7/(Math.PI*.875**2))/1e7;
+      cmd+=' E'+extrusion.toFixed(7)+' F1200';
       segments++;
     } else cmd+=' F3600';
     lines.push(cmd);
     last=p;
   }
-  for(const [i,active] of bins.entries()) {
+  for(const [i,polygons] of bins.entries()) {
     thickness=combine && i===count-1?h+rest:h;
     const z=plane(i).toFixed(3);
-    const section=contours(active,bounds[2][0]+middle(i));
-    const polygons=patches.has(i)?reinforceSection(section,patches.get(i),pitch,size):section;
-    if(polygons!==section) reinforced.push(z);
+    if(!polygons.length && !plan.has(i)) continue;
+    lines.push(';Z:'+z,'G1 Z'+z+' F600');
+    if(plan.has(i)) {
+      const {inside,face}=plan.get(i);
+      width=nozzle;
+      for(const [rings,role,spacing] of [[inside,'Support material',pitch*4],
+          [face,'Support material interface',pitch]]) {
+        if(!rings.length) continue;
+        lines.push(';TYPE:'+role);
+        for(const ring of rings) {
+          move(ring.at(-1),false);
+          for(const pt of ring) move(pt,true);
+        }
+        fill(inset(rings,pitch/2),spacing,i%2,move);
+      }
+    }
+    if(!polygons.length) continue;
     // If erosion eliminates a closed feature, retry with a narrower bead.
     // Never consider a missing hole or island a successful repair.
     const survives=(poly)=>shells.some(s=>{
@@ -202,7 +281,7 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false) {
       if(ratio===.5) unresolved.push(z);
     }
     if(!shells.length) continue;
-    lines.push(';Z:'+z,'G1 Z'+z+' F600',';TYPE:External perimeter');
+    lines.push(';TYPE:External perimeter');
     for(const ring of shells) {
       move(ring.at(-1),false);
       for(const p of ring) move(p,true);
@@ -210,9 +289,23 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false) {
     lines.push(';TYPE:Solid infill');
     const core=inset(polygons,1000*width+pitch/2);
     width=nozzle;
+    if(dense && patches.has(i) && !core.length && shells.length) {
+      // Only a narrow rib with no raster room. Stay inside both boundaries
+      // and leave all bores intact. Audit this new path before export.
+      const centreline=inset(polygons,pitch);
+      if(centreline.length) {
+        reinforced.push(z);
+        lines.push(';TYPE:Gap fill');
+        width=nozzle*.9;
+        for(const ring of centreline) {
+          move(ring.at(-1),false);
+          for(const pt of ring) move(pt,true);
+        }
+      }
+    }
     fill(core,pitch,i%2,move);
   }
-  lines.push('; use_volumetric_e = 0','; filament_diameter = 1.75','; extrusion_multiplier = 1',
+  lines.push('; support_material = 1','; support_material_auto = 1','; use_volumetric_e = 0','; filament_diameter = 1.75','; extrusion_multiplier = 1',
     '; use_relative_e_distances = 1','; z_offset = 0','; nozzle_diameter = '+nozzle,
     '; first_layer_height = '+h,'; layer_height = '+h);
   if(combine) lines.push('; aivexus_final_layer = '+size[2].toFixed(3));

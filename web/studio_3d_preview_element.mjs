@@ -3,6 +3,46 @@ import { reinforcePhotoStl, fitPhotoStl, checkOpenBoxFdm, inspectPhotoStlTopolog
 import { mountStudioPhotoMeasurement } from './studio_3d_photo.mjs';
 import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
+// A single stored UTF-8 text file, with an ASCII name. Some browsers
+// refuse direct .ini downloads. Keep the actual slicer filename inside ZIP.
+export function supportArchive() {
+  const name=new TextEncoder().encode('supporti-automatici.ini');
+const settings=[
+      'support_material = 1',
+      'support_material_auto = 1',
+      'support_material_buildplate_only = 0',
+      'support_material_threshold = 45',
+      'support_material_interface_layers = 3',
+      'perimeters = 3',
+      'extra_perimeters = 1',
+      'perimeter_generator = arachne'
+    ].join('\n')+'\n';
+  const data=new TextEncoder().encode(settings);
+  let crc=0xffffffff;
+  for(const byte of data) {
+    crc^=byte;
+    for(let i=0;i<8;i++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+  }
+  const bytes=new Uint8Array(30+name.length+data.length+46+name.length+22);
+  const out=new DataView(bytes.buffer);
+  let pos=0;
+  function word(n) {out.setUint16(pos,n,true);pos+=2;}
+  function long(n) {out.setUint32(pos,n,true);pos+=4;}
+  function append(value) {bytes.set(value,pos);pos+=value.length;}
+  function metadata() {
+    word(20); word(0); word(0); word(0); word(33);
+    long(~crc); long(data.length); long(data.length); word(name.length); word(0);
+  }
+  long(0x04034b50); metadata(); append(name); append(data);
+  const directory=pos;
+  long(0x02014b50); word(20); metadata();
+  word(0); word(0); word(0); long(0); long(0); append(name);
+  const length=pos-directory;
+  long(0x06054b50); word(0); word(0); word(1); word(1);
+  long(length); long(directory); word(0);
+  return new Blob([bytes],{type:'application/zip'});
+}
+
 const french = Object.freeze({
   "Aggiungi viste mancanti": "Ajouter les vues manquantes",
   "Azzera foto locali": "Effacer les photos locales",
@@ -356,17 +396,19 @@ class AivexusStlPreview extends HTMLElement {
           <summary>${language==='fr'?'STL et vérification du G-code FDM':'STL e verifica del G-code FDM'}</summary>
           <p>${language==='fr'?'Choisissez le STL avant renfort, à la taille et dans l’orientation prévues. Le renfort est local et conserve le fichier source.':'Scegli lo STL prima del rinforzo, nelle dimensioni e nell’orientamento di stampa. Il rinforzo è locale e conserva il file sorgente.'}</p>
           <label>${language==='fr'?'Modèle actif':'Modello attivo'} <select data-source-variant><option value="">${language==='fr'?'STL externe':'STL esterno'}</option></select></label>
+          <label><input data-auto-fdm type="checkbox" checked> ${language==='fr'?'Calculer les supports et les renforts au choix du modèle':'Calcola supporti e rinforzi alla selezione del modello'}</label>
           <label>STL (15 MB) <input data-input-mesh type="file" accept=".stl"></label>
           <label>${language==='fr'?'Buse':'Ugello'} (mm) <input data-check-nozzle type="number" step="any" min="0.1" max="1" value="0.4" required></label>
           <label>${language==='fr'?'Paroi minimale':'Parete minima'} (mm)
-            <input data-check-wall type="number" step="any" min="0.1" max="1" placeholder="${language==='fr'?'Comme la buse':'Come ugello'}">
+            <input data-check-wall type="number" step="any" min="0.1" max="1" placeholder="${language==='fr'?'Auto : 2 passages':'Auto: 2 passate'}">
           </label>
           <p>${language==='fr'?'Facultatif : de la buse à 1 mm. Le renfort peut réduire les jeux. Vérifiez les alésages.':'Facoltativo: dal diametro ugello fino a 1 mm. Il rinforzo può ridurre i giochi. Verifica gli accoppiamenti.'}</p>
+          <p>${language==='fr'?'En mode automatique, paroi cible de deux diamètres de buse (1 mm maximum). Les supports amovibles figurent dans la simulation, jamais dans le STL.':'In automatico la parete obiettivo è pari a due diametri ugello (massimo 1 mm). I supporti rimovibili sono nella simulazione. Lo STL resta separato.'}</p>
           <p data-path-result></p>
           <a data-path-copy hidden download="studio-3d-fdm.stl">${language==='fr'?'Télécharger le STL renforcé':'Scarica STL rinforzato'}</a>
           <p>${language==='fr'?'Après découpage, ajoutez le G-code texte PrusaSlicer 2.x du même objet. Un seul objet non pivoté, couches constantes, extrusion absolue ou relative. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta o relativa. Indica il centro XY in mm.'}</p>
           <p>${language==='fr'?'Pour les surplombs, activez les supports automatiques dans PrusaSlicer. Contrôlez les contacts avant impression.':'Per gli sbalzi attiva i supporti automatici in PrusaSlicer. Verifica i punti di contatto prima della stampa.'}
-            <a download="supporti-automatici.ini" data-support-preset>${language==='fr'?'Télécharger les réglages de support PrusaSlicer':'Scarica impostazioni supporti PrusaSlicer'}</a>
+            <a download="supporti-automatici.zip" data-support-preset>${language==='fr'?'Télécharger le profil supports et renforts (.zip avec .ini)':'Scarica profilo supporti e rinforzi (.zip con .ini)'}</a>
           </p>
           <label>X <input data-centre type="number" value="110" step="any" required></label>
           <label>Y <input data-centre type="number" value="110" step="any" required></label>
@@ -386,8 +428,8 @@ class AivexusStlPreview extends HTMLElement {
             <label>Meshy · Analyze Printability (JSON v1) <input data-meshy-report type="file" accept=".json"></label>
             <p role="status" data-meshy-status></p>
           </details>
-          <button type="button" data-local-slice>${language==='fr'?'Renforcer, découper et vérifier':'Rinforza, genera e verifica G-code'}</button>
-          <p>${language==='fr'?'Simulation locale FDM · plateau 220 × 220 mm · hauteur 350 mm · PLA 1,75 mm · remplissage plein, sans supports ni chauffe. Ne pas envoyer à une imprimante.':'Simulazione locale FDM · piano 220 × 220 mm · altezza 350 mm · PLA 1,75 mm · riempimento pieno, senza supporti né riscaldamento. Non inviare alla stampante.'}</p>
+          <button type="button" data-local-slice>${language==='fr'?'Générer le G-code avec supports et renforts automatiques':'Genera G-code con supporti e rinforzi automatici'}</button>
+          <p>${language==='fr'?'Simulation locale FDM · plateau 220 × 220 mm · hauteur 350 mm · PLA 1,75 mm · remplissage plein, supports automatiques à 45°, sans chauffe. Ne pas envoyer à une imprimante.':'Simulazione locale FDM · piano 220 × 220 mm · altezza 350 mm · PLA 1,75 mm · riempimento pieno, supporti automatici a 45°, senza riscaldamento. Non inviare alla stampante.'}</p>
           <a data-local-download hidden download="aivexus-preview.gcode.txt">${language==='fr'?'Télécharger la simulation':'Scarica G-code per simulazione'}</a>
           <label>G-code (160 MB) <input type="file" data-input-path accept=".gcode,.gco"></label>
           <p data-path-status role="status"></p>
@@ -427,14 +469,7 @@ class AivexusStlPreview extends HTMLElement {
     const auditPanel=root.querySelector('[data-path-check]');
     // Match the STL download flow: embedded browsers can ignore data links.
     const preset=auditPanel.querySelector('[data-support-preset]');
-    const settings=[
-      'support_material = 1',
-      'support_material_auto = 1',
-      'support_material_buildplate_only = 0',
-      'support_material_threshold = 45',
-      'support_material_interface_layers = 3'
-    ].join('\n')+'\n';
-    const presetUrl=URL.createObjectURL(new Blob([settings],{type:'text/plain;charset=utf-8'}));
+    const presetUrl=URL.createObjectURL(supportArchive());
     preset.href=presetUrl;
     requests.signal.addEventListener('abort',()=>URL.revokeObjectURL(presetUrl),{once:true});
     const auditStl=auditPanel.querySelector('[data-input-mesh]');
@@ -518,7 +553,10 @@ class AivexusStlPreview extends HTMLElement {
       }
       const nozzle=auditPanel.querySelector('[data-check-nozzle]').valueAsNumber;
       const wallField=auditPanel.querySelector('[data-check-wall]');
-      const wall=wallField.value==='' && !wallField.validity.badInput ? nozzle : wallField.valueAsNumber;
+      const wall=wallField.value==='' && !wallField.validity.badInput ?
+        ((slice||auditPanel.querySelector('[data-auto-fdm]').checked)?Math.min(1,2*nozzle):nozzle) : wallField.valueAsNumber;
+      // A manually entered wall stays authoritative. Leave the automatic
+      // value implicit so that changing nozzle also recalculates the target.
       const centre=[...auditPanel.querySelectorAll('[data-centre]')].map(e=>e.valueAsNumber);
       const failure=code=>{
         if(code==='opening') return local('Apertura ambigua. Controlla il foro. Puoi autorizzare la chiusura di un solo triangolo mancante.','Ouverture ambiguë. Vérifiez le trou avant de fermer un triangle manquant.');
@@ -530,7 +568,7 @@ class AivexusStlPreview extends HTMLElement {
         if(code==='wall') return local('Parete minima: dal diametro ugello fino a 1 mm.','Paroi minimale : du diamètre de buse à 1 mm.');
         if(code==='alignment') return local('Quote o centratura diverse: controlla posizione, scala e orientamento.','Dimensions ou centrage différents : vérifiez la position, les dimensions et l’orientation.');
         if(code==='topology' || code==='faces') return local('Mesh aperta o incoerente. Correggi lo STL nello slicer.','Maillage ouvert ou incohérent. Corrigez le STL dans le trancheur.');
-        if(code==='budget') return local('Troppi dettagli per il controllo locale. Dividi il modello.','Trop de détails. Divisez le modèle.');
+        if(code==='budget') return local('Modello oltre il limite di calcolo locale. Usa il profilo ZIP in PrusaSlicer e verifica il G-code qui.','Modèle trop complexe. Utilisez le profil ZIP dans PrusaSlicer et vérifiez le G-code ici.');
         if(code==='size') return local('File troppo grande o vuoto.','Fichier trop grand ou vide.');
         if(code==='nozzle') return local('Verifica il diametro ugello.','Vérifiez le diamètre de buse.');
         return local('Controllo non disponibile. Verifica STL e profilo PrusaSlicer a strati costanti.','Contrôle indisponible. Vérifiez le STL et le profil PrusaSlicer à couches constantes.');
@@ -579,7 +617,7 @@ class AivexusStlPreview extends HTMLElement {
               const diagnostic={format:'aivexus-print-review-v1',intended_print,metrics,surfaces,
                 before,remaining,samples:data.summary.samples,minimum:data.summary.minimum,
                 simulation:data.code?{layers:data.count,layer_mm:data.paths.layer,covered:data.paths.covered,
-                  total:data.paths.total,lost_contours_z:data.unresolved,reinforced_z:data.reinforced,
+                  total:data.paths.total,supports:data.paths.supports,lost_contours_z:data.unresolved,reinforced_z:data.reinforced,
                   missing_z:[...new Set(data.paths.missing.map(p=>p.z))]}:null};
               reportLink.href=URL.createObjectURL(new Blob([JSON.stringify(diagnostic,null,2)],{type:'application/json'}));
               reportLink.hidden=false;
@@ -610,6 +648,10 @@ class AivexusStlPreview extends HTMLElement {
                   [...new Set(missing.map(p=>p.z.toFixed(2)))].slice(0,30).join(', ');
               } else {
                 if(data.unresolved.length) {stop();return;}
+                const {layers,supportMoves,interfaceMoves}=data.paths.supports;
+                auditResult.textContent+=' '+(layers?local('Supporti generati su ','Supports générés sur ')+layers+
+                  local(' strati. Percorsi di supporto / interfaccia: ',' couches. Trajectoires de support / interface : ')+
+                  supportMoves+' / '+interfaceMoves+'. ':local('Nessun supporto generato. ','Aucun support généré. '));
                 simulation.href=URL.createObjectURL(new Blob([data.code],{type:'text/plain'}));
                 simulation.hidden=false;
               }
@@ -672,17 +714,22 @@ class AivexusStlPreview extends HTMLElement {
         if(meshReport.files[0]===file) meshStatus.textContent=local('Serve un rapporto Meshy print-analyze v1 completato con le misure di stampa.','Rapport Meshy print-analyze v1 terminé avec dimensions requis.');
       }
     });
+    const autoFdm=auditPanel.querySelector('[data-auto-fdm]');
+    function analyseSelection() {
+      runAudit(autoFdm.checked && !auditCode.files.length);
+    }
+    autoFdm.addEventListener('change',analyseSelection);
     auditStl.addEventListener('change',()=>{
       clearImported();
       auditSource.value='';
       auditCode.value='';
-      runAudit();
+      analyseSelection();
     });
     auditSource.addEventListener('change',()=>{
       clearImported();
       auditStl.value='';
       auditCode.value='';
-      runAudit();
+      analyseSelection();
     });
     cancelSlice.addEventListener('click',resetAudit);
     auditPanel.querySelector('[data-local-slice]').addEventListener('click',()=>runAudit(true));
