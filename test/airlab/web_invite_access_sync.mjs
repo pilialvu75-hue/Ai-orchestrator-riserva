@@ -34,7 +34,12 @@ function fake(opts={}){
       if(req.method==='GET') return response({uuid:id(1),name:opts.dbName??'aivexus-web'});
       assert.equal(req.method,'POST');
       const body=JSON.parse(req.body);
+      if (body.sql.startsWith('SELECT COUNT(*) AS profile_schema')) {
+        assert.deepEqual(body.params,[]);
+        return response([{success:true,results:[{profile_schema:opts.modernSchema?1:0}],meta:{changes:0}}]);
+      }
       assert.match(body.sql,/^SELECT recipient_email AS email,/);
+      if(opts.modernSchema) assert.match(body.sql,/UNION ALL.*web_tester_profile_invitations/);
       assert.deepEqual(body.params,['fixture-owner']);
       reads++;
       const out=opts.race&&reads>1?[...rows,{email:'later@example.test',active:1}]:rows;
@@ -202,4 +207,10 @@ test('documented account-policy PUT retains every present mutable setting and om
     'applied_verified');
   assert.equal(f.puts,1);
   assert.deepEqual(f.bodies[0],{...existing,include:rules(['new@example.test'])});
+});
+
+test('additive tester schema uses a combined private allowlist snapshot',async()=>{
+ const f=fake({modernSchema:true,rows:[{email:'old@example.test',active:0},{email:'new@example.test',active:1}]});
+ assert.deepEqual(await syncInvitations({env,fetcher:f.fetcher}),{status:'audit',active:1,add:1,remove:1});
+ assert.equal(f.puts,0);
 });

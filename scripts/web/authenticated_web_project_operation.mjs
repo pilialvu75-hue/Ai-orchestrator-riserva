@@ -8,7 +8,7 @@
 import { createCloudflareAccessPrincipalResolver } from './cloudflare_access_principal_resolver.mjs';
 import { existingWebOwnerSubject } from './web_owner_role.mjs';
 import { authorizedStudioTester, studioTesterEmail } from './web_tester_studio_access.mjs';
-import { activeWebCustomerGrant } from './web_client_invitations.mjs';
+import { activeWebCustomerGrant, activeWebTesterProfile } from './web_client_invitations.mjs';
 import { createWebD1ReservationStore } from './d1_approval_reservation_store.mjs';
 import { approveTrustedWebProposal, revokeTrustedWebApproval, stageTrustedWebCounterProposal } from
   './d1_web_proposal_approval_writer.mjs';
@@ -256,6 +256,13 @@ export function createAuthenticatedWebProjectOperation({
     if ((operation === 'app_invite' || operation === 'app_join') && !appMemberInvitesEnabled) {
       return reject(404, 'invite_not_found');
     }
+    // New menu profiles never inherit the generic customer or app-member
+    // path. Other separately authorized legacy customers are unchanged.
+    if (!authorizedOwnerSubject && menuProfilesEnabled && !readsCad && operation !== 'cad_job') {
+      try {
+        if (await activeWebTesterProfile({db, principal:verified.principal})) return reject(403,'tester_menu_unavailable');
+      } catch { return reject(503,'storage_unavailable'); }
+    }
     let cadTester = false;
     if ((ownerOnly || readsCad || operation === 'cad_job') && !authorizedOwnerSubject) {
       if ((readsCad || operation === 'cad_job') && cadTesterEnabled) {
@@ -275,13 +282,8 @@ export function createAuthenticatedWebProjectOperation({
     let granted = false;
     if (clientAccessEnabled === true && !authorizedOwnerSubject) {
       try {
-        // Profiled testers are not ordinary application customers. Until an
-        // application-specific free/test capability is reviewed, keep all
-        // proposal and application endpoints denied, including joined-app exceptions.
-        if (await activeWebCustomerGrant({ db, principal: verified.principal,
-          persistentOnly: true })) return reject(403, 'tester_menu_unavailable');
         granted = await activeWebCustomerGrant({
-          db, principal: verified.principal, includePersistentTesters: false,
+          db, principal: verified.principal,
         });
       } catch (_) {
         return reject(503, 'storage_unavailable');

@@ -18,11 +18,12 @@ export function comicTesterGlobalLimit(env, kind) {
 }
 
 const eligible = (subject, email) => `EXISTS (
-  SELECT 1 FROM web_client_invitations i WHERE i.customer_subject = ${subject}
-    AND i.recipient_email = ${email} AND i.status = 'accepted' AND i.expires_at > unixepoch()
-    AND ( (i.tester_menu_mask IS NOT NULL AND (i.tester_menu_mask & ${TESTER_MENUS.comic}) != 0)
-      OR (i.tester_menu_mask IS NULL AND EXISTS (SELECT 1 FROM web_tester_legacy_comic_grants g
-         WHERE g.invitation_id = i.invitation_id)) ))`;
+  SELECT 1 FROM web_client_invitations i WHERE i.customer_subject=${subject}
+    AND i.recipient_email=${email} AND i.status='accepted' AND i.expires_at>unixepoch()
+    AND EXISTS (SELECT 1 FROM web_tester_legacy_comic_grants g WHERE g.invitation_id=i.invitation_id)
+  UNION ALL SELECT 1 FROM web_tester_profile_invitations i
+    WHERE i.customer_subject=${subject} AND i.recipient_email=${email} AND i.status='accepted'
+      AND (i.tester_menu_mask & ${TESTER_MENUS.comic}) != 0)`;
 
 export async function authorizedComicTester({ db, principal, enabled }) {
   const subject = principal?.subject, email = studioTesterEmail(principal);
@@ -37,14 +38,14 @@ export async function setLegacyComicGrant({db, ownerSubject, invitationId, grant
       typeof granted !== 'boolean') return {ok:false, error:'invalid_request', httpStatus:400};
   if (!granted) {
     await db.prepare(`DELETE FROM web_tester_legacy_comic_grants WHERE invitation_id = ?1 AND invitation_id IN
-      (SELECT invitation_id FROM web_client_invitations WHERE owner_subject=?2 AND tester_menu_mask IS NULL)`)
+      (SELECT invitation_id FROM web_client_invitations WHERE owner_subject=?2)`)
       .bind(invitationId,ownerSubject).run();
     return {ok:true, invitationId, granted};
   }
   if (!enabled) return {ok:false,error:'studio_pilot_disabled',httpStatus:503};
   const row = await db.prepare(`INSERT INTO web_tester_legacy_comic_grants(invitation_id)
     SELECT invitation_id FROM web_client_invitations WHERE invitation_id=?1 AND owner_subject=?2
-      AND tester_menu_mask IS NULL AND status='accepted' AND customer_subject IS NOT NULL AND expires_at>unixepoch()
+      AND status='accepted' AND customer_subject IS NOT NULL AND expires_at>unixepoch()
     ON CONFLICT(invitation_id) DO UPDATE SET invitation_id=excluded.invitation_id
     RETURNING invitation_id AS invitationId`).bind(invitationId,ownerSubject).first();
   return row?.invitationId === invitationId ? {ok:true,invitationId,granted} :
@@ -53,7 +54,7 @@ export async function setLegacyComicGrant({db, ownerSubject, invitationId, grant
 export async function readLegacyComicGrants({db,ownerSubject}) {
   const rows = await db.prepare(`SELECT g.invitation_id AS invitationId FROM web_tester_legacy_comic_grants g
     JOIN web_client_invitations i ON i.invitation_id=g.invitation_id
-    WHERE i.owner_subject=?1 AND i.tester_menu_mask IS NULL AND i.status='accepted'
+    WHERE i.owner_subject=?1 AND i.status='accepted'
       AND i.customer_subject IS NOT NULL AND i.expires_at>unixepoch()`).bind(ownerSubject).all();
   return rows.results.map(row => row.invitationId);
 }

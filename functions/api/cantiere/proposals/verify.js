@@ -12,6 +12,7 @@ export function onRequest({ request, env }) {
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     ownerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
     ownerOnly: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     runner: {
       token: env.AIVEXUS_WEB_BUILDER_GITHUB_TOKEN || env.AIVEXUS_COUNTER_GITHUB_TOKEN,

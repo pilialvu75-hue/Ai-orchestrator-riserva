@@ -10,6 +10,7 @@ export function onRequest({ request, env }) {
     accessAudience: env.AIVEXUS_WEB_ACCESS_AUDIENCE,
     db: env.AIVEXUS_WEB_D1,
     ownerOnly: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     ownerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,

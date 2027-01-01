@@ -1,4 +1,4 @@
-import { TESTER_MENUS, PERSISTENT_TESTER_EXPIRY } from './web_tester_menu_registry.mjs';
+import { TESTER_MENUS } from './web_tester_menu_registry.mjs';
 
 // Operator controls are server-only. Capacity must be verified independently
 // for both services; a positive cap is not itself a billing limit.
@@ -23,14 +23,14 @@ export function studioTesterGlobalLimit(env, studio) {
 
 const eligibleGrant = (subject, email, studio, menuProfilesEnabled) => {
   const identity = `i.customer_subject = ${subject} AND i.recipient_email = ${email}
-    AND i.status = 'accepted' AND i.expires_at > unixepoch()`;
-  const legacy = 'EXISTS (SELECT 1 FROM web_tester_studio_grants g WHERE g.invitation_id = i.invitation_id)';
-  if (!menuProfilesEnabled) return `SELECT 1 FROM web_client_invitations i WHERE ${identity}
-    AND i.expires_at != ${PERSISTENT_TESTER_EXPIRY} AND ${legacy}`;
+    AND i.status = 'accepted'`;
+  const legacy = `SELECT 1 FROM web_client_invitations i WHERE ${identity}
+    AND i.expires_at > unixepoch() AND EXISTS
+    (SELECT 1 FROM web_tester_studio_grants g WHERE g.invitation_id=i.invitation_id)`;
+  if (!menuProfilesEnabled) return legacy;
   if (!['image', 'cad'].includes(studio)) throw new Error('Unsupported tester studio');
-  return `SELECT 1 FROM web_client_invitations i WHERE ${identity} AND
-    ((i.tester_menu_mask IS NULL AND ${legacy}) OR
-      (i.tester_menu_mask IS NOT NULL AND (i.tester_menu_mask & ${TESTER_MENUS[studio]}) != 0))`;
+  return `${legacy} UNION ALL SELECT 1 FROM web_tester_profile_invitations i
+    WHERE ${identity} AND (i.tester_menu_mask & ${TESTER_MENUS[studio]}) != 0`;
 };
 export const studioTesterGrantExists = (subject, email, studio = 'image', menuProfilesEnabled = false) =>
   `EXISTS (${eligibleGrant(subject, email, studio, menuProfilesEnabled)})`;
@@ -55,7 +55,7 @@ export async function readStudioPilot({ db, ownerSubject }) {
     ORDER BY g.invitation_id`).bind(ownerSubject).all();
   return { ok: true, invitationIds: results.map(row => row.invitationId) };
 }
-export async function setStudioPilot({ db, ownerSubject, invitationId, granted, enabled, menuProfilesEnabled = false }) {
+export async function setStudioPilot({ db, ownerSubject, invitationId, granted, enabled }) {
   if (typeof invitationId !== 'string' || !INVITE_ID.test(invitationId) ||
       typeof granted !== 'boolean') return { ok: false, error: 'invalid_request', httpStatus: 400 };
   if (!granted) {
@@ -68,8 +68,6 @@ export async function setStudioPilot({ db, ownerSubject, invitationId, granted, 
     SELECT invitation_id FROM web_client_invitations WHERE invitation_id = ?1
       AND owner_subject = ?2 AND status = 'accepted' AND customer_subject IS NOT NULL
       AND expires_at > unixepoch()
-      AND expires_at != ${PERSISTENT_TESTER_EXPIRY}
-      ${menuProfilesEnabled ? 'AND tester_menu_mask IS NULL' : ''}
     ON CONFLICT(invitation_id) DO UPDATE SET invitation_id = excluded.invitation_id
     RETURNING invitation_id AS invitationId`).bind(invitationId, ownerSubject).first();
   return row?.invitationId === invitationId ? { ok: true, invitationId, granted } :

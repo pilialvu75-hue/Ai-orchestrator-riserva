@@ -15,11 +15,12 @@ const issuer = 'https://aivexus-test.cloudflareaccess.com';
 const audience = 'private-web-client';
 const origin = 'https://aivexus.pages.dev';
 
-function fixture() {
+function fixture({ modern = false } = {}) {
   const sqlite = new DatabaseSync(':memory:');
-  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql', '019_web_tester_image_failures.sql', '020_web_tester_menu_permissions.sql']) {
+  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql', '019_web_tester_image_failures.sql']) {
     sqlite.exec(readFileSync('scripts/web/sql/' + file, 'utf8'));
   }
+  if (modern) sqlite.exec(readFileSync('scripts/web/sql/020_web_tester_menu_permissions.sql','utf8'));
   const db = {
     prepare(query) {
       const statement = sqlite.prepare(query);
@@ -427,7 +428,7 @@ test('signed selected pilot can only use the dedicated one-reference image route
 });
 
 test('profiled testers never inherit generic proposal access, even if App menu is reserved', async () => {
-  const { db }=fixture();
+  const { db }=fixture({modern:true});
   const auth=await signedAccess();
   const owner=await auth.sign({sub:'owner-subject',email:'owner@example.test'});
   const alice=await auth.sign({sub:'alice-sub',email:'alice@example.test'});
@@ -442,7 +443,7 @@ test('profiled testers never inherit generic proposal access, even if App menu i
   const gate=createAuthenticatedWebProjectOperation({ operation:'generation_quota',
     expectedOrigin:origin,accessIssuer:issuer,accessAudience:audience,
     adminSubject:'owner-subject',ownerEmail:'owner@example.test',
-    clientAccessEnabled:true,fetchImpl:auth.fetchImpl,db });
+    clientAccessEnabled:true,menuProfilesEnabled:true,fetchImpl:auth.fetchImpl,db });
   const quotaRequest=token=>request({token,path:'/api/cantiere/proposals/quota'});
   const response=await parse(await gate(quotaRequest(alice)));
   assert.equal(response.http,403);

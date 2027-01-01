@@ -2,22 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { createWebCustomerAccessHandler, activeWebCustomerGrant } from '../../scripts/web/web_client_invitations.mjs';
+import { createWebCustomerAccessHandler, activeWebCustomerGrant, activeWebTesterProfile } from '../../scripts/web/web_client_invitations.mjs';
 import { authorizedStudioTester, reserveStudioImage, setStudioPilot } from '../../scripts/web/web_tester_studio_access.mjs';
 import { onRequest as storyRoute } from '../../functions/api/cantiere/comic/story.js';
 import { onRequest as comicImageRoute, onStudioImageRequest as imageStudioRoute } from '../../functions/api/cantiere/image/edit.js';
 import { comicTesterGlobalLimit, setLegacyComicGrant, reserveComicAttempt, authorizedComicTester } from '../../scripts/web/web_tester_comic_access.mjs';
-import { PERSISTENT_TESTER_EXPIRY } from '../../scripts/web/web_tester_menu_registry.mjs';
 
 const issuer = 'https://aivexus-test.cloudflareaccess.com';
 const audience = 'private-web-client';
 const origin = 'https://aivexus.pages.dev';
 
-function fixture() {
+function fixture({ modern = true } = {}) {
   const sqlite = new DatabaseSync(':memory:');
-  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql', '019_web_tester_image_failures.sql', '020_web_tester_menu_permissions.sql']) {
+  for (const file of ['006_web_app_generations.sql', '008_web_client_invitations.sql', '016_web_client_presence.sql', '014_web_cad_jobs.sql', '017_web_tester_studio_quota.sql', '018_web_tester_studio_profiles.sql', '019_web_tester_image_failures.sql']) {
     sqlite.exec(readFileSync('scripts/web/sql/' + file, 'utf8'));
   }
+  if (modern) sqlite.exec(readFileSync('scripts/web/sql/020_web_tester_menu_permissions.sql','utf8'));
   const db = {
     prepare(query) {
       const statement = sqlite.prepare(query);
@@ -97,12 +97,16 @@ test('signed tester invite defaults, pending expiry, persistent claim, selection
   const created = await parse(await call('create', owner, { email: 'alice@example.test', expiresDays: 3 }));
   assert.equal(created.http, 200);
   assert.deepEqual(created.menus, ['cad', 'image', 'comic']);
-  const expiredBeforeClaim = sqlite.prepare('SELECT expires_at FROM web_client_invitations WHERE invitation_id=?').get(created.invitationId);
-  assert.ok(expiredBeforeClaim.expires_at < PERSISTENT_TESTER_EXPIRY);
+  const expiresBeforeClaim = sqlite.prepare('SELECT expires_at FROM web_tester_profile_invitations WHERE invitation_id=?').get(created.invitationId);
+  assert.ok(expiresBeforeClaim.expires_at > Math.floor(Date.now()/1000));
+  assert.equal((await call('claim', alice, { invitationId: created.invitationId }, false)).status,404);
+  assert.equal(sqlite.prepare('SELECT status FROM web_tester_profile_invitations WHERE invitation_id=?').get(created.invitationId).status,'pending');
+  assert.equal((await parse(await call('status',alice,undefined,false))).role,'uninvited');
   assert.equal((await call('claim', bob, { invitationId: created.invitationId })).status, 404);
   assert.equal((await call('claim', alice, { invitationId: created.invitationId })).status, 200);
   assert.equal((await call('claim', alice, { invitationId: created.invitationId })).status, 404);
-  assert.equal(sqlite.prepare('SELECT expires_at FROM web_client_invitations WHERE invitation_id=?').get(created.invitationId).expires_at, PERSISTENT_TESTER_EXPIRY);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM web_client_invitations WHERE invitation_id=?').get(created.invitationId).n,0);
+  sqlite.prepare('UPDATE web_tester_profile_invitations SET created_at=unixepoch()-86402, expires_at=unixepoch()-1 WHERE invitation_id=?').run(created.invitationId);
   const status = await parse(await call('status', alice));
   assert.deepEqual(status.menus, ['cad', 'image', 'comic']);
   assert.deepEqual(status.availableMenus, ['cad', 'image']);
@@ -115,8 +119,12 @@ test('signed tester invite defaults, pending expiry, persistent claim, selection
   assert.equal(await permitted('image'), true);
   assert.equal(await permitted('cad'), true);
   assert.equal(await permitted('cad', {...principal, email: 'bob@example.test'}), false);
-  assert.equal(await activeWebCustomerGrant({db, principal, persistentOnly: true}), true);
-  assert.equal(await activeWebCustomerGrant({db, principal, includePersistentTesters: false}), false);
+  assert.equal((await activeWebTesterProfile({db,principal})).menuMask,26);
+  assert.equal(await activeWebCustomerGrant({db,principal}),false);
+  assert.equal((await parse(await call('list',owner,undefined,false))).invitations.find(x=>x.invitationId===created.invitationId).status,'accepted');
+  assert.equal((await call('create',owner,{email:'rollback@example.test',expiresDays:1},false)).status,503);
+  assert.throws(()=>sqlite.prepare("INSERT INTO web_client_invitations(invitation_id,owner_subject,recipient_email,status,expires_at) VALUES (?,?,?,'pending',unixepoch()+86400)").run(crypto.randomUUID(),'owner-subject','rollback@example.test'),/tester_profiles_required/);
+  assert.equal((await parse(await call('list',owner))).invitations.find(x=>x.invitationId===created.invitationId).status,'accepted');
   assert.equal(await authorizedStudioTester({db, principal, enabled: true}), false);
   assert.equal((await parse(await call('status', alice, undefined, false))).role, 'uninvited');
   assert.equal((await call('presence', alice, {}, false)).status, 403);
@@ -144,7 +152,7 @@ test('signed tester invite defaults, pending expiry, persistent claim, selection
 });
 
 test('legacy grants and original expiration preserved, pending timeout still rejects new profile', async () => {
-  const { db, sqlite } = fixture();
+  const { db, sqlite } = fixture({modern:false});
   const auth = await signedAccess();
   const owner = await auth.sign({ sub: 'owner-subject', email: 'owner@example.test' });
   const alice = await auth.sign({ sub: 'alice-sub', email: 'alice@example.test' });
@@ -157,10 +165,10 @@ test('legacy grants and original expiration preserved, pending timeout still rej
     method: body === undefined ? 'GET' : 'POST', body }));
   const legacy = await parse(await call('create', owner, { email: 'alice@example.test', expiresDays: 3 }, false));
   const before = sqlite.prepare('SELECT expires_at FROM web_client_invitations WHERE invitation_id=?').get(legacy.invitationId);
+  sqlite.exec(readFileSync('scripts/web/sql/020_web_tester_menu_permissions.sql','utf8'));
   assert.equal((await call('claim', alice, { invitationId: legacy.invitationId }, true)).status, 200);
-  const after = sqlite.prepare('SELECT expires_at, tester_menu_mask FROM web_client_invitations WHERE invitation_id=?').get(legacy.invitationId);
+  const after = sqlite.prepare('SELECT expires_at FROM web_client_invitations WHERE invitation_id=?').get(legacy.invitationId);
   assert.equal(after.expires_at, before.expires_at);
-  assert.equal(after.tester_menu_mask, null);
   assert.equal((await parse(await call('status', alice, undefined, true))).menus, undefined);
   assert.equal((await setStudioPilot({db, ownerSubject:'owner-subject', invitationId:legacy.invitationId, granted:true, enabled:true, menuProfilesEnabled:true})).ok, true);
   const principal = { subject: 'alice-sub', email: 'alice@example.test', verifiedBy: 'cloudflare-access-jwt' };
@@ -176,7 +184,7 @@ test('legacy grants and original expiration preserved, pending timeout still rej
   assert.equal(await authorizedComicTester({db,principal,enabled:true}),false);
   assert.equal(await authorizedStudioTester({db,principal,enabled:true,studio:'cad',menuProfilesEnabled:true}),true);
   const pending = await parse(await call('create', owner, {email:'expired@example.test', expiresDays:1}, true));
-  sqlite.prepare('UPDATE web_client_invitations SET created_at=unixepoch()-86402, expires_at=unixepoch()-1 WHERE invitation_id=?').run(pending.invitationId);
+  sqlite.prepare('UPDATE web_tester_profile_invitations SET created_at=unixepoch()-86402, expires_at=unixepoch()-1 WHERE invitation_id=?').run(pending.invitationId);
   const expired = await auth.sign({sub:'expired-sub', email:'expired@example.test'});
   assert.equal((await call('claim', expired, {invitationId:pending.invitationId}, true)).status, 404);
   assert.equal((await parse(await call('status', expired, undefined, true))).role, 'uninvited');
@@ -251,7 +259,7 @@ test('comic routes verify identity, feature capacity, story association, idempot
     assert.equal((await image(b,16,'portrait')).status,429);
     assert.equal(calls,5);
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM web_tester_image_usage").get().n,0);
-    const bRow=sqlite.prepare("SELECT invitation_id FROM web_client_invitations WHERE recipient_email='b@example.test'").get();
+    const bRow=sqlite.prepare("SELECT invitation_id FROM web_tester_profile_invitations WHERE recipient_email='b@example.test'").get();
     assert.equal((await call('revoke',owner,{invitationId:bRow.invitation_id})).status,200);
     assert.equal((await image(b,17,'panel',2,1)).status,403);
   } finally { globalThis.fetch=savedFetch; }

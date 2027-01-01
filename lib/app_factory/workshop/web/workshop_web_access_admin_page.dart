@@ -26,6 +26,7 @@ class _WorkshopWebAccessAdminPageState
   bool _studioPilotEnabled = false;
   bool _studioPilotAvailable = false;
   bool _menuProfilesEnabled = false;
+  bool _menuProfileSchema = false;
   bool _comicPilotEnabled = false;
   Set<String> _comicPilotIds = {};
   final Set<String> _menus = {'cad', 'image', 'comic'};
@@ -74,6 +75,7 @@ class _WorkshopWebAccessAdminPageState
     if (mounted) setState(() {
       _invites = rows;
       _menuProfilesEnabled = result['menuProfilesEnabled'] == true;
+      _menuProfileSchema = result['menuProfileSchema'] == true;
     });
     // Keep existing access management functional even before the new migration.
     try {
@@ -220,6 +222,8 @@ class _WorkshopWebAccessAdminPageState
             value: days, child: Text(_menuProfilesEnabled ? 'Tempo per accettare: $days giorni' : 'Durata: $days giorni'),
           )).toList(),
         ),
+        if (_menuProfileSchema && !_menuProfilesEnabled)
+          const Text('Nuovi inviti tester sospesi; gli inviti esistenti sono ancora revocabili.'),
         if (_menuProfilesEnabled) ...[
           const Text('Permessi tester (dopo l’accettazione fino a revoca)'),
           for (final entry in _menuNames.entries) CheckboxListTile(
@@ -235,7 +239,7 @@ class _WorkshopWebAccessAdminPageState
           ),
         ],
         Align(alignment: Alignment.centerLeft, child: FilledButton(
-          onPressed: _busy ? null : _create, child: const Text('Crea invito'),
+          onPressed: _busy || (_menuProfileSchema && !_menuProfilesEnabled) ? null : _create, child: const Text('Crea invito'),
         )),
         if (_busy) const LinearProgressIndicator(),
         if (_message != null) Text(_message!),

@@ -11,6 +11,7 @@ export function onRequest({ request, env }) {
     appMemberInvitesEnabled: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED === 'true',
     ownerOnly: env.AIVEXUS_WEB_APP_MEMBERS_ENABLED !== 'true' &&
       env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED !== 'true',
+    menuProfilesEnabled: env.AIVEXUS_WEB_TESTER_MENU_PROFILES_ENABLED === 'true',
     clientAccessEnabled: env.AIVEXUS_WEB_CLIENT_ACCESS_ENABLED === 'true',
     adminSubject: env.AIVEXUS_WEB_ADMIN_ACCESS_SUBJECT,
     ownerEmail: env.AIVEXUS_WEB_OWNER_EMAIL,
