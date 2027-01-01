@@ -183,10 +183,39 @@ export function reinforcePhotoStl(buffer,nozzle,maxSamples=100,minShift=0) {
       return {before,after,copy};
     }
   }
+  // At the end of a taper a discontinuous displacement can invert
+  // triangles. Retry sparse tips with a bounded smooth field instead.
+  if(defects.length<=100) {
+    for(const fraction of [.45,.6,.8]) {
+      if(fraction<minShift) continue;
+      const copy=tryReinforcement(buffer,nozzle,defects,fraction,true);
+      if(!copy) continue;
+      const after=thinPhotoWalls(copy,nozzle);
+      if(after.samples && !after.thin && inspectPhotoStlTopology(copy).edgeCheckPassed) {
+        return {before,after,copy};
+      }
+    }
+  }
   return {before};
 }
 
-function tryReinforcement(buffer,nozzle,defects,fraction) {
+function tipShift(p,wall,defects,fraction) {
+  const sums=[0,0,0];
+  let weight=0;
+  for(const d of defects) {
+    const delta=[d.x,d.x,d.z];
+    delta[d.axis]=(d.lo+d.hi)/2;
+    const offsets=p.map((n,k)=>n-delta[k]);
+    const r=Math.hypot(...offsets)/(4*wall);
+    if(r>=1) continue;
+    const w=(1-r*r)**3;
+    weight+=w;
+    offsets.forEach((v,k)=>sums[k]+=w*v);
+  }
+  return sums.map(n=>weight?wall*fraction*Math.tanh(n/(wall*.4*weight))*Math.min(1,weight):0);
+}
+
+function tryReinforcement(buffer,nozzle,defects,fraction,smooth=false) {
   const copy=buffer.slice(0);
   const view=new DataView(copy);
   const count=view.getUint32(80,true);
@@ -202,8 +231,8 @@ function tryReinforcement(buffer,nozzle,defects,fraction) {
       const candidates=nearby(p);
       work-=candidates.length;
       if(work<0 && defects.length>100) return null;
-      const delta=localWallShift(p,nozzle,candidates,fraction);
-      for(let k=0;k<2;k++) {
+      const delta=smooth?tipShift(p,nozzle,candidates,fraction):localWallShift(p,nozzle,candidates,fraction);
+      for(let k=0;k<(smooth?3:2);k++) {
         if(!delta[k]) continue;
         p[k]+=delta[k];
         if(p[k]<0 || p[k]>size[k]) {

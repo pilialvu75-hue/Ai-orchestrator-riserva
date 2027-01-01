@@ -349,14 +349,16 @@ export async function automaticSlice(input,nozzle,wall,centre) {
   const {sliceFdm}=await import('./studio_3d_slice.mjs');
   const original=printReview(input,nozzle,wall);
   let best;
-  for(const shift of [0,'fine',.49,.60]) {
+  for(const shift of [0,'fill','fine',.49,.60]) {
+    const fill=shift==='fill';
+    if(fill && (!best || !best.paths.missing.length)) continue;
     const fine=shift==='fine';
     if(fine && (!best || nozzle<.25 || !original.before)) continue;
     try {
-      const current=shift===0||fine?original:printReview(input,nozzle,wall,shift);
+      const current=shift===0||fine||fill?original:printReview(input,nozzle,wall,shift);
       if(current.remaining) throw Error('thin');
       const mesh=normalizePrintMesh(current.copy||input).buffer;
-      const {code,count,segments,unresolved,reinforced}=sliceFdm(mesh,nozzle,centre,fine?[]:best?.paths.missing,fine);
+      const {code,count,segments,unresolved,reinforced}=sliceFdm(mesh,nozzle,centre,fine?[]:best?.paths.missing,fine,fill);
       const paths=auditPaths(code,original,centre);
       if(!best || unresolved.length+paths.missing.length<best.unresolved.length+best.paths.missing.length) {
         const {copy,defects,...summary}=current;
@@ -365,7 +367,7 @@ export async function automaticSlice(input,nozzle,wall,centre) {
       if((!paths.missing.length && !unresolved.length) || !original.before) break;
     } catch(error) {
       if(!best && (error.message==='budget'||error.message==='bed'||!original.before)) throw error;
-      if(best && !fine && error.message!=='thin') break;
+      if(best && !fine && !fill && error.message!=='thin') break;
       if(!best && shift===.60) throw error;
     }
   }
