@@ -264,3 +264,12 @@ test('comic routes verify identity, feature capacity, story association, idempot
     assert.equal((await image(b,17,'panel',2,1)).status,403);
   } finally { globalThis.fetch=savedFetch; }
 });
+
+test('020 receipt verifies legacy counts and preserves older invitation rows', async()=>{
+ const {db,sqlite}=fixture({modern:false});
+ sqlite.prepare("INSERT INTO web_client_invitations(invitation_id,owner_subject,recipient_email,customer_subject,status,expires_at,accepted_at) VALUES (?,?,?,?,'accepted',unixepoch()+3600,unixepoch())").run(crypto.randomUUID(),'owner','receipt@example.test','receipt-user');
+ sqlite.exec(readFileSync('scripts/web/sql/020_web_tester_menu_permissions.sql','utf8'));
+ const row=sqlite.prepare('SELECT legacy_invites,legacy_grants,legacy_image_usage,legacy_image_failures,legacy_cad_usage,verified FROM web_tester_menu_020_receipt').get();
+ assert.equal(row.legacy_invites,1); assert.equal(row.verified,1); assert.equal(row.legacy_grants,0);
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM web_client_invitations WHERE status='accepted'").get().n,1);
+});

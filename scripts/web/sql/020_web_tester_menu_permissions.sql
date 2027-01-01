@@ -1,3 +1,21 @@
+-- Receipt is counts only, captured and verified within the migration transaction.
+CREATE TABLE web_tester_menu_020_receipt (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  cutoff INTEGER NOT NULL,
+  legacy_invites INTEGER NOT NULL CHECK(legacy_invites>=0),
+  legacy_grants INTEGER NOT NULL CHECK(legacy_grants>=0),
+  legacy_image_usage INTEGER NOT NULL CHECK(legacy_image_usage>=0),
+  legacy_image_failures INTEGER NOT NULL CHECK(legacy_image_failures>=0),
+  legacy_cad_usage INTEGER NOT NULL CHECK(legacy_cad_usage>=0),
+  verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1))
+);
+INSERT INTO web_tester_menu_020_receipt(singleton,cutoff,legacy_invites,legacy_grants,
+  legacy_image_usage,legacy_image_failures,legacy_cad_usage)
+  SELECT 1,unixepoch(),(SELECT COUNT(*) FROM web_client_invitations),
+    (SELECT COUNT(*) FROM web_tester_studio_grants),
+    (SELECT COUNT(*) FROM web_tester_image_usage),
+    (SELECT COUNT(*) FROM web_tester_image_failures),
+    (SELECT COUNT(*) FROM web_cad_jobs WHERE tester_quota_day IS NOT NULL);
 -- Modern tester profiles have their own membership table. Legacy binaries
 -- MUST NOT see these as accepted ordinary customers, even on rollback.
 -- No existing invitation, grant or usage row is modified.
@@ -50,3 +68,16 @@ CREATE TABLE web_tester_comic_usage (
   PRIMARY KEY(subject, request_id)
 );
 CREATE INDEX web_tester_comic_quota ON web_tester_comic_usage(quota_day, kind, subject);
+
+-- A failed check violates the receipt constraint and aborts this file. No
+-- legacy record, grant or usage counter is changed by the 020 migration.
+UPDATE web_tester_menu_020_receipt SET verified=CASE WHEN
+  legacy_invites=(SELECT COUNT(*) FROM web_client_invitations)
+  AND legacy_grants=(SELECT COUNT(*) FROM web_tester_studio_grants)
+  AND legacy_image_usage=(SELECT COUNT(*) FROM web_tester_image_usage)
+  AND legacy_image_failures=(SELECT COUNT(*) FROM web_tester_image_failures)
+  AND legacy_cad_usage=(SELECT COUNT(*) FROM web_cad_jobs WHERE tester_quota_day IS NOT NULL)
+  AND NOT EXISTS(SELECT 1 FROM web_tester_profile_invitations)
+  AND NOT EXISTS(SELECT 1 FROM web_tester_legacy_comic_grants)
+  AND NOT EXISTS(SELECT 1 FROM web_tester_comic_usage)
+THEN 1 ELSE 2 END;
