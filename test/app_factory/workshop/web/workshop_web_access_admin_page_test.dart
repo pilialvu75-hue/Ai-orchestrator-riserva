@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_access_admin_page.dart';
+import 'package:ai_orchestrator/app_factory/workshop/web/workshop_web_language.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -142,5 +143,40 @@ void main() {
     expect(submitted, {
       'email':'tester@example.test', 'expiresDays':7, 'menus':['image','comic'],
     });
+  });
+
+  testWidgets('tester invitation controls are localized in IT FR EN ES',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final language = WorkshopWebLanguage(initialCode:'it');
+    addTearDown(language.dispose);
+    final client = MockClient((request) async =>
+      request.url.path.endsWith('/studio-pilot')
+        ? http.Response('{"ok":true,"enabled":false,"invitationIds":[],"comicEnabled":false,"comicInvitationIds":[]}',200)
+        : http.Response('{"ok":true,"menuProfilesEnabled":true,"menuProfileSchema":true,"invitations":[]}',200));
+    await tester.pumpWidget(MaterialApp(home:WorkshopWebLanguageScope(
+      language:language, child:WorkshopWebAccessAdminPage(client:client))));
+    await tester.pumpAndSettle();
+    const expected = <String,(String,String,String)>{
+      'it':('Permessi tester (dopo l’accettazione fino a revoca)','Stampa 3D','Disponibile dopo verifica delle quote gratuite.'),
+      'fr':('Autorisations du testeur (après acceptation et jusqu’à révocation)','Impression 3D','Disponible après vérification des quotas gratuits.'),
+      'en':('Tester permissions (after acceptance until revoked)','3D printing','Available after free quotas are verified.'),
+      'es':('Permisos del tester (tras la aceptación y hasta su revocación)','Impresión 3D','Disponible tras verificar las cuotas gratuitas.'),
+    };
+    for(final entry in expected.entries) {
+      await language.select(entry.key);
+      await tester.pumpAndSettle();
+      expect(find.text(entry.value.$1),findsOneWidget);
+      expect(find.descendant(
+        of:find.byKey(const ValueKey('tester_menu_cad')),
+        matching:find.text(entry.value.$2)),findsOneWidget);
+      expect(find.text(entry.value.$3),findsOneWidget);
+      expect(tester.widget<CheckboxListTile>(find.byKey(const ValueKey('tester_menu_cad'))).value,true);
+      expect(tester.widget<CheckboxListTile>(find.byKey(const ValueKey('tester_menu_app'))).value,false);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

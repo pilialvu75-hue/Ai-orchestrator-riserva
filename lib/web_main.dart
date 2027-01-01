@@ -107,6 +107,8 @@ class WorkshopWebApp extends StatelessWidget {
     required this.modelPreference,
     this.initialCoderPage = false,
     this.testerAccess,
+    this.testerPresenceClient,
+    this.onTesterRevoked,
   });
 
   final Future<WorkshopCheckpointStore> checkpointStore;
@@ -117,6 +119,9 @@ class WorkshopWebApp extends StatelessWidget {
   final WorkshopWebModelPreference modelPreference;
   final bool initialCoderPage;
   final WorkshopWebAccessResult? testerAccess;
+  /// Optional injected transport/recheck for actual tester-home widget tests.
+  final http.Client? testerPresenceClient;
+  final Future<void> Function()? onTesterRevoked;
 
   @override
   Widget build(BuildContext context) {
@@ -156,6 +161,7 @@ class WorkshopWebApp extends StatelessWidget {
         language: selectedLanguage,
         child: testerAccess != null ? _ProfiledTesterHome(
           access: testerAccess!, controller: chatController, storage: projectStorage,
+          presenceClient: testerPresenceClient, onRevoked: onTesterRevoked,
         ) : WorkshopWebHome(
           checkpointStore: checkpointStore,
           cloudHealth: cloudHealth,
@@ -173,10 +179,13 @@ class WorkshopWebApp extends StatelessWidget {
 
 /// New invitations get a capability-scoped Studio, not the owner's workspace.
 class _ProfiledTesterHome extends StatefulWidget {
-  const _ProfiledTesterHome({required this.access, required this.controller, required this.storage});
+  const _ProfiledTesterHome({required this.access, required this.controller, required this.storage,
+    this.presenceClient, this.onRevoked});
   final WorkshopWebAccessResult access;
   final WorkshopChatController controller;
   final WorkshopWebProjectStorage storage;
+  final http.Client? presenceClient;
+  final Future<void> Function()? onRevoked;
 
   @override
   State<_ProfiledTesterHome> createState() => _ProfiledTesterHomeState();
@@ -184,6 +193,8 @@ class _ProfiledTesterHome extends StatefulWidget {
 
 class _ProfiledTesterHomeState extends State<_ProfiledTesterHome> {
   Timer? _timer;
+  bool _revoked = false;
+  bool _presencePending = false;
   @override
   void initState() {
     super.initState();
@@ -191,15 +202,23 @@ class _ProfiledTesterHomeState extends State<_ProfiledTesterHome> {
     _timer = Timer.periodic(const Duration(minutes: 1), (_) => unawaited(_presence()));
   }
   Future<void> _presence() async {
+    if (_revoked || _presencePending) return;
+    _presencePending = true;
     try {
-      final result = await http.post(Uri.base.resolve('/api/cantiere/access/presence'),
-        headers: {'Content-Type': 'application/json'}, body: '{}')
-        .timeout(const Duration(seconds: 10));
+      final uri = Uri.base.resolve('/api/cantiere/access/presence');
+      const headers = {'Content-Type': 'application/json'};
+      final result = await (widget.presenceClient?.post(uri, headers: headers, body: '{}') ??
+        http.post(uri, headers: headers, body: '{}')).timeout(const Duration(seconds: 10));
       if (mounted && (result.statusCode == 401 || result.statusCode == 403)) {
         _timer?.cancel();
-        await main();
+        // Deny local menu navigation immediately, even while the verified
+        // access bootstrap is loading. Close any already-open tester route.
+        setState(() => _revoked = true);
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        await (widget.onRevoked ?? main)();
       }
     } catch (_) { /* Every protected backend request still checks access. */ }
+    finally { _presencePending = false; }
   }
   @override
   void dispose() {
@@ -212,12 +231,13 @@ class _ProfiledTesterHomeState extends State<_ProfiledTesterHome> {
     final usable = widget.access.availableTesterMenus ?? const <String>{};
     final tr = WorkshopWebLanguageScope.tr;
     return Scaffold(
-      appBar: AppBar(title: const Text('AIVEXUS Web · Tester'), actions: [
+      appBar: AppBar(title: Text('AIVEXUS Web · ${tr(context, 'Tester')}'), actions: [
         IconButton(tooltip: tr(context, 'Account'), icon: const Icon(Icons.account_circle_outlined),
           onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
             builder: (_) => const WorkshopWebAccountPage()))),
       ]),
-      body: ListView(padding: const EdgeInsets.all(20), children: [
+      body: _revoked ? Center(child: Text(tr(context, 'Accesso al collaudo revocato.'))) :
+      ListView(padding: const EdgeInsets.all(20), children: [
         const WorkshopWebProjectTypeStatusLegend(),
         const SizedBox(height: 12),
         for (final entry in const {
@@ -229,14 +249,14 @@ class _ProfiledTesterHomeState extends State<_ProfiledTesterHome> {
             child: ListTile(
             key: ValueKey('tester_studio_${entry.key}'),
             title: Text(tr(context, entry.value)),
-            subtitle: Text(!menus.contains(entry.key) ? 'Non autorizzato'
-              : !usable.contains(entry.key) ? 'Non ancora disponibile' : 'Disponibile per il collaudo'),
+            subtitle: Text(tr(context, !menus.contains(entry.key) ? 'Non autorizzato'
+              : !usable.contains(entry.key) ? 'Non ancora disponibile' : 'Disponibile per il collaudo')),
             enabled: usable.contains(entry.key) && ['cad', 'image', 'comic'].contains(entry.key),
             onTap: !usable.contains(entry.key) || !['cad', 'image', 'comic'].contains(entry.key) ? null : () {
               Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
                 entry.key == 'image' ? const WorkshopWebImagePage() :
                   entry.key == 'comic' ? const WorkshopWebComicPage() :
-                  Scaffold(appBar: AppBar(title: const Text('Studio Stampa 3D')),
+                  Scaffold(appBar: AppBar(title: Text(tr(context, 'Studio Stampa 3D'))),
                     body: WorkshopWebProjectsPage(controller: widget.controller,
                       storage: widget.storage, testerCadOnly: true))));
             },

@@ -80,9 +80,10 @@ Future<WorkshopWebAccessResult> readWorkshopWebAccess({
       if (data.containsKey('menus')) {
         final rawMenus = data['menus'], rawAvailable = data['availableMenus'];
         const valid = {'app', 'cad', 'game', 'image', 'comic'};
+        const implemented = {'cad', 'image', 'comic'};
         if (rawMenus is! List || rawAvailable is! List ||
             !rawMenus.every((menu) => menu is String && valid.contains(menu)) ||
-            !rawAvailable.every((menu) => menu is String && rawMenus.contains(menu))) return unavailable;
+            !rawAvailable.every((menu) => menu is String && implemented.contains(menu) && rawMenus.contains(menu))) return unavailable;
         return WorkshopWebAccessResult._(WorkshopWebAccessState.client, scope: scope,
           testerMenus: Set<String>.unmodifiable(rawMenus.cast<String>()),
           availableTesterMenus: Set<String>.unmodifiable(rawAvailable.cast<String>()));

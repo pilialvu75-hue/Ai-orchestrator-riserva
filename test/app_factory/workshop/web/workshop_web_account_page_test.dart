@@ -273,6 +273,9 @@ void main() {
     expect(access.availableTesterMenus,{'image'});
     payload['availableMenus']=['game'];
     expect((await readWorkshopWebAccess(client:client)).allowed,false);
+    payload['menus']=['app'];
+    payload['availableMenus']=['app'];
+    expect((await readWorkshopWebAccess(client:client)).allowed,false);
     payload['menus']=['owner'];
     expect((await readWorkshopWebAccess(client:client)).allowed,false);
   });
