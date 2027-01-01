@@ -5,9 +5,9 @@ import { mountStudioStlPreview } from './studio_3d_preview.mjs';
 
 // A single stored UTF-8 text file, with an ASCII name. Some browsers
 // refuse direct .ini downloads. Keep the actual slicer filename inside ZIP.
-export function supportArchive() {
+export function supportArchive(mesh=null) {
   const name=new TextEncoder().encode('supporti-automatici.ini');
-const settings=[
+  const settings=[
       'support_material = 1',
       'support_material_auto = 1',
       'support_material_buildplate_only = 0',
@@ -18,27 +18,36 @@ const settings=[
       'perimeter_generator = arachne'
     ].join('\n')+'\n';
   const data=new TextEncoder().encode(settings);
-  let crc=0xffffffff;
-  for(const byte of data) {
-    crc^=byte;
-    for(let i=0;i<8;i++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
-  }
-  const bytes=new Uint8Array(30+name.length+data.length+46+name.length+22);
+  const files=[{name,data}];
+  if(mesh) files.push({name:new TextEncoder().encode('studio-3d.stl'),data:new Uint8Array(mesh)});
+  // Store without compression: the worker already limits STL size to 15 MB.
+  const bytes=new Uint8Array(files.reduce((n,f)=>n+76+2*f.name.length+f.data.length,22));
   const out=new DataView(bytes.buffer);
   let pos=0;
   function word(n) {out.setUint16(pos,n,true);pos+=2;}
   function long(n) {out.setUint32(pos,n,true);pos+=4;}
   function append(value) {bytes.set(value,pos);pos+=value.length;}
-  function metadata() {
+  function metadata(file) {
     word(20); word(0); word(0); word(0); word(33);
-    long(~crc); long(data.length); long(data.length); word(name.length); word(0);
+    long(file.crc); long(file.data.length); long(file.data.length); word(file.name.length); word(0);
   }
-  long(0x04034b50); metadata(); append(name); append(data);
+  for(const file of files) {
+    let crc=0xffffffff;
+    for(const byte of file.data) {
+      crc^=byte;
+      for(let i=0;i<8;i++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+    }
+    file.crc=~crc;
+    file.offset=pos;
+    long(0x04034b50); metadata(file); append(file.name); append(file.data);
+  }
   const directory=pos;
-  long(0x02014b50); word(20); metadata();
-  word(0); word(0); word(0); long(0); long(0); append(name);
+  for(const file of files) {
+    long(0x02014b50); word(20); metadata(file);
+    word(0); word(0); word(0); long(0); long(file.offset); append(file.name);
+  }
   const length=pos-directory;
-  long(0x06054b50); word(0); word(0); word(1); word(1);
+  long(0x06054b50); word(0); word(0); word(files.length); word(files.length);
   long(length); long(directory); word(0);
   return new Blob([bytes],{type:'application/zip'});
 }
@@ -405,6 +414,7 @@ class AivexusStlPreview extends HTMLElement {
           <p>${language==='fr'?'Facultatif : de la buse à 1 mm. Le renfort peut réduire les jeux. Vérifiez les alésages.':'Facoltativo: dal diametro ugello fino a 1 mm. Il rinforzo può ridurre i giochi. Verifica gli accoppiamenti.'}</p>
           <p>${language==='fr'?'En mode automatique, paroi cible de deux diamètres de buse (1 mm maximum). Les supports amovibles figurent dans la simulation, jamais dans le STL.':'In automatico la parete obiettivo è pari a due diametri ugello (massimo 1 mm). I supporti rimovibili sono nella simulazione. Lo STL resta separato.'}</p>
           <p data-path-result></p>
+          <a data-slicer-pack hidden download="studio-3d-prusaslicer.zip">${language==='fr'?'STL et profil PrusaSlicer (.zip)':'Scarica STL e profilo PrusaSlicer (.zip)'}</a>
           <a data-path-copy hidden download="studio-3d-fdm.stl">${language==='fr'?'Télécharger le STL renforcé':'Scarica STL rinforzato'}</a>
           <p>${language==='fr'?'Après découpage, ajoutez le G-code texte PrusaSlicer 2.x du même objet. Un seul objet non pivoté, couches constantes, extrusion absolue ou relative. Indiquez le centre XY en mm.':'Dopo lo slicing aggiungi il G-code testuale PrusaSlicer 2.x dello stesso pezzo. Un solo oggetto senza rotazioni, strati costanti ed estrusione assoluta o relativa. Indica il centro XY in mm.'}</p>
           <p>${language==='fr'?'Pour les surplombs, activez les supports automatiques dans PrusaSlicer. Contrôlez les contacts avant impression.':'Per gli sbalzi attiva i supporti automatici in PrusaSlicer. Verifica i punti di contatto prima della stampa.'}
@@ -476,6 +486,7 @@ class AivexusStlPreview extends HTMLElement {
     const auditCode=auditPanel.querySelector('[data-input-path]');
     const auditResult=auditPanel.querySelector('[data-path-status]');
     const auditLink=auditPanel.querySelector('[data-path-copy]');
+    const slicerPack=auditPanel.querySelector('[data-slicer-pack]');
     const auditSource=auditPanel.querySelector('[data-source-variant]');
     const auditHint=auditPanel.querySelector('[data-path-result]');
     const simulation=auditPanel.querySelector('[data-local-download]');
@@ -506,6 +517,9 @@ class AivexusStlPreview extends HTMLElement {
       meshStatus.textContent='';
     }
     function resetAudit() {
+      if(slicerPack.href) URL.revokeObjectURL(slicerPack.href);
+      slicerPack.removeAttribute('href');
+      slicerPack.hidden=true;
       if(simulation.href) URL.revokeObjectURL(simulation.href);
       simulation.hidden=true;
       simulation.removeAttribute('href');
@@ -656,6 +670,12 @@ class AivexusStlPreview extends HTMLElement {
                 simulation.hidden=false;
               }
               stop();
+            } else if(data.handoff) {
+              slicerPack.href=URL.createObjectURL(supportArchive(data.copy));
+              slicerPack.hidden=false;
+              auditResult.textContent=local(
+                'Controllo geometrico completato. Simulazione Web troppo complessa. Supporti e copertura ancora da verificare. Estrai lo ZIP, importa il profilo INI in PrusaSlicer, affetta lo STL incluso e carica qui il G-code per verificare i supporti. ',
+                'Géométrie contrôlée. Simulation Web trop complexe. Supports et trajectoires à vérifier. Extrayez le ZIP, importez le profil INI dans PrusaSlicer, découpez le STL fourni et chargez ici le G-code pour vérifier les supports. ');
             } else if(!gcode) {
               auditResult.textContent=!before
                 ?local('Nessuna sezione critica campionata.','Aucune section critique échantillonnée.')
@@ -667,7 +687,7 @@ class AivexusStlPreview extends HTMLElement {
             const {automatic,layers,supportMoves,interfaceMoves}=data.paths.supports;
             const coverage=total?local('Copertura stimata: ','Couverture estimée : ')+covered+'/'+total:
               local('Nessuna sezione critica campionata','Aucune section critique échantillonnée');
-            auditResult.textContent=coverage+
+            auditResult.textContent=(missing.length?local('Verifica fallita. ','Échec de la vérification. '):'')+coverage+
               (missing.length ? local('. Rivedi nello slicer le quote Z (mm): ','. Revoyez dans le trancheur les hauteurs Z (mm) : ')+
                 [...new Set(missing.map(p=>p.z.toFixed(2)))].join(', ') : '.');
             auditResult.textContent+=' '+(automatic?local('Supporti automatici attivi. ','Supports automatiques actifs. '):

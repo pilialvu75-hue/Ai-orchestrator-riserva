@@ -104,8 +104,8 @@ test('coverage uses the physical scale and nozzle of the source; a changed Z or 
   assert.throws(()=>auditPaths(settings+path.replace(';Z:1\nG1 Z1',';Z:2\nG1 Z2'),review,[110,110]),/alignment/);
   assert.throws(()=>auditPaths(settings+path,review,[NaN,110]),/profile/);
 });
-function ring(r,R,h) {
- const N=32,faces=[];
+function ring(r,R,h,N=32) {
+ const faces=[];
  const loop=(radius,z)=>Array.from({length:N},(_,i)=>[Math.cos(2*Math.PI*i/N)*radius,Math.sin(2*Math.PI*i/N)*radius,z]);
  const arrays=[loop(R,0),loop(R,h),loop(r,h),loop(r,0)];
  arrays.forEach((a,i)=>{
@@ -117,6 +117,20 @@ function ring(r,R,h) {
  });
  return faces.flat().map(p=>'vertex '+p.join(' ')).join('\n');
 }
+
+test('automatic support and wall pass preserves a curved bore and the envelope',async()=>{
+  const {automaticSlice}=await import('../../web/studio_3d_gcode.mjs');
+  const stl=ring(8.46,9,12,64);
+  const r=await automaticSlice(stl,.4,.8,[110,110]);
+  assert.ok(r.copy);
+  assert.ok(r.summary.before>100);
+  assert.equal(r.summary.remaining,0);
+  assert.equal(r.paths.total,5*r.summary.before);
+  assert.equal(r.paths.covered,r.paths.total);
+  assert.deepEqual(r.unresolved,[]);
+  assert.equal(r.paths.supports.layers,0);
+  assert.deepEqual(normalizePrintMesh(r.copy).size,normalizePrintMesh(stl).size);
+});
 
 test('an imported mechanical sleeve with long thin walls keeps its height, bore and entire audit set',()=>{
   const text=ring(2,2.32,6);

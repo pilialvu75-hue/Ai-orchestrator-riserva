@@ -276,7 +276,10 @@ export function sliceFdm(mesh,nozzle,centre,gaps=[],fine=false,allowDense=false)
     let shells;
     for(const ratio of [1,.75,.5]) {
       width=nozzle*ratio;
-      shells=inset(polygons,pitch*ratio/2);
+      // At a convex corner a centreline rounded outward by a single
+      // micron can miss the source vertex. Bias only the repair pass,
+      // never reduce the required coverage in the independent checker.
+      shells=inset(polygons,pitch*ratio/2-(allowDense && patches.has(i)?1:0));
       if(polygons.every(survives)) break;
       if(ratio===.5) unresolved.push(z);
     }
