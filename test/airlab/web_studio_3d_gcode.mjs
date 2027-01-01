@@ -15,11 +15,11 @@ G92 E0
 ; extrusion_multiplier = 1
 ; nozzle_diameter = 0.4
 `;
-function box() {
+function box(transform=p=>p) {
   const vertices=[[0,0,0],[4,0,0],[4,2,0],[0,2,0],[0,0,1],[4,0,1],[4,2,1],[0,2,1]];
   const faces=[[0,3,2],[0,2,1],[4,5,6],[4,6,7],[0,1,5],[0,5,4],
     [1,2,6],[1,6,5],[3,7,6],[3,6,2],[0,4,7],[0,7,3]];
-  return faces.flatMap(face=>face.map(n=>'vertex '+vertices[n].join(' '))).join('\n');
+  return faces.flatMap(face=>face.map(n=>'vertex '+transform(vertices[n]).join(' '))).join('\n');
 }
 const review={intended_print:{dimensions_mm:[4,2,1],nozzle_mm:0.4},
   defects:[{axis:1,lo:0.9,hi:1.1,x:2,z:0.55}]};
@@ -179,12 +179,58 @@ test('local slice emits checkable relative paths even without thin sections', as
   const {automaticSlice}=await import('../../web/studio_3d_gcode.mjs');
   const r=await automaticSlice(box(),.4,.4,[110,110]);
   assert.equal(r.count,5);
+  assert.equal(r.paths.supports.layers,0);
   assert.equal(r.paths.total,0);
   assert.ok(r.segments>20);
   assert.match(r.code,/;TYPE:Solid infill\nG1 X.*\nG1 X.* E/);
   assert.doesNotMatch(r.code,/^[MT](?!83$)/m);
   assert.deepEqual(r.unresolved,[]);
   await assert.rejects(automaticSlice(box(),.4,.4,[1,1]),/bed/);
+});
+
+test('automatic supports follow a slanted solid and stop before its roof',async()=>{
+  const {automaticSlice}=await import('../../web/studio_3d_gcode.mjs');
+  const slant=box(([x,y,z])=>[x+3*z,y,2*z]);
+  const result=await automaticSlice(slant,.4,.4,[110,110]);
+  assert.ok(result.paths.supports.automatic);
+  assert.ok(result.paths.supports.layers>0);
+  assert.ok(result.paths.supports.interfaceMoves>0);
+  assert.equal(result.paths.missing.length,0);
+  assert.ok(!result.code.split(';Z:').at(-1).includes(';TYPE:Support material'));
+});
+
+test('automatic supports start on the bed under a shelf and stop at the contact gap',async()=>{
+  const {automaticSlice}=await import('../../web/studio_3d_gcode.mjs');
+  // A continuous T-section along Y. The second test turns it through 90°.
+  const shape=[[0,0],[4,0],[4,4],[12,4],[12,6],[0,6]];
+  const faces=[];
+  for(const [a,b,c] of [[0,1,2],[0,2,5],[2,3,4],[2,4,5]]) {
+    faces.push([[a,0],[b,0],[c,0]],[[c,6],[b,6],[a,6]]);
+  }
+  for(const i of shape.keys()) {
+    const j=(i+1)%shape.length;
+    faces.push([[i,0],[i,6],[j,6]],[[i,0],[j,6],[j,0]]);
+  }
+  for(const rotate of [false,true]) {
+    const source=faces.flatMap(face=>face.map(([k,y])=>{
+      const [x,z]=shape[k];
+      return 'vertex '+(rotate?[6-y,x,z]:[x,y,z]).join(' ');
+    })).join('\n');
+    const r=await automaticSlice(source,.4,.8,[110,110]);
+    assert.deepEqual(r.unresolved,[]);
+    assert.equal(r.paths.supports.layers,19);
+    assert.ok(r.paths.supports.supportMoves>0);
+    assert.ok(r.paths.supports.interfaceMoves>0);
+    let role='',height=0;
+    for(const line of r.code.split('\n')) {
+      if(line.startsWith(';Z:')) height=Number(line.slice(3));
+      if(line.startsWith(';TYPE:')) role=line.slice(6);
+      if(!role.startsWith('Support')||!line.includes(' E')) continue;
+      assert.ok(height>0 && height<=3.8);
+      const xy=line.match(/^G1 X([\d.]+) Y([\d.]+)/);
+      assert.ok(+xy[rotate?2:1]>=108.19);
+    }
+  }
 });
 
 test('local slice reinforces a hollow STL, preserves the bore and audits the output',async()=>{
