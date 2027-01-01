@@ -1224,7 +1224,7 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
       const root=viewer.shadowRoot, pick=root.querySelector('[data-batch]');
       const preset=root.querySelector('[data-support-preset]');
       const ini=await blobs.get(preset.href).text();
-      if (!preset.download.endsWith('.ini') || !ini.includes('support_material = 1\\n') ||
+      if (!preset.download.endsWith('.zip') || !ini.startsWith('PK') || !ini.includes('supporti-automatici.ini') || !ini.includes('support_material = 1\\n') ||
           !ini.includes('support_material_auto = 1\\n')) throw Error('Missing automatic supports profile');
       const generate=root.querySelector('[data-auto-generate]');
       const link=root.querySelector('[data-profile-download]');
