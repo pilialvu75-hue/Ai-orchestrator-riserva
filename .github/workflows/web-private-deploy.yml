@@ -13,10 +13,11 @@ on:
           - deploy_private
           - apply_tester_profiles_018
           - apply_image_failures_019
+          - apply_tester_menu_permissions_020
           - apply_cad_natural_budget
           - prepare_fold_runner_tag
       confirmation:
-        description: 'Type BOOTSTRAP_EMPTY_PAGES, APPLY_TESTER_PROFILES_018, APPLY_IMAGE_FAILURES_019, APPLY_CAD_NATURAL_BUDGET, PREPARE_FOLD_RUNNER_TAG, or DEPLOY_PRIVATE_CANTIERE for the selected operation'
+        description: 'Type BOOTSTRAP_EMPTY_PAGES, APPLY_TESTER_PROFILES_018, APPLY_IMAGE_FAILURES_019, APPLY_TESTER_MENU_PERMISSIONS_020, APPLY_CAD_NATURAL_BUDGET, PREPARE_FOLD_RUNNER_TAG, or DEPLOY_PRIVATE_CANTIERE for the selected operation'
         required: true
         type: string
       require_fold_owner_pilot:
@@ -200,6 +201,36 @@ jobs:
       - uses: actions/checkout@v6
       - name: Apply and verify 019 without deploying Pages
         run: bash scripts/web/apply_studio_profiles_migration.sh apply-image-failures
+
+  migrate-tester-menu-permissions-020:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'pilialvu75-hue' && inputs.operation == 'apply_tester_menu_permissions_020' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: web-private-production
+    permissions:
+      contents: read
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+      CLOUDFLARE_D1_MIGRATION_TOKEN: ${{ secrets.CLOUDFLARE_D1_MIGRATION_TOKEN }}
+    steps:
+      - name: Require explicit migration-only confirmation
+        env:
+          MIGRATION_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          [[ "$MIGRATION_CONFIRMATION" == APPLY_TESTER_MENU_PERMISSIONS_020 ]]
+      - uses: actions/checkout@v6
+      - name: Verify current main and apply only 020 without deploying Pages
+        env:
+          MIGRATION_CONFIRMATION: ${{ inputs.confirmation }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          current_main="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          [[ "$current_main" == "$GITHUB_SHA" ]]
+          bash scripts/web/apply_tester_menu_permissions_migration.sh apply
 
   migrate-cad-natural-budget:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'pilialvu75-hue' && inputs.operation == 'apply_cad_natural_budget' }}

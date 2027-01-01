@@ -25,6 +25,8 @@ on:
       - 'scripts/web/web_tester_menu_registry.mjs'
       - 'scripts/web/web_tester_comic_access.mjs'
       - 'scripts/web/sql/020_web_tester_menu_permissions.sql'
+      - 'scripts/web/apply_tester_menu_permissions_migration.sh'
+      - 'test/airlab/web_tester_menu_permissions_migration.sh'
       - 'test/airlab/web_tester_menu_permissions.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
@@ -107,6 +109,8 @@ on:
       - 'scripts/web/web_tester_menu_registry.mjs'
       - 'scripts/web/web_tester_comic_access.mjs'
       - 'scripts/web/sql/020_web_tester_menu_permissions.sql'
+      - 'scripts/web/apply_tester_menu_permissions_migration.sh'
+      - 'test/airlab/web_tester_menu_permissions_migration.sh'
       - 'test/airlab/web_tester_menu_permissions.mjs'
       - 'scripts/web/studio_3d_owner_planner.mjs'
       - 'scripts/web/studio_3d_natural_owner_budget.sql'
@@ -191,6 +195,7 @@ jobs:
         run: |
           bash test/airlab/web_studio_pilot_migration.sh
           bash test/airlab/web_studio_profiles_migration.sh
+          bash test/airlab/web_tester_menu_permissions_migration.sh
       - name: Bundle Cloudflare Pages Functions
         env:
           WRANGLER_SEND_METRICS: 'false'
@@ -241,8 +246,9 @@ jobs:
               (SELECT COUNT(*) FROM web_tester_profile_invitations) AS tester_profiles,
               (SELECT COUNT(*) FROM web_tester_legacy_comic_grants) AS tester_legacy_comic_grants,
               (SELECT COUNT(*) FROM web_tester_comic_usage) AS tester_comic_usage,
+              (SELECT COUNT(*) FROM web_tester_menu_020_receipt WHERE singleton=1 AND verified=1) AS tester_menu_receipt,
               (SELECT COUNT(*) FROM web_ai_coder_pilot_jobs) AS ai_coder_pilot_jobs' \
-            | jq -e '.[0] | .success and (.results == [{"migrations":20,"approvals":0,"reservations":0,"journal":0,"receipts":0,"artifacts":0,"dispatches":0,"generations":0,"verifications":0,"client_invitations":0,"selected_versions":0,"app_records":0,"app_invites":0,"app_release_events":0,"cad_revisions":0,"cad_selection":0,"cad_jobs":0,"tester_studio_grants":0,"tester_image_failures":0,"tester_profiles":0,"tester_legacy_comic_grants":0,"tester_comic_usage":0,"ai_coder_pilot_jobs":0}])'
+            | jq -e '.[0] | .success and (.results == [{"migrations":20,"approvals":0,"reservations":0,"journal":0,"receipts":0,"artifacts":0,"dispatches":0,"generations":0,"verifications":0,"client_invitations":0,"selected_versions":0,"app_records":0,"app_invites":0,"app_release_events":0,"cad_revisions":0,"cad_selection":0,"cad_jobs":0,"tester_studio_grants":0,"tester_image_failures":0,"tester_profiles":0,"tester_legacy_comic_grants":0,"tester_comic_usage":0,"tester_menu_receipt":1,"ai_coder_pilot_jobs":0}])'
       - name: Regression for verified Access JWT and D1 reservations
         run: |
           node --test test/airlab/web_access_jwt_verifier.mjs
