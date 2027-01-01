@@ -18,9 +18,9 @@ enum WorkshopWebProjectTypeReadiness {
       };
 }
 
-/// Keep the unmodified Material chip inside a small striped safety frame.
-/// The foreground paint is confined to the outer ring; it never covers
-/// the label, icon, selected background or focus indication of the chip.
+/// Draw the safety frame over only the outer edge of the original chip bounds.
+/// No extra padding: the Material chip retains its layout, hit target and
+/// interior (label, icon and selected background).
 final class WorkshopWebProjectTypeStatusFrame extends StatelessWidget {
   const WorkshopWebProjectTypeStatusFrame({
     super.key,
@@ -41,10 +41,7 @@ final class WorkshopWebProjectTypeStatusFrame extends StatelessWidget {
         hint: message,
         child: CustomPaint(
           foregroundPainter: WorkshopWebProjectTypeStatusPainter(readiness),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: child,
-          ),
+          child: child,
         ),
       ),
     );
