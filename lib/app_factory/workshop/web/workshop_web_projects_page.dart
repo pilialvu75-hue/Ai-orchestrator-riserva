@@ -794,9 +794,18 @@ proposta breve, concreta e approvabile.
                 ),
               ),
               const SizedBox(height: 18),
-              Text(
-                _tr('Tipo progetto'),
-                style: Theme.of(context).textTheme.titleMedium,
+              Wrap(
+                spacing: 16,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    _tr('Tipo progetto'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  if (_editingProject == null)
+                    const WorkshopWebProjectTypeStatusLegend(),
+                ],
               ),
               const SizedBox(height: 8),
               if (_editingProject != null)
@@ -877,11 +886,6 @@ proposta breve, concreta e approvabile.
                       ),
                     ),
                   ],
-                ),
-              if (_editingProject == null)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: WorkshopWebProjectTypeStatusLegend(),
                 ),
               if (_editingProject == null)
                 Padding(
