@@ -1,3 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:ai_orchestrator/app/integrations/assistant_workshop_public_web_reader.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_pinned_dns_resolver.dart';
+import 'package:ai_orchestrator/app_factory/workshop/workshop_public_web_page_fetcher.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:ai_orchestrator/core/orchestrator/assistant_web_aware_orchestrator.dart';
 import 'package:ai_orchestrator/core/error/failures.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
@@ -61,6 +69,85 @@ void main() {
     registerFallbackValue(
         const InferenceRequest(sessionId: 'fixture', prompt: 'fixture'));
   });
+  test('real Chat protected direct URL revoke has no outbound GET or late reply; next turn succeeds', () async {
+    final store = _Store(), memory = _Memory(), mode = _Mode(),
+        runtime = _Runtime(), web = _Web(), cloud = _Cloud();
+    const prior = 'Earlier saved fixture answer';
+    store.rows.add(const ChatMessageModel(id:'old-message',sessionId:'direct-link',
+        role:'assistant',content:prior,timestamp:1));
+    when(() => mode.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => mode.automaticPublicWeb).thenReturn(false);
+    when(() => cloud.consentGated).thenReturn(true);
+    when(() => memory.buildContext(
+      sessionId:any(named:'sessionId'), messages:any(named:'messages'),
+      userPrompt:any(named:'userPrompt'), systemPrompt:any(named:'systemPrompt'),
+      excludedMessageId:any(named:'excludedMessageId')))
+        .thenAnswer((_) async => const <ChatTurn>[]);
+    when(() => memory.storeMessageEmbedding(
+      sessionId:any(named:'sessionId'),messageId:any(named:'messageId'),
+      role:any(named:'role'),content:any(named:'content'),timestamp:any(named:'timestamp')))
+        .thenAnswer((_) async {});
+    var gets = 0, dnsCalls = 0;
+    var permission = true;
+    final reviewQueries = <String>[];
+    final started = Completer<void>();
+    final pending = Completer<void>();
+    final client = MockClient((req) async {
+      gets++;
+      expect(req.url.toString(),'https://example.org/release');
+      expect(req.headers['cookie'],isNull);
+      expect(req.headers['authorization'],isNull);
+      return http.Response('<main>Retrieved public fixture text</main>',200,
+          headers:{'content-type':'text/html'});
+    });
+    addTearDown(client.close);
+    final dns = WorkshopPinnedDnsResolver(lookup: (_) async {
+      if (++dnsCalls == 1) {
+        started.complete();
+        await pending.future;
+      }
+      return [InternetAddress('93.184.216.34')];
+    });
+    final reader = AssistantWorkshopPublicWebReader.forTesting(
+        WorkshopPublicWebPageFetcher(client:client,resolver:dns.resolve,
+          timeout:const Duration(seconds:2), preferMainContent:true));
+    final assistant = AssistantWebAwareOrchestrator(
+      intentAnalyzer:const IntentAnalyzer(),executor:_Executor(),
+      inferenceService:runtime,webSearchTool:web,runtimeSettingsService:mode,
+      cloudRuntimeProvider:cloud,publicWebReader:reader,
+      hybridPublicLinkReview:({required chatSessionId,required query}) async {
+        expect(chatSessionId,'direct-link');
+        reviewQueries.add(query);
+        return ()=>permission;
+      });
+    final repository = ChatRepositoryImpl(localDataSource:store,
+        conversationMemoryService:memory,orchestrator:assistant,
+        inferenceService:runtime,runtimeSettingsService:mode,
+        consentGatedAssistantCloud:true);
+    const question = 'leggi https://example.org/release';
+    final provisional = <String>[];
+    final first = repository.sendMessage(sessionId:'direct-link',userPrompt:question,
+        onPartialResponse:provisional.add).then<Object>((result)=>result,
+          onError:(Object error)=>error);
+    await started.future;
+    permission = false;
+    pending.complete();
+    final outcome = await first;
+    expect(gets,0);
+    expect(outcome,isA<ServerFailure>().having((f)=>f.message,'message',
+        contains('approval or mode changed')));
+    expect(store.rows.map((r)=>r.content),[prior,question]);
+    expect(provisional.every((s)=>!s.contains('Retrieved public fixture text')),isTrue);
+    permission = true;
+    final next = await repository.sendMessage(sessionId:'direct-link',userPrompt:question);
+    expect(gets,1);
+    expect(reviewQueries,['https://example.org/release','https://example.org/release']);
+    expect(next.content,contains('Retrieved public fixture text'));
+    expect(store.rows.map((r)=>r.content),[prior,question,question,next.content]);
+    verifyNever(()=>runtime.stream(any()));
+    verifyNever(()=>web.execute(any()));
+  });
+
   const question = "trovami l'offerta migliore";
   const topic =
       'dove posso comprare le père vicino a Châlons en Champagne in promozione? no, la pera frutta';

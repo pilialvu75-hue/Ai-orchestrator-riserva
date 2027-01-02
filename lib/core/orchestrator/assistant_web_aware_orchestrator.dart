@@ -292,11 +292,37 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
             return;
           }
         }
+        // This approval is request-local, not a standing grant to open a
+        // later redirect or finish a response after revocation. Pass the same
+        // monotonic lease to the hardened reader so it is checked around DNS
+        // and HTTP dispatch, not only after the network request completes.
+        var linkStillActive = true;
+        bool protectedLinkActive() {
+          linkStillActive = linkStillActive && _gatedHybrid &&
+              linkLease?.call() == true &&
+              !(callerCancellationToken?.isCancelled ?? false);
+          return linkStillActive;
+        }
+        InferenceResponse cancelledLink() => InferenceResponse.error(
+          (callerCancellationToken?.isCancelled ?? false)
+              ? 'Inference cancelled.'
+              : 'Web request cancelled because approval or mode changed. Please resend.',
+          state: InferenceTerminalState.cancelled,
+        );
+        if (protectedLink && !protectedLinkActive()) {
+          yield cancelledLink();
+          return;
+        }
         RuntimeEventLog.instance.emit(
           '[ASSISTANT_PUBLIC_LINK] stage=fetch_start',
         );
-        final page = await publicReader.read(publicLink);
-        if (protectedLink && (!_gatedHybrid || linkLease?.call() != true)) return;
+        final page = await publicReader.read(protectedLink
+            ? publicLink.withRequestActivity(protectedLinkActive)
+            : publicLink);
+        if (protectedLink && !protectedLinkActive()) {
+          yield cancelledLink();
+          return;
+        }
         if (page == null) {
           RuntimeEventLog.instance.emit(
             '[ASSISTANT_PUBLIC_LINK] stage=fetch_end status=unavailable',
