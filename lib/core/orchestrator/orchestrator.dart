@@ -619,7 +619,7 @@ class Orchestrator {
 
   String _buildSearchContext(String searchOutput) {
     final trimmed = searchOutput.trim();
-    return 'Web search results:\n$trimmed';
+    return '[WEB SEARCH RESULTS]\n$trimmed\n[END WEB SEARCH RESULTS]';
   }
 
   String _buildWebSearchEffectiveSystemPrompt({
