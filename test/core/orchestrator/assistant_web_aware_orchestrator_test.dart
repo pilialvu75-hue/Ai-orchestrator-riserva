@@ -2915,6 +2915,102 @@ void main() {
     verifyNever(() => cloud.shouldPreferCloudFor(any()));
   });
 
+  group('Protected HYBRID direct public URL lease', () {
+    for (final stage in ['dns', 'redirect', 'response']) {
+      for (final revocation in ['approval', 'mode', 'caller']) {
+        test('revocation $revocation during $stage cannot send another GET or disclose late evidence', () async {
+          var mode = AiRuntimeMode.hybrid;
+          var approval = true;
+          when(() => settings.runtimeMode).thenAnswer((_) => mode);
+          when(() => cloud.consentGated).thenReturn(true);
+          final caller = CancellationToken();
+          final started = Completer<void>();
+          final pending = Completer<void>();
+          final gets = <String>[];
+          final resolvedHosts = <String>[];
+          final client = MockClient((req) async {
+            gets.add(req.url.toString());
+            expect(req.method, 'GET');
+            expect(req.headers['cookie'], isNull);
+            expect(req.headers['authorization'], isNull);
+            if (stage != 'dns' && gets.length == 1) {
+              started.complete();
+              await pending.future;
+            }
+            if (stage == 'redirect' && gets.length == 1) {
+              return http.Response('', 302, headers: {'location': 'https://example.net/final'});
+            }
+            return http.Response('<main>Late public fixture content</main>', 200,
+                headers: {'content-type': 'text/html'});
+          });
+          addTearDown(client.close);
+          final dns = WorkshopPinnedDnsResolver(lookup: (host) async {
+            resolvedHosts.add(host);
+            if (stage == 'dns' && resolvedHosts.length == 1) {
+              started.complete();
+              await pending.future;
+            }
+            return [InternetAddress('93.184.216.34')];
+          });
+          final reader = AssistantWorkshopPublicWebReader.forTesting(
+            WorkshopPublicWebPageFetcher(client:client, resolver:dns.resolve,
+                timeout: const Duration(seconds: 2), preferMainContent:true));
+          final resultFuture = build(publicWebReader: reader,
+              hybridPublicLinkReview: ({required chatSessionId, required query}) async {
+                expect(query, 'https://example.org/release');
+                return () => approval;
+              }).handleStream('leggi https://example.org/release',
+                sessionId:'hybrid-link-$stage-$revocation',
+                callerCancellationToken: caller).toList();
+          await started.future;
+          if (revocation == 'approval') approval = false;
+          if (revocation == 'mode') mode = AiRuntimeMode.cloud;
+          if (revocation == 'caller') caller.cancel();
+          pending.complete();
+          final result = await resultFuture;
+          expect(gets, stage == 'dns' ? isEmpty : ['https://example.org/release']);
+          expect(resolvedHosts, ['example.org']);
+          expect(result, hasLength(1));
+          expect(result.single.terminalState, InferenceTerminalState.cancelled);
+          expect(result.single.text, isNot(contains('Late public fixture content')));
+          verifyNever(() => inference.stream(any()));
+          verifyNever(() => webSearch.execute(any()));
+        });
+      }
+    }
+
+    test('active explicit protected HYBRID keeps existing DNS-pinned redirect and public excerpt path', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+      when(() => cloud.consentGated).thenReturn(true);
+      final gets = <String>[];
+      final client = MockClient((req) async {
+        gets.add(req.url.toString());
+        if (gets.length == 1) {
+          return http.Response('',302, headers:{'location':'https://example.org/final?lang=it'});
+        }
+        return http.Response('<main>Open public fixture content</main>',200,
+            headers:{'content-type':'text/html'});
+      });
+      addTearDown(client.close);
+      final dns = WorkshopPinnedDnsResolver(lookup: (_) async =>
+          [InternetAddress('93.184.216.34')]);
+      final reader = AssistantWorkshopPublicWebReader.forTesting(
+        WorkshopPublicWebPageFetcher(client:client,resolver:dns.resolve,
+          timeout:const Duration(seconds:2), preferMainContent:true));
+      final result = await build(publicWebReader:reader,
+          hybridPublicLinkReview:({required chatSessionId, required query}) async {
+            expect(query,'https://example.org/release?lang=it');
+            return ()=> true;
+          }).handleStream('leggi https://example.org/release?lang=it',
+            sessionId:'hybrid-link-active').toList();
+      expect(gets,['https://example.org/release?lang=it','https://example.org/final?lang=it']);
+      expect(result.single.providerId,'public_web_link_excerpt');
+      expect(result.single.text,contains('Open public fixture content'));
+      verifyNever(() => inference.stream(any()));
+      verifyNever(() => webSearch.execute(any()));
+    });
+  });
+
   test('protected HYBRID denied direct public link never loads model or fetches',
       () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
