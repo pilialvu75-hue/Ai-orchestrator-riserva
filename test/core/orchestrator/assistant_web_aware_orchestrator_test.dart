@@ -2208,6 +2208,68 @@ void main() {
     verifyNever(() => inference.stream(any()));
   });
 
+  for (final (prompt, expected) in const [
+    ('dove siamo esattamente?', 'posizione GPS'),
+    ('Coordinate GPS?', 'posizione GPS'),
+    ('Où suis-je exactement ?', 'position GPS'),
+    ('Quelles sont mes coordonnées GPS ?', 'position GPS'),
+    ('Where am I exactly?', 'GPS location'),
+    ('What are my GPS coordinates?', 'GPS location'),
+    ('¿Dónde estoy exactamente?', 'ubicación GPS'),
+    ('¿Cuáles son mis coordenadas GPS?', 'ubicación GPS'),
+  ]) {
+    test('direct Local location request refuses unverified coordinates: $prompt', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      for (final offline in [false, true]) {
+        final chunks = await build().handleStream(prompt, sessionId: 'gps',
+          isOffline: offline).toList();
+        expect(chunks.single.providerId, 'device_location_unavailable');
+        expect(chunks.single.text, contains(expected));
+      }
+      verifyNever(() => webSearch.execute(any()));
+      verifyNever(() => inference.stream(any()));
+    });
+  }
+
+  test('non-streaming Local position request uses same unavailable answer', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    final answer = await build().handle('Coordinate GPS?', isOffline: true);
+    expect(answer.providerId, 'device_location_unavailable');
+    verifyNever(() => inference.infer(any()));
+    verifyNever(() => webSearch.execute(any()));
+  });
+
+  test('ambiguous where-are-we with user-supplied place preserves context', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    const history = [ChatTurn(role: ChatRole.user, content: 'Siamo a Roma.')];
+    final chunks = await build().handleStream('dove siamo esattamente?',
+      sessionId: 'provided-place', context: history).toList();
+    expect(chunks.single.providerId, isNot('device_location_unavailable'));
+    final request = verify(() => inference.stream(captureAny())).captured.single as InferenceRequest;
+    expect(request.context, history);
+    verifyNever(() => webSearch.execute(any()));
+  });
+
+  test('quoted document GPS question is not interpreted as a device request', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    final chunks = await build().handleStream('Coordinate GPS?',
+      sessionId: 'document-gps', documentContext: true).toList();
+    expect(chunks.single.providerId, isNot('device_location_unavailable'));
+    verify(() => inference.stream(any())).called(1);
+    verifyNever(() => webSearch.execute(any()));
+  });
+
+  test('explicit GPS query in a conversation does not assert a supplied place', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    final chunks = await build().handleStream('Coordinate GPS?',
+      sessionId: 'gps-history', context: const [ChatTurn(role: ChatRole.user, content: 'Siamo a Roma.')]).toList();
+    expect(chunks.single.providerId, 'device_location_unavailable');
+    expect(chunks.single.text, startsWith('Non posso verificare'));
+    expect(chunks.single.text, isNot(contains('Roma')));
+    verifyNever(() => inference.stream(any()));
+    verifyNever(() => webSearch.execute(any()));
+  });
+
   test('device clock avoids model and search for simple time questions', () async {
     final chunks = await build().handleStream('che ore sono?', sessionId: 'clock').toList();
     expect(chunks.single.providerId, 'device_clock');
