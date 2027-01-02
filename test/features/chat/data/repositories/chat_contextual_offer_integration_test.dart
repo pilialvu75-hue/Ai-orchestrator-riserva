@@ -1,4 +1,7 @@
 import 'package:ai_orchestrator/core/orchestrator/assistant_web_aware_orchestrator.dart';
+import 'package:ai_orchestrator/core/error/failures.dart';
+import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.dart';
+import 'package:ai_orchestrator/features/chat/data/services/chat_file_context_service.dart';
 import 'package:ai_orchestrator/core/orchestrator/execution_engine.dart';
 import 'package:ai_orchestrator/core/orchestrator/intent_analyzer.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
@@ -49,9 +52,12 @@ class _Cloud extends Mock implements CloudRuntimeProvider {}
 
 class _Web extends Mock implements WebSearchTool {}
 
+class _Files extends Mock implements ChatFileContextService {}
+
 void main() {
   setUpAll(() {
     registerFallbackValue(() => true);
+    registerFallbackValue(const <ChatAttachment>[]);
     registerFallbackValue(
         const InferenceRequest(sessionId: 'fixture', prompt: 'fixture'));
   });
@@ -69,12 +75,20 @@ void main() {
     ChatTurn(role: ChatRole.user, content: 'no, la pera 🍐 frutta'),
     ChatTurn(role: ChatRole.assistant, content: 'pera (la mela)'),
   ];
-  for (final (runtimeMode, gated, allowed, prior)
-      in const <(AiRuntimeMode, bool, bool, List<ChatTurn>)>[
-    (AiRuntimeMode.local, false, true, history),
-    (AiRuntimeMode.hybrid, false, true, history),
-    (AiRuntimeMode.hybrid, true, true, history),
-    (AiRuntimeMode.hybrid, true, false, history),
+  for (final (runtimeMode, gated, allowed, prior, automatic, revoke, file)
+      in const <(
+    AiRuntimeMode,
+    bool,
+    bool,
+    List<ChatTurn>,
+    bool,
+    bool,
+    String
+  )>[
+    (AiRuntimeMode.local, false, true, history, true, false, 'none'),
+    (AiRuntimeMode.hybrid, false, true, history, true, false, 'none'),
+    (AiRuntimeMode.hybrid, true, true, history, true, false, 'none'),
+    (AiRuntimeMode.hybrid, true, false, history, true, false, 'none'),
     (
       AiRuntimeMode.hybrid,
       true,
@@ -84,11 +98,54 @@ void main() {
             role: ChatRole.user,
             content:
                 'dove posso comprare pere in promozione vicino al mio indirizzo?')
-      ]
+      ],
+      true,
+      false,
+      'none'
+    ),
+    (AiRuntimeMode.local, false, true, history, false, false, 'none'),
+    (AiRuntimeMode.hybrid, false, true, history, false, false, 'none'),
+    (AiRuntimeMode.hybrid, true, true, history, false, false, 'none'),
+    (AiRuntimeMode.hybrid, true, false, history, false, false, 'none'),
+    (AiRuntimeMode.local, false, true, history, true, true, 'none'),
+    (AiRuntimeMode.hybrid, false, true, history, true, true, 'none'),
+    (AiRuntimeMode.local, false, true, history, true, false, 'empty'),
+    (AiRuntimeMode.local, false, true, history, true, false, 'document'),
+    (
+      AiRuntimeMode.hybrid,
+      false,
+      true,
+      [
+        ...history,
+        ChatTurn(
+            role: ChatRole.system, content: 'PRIVATE_SYSTEM_SOURCE_SENTINEL'),
+        ChatTurn(
+            role: ChatRole.assistant,
+            content: 'PRIVATE_ASSISTANT_SOURCE_SENTINEL',
+            excludeFromContext: true)
+      ],
+      true,
+      false,
+      'none'
+    ),
+    (
+      AiRuntimeMode.hybrid,
+      true,
+      true,
+      [
+        ...history,
+        ChatTurn(
+            role: ChatRole.user,
+            content: 'dove posso comprare pere in promozione?',
+            excludeFromContext: true)
+      ],
+      true,
+      false,
+      'none'
     ),
   ]) {
     test(
-        'real Chat #1264 automatic Web mode=$runtimeMode gated=$gated allowed=$allowed context=${prior.length}',
+        'real Chat #1264 mode=$runtimeMode gated=$gated allowed=$allowed context=${prior.length} auto=$automatic revoke=$revoke file=$file',
         () async {
       final store = _Store(),
           memory = _Memory(),
@@ -107,7 +164,9 @@ void main() {
       }
       final previous = List<ChatMessageModel>.of(store.rows);
       when(() => mode.runtimeMode).thenReturn(runtimeMode);
-      when(() => mode.automaticPublicWeb).thenReturn(true);
+      var currentAutomatic = automatic;
+      bool? afterRevoke, afterReenable;
+      when(() => mode.automaticPublicWeb).thenAnswer((_) => currentAutomatic);
       when(() => cloud.consentGated).thenReturn(gated);
       when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
       when(() =>
@@ -144,8 +203,14 @@ void main() {
       when(() => web.executeApprovedQuery(
               query: topic, isRequestActive: any(named: 'isRequestActive')))
           .thenAnswer((call) async {
-        expect((call.namedArguments[#isRequestActive] as bool Function())(),
-            isTrue);
+        final active = call.namedArguments[#isRequestActive] as bool Function();
+        expect(active(), isTrue);
+        if (revoke) {
+          currentAutomatic = false;
+          afterRevoke = active();
+          currentAutomatic = true;
+          afterReenable = active();
+        }
         return const ToolResult(
             toolId: 'web_search',
             output: 'Synthetic discovery only',
@@ -184,6 +249,30 @@ void main() {
             reviews.add(query);
             return allowed ? () => true : null;
           });
+      final fileService = _Files();
+      final attachments = file == 'none'
+          ? const <ChatAttachment>[]
+          : const [
+              ChatAttachment(
+                  id: 'file',
+                  type: ChatAttachmentType.file,
+                  path: '/fixture/file.txt',
+                  name: 'file.txt'),
+            ];
+      when(() => fileService.buildContext(
+              sessionId: any(named: 'sessionId'),
+              userPrompt: any(named: 'userPrompt'),
+              attachments: any(named: 'attachments'),
+              compactForLocal: any(named: 'compactForLocal')))
+          .thenAnswer((_) async => file == 'document'
+              ? const ChatFileContext(
+                  prompt: 'Synthetic untrusted document evidence', sources: 1)
+              : null);
+      if (file == 'document') {
+        when(() => runtime.stream(any())).thenAnswer((_) => Stream.value(
+            InferenceResponse.finalChunk(
+                text: 'Document fixture answer', tokensGenerated: 3)));
+      }
       final repository = ChatRepositoryImpl(
           localDataSource: store,
           conversationMemoryService: memory,
@@ -191,19 +280,53 @@ void main() {
           inferenceService: runtime,
           runtimeSettingsService: mode,
           consentGatedAssistantCloud: gated,
+          fileContextService: file == 'none' ? null : fileService,
           answerVerifier: AssistantParallelAnswerVerifier(web));
       final provisional = <String>[];
-      final reply = await repository.sendMessage(
+      final delivery = repository.sendMessage(
           sessionId: 'shopping',
           userPrompt: question,
+          systemPrompt: 'PRIVATE_SYSTEM_PROMPT_SENTINEL',
+          attachments: attachments,
           onPartialResponse: provisional.add);
+      if (revoke) {
+        await expectLater(delivery, throwsA(isA<ServerFailure>()));
+        expect(afterRevoke, isFalse);
+        expect(afterReenable, isFalse);
+        expect(store.rows.length, previous.length + 1);
+        expect(provisional.every((text) => !text.contains('example.test')),
+            isTrue);
+        verify(() => web.executeApprovedQuery(
+            query: topic,
+            isRequestActive: any(named: 'isRequestActive'))).called(1);
+        verifyNever(() => web.execute(any()));
+        verifyNever(() => runtime.stream(any()));
+        return;
+      }
+      final reply = await delivery;
       expect(store.rows.take(previous.length), previous);
       expect(store.rows[previous.length].content, question);
       expect(store.rows[previous.length + 1].content, reply.content);
       expect(store.rows.length, previous.length + 2);
-      final safe = prior.length == history.length;
+      final safe = prior.length >= history.length &&
+          !prior.any(
+              (turn) => turn.role == ChatRole.user && turn.excludeFromContext);
       expect(reviews, gated && safe ? [topic] : isEmpty);
-      if (safe && allowed) {
+      if (file == 'document') {
+        expect(reply.content, 'Document fixture answer');
+        final request = verify(() => runtime.stream(captureAny()))
+            .captured
+            .single as InferenceRequest;
+        expect(request.allowWebSearchTool, isFalse);
+        expect(request.trustedDocumentWebQuery, isNull);
+        expect(request.context, isEmpty);
+        verifyNever(() => web.execute(any()));
+        verifyNever(() => web.executeApprovedQuery(
+            query: any(named: 'query'),
+            isRequestActive: any(named: 'isRequestActive')));
+        return;
+      }
+      if (safe && allowed && (automatic || gated) && file == 'none') {
         expect(reply.content, contains('https://example.test/fruit'));
         expect(reply.content, contains('Non posso confermare'));
         expect(reply.content, isNot(contains('799')));
@@ -212,6 +335,10 @@ void main() {
             isRequestActive: any(named: 'isRequestActive'))).captured;
         expect(queries, [topic]);
       } else {
+        if (!automatic && !gated) {
+          expect(reply.content, contains('Cerca in internet'));
+        }
+        if (file == 'empty') expect(reply.content, contains('documento'));
         expect(reply.content, isNot(contains('example.test')));
         verifyNever(() => web.executeApprovedQuery(
             query: any(named: 'query'),

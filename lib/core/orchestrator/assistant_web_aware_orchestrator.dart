@@ -562,12 +562,26 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       yield _webUnavailable(input, 'web_offline');
       return;
     }
+    final gated = _gatedHybrid;
+    // Asking for the best offer is not an explicit Internet command for
+    // disclosing earlier conversation. Ungated routes have no one-query
+    // review: require the existing automatic public-Web preference, or ask
+    // for a complete explicit public query in a new turn.
+    if (!gated && !_runtimeSettingsService.automaticPublicWeb) {
+      yield InferenceResponse.finalChunk(
+        text: 'Ricerca Web automatica disattivata. Scrivi la domanda pubblica '
+            'completa iniziando con «Cerca in internet».',
+        tokensGenerated: 0, providerId: 'web_consent_required');
+      return;
+    }
     final query = AssistantShoppingResults.publicOfferFollowUpQuery(context);
-    if (query == null) {
+    // Bounded fragments may be shown in a protected explicit review, but
+    // only the normal strict public admission can authorize automatic I/O.
+    if (query == null ||
+        (!gated && AssistantPublicQueryPolicy.admit(query) != query)) {
       yield _verificationTopicRequired();
       return;
     }
-    final gated = _gatedHybrid;
     bool Function()? approval;
     var stillActive = true;
     bool requestActive() {
@@ -578,7 +592,9 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
             _runtimeSettingsService.runtimeMode == mode &&
             _gatedHybrid == gated &&
             !(callerCancellationToken?.isCancelled ?? false) &&
-            (!gated || approval?.call() == true);
+            (gated
+                ? approval?.call() == true
+                : _runtimeSettingsService.automaticPublicWeb);
       } catch (_) {
         stillActive = false;
       }

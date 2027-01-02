@@ -985,6 +985,7 @@ void main() {
   ]});
   test('#1264 protected Hybrid review is exact public product, denial no lookup', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
     when(() => cloud.consentGated).thenReturn(true);
     final reviewed = <String>[];
     final chunks = await build(hybridWebQueryReview: ({required String chatSessionId, required String query}) async {
@@ -1000,6 +1001,7 @@ void main() {
   for (final (mode, gated) in const [(AiRuntimeMode.local,false),(AiRuntimeMode.hybrid,false),(AiRuntimeMode.hybrid,true)]) {
     test('#1264 generic offer recovers exact user product and renders discovery in $mode gated=$gated', () async {
       when(() => settings.runtimeMode).thenReturn(mode);
+      when(() => settings.automaticPublicWeb).thenReturn(true);
       when(() => cloud.consentGated).thenReturn(gated);
       when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
       when(() => cloud.recommendProviderFor(any(), enforceAutomaticPolicy:true)).thenReturn('gemini');
@@ -1024,6 +1026,7 @@ void main() {
   for (final gated in [false,true]) {
     test('#1264 unsafe hidden and ambiguous topics never request review, search or infer gated=$gated', () async {
       when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
       when(() => cloud.consentGated).thenReturn(gated);
       when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
       when(() => cloud.recommendProviderFor(any(),enforceAutomaticPolicy:true)).thenReturn('gemini');
@@ -1048,6 +1051,7 @@ void main() {
   }
   test('#1264 offline generic offer sends no query or review; handle has no topic', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
     when(() => cloud.consentGated).thenReturn(true);
     var reviews=0;
     final assistant=build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {reviews++;return null;});
@@ -1065,6 +1069,7 @@ void main() {
   for(final failure in ['throw','empty']) {
     test('#1264 provider failure $failure does not invent an offer', () async {
       when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+      when(()=>settings.automaticPublicWeb).thenReturn(true);
       when(()=>webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).thenAnswer((_) async {
         if(failure=='throw') throw StateError('synthetic failure');
         return const ToolResult(toolId:'web_search',output:'',success:false);
@@ -1106,8 +1111,38 @@ void main() {
       verifyNever(()=>webSearch.execute(any()));
     });
   }
+  for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
+    test('#1264 automatic public Web cannot extend consent to a topic fragment in $mode', () async {
+      when(()=>settings.runtimeMode).thenReturn(mode);
+      when(()=>settings.automaticPublicWeb).thenReturn(true);
+      when(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive'))).thenAnswer((_) async => shoppingEvidence);
+      final chunks=await build().handleStream(shoppingOffer,sessionId:'offer-fragment',context:const [
+        ChatTurn(role:ChatRole.user,content:'trova pere in promozione'),
+      ]).toList();
+      expect(chunks.single.providerId,'web_verification_topic_required');
+      verifyNever(()=>webSearch.execute(any()));
+      verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+      verifyNever(()=>inference.stream(any()));
+    });
+  }
+  test('#1264 protected Hybrid may review an exact bounded public fragment, but not automatically send it', () async {
+    when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(()=>cloud.consentGated).thenReturn(true);
+    final reviewed=<String>[];
+    final chunks=await build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {
+      reviewed.add(query);return null;
+    }).handleStream(shoppingOffer,sessionId:'offer-fragment-review',context:const [
+      ChatTurn(role:ChatRole.user,content:'trova pere in promozione'),
+    ]).toList();
+    expect(reviewed,['trova pere in promozione']);
+    expect(chunks.single.providerId,'web_consent_required');
+    verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(()=>webSearch.execute(any()));
+    verifyNever(()=>inference.stream(any()));
+  });
   test('local shopping and link follow-up return source URLs without slow model inference', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => settings.automaticPublicWeb).thenReturn(false);
     when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
       toolId: 'web_search', output: 'Search results', metadata: {'results': [
         {'title': 'Catalogo esempio', 'url': 'https://example.test/notebook'}

@@ -12,6 +12,7 @@ import 'package:ai_orchestrator/core/orchestrator/orchestrator.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_device_location_guard.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_shopping_results.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_credential_store.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_forensics.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
@@ -517,6 +518,19 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
             );
             final stop = _ActiveInferenceStop();
             Stream<InferenceResponse> buildDraftStream() async* {
+              // A selected file with no usable excerpt must not silently
+              // switch an ambiguous offer follow-up to earlier chat history.
+              // Actual document excerpts and ordinary attachments keep their
+              // existing routes and tool policy.
+              if (mode == AiRuntimeMode.local && !hasDocumentContext &&
+                  attachmentsSnapshot.any((item) => item.type == ChatAttachmentType.file) &&
+                  AssistantShoppingResults.isGenericOfferFollowUp(normalizedPrompt)) {
+                yield InferenceResponse.finalChunk(
+                  text: 'Non ho trovato un estratto utile del documento. '
+                      'Ripeti la domanda pubblica completa senza allegato per cercare un’offerta.',
+                  tokensGenerated: 0, providerId: 'web_verification_topic_required');
+                return;
+              }
               yield* _buildInferenceStream(
               sessionId: sessionId,
               callerCancellationToken: stop.token,
