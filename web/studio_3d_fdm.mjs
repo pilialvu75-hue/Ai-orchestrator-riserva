@@ -185,21 +185,26 @@ export function reinforcePhotoStl(buffer,nozzle,maxSamples=100,minShift=0) {
   }
   // At the end of a taper a discontinuous displacement can invert
   // triangles. Retry sparse tips with a bounded smooth field instead.
-  if(defects.length<=100) {
-    for(const fraction of [.45,.6,.8]) {
-      if(fraction<minShift) continue;
-      const copy=tryReinforcement(buffer,nozzle,defects,fraction,true);
-      if(!copy) continue;
-      const after=thinPhotoWalls(copy,nozzle);
-      if(after.samples && !after.thin && inspectPhotoStlTopology(copy).edgeCheckPassed) {
-        return {before,after,copy};
-      }
+  // For densely sampled curved walls preserve the base and rim planes.
+  // Limit retries to the same vertex/sample work budget as the first pass.
+  // The sparse fallback also tries expansion along measured axes alone.
+  // Lower that transition by at most 15% of the shift to support its edge.
+  const sparse=defects.length<=100;
+  const attempts=sparse ? [.45,.6,.8,.35] : [.35,.49,.6];
+  for(const fraction of attempts) {
+    if(fraction<minShift) continue;
+    const contact=sparse && fraction===.35;
+    const copy=tryReinforcement(buffer,nozzle,defects,fraction,true,contact);
+    if(!copy) continue;
+    const after=thinPhotoWalls(copy,nozzle);
+    if(after.samples && !after.thin && inspectPhotoStlTopology(copy).edgeCheckPassed) {
+      return {before,after,copy};
     }
   }
   return {before};
 }
 
-function tipShift(p,wall,defects,fraction) {
+function tipShift(p,wall,defects,fraction,contact,curved) {
   const sums=[0,0,0];
   let weight=0;
   for(const d of defects) {
@@ -210,12 +215,15 @@ function tipShift(p,wall,defects,fraction) {
     if(r>=1) continue;
     const w=(1-r*r)**3;
     weight+=w;
-    offsets.forEach((v,k)=>sums[k]+=w*v);
+    offsets.forEach((v,k)=>{if(!contact || k===d.axis) sums[k]+=w*v;});
   }
-  return sums.map(n=>weight?wall*fraction*Math.tanh(n/(wall*.4*weight))*Math.min(1,weight):0);
+  if(!weight) return [0,0,0];
+  const radius=wall*(contact ? .2 : curved ? .6 : .4);
+  const amplitude=wall*fraction*Math.min(1,weight);
+  return sums.map((v,k)=>amplitude*(contact && k===2 ? -.15 : Math.tanh(v/(radius*weight))));
 }
 
-function tryReinforcement(buffer,nozzle,defects,fraction,smooth=false) {
+function tryReinforcement(buffer,nozzle,defects,fraction,smooth=false,contact=false) {
   const copy=buffer.slice(0);
   const view=new DataView(copy);
   const count=view.getUint32(80,true);
@@ -231,10 +239,15 @@ function tryReinforcement(buffer,nozzle,defects,fraction,smooth=false) {
       const candidates=nearby(p);
       work-=candidates.length;
       if(work<0 && defects.length>100) return null;
-      const delta=smooth?tipShift(p,nozzle,candidates,fraction):localWallShift(p,nozzle,candidates,fraction);
-      for(let k=0;k<(smooth?3:2);k++) {
+      const delta=smooth?tipShift(p,nozzle,candidates,fraction,contact,defects.length>100):localWallShift(p,nozzle,candidates,fraction);
+      for(let k=0;k<(smooth && defects.length<=100?3:2);k++) {
         if(!delta[k]) continue;
-        p[k]+=delta[k];
+        // Near an outside tangent several vertices can otherwise collapse
+        // onto the same bounding plane. Keep a positive gap on curved walls.
+        const gap=delta[k]>0?size[k]-p[k]:p[k];
+        if(smooth && defects.length>100) {
+          p[k]+=Math.sign(delta[k])*Math.min(Math.abs(delta[k]),gap*.6);
+        } else p[k]+=delta[k];
         if(p[k]<0 || p[k]>size[k]) {
           if(defects.length<=100) return null;
           p[k]=Math.max(0,Math.min(p[k],size[k]));

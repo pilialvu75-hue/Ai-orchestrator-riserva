@@ -1201,7 +1201,7 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
         : new URL('../../web/'+name,import.meta.url),'utf8')])));
     assets.set('index.html','<!doctype html><button id="pick-one">Fronte</button><button id="pick-both">Due foto</button><button id="measure">Misura</button><button id="generate">Conferma</button><output id="result"></output><script type="module" src="fixture.mjs"></script>');
     assets.set('fixture.mjs',`
-      import './studio_3d_preview_element.mjs';
+      import { supportArchive } from './studio_3d_preview_element.mjs';
       import { readStudioStl } from './studio_3d_preview.mjs';
       let external = 0, phonePilot = 0;
       globalThis.fetch = async (url, opts) => {
@@ -1224,6 +1224,19 @@ test('Chromium Studio owner pilot prepares private local photos and creates STL 
       const root=viewer.shadowRoot, pick=root.querySelector('[data-batch]');
       const preset=root.querySelector('[data-support-preset]');
       const ini=await blobs.get(preset.href).text();
+      // The large mesh fallback must package the model and the same profile.
+      const probe=new Uint8Array([0,1,2,254,255]);
+      const zip=new Uint8Array(await supportArchive(probe.buffer).arrayBuffer());
+      const view=new DataView(zip.buffer);
+      const end=zip.length-22;
+      const directory=view.getUint32(end+16,true);
+      const entry=directory+46+view.getUint16(directory+28,true);
+      const offset=view.getUint32(entry+42,true);
+      const start=offset+30+view.getUint16(offset+26,true);
+      if(view.getUint16(end+10,true)!==2 || view.getUint32(entry,true)!==0x02014b50 ||
+          new TextDecoder().decode(zip.slice(offset+30,start))!=='studio-3d.stl' ||
+          !probe.every((byte,j)=>zip[start+j]===byte) || start+probe.length!==directory)
+        throw Error('Incomplete STL and profile bundle');
       if (!preset.download.endsWith('.zip') || !ini.startsWith('PK') || !ini.includes('supporti-automatici.ini') || !ini.includes('support_material = 1\\n') ||
           !ini.includes('support_material_auto = 1\\n')) throw Error('Missing automatic supports profile');
       const generate=root.querySelector('[data-auto-generate]');
