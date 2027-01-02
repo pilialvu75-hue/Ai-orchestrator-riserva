@@ -30,6 +30,7 @@ import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
 import 'package:ai_orchestrator/core/runtime/inference/resource_monitor.dart';
 import 'package:ai_orchestrator/core/runtime/inference/local_runtime_provider.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_runtime_status.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_session_manager.dart';
 import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart';
 import 'package:ai_orchestrator/core/runtime/inference/token_stream.dart';
@@ -755,6 +756,62 @@ void main() {
     expect(output.where((x) => x.runtimeNotice != null), hasLength(1));
     expect(output.where((x) => x.isError), hasLength(1));
   });
+
+  for (final (status, expectedLoads) in const [
+    (LocalRuntimeStatus.timedOut, 1),
+    (LocalRuntimeStatus.stalled, 1),
+    (LocalRuntimeStatus.loading, 1),
+    (LocalRuntimeStatus.failed, 2),
+  ]) {
+    test('#1086 a drained pre-token error respects runtime lifecycle ${status.name}',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final phi = validModel.copyWith(
+        id: 'phi3_5_mini', localPath: '/tmp/phi.gguf',
+      );
+      final qwen = validModel.copyWith(
+        id: 'qwen2_5_3b_instruct', localPath: '/tmp/qwen.gguf',
+      );
+      final seen = <InferenceRequest>[];
+      var cloudCalls = 0;
+      final service = buildService(
+        mode: AiRuntimeMode.local,
+        selectedModel: phi,
+        availableModels: [phi, qwen],
+        localSelectionMode: LocalModelSelectionMode.automatic,
+        localRuntimeProvider: _LifecycleRecoveryProvider(
+          stateName: status.name,
+          streamBuilder: (request, _) async* {
+            seen.add(request);
+            if (seen.length == 1) {
+              yield InferenceResponse.error('Failed to load model');
+            } else {
+              yield InferenceResponse.finalChunk(
+                text: 'Recovered', tokensGenerated: 1, model: request.modelId,
+              );
+            }
+          },
+        ),
+        cloudRuntimeProvider: buildCloudProvider(
+          sendQuery: (_, __) async {
+            cloudCalls++;
+            throw StateError('Unexpected Cloud');
+          },
+        ),
+      );
+      final replies = await service.stream(const InferenceRequest(
+        sessionId: 'runtime-transition', prompt: 'Scrivi codice Dart',
+      )).toList();
+      expect(seen, hasLength(expectedLoads));
+      expect(cloudCalls, 0);
+      expect(replies.where((x) => x.isFinal), hasLength(1));
+      expect(replies.last.isError, expectedLoads == 1);
+      if (expectedLoads == 1) {
+        expect(replies.last.errorMessage, 'Failed to load model');
+      }
+    });
+  }
 
   test('LOCAL AUTO never switches after the first visible text', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -2644,6 +2701,15 @@ class FakeLocalRuntimeProvider extends LocalRuntimeProvider {
       yield response;
     }
   }
+}
+
+class _LifecycleRecoveryProvider extends FakeLocalRuntimeProvider {
+  _LifecycleRecoveryProvider({required this.stateName, super.streamBuilder});
+
+  final String stateName;
+
+  @override
+  String get lifecycleRuntimeStateName => stateName;
 }
 
 class _FakeWebSearchTool implements Tool {

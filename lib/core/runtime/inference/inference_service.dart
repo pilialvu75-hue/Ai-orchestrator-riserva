@@ -1584,7 +1584,7 @@ class InferenceService {
         runtimeState == 'inferencing' ||
         runtimeState == 'streaming' ||
         runtimeState == 'stalled' ||
-        runtimeState == 'timedOut') {
+        runtimeState == 'timedout') {
       _log('[LOCAL_AUTO_RECOVERY] result=skipped reason=runtime_transition');
       yield originalFailure;
       return;
