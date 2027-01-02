@@ -63,6 +63,7 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
   late final ModuleLabGitHubActionsSource _labSource;
   ModuleLabRunStatus? _labRun;
   bool _labLoading = false;
+  bool _labReadAttempted = false;
   String? _labError;
   List<ModuleCapabilityStatus> _items = const <ModuleCapabilityStatus>[];
   List<ModuleLibraryIntakeEntry> _intake = const <ModuleLibraryIntakeEntry>[];
@@ -130,7 +131,10 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
       if (!mounted) return;
       setState(() => _labError = error.toString());
     } finally {
-      if (mounted) setState(() => _labLoading = false);
+      if (mounted) setState(() {
+        _labLoading = false;
+        _labReadAttempted = true;
+      });
     }
   }
 
@@ -595,7 +599,7 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
                     )
                   : _ModuleIndexView(
                       labRun: _labRun,
-                      labLoading: _labLoading,
+                      labLoading: _labLoading || (_labEnabled && !_labReadAttempted),
                       labError: _labError,
                       onRunResearcher: _runResearcherNow,
                       onRefreshLab: _refreshLab,
@@ -1128,7 +1132,12 @@ class _ModuleLabCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = run;
     final running = current?.running ?? false;
-    final state = current == null ? 'Nessun run disponibile' : running ? 'Researcher in esecuzione' : 'Ultimo run: ${current.conclusion ?? current.status}';
+    final state = current == null
+        ? (error != null
+            ? 'Stato Lab non leggibile'
+            : (loading ? 'Lettura stato Lab…' : 'Nessun run disponibile'))
+        : '${error == null ? '' : 'Ultimo stato noto — '}'
+            '${running ? 'Researcher in esecuzione' : 'Ultimo run: ${current.conclusion ?? current.status}'}';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),

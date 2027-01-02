@@ -141,7 +141,10 @@ final class ModuleLabGitHubActionsSource {
       throw const FormatException('Stato Researcher non valido.');
     }
     final runs = decoded['workflow_runs'] as List;
-    if (runs.isEmpty || runs.first is! Map) return null;
+    if (runs.isEmpty) return null;
+    if (runs.first is! Map) {
+      throw const FormatException('Run Researcher non valido.');
+    }
     final raw = runs.first as Map;
     final id = raw['id'];
     final createdAt = DateTime.tryParse(raw['created_at']?.toString() ?? '');
