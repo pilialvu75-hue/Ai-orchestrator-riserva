@@ -972,6 +972,18 @@ class VoiceLoopManager with RuntimeEventEmitter {
     }
 
     streamExited = true;
+    final completedResponseText = responseAssembler.text.trim();
+    // A terminal success denotes a produced answer, not merely an EOS.
+    // Empty or whitespace-only output cannot become a completed spoken
+    // turn. Preserve genuine streamed text even when the final carries
+    // no new delta, and keep explicit user cancellation quiet.
+    if (inferenceCompleted && !inferenceFailed && !playbackFailed &&
+        completedResponseText.isEmpty &&
+        !_disposed && !token.isCancelled && !_stopRequested) {
+      inferenceFailed = true;
+      logEvent(_tag, '[LIVE_INFERENCE_EMPTY_SUCCESS]');
+      onError?.call('Risposta Live vuota. Riprova.');
+    }
     // A normal provider subscription teardown is not a user interruption.
     // Log only lifecycle evidence, never transcript or token content.
     logEvent(_tag, '[LIVE_INFERENCE_STREAM_EXIT] '
@@ -990,7 +1002,6 @@ class VoiceLoopManager with RuntimeEventEmitter {
 
     // Persist completed output before waiting for native playback drain.
     // A later PCM failure must not erase a successfully generated reply.
-    final completedResponseText = responseAssembler.text.trim();
     if (inferenceCompleted && !inferenceFailed &&
         completedResponseText.isNotEmpty &&
         onAssistantTranscript != null) {
