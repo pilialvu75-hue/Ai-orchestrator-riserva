@@ -170,25 +170,58 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
       );
     }
 
-    final explicitSearch = AssistantWebSearchPolicy.isExplicitSearchCommand(userPrompt);
-    final explicitVerification = AssistantWebSearchPolicy.isExplicitAnswerVerification(userPrompt);
-    final query = explicitVerification
+    final contextualSearch =
+        AssistantWebSearchPolicy.isContextualWebRequest(userPrompt);
+    final explicitSearch = contextualSearch ||
+        AssistantWebSearchPolicy.isExplicitSearchCommand(userPrompt);
+    final explicitVerification =
+        AssistantWebSearchPolicy.isExplicitAnswerVerification(userPrompt);
+
+    // Keep a request-local, monotonic lease. If the mode changes while
+    // history, discovery or a page read is suspended, do not hand the old
+    // turn to the delegate, which resolves the new mode at send time.
+    var cloudTurnCurrent = true;
+    var webLeaseCurrent = true;
+    bool cloudActive() {
+      cloudTurnCurrent = cloudTurnCurrent && !consentGatedAssistantCloud &&
+          _runtimeMode() == AiRuntimeMode.cloud;
+      return cloudTurnCurrent;
+    }
+    bool active() {
+      final currentMode = cloudActive();
+      webLeaseCurrent = webLeaseCurrent && currentMode &&
+          (explicitSearch || _automaticPublicWeb());
+      return webLeaseCurrent;
+    }
+    void requireCurrentMode() {
+      if (!cloudActive()) {
+        RuntimeEventLog.instance.emit(
+          '[ASSISTANT_WEB_ENRICH] mode=cloud status=cancelled reason=mode_changed',
+        );
+        throw const ValidationFailure(
+          'Web request cancelled because the AI mode changed. Please resend.',
+        );
+      }
+    }
+
+    // A bare command requests the preceding public topic, never a search
+    // for the words "in internet" or a verbatim assistant answer.
+    final query = explicitVerification || contextualSearch
         ? await _explicitVerificationTopic(sessionId)
         : AssistantPublicQueryPolicy.admit(
             userPrompt, allowTopicFragment: explicitSearch,
           );
-    bool active() => !consentGatedAssistantCloud &&
-        _runtimeMode() == AiRuntimeMode.cloud &&
-        (explicitSearch || _automaticPublicWeb());
+    requireCurrentMode();
     final tool = _webSearchTool;
     // Reuse the reviewed fixed-source route only for an explicitly authorized
     // exact public question. Ordinary automatic discovery remains unchanged.
     final official = explicitSearch && query != null && tool is WebSearchTool &&
         tool.matchOfficialSource(query) != null;
-    final requiresEvidence = official || explicitVerification ||
+    final requiresEvidence = official || explicitVerification || contextualSearch ||
         AssistantWebSearchPolicy.requiresFreshEvidence(userPrompt);
     if (query == null || !active()) {
       onRuntimeNotice?.call('Public Web search not approved.');
+      requireCurrentMode();
       return _delegate.sendMessage(
         sessionId: sessionId,
         userPrompt: userPrompt,
@@ -251,6 +284,11 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
       );
     }
 
+    requireCurrentMode();
+    // Discard evidence when automatic Web was revoked while Cloud remained
+    // selected. The Cloud turn itself may still proceed without Web.
+    if (!active()) enrichedSystemPrompt = null;
+    requireCurrentMode();
     if (requiresEvidence && enrichedSystemPrompt == null) {
       enrichedSystemPrompt = _unavailableEvidence(systemPrompt);
     }
@@ -275,7 +313,9 @@ final class CloudWebEnrichingChatRepository implements ChatRepository, VerifiedM
       var bridges = 0;
       for (final message in messages.reversed) {
         if (message.sessionId != sessionId || message.isPending ||
-            message.isDebugLabEntry || message.attachments.isNotEmpty) return null;
+            message.isDebugLabEntry || message.attachments.isNotEmpty) {
+          return null;
+        }
         if (message.role == 'assistant') continue;
         if (message.role != 'user') return null;
         final value = message.content.trim();
