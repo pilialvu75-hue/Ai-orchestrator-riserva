@@ -103,7 +103,8 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
           providerId: 'device_clock');
     }
     // Non-streaming callers have no visible chat approval lifetime.
-    if (AssistantWebSearchPolicy.isExplicitAnswerVerification(input)) {
+    if (AssistantWebSearchPolicy.isExplicitAnswerVerification(input) ||
+        AssistantWebSearchPolicy.isContextualWebRequest(input)) {
       return _verificationTopicRequired();
     }
     if (_gatedHybrid && _requiresWebReview(input)) {
@@ -310,7 +311,22 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       }
     }
 
-    final explicitVerification = AssistantWebSearchPolicy.isExplicitAnswerVerification(input);
+    final contextualSearch = AssistantWebSearchPolicy.isContextualWebRequest(input);
+    // Keep the established Local sports sequence intact, including its
+    // short score follow-ups. A bare command must still identify an admitted
+    // public topic; never fall back to searching the command itself.
+    final contextualMode = _runtimeSettingsService.runtimeMode;
+    final sportsContextualTopic = contextualSearch &&
+            contextualMode == AiRuntimeMode.local &&
+            !isOffline && !AssistantWebSearchPolicy.isOfflineOnly(systemPrompt)
+        ? _contextualSportsTopic(input, context) : null;
+    final admittedSportsTopic = sportsContextualTopic != null &&
+            AssistantPublicQueryPolicy.admit(sportsContextualTopic) != null
+        ? sportsContextualTopic : null;
+    final genericContextual = contextualSearch && admittedSportsTopic == null;
+    final explicitVerification =
+        AssistantWebSearchPolicy.isExplicitAnswerVerification(input) ||
+        genericContextual;
     final verificationTopic = explicitVerification
         ? _explicitVerificationTopic(context) : null;
     if (explicitVerification && verificationTopic == null) {
@@ -327,6 +343,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       yield* _handleProtectedWeb(
         input: verificationTopic ?? input, sessionId: sessionId, context: context,
         requireEvidence: explicitVerification,
+        contextualLease: genericContextual,
         systemPrompt: systemPrompt, isOffline: isOffline,
         maxTokens: maxTokens, temperature: temperature,
         callerCancellationToken: callerCancellationToken,
@@ -350,11 +367,13 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     // Keep the user's original turn in SQLite. For a short Web instruction
     // or score follow-up, the actual inference topic is the last public
     // sports question in this same conversation, not the short instruction.
-    final previousSportsQuestion = !isOffline &&
-            !AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) &&
-            _runtimeSettingsService.runtimeMode == AiRuntimeMode.local
-        ? _contextualSportsTopic(input, context)
-        : null;
+    final previousSportsQuestion = contextualSearch
+        ? admittedSportsTopic
+        : !isOffline &&
+                !AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) &&
+                _runtimeSettingsService.runtimeMode == AiRuntimeMode.local
+            ? _contextualSportsTopic(input, context)
+            : null;
     final inferenceTopic = verificationTopic ?? previousSportsQuestion ?? input;
     if (previousSportsQuestion != null) {
       RuntimeEventLog.instance.emit(
@@ -364,6 +383,18 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
 
     // Protected Web requests are handled above, independently of connection.
     final safeOffline = isOffline;
+    // The bare public command authorizes one exact query, not a later route
+    // change. Keep that lease monotonic for discovery and source reading.
+    var contextualLeaseCurrent = true;
+    bool contextualRequestActive() {
+      contextualLeaseCurrent = contextualLeaseCurrent &&
+          _runtimeSettingsService.runtimeMode == contextualMode &&
+          (contextualMode == AiRuntimeMode.local ||
+              contextualMode == AiRuntimeMode.hybrid) &&
+          !_gatedHybrid &&
+          !(callerCancellationToken?.isCancelled ?? false);
+      return contextualLeaseCurrent;
+    }
     ToolResult? retrieved;
     final wasLocal = _runtimeSettingsService.runtimeMode == AiRuntimeMode.local;
     final effectiveSystemPrompt = await _enrichIfNeeded(
@@ -375,9 +406,18 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       maxTokens: maxTokens,
       temperature: temperature,
       forceVerification: explicitVerification,
+      requestActivity: genericContextual ? contextualRequestActive : null,
       onRetrieved: (result) => retrieved = result,
     );
 
+    if (genericContextual && !contextualRequestActive()) {
+      yield InferenceResponse.error(
+          (callerCancellationToken?.isCancelled ?? false)
+              ? 'Inference cancelled.'
+              : 'Web request cancelled because the AI mode changed. Please resend.',
+          state: InferenceTerminalState.cancelled);
+      return;
+    }
     final unavailable = explicitVerification && retrieved == null
         ? _webUnavailable(inferenceTopic, 'web_verification_unavailable')
         : _unverifiedFreshFact(inferenceTopic, effectiveSystemPrompt, safeOffline);
@@ -408,6 +448,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
         yield* _withLocalSourceFallback(
           _approvedWebInference.stream(request), inferenceTopic, retrieved!,
           () => _runtimeSettingsService.runtimeMode == mode &&
+              (!genericContextual || contextualRequestActive()) &&
               !(callerCancellationToken?.isCancelled ?? false),
         );
         return;
@@ -484,6 +525,7 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     int? maxTokens,
     double? temperature,
     bool requireEvidence = false,
+    bool contextualLease = false,
     CancellationToken? callerCancellationToken,
   }) async* {
     var topic = input.trim();
@@ -535,7 +577,13 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     }
 
     final lease = active;
-    bool requestActive() => _gatedHybrid && lease();
+    var contextualStillActive = true;
+    bool requestActive() {
+      if (!contextualLease) return _gatedHybrid && lease();
+      contextualStillActive = contextualStillActive && _gatedHybrid && lease() &&
+          !(callerCancellationToken?.isCancelled ?? false);
+      return contextualStillActive;
+    }
     RuntimeEventLog.instance.emit(
       '[ASSISTANT_PROTECTED_WEB] status=approved query_chars=${query.length}',
     );
@@ -553,7 +601,15 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       yield _webUnavailable(topic, 'web_verification_unavailable');
       return;
     }
-    if (!requestActive()) return;
+    if (!requestActive()) {
+      if (contextualLease) {
+        yield InferenceResponse.error(
+          'Web request cancelled because approval or mode changed. Please resend.',
+          state: InferenceTerminalState.cancelled,
+        );
+      }
+      return;
+    }
     final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
     final mandatoryEvidence = official || requireEvidence || AssistantWebSearchPolicy.requiresFreshEvidence(topic) ||
         AssistantWebSearchPolicy.isAnswerVerification(input);
@@ -684,7 +740,9 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     double? temperature,
     void Function(ToolResult)? onRetrieved,
     bool forceVerification = false,
+    bool Function()? requestActivity,
   }) async {
+    if (requestActivity?.call() == false) return systemPrompt;
     final local = _runtimeSettingsService.runtimeMode == AiRuntimeMode.local;
     if (_gatedHybrid) {
       // Even a question classified as public freshness may embed private
@@ -775,8 +833,10 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     final pluralRelease = AssistantWebSearchPolicy.isPluralReleaseListQuery(input);
     final pluralMode = _runtimeSettingsService.runtimeMode;
     bool pluralRequestActive() => _runtimeSettingsService.runtimeMode == pluralMode &&
-        !_gatedHybrid && (AssistantWebSearchPolicy.isExplicitSearchCommand(input) ||
-          _runtimeSettingsService.automaticPublicWeb);
+        !_gatedHybrid && (requestActivity != null
+            ? requestActivity()
+            : AssistantWebSearchPolicy.isExplicitSearchCommand(input) ||
+                _runtimeSettingsService.automaticPublicWeb);
     String pluralUnavailable() => '${systemPrompt ?? ''}\n\n[WEB SEARCH UNAVAILABLE]\n'
         'Public Web search was not approved. Do not invent current facts.';
     if (pluralRelease &&
@@ -794,14 +854,21 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
         verificationQuery != null || sportsFollowUpQuery != null;
     try {
       final result = official
-          ? await _webSearchTool.executeOfficialSourceQuery(query: query)
+          ? (requestActivity == null
+              ? await _webSearchTool.executeOfficialSourceQuery(query: query)
+              : await _webSearchTool.executeOfficialSourceQuery(
+                  query: query, isRequestActive: requestActivity))
           : pluralRelease
               ? await _webSearchTool.executeApprovedQuery(
                   query: query, isRequestActive: pluralRequestActive)
-              : await _webSearchTool.execute(<String, dynamic>{
-                  'query': query, 'limit': _maxResults,
-                });
+              : requestActivity != null
+                  ? await _webSearchTool.executeApprovedQuery(
+                      query: query, isRequestActive: requestActivity)
+                  : await _webSearchTool.execute(<String, dynamic>{
+                      'query': query, 'limit': _maxResults,
+                    });
 
+      if (requestActivity?.call() == false) return systemPrompt;
       if (pluralRelease && !pluralRequestActive()) return pluralUnavailable();
       final opened = AssistantWebSourceFallback.hasOpenedPublicSource(result);
       if (!result.success || result.output.trim().isEmpty ||

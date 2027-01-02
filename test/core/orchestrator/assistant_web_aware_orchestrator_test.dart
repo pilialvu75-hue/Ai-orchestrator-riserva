@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:ai_orchestrator/app/integrations/assistant_workshop_public_web_reader.dart';
 import 'package:ai_orchestrator/app_factory/workshop/workshop_pinned_dns_resolver.dart';
@@ -418,6 +419,317 @@ void main() {
     metadata: {'source_pages': [
       {'url': 'https://example.test/office', 'text': 'Synthetic opened page evidence: Donald Trump.'},
     ]});
+
+  group('Bare public Web follow-up', () {
+    const topic = 'Qual è la capitale del Canada?';
+    const history = [
+      ChatTurn(role: ChatRole.user, content: topic),
+      ChatTurn(role: ChatRole.assistant, content: 'Unverified assistant claim.'),
+    ];
+    const opened = ToolResult(
+      toolId: 'web_search',
+      output: 'Synthetic public excerpt https://example.test/capital',
+      metadata: {
+        'source_pages': [
+          {'url': 'https://example.test/capital', 'text': 'Synthetic opened evidence.'},
+        ],
+      },
+    );
+    const modes = [
+      (AiRuntimeMode.local, false),
+      (AiRuntimeMode.hybrid, false),
+      (AiRuntimeMode.hybrid, true),
+    ];
+
+    for (final (mode, gated) in modes) {
+      test('real discovery and opened-reader pipeline uses contextual topic in $mode gated=$gated', () async {
+        when(() => settings.runtimeMode).thenReturn(mode);
+        when(() => cloud.consentGated).thenReturn(gated);
+        final searches = <String>[];
+        final reads = <String>[];
+        final reviews = <String>[];
+        final discovery = MockClient((req) async {
+          expect(req.method, 'POST');
+          searches.add(req.bodyFields['q']!);
+          return http.Response('<html><body><table>'
+              '<tr><td><a class="result-link" href="https://example.com/fixture-capital">'
+              'Fixture result</a></td></tr>'
+              '<tr><td class="result-snippet">Discovery only.</td></tr>'
+              '</table></body></html>', 200);
+        });
+        final pages = MockClient((req) async {
+          expect(req.method, 'GET');
+          expect(req.headers['cookie'], isNull);
+          expect(req.headers['authorization'], isNull);
+          reads.add(req.url.toString());
+          return http.Response('<html><body><main><h1>Fixture content only</h1>'
+              '<p>Opened synthetic capital evidence.</p></main></body></html>',
+              200, headers: {'content-type': 'text/html; charset=utf-8'});
+        });
+        final resolver = WorkshopPinnedDnsResolver(lookup: (_) async => [
+          InternetAddress('93.184.216.34'), // Synthetic DNS and HTTP.
+        ]);
+        final reader = AssistantWorkshopPublicWebReader.forTesting(
+          WorkshopPublicWebPageFetcher(client: pages, resolver: resolver.resolve,
+            preferMainContent: true, maxBytes: 512 * 1024, maxTextChars: 8000,
+            maxRedirects: 2, timeout: const Duration(seconds: 1)),
+        );
+        final actual = WebSearchTool(
+          searchProvider: DuckDuckGoLiteProvider(client: discovery,
+            includeErrorDetailsInDiagnostics: false),
+          publicSourceReader: reader, includeErrorDetailsInDiagnostics: false,
+        );
+        final chunks = await build(actualTool: actual, hybridWebQueryReview: ({
+          required String chatSessionId, required String query,
+        }) async {
+          reviews.add(query);
+          expect(searches, isEmpty);
+          expect(reads, isEmpty);
+          return () => true;
+        }).handleStream('cerca in internet', sessionId: 'bare-real-pipeline',
+          context: history).toList();
+        expect(searches, [topic]);
+        expect(reads, ['https://example.com/fixture-capital']);
+        expect(reviews, gated ? [topic] : <String>[]);
+        expect(chunks.single.text, 'ok');
+        final request = verify(() => inference.stream(captureAny())).captured.single
+            as InferenceRequest;
+        expect(request.prompt, topic);
+        expect(request.systemPrompt, contains('Opened synthetic capital evidence.'));
+        expect(request.systemPrompt, contains('https://example.com/fixture-capital'));
+        expect(request.routeDirective, InferenceRouteDirective.localOnly);
+        expect(request.allowWebSearchTool, isFalse);
+      });
+    }
+
+    test('non-streaming bare command cannot search a literal without history', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final result = await build().handle('cerca in internet');
+      expect(result.providerId, 'web_verification_topic_required');
+      verifyNever(() => webSearch.execute(any()));
+      verifyNever(() => inference.infer(any()));
+    });
+
+    test('contextual plural release honors explicit search with auto Web disabled', () async {
+      const releases = 'Quali sono le ultime versioni di Flutter?';
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      when(() => settings.automaticPublicWeb).thenReturn(false);
+      when(() => webSearch.executeApprovedQuery(
+        query: releases, isRequestActive: any(named: 'isRequestActive'),
+      )).thenAnswer((invocation) async {
+        expect((invocation.namedArguments[#isRequestActive] as bool Function())(), isTrue);
+        return opened;
+      });
+      final assistant = build();
+      final chunks = await assistant.handleStream('cerca in internet',
+        sessionId: 'bare-plural', context: const [
+          ChatTurn(role: ChatRole.user, content: releases),
+        ]).toList();
+      expect(chunks.single.text, 'ok');
+      verify(() => webSearch.executeApprovedQuery(
+        query: releases, isRequestActive: any(named: 'isRequestActive'),
+      )).called(1);
+      final request = verify(() => inference.stream(captureAny())).captured.single
+          as InferenceRequest;
+      expect(request.prompt, releases);
+      expect(request.routeDirective, InferenceRouteDirective.localOnly);
+    });
+
+    test('protected contextual Web denial cannot dispatch search or inference', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+      when(() => cloud.consentGated).thenReturn(true);
+      var reviews = 0;
+      final assistant = build(hybridWebQueryReview: ({
+        required String chatSessionId, required String query,
+      }) async {
+        expect(query, topic);
+        reviews++;
+        return null;
+      });
+      final result = await assistant.handleStream('cerca in internet',
+        sessionId: 'bare-denied', context: history).toList();
+      expect(result.single.providerId, 'web_consent_required');
+      expect(reviews, 1);
+      verifyNever(() => webSearch.executeApprovedQuery(
+        query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+      ));
+      verifyNever(() => webSearch.execute(any()));
+      verifyNever(() => inference.stream(any()));
+    });
+
+    for (final (mode, gated) in modes) {
+      test('observed contextual mode change cannot reuse a late receipt in $mode gated=$gated', () async {
+        var currentMode = mode;
+        when(() => settings.runtimeMode).thenAnswer((_) => currentMode);
+        when(() => cloud.consentGated).thenReturn(gated);
+        final receivedLease = Completer<bool Function()>();
+        final pending = Completer<ToolResult>();
+        when(() => webSearch.executeApprovedQuery(
+          query: topic, isRequestActive: any(named: 'isRequestActive'),
+        )).thenAnswer((invocation) {
+          receivedLease.complete(invocation.namedArguments[#isRequestActive] as bool Function());
+          return pending.future;
+        });
+        final assistant = build(hybridWebQueryReview: ({
+          required String chatSessionId, required String query,
+        }) async => () => true);
+        final result = assistant.handleStream('cerca in internet',
+          sessionId: 'bare-revoked', context: history).toList();
+        final active = await receivedLease.future.timeout(const Duration(seconds: 2));
+        expect(active(), isTrue);
+        currentMode = AiRuntimeMode.cloud;
+        expect(active(), isFalse);
+        currentMode = mode;
+        expect(active(), isFalse, reason: 'Observed revocation is irreversible.');
+        pending.complete(opened);
+        final chunks = await result;
+        expect(chunks.single.terminalState, InferenceTerminalState.cancelled);
+        verifyNever(() => inference.stream(any()));
+      });
+    }
+
+    test('bare Local sports request does not transmit a private preceding topic', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final result = await build().handleStream('cerca in internet',
+        sessionId: 'bare-private-sports', context: const [
+          ChatTurn(role: ChatRole.user, content: 'Qual è il risultato del mio match di calcio?'),
+        ]).toList();
+      expect(result.single.providerId, 'web_verification_topic_required');
+      verifyNever(() => webSearch.execute(any()));
+      verifyNever(() => webSearch.executeApprovedQuery(
+        query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+      ));
+      verifyNever(() => inference.stream(any()));
+    });
+
+    for (final (mode, gated) in modes) {
+      for (final command in [
+        'cerca in internet',
+        'search the web',
+        'Recherche sur Internet',
+        'Busca en internet',
+      ]) {
+        test('resolves non-sports topic in $mode gated=$gated: $command', () async {
+          when(() => settings.runtimeMode).thenReturn(mode);
+          when(() => cloud.consentGated).thenReturn(gated);
+          when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
+          when(() => cloud.recommendProviderFor(any(), enforceAutomaticPolicy: true))
+              .thenReturn('gemini');
+          final queries = <String>[];
+          final reviews = <String>[];
+          when(() => webSearch.execute(any())).thenAnswer((invocation) async {
+            queries.add((invocation.positionalArguments.single as Map)['query'] as String);
+            return opened;
+          });
+          when(() => webSearch.executeApprovedQuery(
+            query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+          )).thenAnswer((invocation) async {
+            queries.add(invocation.namedArguments[#query] as String);
+            final active = invocation.namedArguments[#isRequestActive] as bool Function();
+            expect(active(), isTrue);
+            return opened;
+          });
+          final assistant = build(hybridWebQueryReview: ({
+            required String chatSessionId, required String query,
+          }) async {
+            expect(chatSessionId, 'bare-public');
+            reviews.add(query);
+            return () => true;
+          });
+
+          final chunks = await assistant.handleStream(command, sessionId: 'bare-public',
+              context: history).toList();
+          expect(queries, [topic], reason: 'Never search the bare command or assistant text.');
+          expect(reviews, gated ? [topic] : <String>[]);
+          expect(chunks.single.text, 'ok');
+          final request = verify(() => inference.stream(captureAny())).captured.single
+              as InferenceRequest;
+          expect(request.prompt, topic);
+          expect(request.routeDirective, InferenceRouteDirective.localOnly);
+          expect(request.allowWebSearchTool, isFalse);
+          expect(request.allowCloudProviderFailover, isFalse);
+          expect(request.systemPrompt, contains('https://example.test/capital'));
+          verifyNever(() => cloud.shouldPreferCloudFor(any()));
+        });
+      }
+
+      test('refuses missing, private or ambiguous context in $mode gated=$gated', () async {
+        when(() => settings.runtimeMode).thenReturn(mode);
+        when(() => cloud.consentGated).thenReturn(gated);
+        when(() => cloud.shouldPreferCloudFor(any())).thenReturn(false);
+        when(() => webSearch.execute(any())).thenAnswer((_) async => opened);
+        when(() => webSearch.executeApprovedQuery(
+          query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+        )).thenAnswer((_) async => opened);
+        var reviews = 0;
+        final assistant = build(hybridWebQueryReview: ({
+          required String chatSessionId, required String query,
+        }) async {
+          reviews++;
+          return () => true;
+        });
+        for (final candidate in <List<ChatTurn>>[
+          [],
+          [const ChatTurn(role: ChatRole.assistant, content: 'Unverified answer')],
+          [...history, const ChatTurn(role: ChatRole.user, content: 'Qual è il mio indirizzo?')],
+          [...history, const ChatTurn(role: ChatRole.user, content: 'Hidden', excludeFromContext: true)],
+          [...history, const ChatTurn(role: ChatRole.user, content: 'Ciao')],
+          [...history,
+            const ChatTurn(role: ChatRole.user, content: 'fonti'),
+            const ChatTurn(role: ChatRole.user, content: 'cerca in internet'),
+            const ChatTurn(role: ChatRole.user, content: 'fonti'),
+            const ChatTurn(role: ChatRole.user, content: 'search the web'),
+          ],
+        ]) {
+          final result = await assistant.handleStream('cerca in internet',
+            sessionId: 'bare-refused', context: candidate).toList();
+          expect(result.single.providerId, 'web_verification_topic_required');
+        }
+        expect(reviews, 0);
+        verifyNever(() => webSearch.execute(any()));
+        verifyNever(() => webSearch.executeApprovedQuery(
+          query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+        ));
+        verifyNever(() => inference.stream(any()));
+      });
+
+      test('offline and snippet-only never synthesize an unverified answer in $mode gated=$gated', () async {
+        when(() => settings.runtimeMode).thenReturn(mode);
+        when(() => cloud.consentGated).thenReturn(gated);
+        when(() => cloud.shouldPreferCloudFor(any())).thenReturn(false);
+        const snippet = ToolResult(toolId: 'web_search', output: 'Not an opened source');
+        final queries = <String>[];
+        when(() => webSearch.execute(any())).thenAnswer((invocation) async {
+          queries.add((invocation.positionalArguments.single as Map)['query'] as String);
+          return snippet;
+        });
+        when(() => webSearch.executeApprovedQuery(
+          query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive'),
+        )).thenAnswer((invocation) async {
+          queries.add(invocation.namedArguments[#query] as String);
+          return snippet;
+        });
+        var reviews = 0;
+        final assistant = build(hybridWebQueryReview: ({
+          required String chatSessionId, required String query,
+        }) async {
+          reviews++;
+          return () => true;
+        });
+        final offline = await assistant.handleStream('cerca in internet',
+          sessionId: 'bare-offline', context: history, isOffline: true).toList();
+        expect(offline.single.providerId, 'web_offline');
+        expect(queries, isEmpty);
+        expect(reviews, 0);
+        final online = await assistant.handleStream('cerca in internet',
+          sessionId: 'bare-snippet', context: history).toList();
+        expect(online.single.providerId, 'web_verification_unavailable');
+        expect(queries, [topic]);
+        expect(reviews, gated ? 1 : 0);
+        verifyNever(() => inference.stream(any()));
+      });
+    }
+  });
 
   test('LOCAL exact owner Web confirmation searches previous user topic and not model answer', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
