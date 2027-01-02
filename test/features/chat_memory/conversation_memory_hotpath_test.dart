@@ -142,6 +142,29 @@ void main() {
     expect(ordinaryRow['selected_turns'], 30);
     expect(ordinaryRow['trimmed_recent_turns'], 0);
     expect(ordinaryRow['recall_selected_turns'], 0);
+    final compactService = _createService(
+      semanticIndex: _FailIfQueriedSemanticIndex(),
+      embeddingService: const _FailIfQueriedEmbeddingService(),
+      config: MemoryWindowConfig.custom(maxContextLines: 16, maxTotalSize: 1024),
+    );
+    final compact = await compactService.buildContext(
+      sessionId: id, messages: messages, userPrompt: 'Spiegami la fotosintesi.');
+    expect(compact, hasLength(16));
+    final compactRow = jsonDecode(publicLogProjection(RuntimeEventLog.instance.entries
+        .lastWhere((entry) => entry.tag == 'CONTEXT_REBUILD').toString())!);
+    expect(compactRow['history_turns'], 30);
+    expect(compactRow['selected_turns'], 16);
+    expect(compactRow['trimmed_recent_turns'], 14);
+    final empty = await service.buildContext(
+        sessionId: 'other-fixture', messages: const [],
+        userPrompt: 'Come avevamo deciso?');
+    expect(empty, isEmpty);
+    final emptyRow = jsonDecode(publicLogProjection(RuntimeEventLog.instance.entries
+        .lastWhere((entry) => entry.tag == 'CONTEXT_REBUILD').toString())!);
+    expect(emptyRow['history_turns'], 0);
+    expect(emptyRow['selected_turns'], 0);
+    expect(emptyRow['recall_intent'], true);
+    expect(emptyRow['recall_requested'], false);
   });
 
   test('reloaded same-session history reaches LOCAL recall without embeddings',

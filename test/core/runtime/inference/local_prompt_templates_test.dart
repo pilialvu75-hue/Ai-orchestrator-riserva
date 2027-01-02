@@ -123,12 +123,32 @@ void main() {
       calls.add(prompt);
       return prompt==base ? 100 : prompt==full ? 200 : -1;
     }
+    RuntimeEventLog.instance.clear();
     final fit=StockQwenWarmPrefixBudget.tryFit(second,context:1536,
         requested:512,safetyMargin:8,countTokens:count)!;
     expect(calls,[base,full]);
     expect(fit.fullTokens,200);
     expect(fit.reserve,512);
     expect(fit.renderedPrompt,second.render());
+    // Actual warm renderer does not invent an ordinary composer receipt.
+    expect(RuntimeEventLog.instance.entries.where(
+        (entry) => entry.tag == 'PROMPT_CONTEXT_SIZE'), isEmpty);
+    final receipt = NativeTokenContextBudgetResult(
+      contextTurns: history, promptTokens: fit.fullTokens,
+      trimmedTurns: 0, fitsRequestedBudget: true,
+    ).contextReceipt(
+      originalTurns: history.length, maxPromptTokens: 1536 - fit.reserve - 8,
+      generationReserve: fit.reserve, safetyMargin: 8, stockWarmPrefix: true,
+    );
+    expect(receipt, isNot(contains('same-chat')));
+    expect(receipt, isNot(contains('Ciao')));
+    expect(receipt, isNot(contains('/model.gguf')));
+    final warmRow = jsonDecode(publicLogProjection(
+        '[2026-09-06T02:57:18.238076] $receipt')!);
+    expect(warmRow['composition'], 'stock_warm_prefix');
+    expect(warmRow['selected_turns'], 2);
+    expect(warmRow['prompt_tokens'], 200);
+    expect(warmRow['fits'], true);
     expect(StockQwenWarmPrefixBudget.tryFit(second,context:1536,
         requested:512,safetyMargin:8,countTokens:(p)=>p==base?100:1500),isNull);
     expect(StockQwenWarmPrefixBudget.tryFit(second,context:1536,

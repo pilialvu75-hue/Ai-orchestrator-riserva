@@ -7,12 +7,18 @@ import 'package:ai_orchestrator/features/chat_memory/memory_window_manager.dart'
 class RollingContextResult {
   const RollingContextResult({
     required this.contextTurns,
+    required this.inputTurns,
+    required this.recalledTurns,
     required this.trimmedLines,
     required this.overflowDetected,
     required this.totalChars,
   });
 
   final List<ChatTurn> contextTurns;
+  // Count normalized input before the window, and only recalled pairs actually
+  // admitted after deduplication. No content/identity is added to diagnostics.
+  final int inputTurns;
+  final int recalledTurns;
   final int trimmedLines;
   final bool overflowDetected;
   final int totalChars;
@@ -61,6 +67,8 @@ class RollingContextBuilder {
     if (recalledContext.isEmpty) {
       return RollingContextResult(
         contextTurns: result.contextTurns,
+        inputTurns: turns.length,
+        recalledTurns: 0,
         trimmedLines: result.trimmedLines,
         overflowDetected: result.overflowDetected,
         totalChars: result.totalSize,
@@ -116,6 +124,8 @@ class RollingContextBuilder {
 
     return RollingContextResult(
       contextTurns: merged,
+      inputTurns: turns.length,
+      recalledTurns: recalledPairs.length,
       trimmedLines: result.trimmedLines + droppedRecentTurns,
       overflowDetected: result.overflowDetected,
       totalChars: adjustedTotalChars > 0 ? adjustedTotalChars : 0,

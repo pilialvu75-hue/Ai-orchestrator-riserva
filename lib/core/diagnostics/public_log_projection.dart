@@ -107,6 +107,9 @@ String? publicLogProjection(String line) {
     'LOCAL_VULKAN_SWEEP_CASE',
     'LOCAL_VULKAN_SWEEP_END',
     'POST_GENERATION_MEMORY_RELEASE',
+    'CONTEXT_REBUILD',
+    'PROMPT_CONTEXT_SIZE',
+    'CONTEXT_TOKEN_BUDGET',
   };
   // Only contiguous leading tags are eligible; a prompt may contain [TTS_FAIL].
   var rest = line.substring(timestamp.end).trimLeft();
@@ -127,6 +130,101 @@ String? publicLogProjection(String line) {
       rest: rest,
       time: timestamp[1]!,
     );
+  }
+
+  // Context observations are selection receipts only, never proof of facts
+  // reaching the model, native injection or a correct response. Full closed
+  // payload grammar rejects old session-bearing logs and arbitrary tails.
+  if (event == 'CONTEXT_REBUILD') {
+    final m = RegExp(
+      r'^history_turns=(\d{1,9}) selected_turns=(\d{1,9}) '
+      r'trimmed_recent_turns=(\d{1,9}) recall_candidate_turns=(\d{1,9}) '
+      r'recall_selected_turns=(\d{1,9}) recall_intent=(true|false) '
+      r'recall_requested=(true|false)$',
+    ).firstMatch(rest);
+    if (m == null || m.end != rest.length) return null;
+    final history = int.parse(m[1]!);
+    final selected = int.parse(m[2]!);
+    final trimmed = int.parse(m[3]!);
+    final candidate = int.parse(m[4]!);
+    final recalled = int.parse(m[5]!);
+    final intent = m[6] == 'true';
+    final requested = m[7] == 'true';
+    if (trimmed > history || candidate > 4 || candidate > history ||
+        candidate.isOdd || recalled.isOdd || recalled > candidate ||
+        recalled > trimmed || selected != history - trimmed + recalled ||
+        (requested && !intent) || (!requested && candidate != 0)) {
+      return null;
+    }
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'history_turns': history,
+      'selected_turns': selected,
+      'trimmed_recent_turns': trimmed,
+      'recall_candidate_turns': candidate,
+      'recall_selected_turns': recalled,
+      'recall_intent': intent,
+      'recall_requested': requested,
+    });
+  }
+  if (event == 'PROMPT_CONTEXT_SIZE') {
+    final m = RegExp(
+      r'^turns=(\d{1,9}) chars=(\d{1,9}) '
+      r'original_turns=(\d{1,9}) original_chars=(\d{1,9})$',
+    ).firstMatch(rest);
+    if (m == null || m.end != rest.length) return null;
+    final turns = int.parse(m[1]!);
+    final chars = int.parse(m[2]!);
+    final original = int.parse(m[3]!);
+    final originalChars = int.parse(m[4]!);
+    if (turns > original || chars > originalChars ||
+        (turns == 0 && chars != 0) || (original == 0 && originalChars != 0) ||
+        (turns == original && chars != originalChars)) return null;
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'bounded_turns': turns,
+      'bounded_chars': chars,
+      'cleaned_turns': original,
+      'cleaned_chars': originalChars,
+    });
+  }
+  if (event == 'CONTEXT_TOKEN_BUDGET') {
+    final m = RegExp(
+      r'^composition=(standard_template|stock_warm_prefix) '
+      r'prompt_tokens=(-1|\d{1,9}) max_prompt_tokens=(\d{1,9}) '
+      r'original_turns=(\d{1,9}) selected_turns=(\d{1,9}) '
+      r'trimmed_turns=(\d{1,9}) generation_reserve=([1-9]\d{0,8}) '
+      r'safety_margin=(\d{1,9}) fits=(true|false)$',
+    ).firstMatch(rest);
+    if (m == null || m.end != rest.length) return null;
+    final prompt = int.parse(m[2]!);
+    final maxPrompt = int.parse(m[3]!);
+    final original = int.parse(m[4]!);
+    final selected = int.parse(m[5]!);
+    final trimmed = int.parse(m[6]!);
+    final reserve = int.parse(m[7]!);
+    final safety = int.parse(m[8]!);
+    final fits = m[9] == 'true';
+    if (selected + trimmed != original ||
+        fits != (prompt >= 0 && prompt <= maxPrompt) ||
+        (m[1] == 'stock_warm_prefix' && (!fits || trimmed != 0 || prompt <= 0))) {
+      return null;
+    }
+    return jsonEncode(<String, Object>{
+      'time': timestamp[1]!,
+      'event': event,
+      'composition': m[1]!,
+      'prompt_tokens': prompt,
+      'max_prompt_tokens': maxPrompt,
+      'original_turns': original,
+      'selected_turns': selected,
+      'trimmed_turns': trimmed,
+      'generation_reserve': reserve,
+      'safety_margin': safety,
+      'fits': fits,
+    });
   }
 
   // Closed numeric boot receipt: never export paths, model names, exceptions,
