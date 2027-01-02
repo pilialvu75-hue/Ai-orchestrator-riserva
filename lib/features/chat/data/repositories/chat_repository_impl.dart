@@ -11,6 +11,7 @@ import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_attachment.d
 import 'package:ai_orchestrator/core/orchestrator/orchestrator.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_device_location_guard.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_credential_store.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_forensics.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
@@ -549,9 +550,16 @@ class ChatRepositoryImpl implements ChatRepository, VerifiedMemoryActionWriter, 
             final verifier = answerVerifier;
             final verificationRuntime = inferenceService;
             final verificationSettings = runtimeSettingsService;
+            // No public Web page can establish this device's current GPS
+            // position. The verifier begins I/O before reading the draft, so
+            // use the exact same Local guard predicate at the chat boundary.
+            final directDeviceLocation = mode == AiRuntimeMode.local &&
+                AssistantDeviceLocationGuard.answer(normalizedPrompt,
+                    hasConversation: contextSnapshot.isNotEmpty) != null;
             final stream = verifier != null && verificationRuntime != null &&
                     verificationSettings != null && attachmentsSnapshot.isEmpty &&
-                    !hasDocumentContext && effectivePrompt == normalizedPrompt
+                    !hasDocumentContext && effectivePrompt == normalizedPrompt &&
+                    !directDeviceLocation
                 ? verifier.verify(
                     draft: buildDraftStream(),
                     directArithmetic: mode == AiRuntimeMode.local ||
