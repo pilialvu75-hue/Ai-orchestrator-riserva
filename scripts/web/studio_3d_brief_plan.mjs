@@ -348,11 +348,54 @@ function measuredPhoneStand(text, answer, evidence, slot, locale) {
   return acceptStudio3dBriefReply(JSON.stringify({state:'plan',assumptions:['Fondo della fessura 3 mm; fessura centrata.'],shape}));
 }
 
+// A deliberately small vocabulary for original, stylised figures. Never
+// silently discard dimensions, fit constraints, negations or follow-ups.
+// These are proposals through the normal validator, not replicas or jobs.
+function decorativeBrief(text,locale) {
+  const words=text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+    .replace(/[’'.,:;!?-]/g,' ').replace(/\s+/g,' ').trim();
+  const noun=words.replace(/^(?:(?:crea|genera|disegna|creer|cree|dessine|create|make|design|crear|dibuja|un|una|uno|di|d|de|da|del|della|a|an|the|une|of|for|para|pour|progetto|projet|project|modello|modelo|modele|model|proyecto|3d|stampabile|imprimible|imprimable|printable) )+/,'');
+  const tree=/^(?:albero|pino|abete|tree|pine tree|fir tree|arbre|sapin|arbol)(?: stilizzato| stylized| stylised| stylise| estilizado)?(?: con tronco rami e chioma| with trunk branches and foliage| avec tronc branches et feuillage| con tronco ramas y copa)?$/.test(noun);
+  const bronze=/^(?:bronzetto sardo(?: nuragico)?|bronzetto nuragico|statuetta nuragica|nuragic figurine|figurine nuragique|estatuilla nuragica)(?: una statuetta tradizionale)?(?: su una piccola base| con base| on a small base| sur un petit socle| sobre una base pequena)?$/.test(noun);
+  if(!tree && !bronze) return null;
+  const at=(x,y,z,child)=>({op:'translate',offset:[x,y,z],child});
+  const taper=(baseDiameter,topDiameter,height)=>({op:'frustum',baseDiameter,topDiameter,height});
+  const ball=diameter=>({op:'sphere',diameter});
+  const box=(...size)=>({op:'cuboid',size});
+  const join=(...children)=>({op:'union',children});
+  // Adjacent elements overlap in volume, including the feet and the base.
+  const shape=tree?join(
+    taper(44,40,4),at(0,0,3,taper(16,10,46)),
+    join(...[-1,1].map(s=>at(s*9,0,s===1?29:22,taper(13,9,24)))),
+    at(-11,0,43,taper(30,4,22)),at(11,0,50,taper(28,4,22)),
+    at(0,0,47,taper(31,2,35))
+  ):join(
+    taper(36,33,4),
+    ...[-1,1].map(s=>at(s*5-3,-4,3,box(6,8,24))),
+    at(0,0,23,taper(23,18,24)),at(0,0,52,ball(16)),
+    join(at(0,0,54,taper(19,15,7)),
+      ...[-1,1].map(s=>at(5*s,0,59,taper(5,2,9))),
+      at(-11,-1,26,taper(9,8,11)),at(10,-5,29,taper(14,11,15)),
+      at(-13,-3,31,box(6,6,14)))
+  );
+  const labels={
+    it:['Albero stilizzato con tronco, due rami e chioma.','Bronzetto nuragico stilizzato con elmo, scudo e base.'],
+    fr:['Arbre stylisé avec tronc, deux branches et feuillage.','Bronze nuragique stylisé avec casque, bouclier et socle.'],
+    en:['Stylized tree with trunk, two branches and foliage.','Stylized Nuragic bronze figure with helmet, shield and base.'],
+    es:['Árbol estilizado con tronco, dos ramas y copa.','Bronce nurágico estilizado con casco, escudo y base.'],
+  };
+  return acceptStudio3dBriefReply(JSON.stringify({
+    state:'plan',shape,assumptions:[labels[locale][tree?0:1],tree?'51 × 44 × 82 mm':'36 × 36 × 68 mm']
+  }));
+}
+
 export async function planStudio3dBrief({ description, followUp, locale = 'it', complete, retryConstraint = false, applyCenteredBore = false, resolvePhoneEvidence }) {
   const request = clean(description, 700);
   const answer = followUp === undefined ? undefined : clean(followUp, 360);
   if (!request || (followUp !== undefined && !answer) || !Object.hasOwn(locales, locale)
     || typeof complete !== 'function') return { state: 'invalid_request' };
+  const local = !answer && decorativeBrief(request, locale);
+  if (local) return local;
   const evidence = resolvePhoneEvidence ? await resolvePhoneEvidence({
     description: request, followUp: answer, locale,
   }) : null;

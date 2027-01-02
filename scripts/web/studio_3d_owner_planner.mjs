@@ -24,6 +24,7 @@ export function createStudio3dOwnerPlanner(env, {
 
   return async input => {
     let stop = null;
+    let usedModel = false;
     const brief = await planStudio3dBrief({
       description: input.description, followUp: input.followUp, locale: input.locale,
       resolvePhoneEvidence,
@@ -39,6 +40,7 @@ export function createStudio3dOwnerPlanner(env, {
           stop = 'budget_unavailable';
           return '';
         }
+        usedModel = true;
         const output = await ai.run(model, {
           messages, temperature: 0, max_tokens: 1000,
           stream: false, store: false,
@@ -53,7 +55,7 @@ export function createStudio3dOwnerPlanner(env, {
       },
     });
     if (stop) return { state: stop };
-    return brief.state === 'draft'
+    return usedModel && brief.state === 'draft'
       ? { ...brief, inference: { route: 'workers-ai', model } }
       : brief;
   };

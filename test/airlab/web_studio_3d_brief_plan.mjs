@@ -3,6 +3,43 @@ import assert from 'node:assert/strict';
 import { planStudio3dBrief, acceptStudio3dBriefReply } from '../../scripts/web/studio_3d_brief_plan.mjs';
 import { runStudio3dGeometryJob } from '../../scripts/web/run_studio_3d_geometry_job.mjs';
 
+const figures=[
+  ['Crea un progetto 3D stampabile di un albero, con tronco, rami e chioma.',[[-26,-22,0],[25,22,82]]],
+  ['Crea un progetto 3D stampabile di un bronzetto sardo nuragico, una statuetta tradizionale su una piccola base.',[[-18,-18,0],[18,18,68]]],
+];
+
+test('decorative requests are validated before inference and still need explicit approval',async()=>{
+  for(const [description,bounds] of figures) {
+    let calls=0;
+    const brief=await planStudio3dBrief({description,locale:'it',complete:async()=>{calls++;return '{"state":"unsupported"}';}});
+    assert.equal(calls,0);
+    assert.equal(brief.state,'draft');
+    assert.equal(brief.requiresConfirmation,true);
+    assert.deepEqual(brief.boundsMm,bounds);
+    assert.match(brief.assumptions[0],/stilizzat/);
+    assert.equal(acceptStudio3dBriefReply('{"state":"unsupported"}').state,'unsupported');
+  }
+});
+
+test('decorative proposals never override dimensions, extra constraints or excluded subjects',async()=>{
+  for(const description of ['Albero alto 75 mm','Non voglio un albero','Albero con un foro da 3 mm','Albero motore','Bronzetto sardo replica esatta','Albero con una lama','Albero senza tronco']) {
+    const b=await planStudio3dBrief({description,locale:'it',complete:async()=>'{"state":"unsupported"}'});
+    assert.notEqual(b.state,'draft');
+  }
+});
+
+test('both decorative requests render as a single closed solid', {skip: process.env.VERIFY_OPENSCAD!=='1'},async()=>{
+  for(const [description] of figures) {
+    const b=await planStudio3dBrief({description,locale:'it',complete:async()=>'{"state":"unsupported"}'});
+    const {manifest}=await runStudio3dGeometryJob(b.geometry,{compact:true});
+    assert.equal(manifest.verification.closed,true);
+    assert.ok(manifest.verification.volumeMm3>0);
+    // Same 80-byte header, facet count and records as the private runner.
+    assert.ok(84+50*manifest.verification.triangles<=65536);
+    assert.equal(manifest.fitAndPrintabilityVerified,false);
+  }
+});
+
 const cuboid = size => ({ op: 'cuboid', size });
 const cylinder = (diameter, height) => ({ op: 'cylinder', diameter, height });
 const translate = (offset, child) => ({ op: 'translate', offset, child });
