@@ -110,7 +110,7 @@ abstract final class AssistantConversationRecall {
     final declaration = isSelfQuestion ? _selfDeclaration : _friendDeclaration;
     for (final turn in context.reversed) {
       if (turn.role != ChatRole.user || turn.excludeFromContext) continue;
-      final name = declaration.firstMatch(turn.content.trim())?.group(1);
+      final name = _assertedName(declaration, turn.content.trim());
       if (name == null) continue;
 
       if (isSelfQuestion) {
@@ -150,9 +150,9 @@ abstract final class AssistantConversationRecall {
       }
       if (turn.role != ChatRole.user) continue;
       final text = turn.content.trim();
-      final declaration = _colleagueDeclaration.firstMatch(text);
+      final declaration = _assertedName(_colleagueDeclaration, text);
       if (declaration != null) {
-        colleagueName = declaration.group(1);
+        colleagueName = declaration;
         userDescription = null;
         colleagueIsCurrentTopic = true;
         continue;
@@ -184,6 +184,17 @@ abstract final class AssistantConversationRecall {
     }
     if (userDescription == null || userDescription.isEmpty) return null;
     return 'Hai detto che il tuo collega $colleagueName è $userDescription.';
+  }
+
+  // A direct question ending the name phrase is not a user assertion.
+  // Scope this to the existing declaration patterns and preserve a separate
+  // follow-up question after a clear declaration (for example ", e tu?").
+  static String? _assertedName(RegExp declaration, String text) {
+    final match = declaration.firstMatch(text);
+    if (match == null || text.substring(match.end).trimLeft().startsWith('?')) {
+      return null;
+    }
+    return match.group(1);
   }
 
   static String _normalize(String prompt) => prompt
