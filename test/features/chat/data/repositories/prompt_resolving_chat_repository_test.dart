@@ -797,6 +797,46 @@ void main() {
       );
     });
 
+    for (final mode in AiRuntimeMode.values) {
+      test('#1104 stock chat keeps narrator language over quoted data in $mode', () async {
+        final fixture = await createService(const <String, Object>{});
+        final delegate = _RecordingChatRepository();
+        final repository = PromptResolvingChatRepository(
+          runtimeMode: () => mode, delegate: delegate,
+          systemPromptService: fixture.service,
+          durableMemoryContextService: _emptyMemoryContext(),
+        );
+        const prompt = 'Cosa significa questa frase «what is your name»?';
+        await repository.sendMessage(sessionId: 'language-fixture', userPrompt: prompt);
+        expect(delegate.lastUserPrompt, prompt);
+        expect(delegate.lastSystemPrompt, contains('write in Italian'));
+        expect(delegate.lastSystemPrompt, isNot(contains('write in English')));
+        expect(delegate.modelCalls, 1);
+        expect(delegate.verifiedMemoryCalls, 0);
+        await repository.sendMessage(sessionId: 'language-fixture', userPrompt: 'rispondi in inglese');
+        expect(delegate.lastUserPrompt, 'rispondi in inglese');
+        expect(delegate.lastSystemPrompt, contains('write in English'));
+        expect(delegate.lastSystemPrompt, isNot(contains('write in Italian')));
+        await repository.sendMessage(sessionId: 'language-fixture', userPrompt: '«what is your name»');
+        expect(delegate.lastUserPrompt, '«what is your name»');
+        expect(delegate.lastSystemPrompt, SystemPromptConfig.defaultPrompt);
+        const explicit = 'rispondi in inglese: «what is your name»';
+        await repository.sendMessage(sessionId: 'language-fixture', userPrompt: explicit);
+        expect(delegate.lastUserPrompt, explicit);
+        expect(delegate.lastSystemPrompt, contains('write in English'));
+        const mixed = 'Cosa significa questa frase «what is your name»? Rispondi in inglese';
+        await repository.sendMessage(sessionId: 'language-fixture', userPrompt: mixed);
+        expect(delegate.lastUserPrompt, mixed);
+        expect(delegate.lastSystemPrompt, SystemPromptConfig.defaultPrompt);
+        const escaped = r'Cosa significa questa frase "he says \"what is your name\""?';
+        await repository.sendMessage(sessionId: 'language-fixture', userPrompt: escaped);
+        expect(delegate.lastUserPrompt, escaped);
+        expect(delegate.lastSystemPrompt, contains('write in Italian'));
+        expect(delegate.modelCalls, 6);
+        expect(delegate.verifiedMemoryCalls, 0);
+      });
+    }
+
     test('ordinary Assistant follows a French to Italian turn switch',
         () async {
       final fixture = await createService(const <String, Object>{});
@@ -1429,6 +1469,7 @@ void main() {
 
 class _RecordingChatRepository implements ChatRepository, VerifiedMemoryActionWriter {
   String? lastSystemPrompt;
+  String? lastUserPrompt;
   bool stockLocalOrigin = false;
   StockLocalFourThreadArm? fourThreadArm;
   String? lastVerifiedAcknowledgement;
@@ -1469,6 +1510,7 @@ class _RecordingChatRepository implements ChatRepository, VerifiedMemoryActionWr
     void Function(String notice)? onRuntimeNotice,
   }) async {
     modelCalls++;
+    lastUserPrompt = userPrompt;
     lastSystemPrompt = systemPrompt;
     stockLocalOrigin = StockLocalChatOrigin.claim(sessionId,userPrompt.trim(),systemPrompt);
     await Future<void>.delayed(Duration.zero);

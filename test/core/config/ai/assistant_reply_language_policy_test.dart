@@ -82,6 +82,53 @@ void main() {
     );
   });
 
+  const quotedCases = <(String, String?)>[
+    ('Cosa significa questa frase «what is your name»?', 'Italian'),
+    ('Cosa significa questa frase “what is your name”?', 'Italian'),
+    ('Cosa significa questa frase "what is your name"?', 'Italian'),
+    ('Bonjour, comment dire «what is your name» ?', 'French'),
+    ('Can you explain «ciao come posso sapere»?', 'English'),
+    ('Puedes decir qué significa «what is your name»?', 'Spanish'),
+    ('«what is your name»', null),
+    ('“ciao come posso sapere”', null),
+    ('"bonjour comment allez-vous"', null),
+    ('«reply in english»', null),
+    (r'Cosa significa questa frase "he says \"what is your name\""?', 'Italian'),
+    (r'"he says \"what is your name\""', null),
+    ('Cosa significa questa frase «he says “what is your name”»?', 'Italian'),
+    ('what is your name "', 'English'),
+    ('Cosa significa questa frase «rispondi in inglese»?', 'Italian'),
+    ('rispondi in inglese: «what is your name»', 'English'),
+    ('Cosa significa questa frase «what is your name»? Rispondi in inglese', null),
+    ('Cosa significa questa frase «what is your name and what can you tell me»? Rispondi in inglese', null),
+    ('Can you explain «ciao come posso sapere»? Reply in French!', null),
+  ];
+  for (final (text, expected) in quotedCases) {
+    test('#1104 quoted text is data for language hint: $text', () {
+      expect(AssistantReplyLanguagePolicy.detect(text), expected);
+      final hinted = AssistantReplyLanguagePolicy.withCurrentTurnHint(
+        systemPrompt: 'Original stock.', userPrompt: text);
+      if (expected == null) {
+        expect(hinted, 'Original stock.');
+      } else {
+        expect(hinted, contains('write in $expected'));
+      }
+    });
+  }
+
+  test('#1104 unquoted language signals, apostrophes and exact explicit switch remain', () {
+    const examples = <(String, String?)>[
+      ('rispondi in inglese', 'English'),
+      ('ciao sono Giuseppe', 'Italian'),
+      ("comment s'appelle mon pote?", 'French'),
+      ('what is your name?', 'English'),
+      ('come comment', null),
+    ];
+    for (final (input, expected) in examples) {
+      expect(AssistantReplyLanguagePolicy.detect(input), expected, reason: input);
+    }
+  });
+
   test('quoted greetings and ambiguous short turns do not select a language', () {
     for (final text in ['"ciao"', 'ciao hello', 'ok', 'italiano']) {
       expect(AssistantReplyLanguagePolicy.detect(text), isNull, reason: text);

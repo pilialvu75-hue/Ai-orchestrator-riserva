@@ -83,10 +83,30 @@ abstract final class AssistantReplyLanguagePolicy {
         wholeTurn.startsWith('stadio di ')) {
       return 'Italian';
     }
+    // Paired quotation marks delimit cited data, not the narrator's
+    // language. Ignore these spans only for scoring; the raw user message,
+    // exact short-turn switches and apostrophes remain untouched.
+    final narrator = text.replaceAll(
+      RegExp(r'«[^»\r\n]*»|“[^”\r\n]*”|"(?:\\[^\r\n]|[^"\\\r\n])*"'),
+      ' ',
+    );
+    if (narrator != text) {
+      // Do not turn a mixed narrative plus an explicit existing language
+      // command into a contradictory automatic hint. A payload-only quote
+      // can leave an exact command; keep that command's existing target.
+      final clauses = narrator.split(RegExp(r'[.!?:;]+'))
+          .map((part) => part.trim().replaceAll(RegExp(r'\s+'), ' '))
+          .where((part) => part.isNotEmpty).toList();
+      final explicit = clauses.where((part) =>
+          part.contains(' ') && _shortTurns.containsKey(part)).toList();
+      if (explicit.isNotEmpty) {
+        return clauses.length == 1 ? _shortTurns[explicit.single] : null;
+      }
+    }
     final words = RegExp(
       r"[\p{L}]+(?:['’][\p{L}]+)?",
       unicode: true,
-    ).allMatches(text).map((match) => match.group(0)!).toList();
+    ).allMatches(narrator).map((match) => match.group(0)!).toList();
     if (words.isEmpty) return null;
 
     String? best;
