@@ -86,4 +86,53 @@ void main() {
     );
   });
 
+
+  for (final status in [401, 403, 404]) {
+    test('denied status $status cannot dispatch and does not expose response body', () async {
+      const nonPublic = 'synthetic-response-not-for-ui';
+      var writes = 0;
+      final source = ModuleLabGitHubActionsSource(
+        accessTokenProvider: () async => 'test-token',
+        client: MockClient((request) async {
+          if (request.method == 'POST') writes++;
+          return http.Response(nonPublic, status);
+        }),
+      );
+      await expectLater(source.latestResearcherRun(), throwsA(isA<StateError>()));
+      await expectLater(source.dispatchResearcher(), throwsA(
+        isA<StateError>().having(
+          (error) => error.toString(),
+          'safe message',
+          allOf(isNot(contains(nonPublic)), isNot(contains('test-token'))),
+        ),
+      ));
+      expect(writes, 0);
+    });
+  }
+
+  test('true empty 200 is null, malformed first run throws', () async {
+    var malformed = false;
+    final source = ModuleLabGitHubActionsSource(
+      accessTokenProvider: () async => 'test-token',
+      client: MockClient((_) async => http.Response(jsonEncode({
+        'workflow_runs': malformed ? ['not a run'] : [],
+      }), 200)),
+    );
+    expect(await source.latestResearcherRun(), isNull);
+    malformed = true;
+    await expectLater(source.latestResearcherRun(), throwsA(isA<FormatException>()));
+  });
+
+  test('missing authorization cannot send a request', () async {
+    var requests = 0;
+    final source = ModuleLabGitHubActionsSource(
+      accessTokenProvider: () async => '',
+      client: MockClient((_) async {
+        requests++;
+        return http.Response('', 500);
+      }),
+    );
+    await expectLater(source.dispatchResearcher(), throwsA(isA<StateError>()));
+    expect(requests, 0);
+  });
 }

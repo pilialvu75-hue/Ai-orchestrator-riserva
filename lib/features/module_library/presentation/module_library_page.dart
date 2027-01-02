@@ -31,6 +31,7 @@ class ModuleLibraryPage extends StatefulWidget {
     this.configStore,
     this.authClient,
     this.curatorRunner,
+    this.labSource,
   });
 
   final ModuleLibraryStatusRepository? repository;
@@ -38,6 +39,7 @@ class ModuleLibraryPage extends StatefulWidget {
   final ModuleLibraryGitHubConfigStore? configStore;
   final WorkshopLibraryGitHubAuthClient? authClient;
   final ModuleCuratorRunner? curatorRunner;
+  final ModuleLabGitHubActionsSource? labSource;
 
   @override
   State<ModuleLibraryPage> createState() => _ModuleLibraryPageState();
@@ -50,6 +52,7 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
   late final WorkshopLibraryGitHubAuthClient _authClient;
   late final ModuleCuratorRunner _curatorRunner;
   late final bool _externalRepository;
+  bool get _labEnabled => !_externalRepository || widget.labSource != null;
 
   bool _loading = true;
   bool _connected = false;
@@ -60,6 +63,7 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
   late final ModuleLabGitHubActionsSource _labSource;
   ModuleLabRunStatus? _labRun;
   bool _labLoading = false;
+  bool _labReadAttempted = false;
   String? _labError;
   List<ModuleCapabilityStatus> _items = const <ModuleCapabilityStatus>[];
   List<ModuleLibraryIntakeEntry> _intake = const <ModuleLibraryIntakeEntry>[];
@@ -82,7 +86,7 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
           configStore: _configStore,
           authClient: _authClient,
         );
-    _labSource = ModuleLabGitHubActionsSource(credentialStore: _credentialStore, configStore: _configStore, authClient: _authClient);
+    _labSource = widget.labSource ?? ModuleLabGitHubActionsSource(credentialStore: _credentialStore, configStore: _configStore, authClient: _authClient);
     _curatorRunner = widget.curatorRunner ??
         ModuleCuratorGitHubActionsSource(
           credentialStore: _credentialStore,
@@ -117,7 +121,7 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
   }
 
   Future<void> _refreshLab() async {
-    if (_externalRepository || !_connected || _labLoading) return;
+    if (!_labEnabled || !_connected || _labLoading) return;
     setState(() { _labLoading = true; _labError = null; });
     try {
       final run = await _labSource.latestResearcherRun();
@@ -127,7 +131,10 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
       if (!mounted) return;
       setState(() => _labError = error.toString());
     } finally {
-      if (mounted) setState(() => _labLoading = false);
+      if (mounted) setState(() {
+        _labLoading = false;
+        _labReadAttempted = true;
+      });
     }
   }
 
@@ -514,14 +521,14 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
               MaterialPageRoute<void>(builder: (_) => const DeltaCodecDemoPage()),
             ),
           ),
-          if (_connected && !_externalRepository)
+          if (_connected && _labEnabled)
             IconButton(
               tooltip: 'Lab moduli',
               onPressed: () {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => ModuleLabPage(
-                      source: ModuleLabGitHubActionsSource(
+                      source: widget.labSource ?? ModuleLabGitHubActionsSource(
                         credentialStore: _credentialStore,
                         configStore: _configStore,
                         authClient: _authClient,
@@ -592,7 +599,7 @@ class _ModuleLibraryPageState extends State<ModuleLibraryPage> {
                     )
                   : _ModuleIndexView(
                       labRun: _labRun,
-                      labLoading: _labLoading,
+                      labLoading: _labLoading || (_labEnabled && !_labReadAttempted),
                       labError: _labError,
                       onRunResearcher: _runResearcherNow,
                       onRefreshLab: _refreshLab,
@@ -1125,7 +1132,12 @@ class _ModuleLabCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = run;
     final running = current?.running ?? false;
-    final state = current == null ? 'Nessun run disponibile' : running ? 'Researcher in esecuzione' : 'Ultimo run: ${current.conclusion ?? current.status}';
+    final state = current == null
+        ? (error != null
+            ? 'Stato Lab non leggibile'
+            : (loading ? 'Lettura stato Lab…' : 'Nessun run disponibile'))
+        : '${error == null ? '' : 'Ultimo stato noto — '}'
+            '${running ? 'Researcher in esecuzione' : 'Ultimo run: ${current.conclusion ?? current.status}'}';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),

@@ -106,9 +106,11 @@ class _ModuleLabPageState extends State<ModuleLabPage> {
   Widget build(BuildContext context) {
     final nextRun = _nextResearcherRun(_now);
     final reset = _nextMonthlyReset(_now);
-    final runLabel = _run == null ? 'Ultimo run: non disponibile' :
-        'Ultimo run #' + _run!.id.toString() + ': ' +
-        (_run!.running ? _run!.status : (_run!.conclusion ?? 'completed'));
+    final runLabel = _run == null
+        ? (_error != null ? 'Stato Lab non leggibile' : 'Ultimo run: non disponibile')
+        : '${_error == null ? '' : 'Ultimo stato noto — '}'
+            'Ultimo run #${_run!.id}: '
+            '${_run!.running ? _run!.status : (_run!.conclusion ?? 'completed')}';
     return Scaffold(
       appBar: AppBar(
         title: const Text('Moduli — Lab'),
