@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:ai_orchestrator/core/diagnostics/public_log_projection.dart';
 import 'package:ai_orchestrator/core/config/ai/system_prompt_config.dart';
 import 'package:ai_orchestrator/core/config/ai/assistant_reply_language_policy.dart';
 import 'package:ai_orchestrator/core/runtime/inference/android/native_token_context_budget.dart';
@@ -10,6 +13,31 @@ import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('actual ordinary composer emits bounded input counts, not content', () {
+    RuntimeEventLog.instance.clear();
+    const history = [
+      ChatTurn(role: ChatRole.user, content: 'private question'),
+      ChatTurn(role: ChatRole.assistant, content: 'private reply'),
+    ];
+    LocalPromptTemplates.compose(modelId: 'qwen3_4b', prompt: 'private current',
+        systemPrompt: 'private system', context: history, enforceLegacyContextBound: false);
+    final entries = RuntimeEventLog.instance.entries
+        .where((entry) => entry.tag == 'PROMPT_CONTEXT_SIZE');
+    expect(entries, hasLength(1));
+    final raw = entries.single.toString();
+    expect(raw, isNot(contains('private')));
+    final row = jsonDecode(publicLogProjection(raw)!);
+    expect(row['bounded_turns'], 2);
+    expect(row['cleaned_turns'], 2);
+    expect(row['bounded_chars'], 29);
+    expect(row['cleaned_chars'], 29);
+    RuntimeEventLog.instance.clear();
+    LocalPromptTemplates.compose(modelId: 'qwen3_4b', prompt: 'private current',
+        context: history, emitDiagnostics: false);
+    expect(RuntimeEventLog.instance.entries.where(
+        (entry) => entry.tag == 'PROMPT_CONTEXT_SIZE'), isEmpty);
+  });
+
   test('true stock local Qwen append retains exact rendered prior prompt', () {
     String system(String raw, String minute) =>
       AssistantReplyLanguagePolicy.withCurrentTurnHint(
@@ -95,12 +123,32 @@ void main() {
       calls.add(prompt);
       return prompt==base ? 100 : prompt==full ? 200 : -1;
     }
+    RuntimeEventLog.instance.clear();
     final fit=StockQwenWarmPrefixBudget.tryFit(second,context:1536,
         requested:512,safetyMargin:8,countTokens:count)!;
     expect(calls,[base,full]);
     expect(fit.fullTokens,200);
     expect(fit.reserve,512);
     expect(fit.renderedPrompt,second.render());
+    // Actual warm renderer does not invent an ordinary composer receipt.
+    expect(RuntimeEventLog.instance.entries.where(
+        (entry) => entry.tag == 'PROMPT_CONTEXT_SIZE'), isEmpty);
+    final receipt = NativeTokenContextBudgetResult(
+      contextTurns: history, promptTokens: fit.fullTokens,
+      trimmedTurns: 0, fitsRequestedBudget: true,
+    ).contextReceipt(
+      originalTurns: history.length, maxPromptTokens: 1536 - fit.reserve - 8,
+      generationReserve: fit.reserve, safetyMargin: 8, stockWarmPrefix: true,
+    );
+    expect(receipt, isNot(contains('same-chat')));
+    expect(receipt, isNot(contains('Ciao')));
+    expect(receipt, isNot(contains('/model.gguf')));
+    final warmRow = jsonDecode(publicLogProjection(
+        '[2026-09-06T02:57:18.238076] $receipt')!);
+    expect(warmRow['composition'], 'stock_warm_prefix');
+    expect(warmRow['selected_turns'], 2);
+    expect(warmRow['prompt_tokens'], 200);
+    expect(warmRow['fits'], true);
     expect(StockQwenWarmPrefixBudget.tryFit(second,context:1536,
         requested:512,safetyMargin:8,countTokens:(p)=>p==base?100:1500),isNull);
     expect(StockQwenWarmPrefixBudget.tryFit(second,context:1536,

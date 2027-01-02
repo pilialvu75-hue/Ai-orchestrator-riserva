@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:ai_orchestrator/core/diagnostics/public_log_projection.dart';
 import 'package:ai_orchestrator/core/runtime/inference/android/native_token_context_budget.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,6 +57,19 @@ void main() {
       ]);
       expect(result.trimmedTurns, 2);
       expect(result.fitsRequestedBudget, isTrue);
+      final receipt = result.contextReceipt(originalTurns: context.length,
+          maxPromptTokens: 6, generationReserve: 96, safetyMargin: 32,
+          stockWarmPrefix: false);
+      expect(receipt, isNot(contains('old question')));
+      expect(receipt, isNot(contains('new answer')));
+      final row = jsonDecode(publicLogProjection(
+          '[2026-09-06T02:57:18.238076] $receipt')!);
+      expect(row['composition'], 'standard_template');
+      expect(row['original_turns'], 4);
+      expect(row['selected_turns'], 2);
+      expect(row['trimmed_turns'], 2);
+      expect(row['prompt_tokens'], 6);
+      expect(row['fits'], true);
     });
 
     test('never leaves an assistant response as the first visible turn', () {
@@ -93,6 +109,24 @@ void main() {
       expect(result.contextTurns, isEmpty);
       expect(result.fitsRequestedBudget, isFalse);
       expect(result.trimmedTurns, context.length);
+      final receipt = result.contextReceipt(originalTurns: context.length,
+          maxPromptTokens: 1, generationReserve: 96, safetyMargin: 32,
+          stockWarmPrefix: false);
+      final row = jsonDecode(publicLogProjection(
+          '[2026-09-06T02:57:18.238076] $receipt')!);
+      expect(row['selected_turns'], 0);
+      expect(row['trimmed_turns'], 2);
+      expect(row['fits'], false);
+      const unknown = NativeTokenContextBudgetResult(
+        contextTurns: [], promptTokens: -1, trimmedTurns: 2,
+        fitsRequestedBudget: true,
+      );
+      final unknownRow = jsonDecode(publicLogProjection(
+        '[2026-09-06T02:57:18.238076] ${unknown.contextReceipt(
+            originalTurns: 2, maxPromptTokens: 1, generationReserve: 96,
+            safetyMargin: 32, stockWarmPrefix: false)}',
+      )!);
+      expect(unknownRow['fits'], false);
     });
 
     test('ignores excluded, system and blank turns before budgeting', () {

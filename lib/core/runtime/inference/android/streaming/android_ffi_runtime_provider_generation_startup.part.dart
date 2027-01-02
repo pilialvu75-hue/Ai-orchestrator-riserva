@@ -526,6 +526,17 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
       ' fits=${tokenBudget.fitsRequestedBudget}',
     );
 
+    // Same loaded-tokenizer selection; the warm prefix bypasses the normal
+    // template composer, so label it rather than inventing a rendered count.
+    // This receipt has no raw session/model/path/handle or prompt data.
+    AndroidFfiRuntimeProvider._log(tokenBudget.contextReceipt(
+      originalTurns: request.context.length,
+      maxPromptTokens: maxPromptTokens,
+      generationReserve: effectiveGenerationReserve,
+      safetyMargin: LlamaNativeDefaults.promptTokenSafetyMargin,
+      stockWarmPrefix: warmBudget != null,
+    ));
+
     if (!tokenBudget.fitsRequestedBudget || tokenBudget.promptTokens < 0) {
       AndroidFfiRuntimeProvider._log(
         '[RUNTIME_FAILURE_DIAGNOSTIC] stage=prompt_budget'

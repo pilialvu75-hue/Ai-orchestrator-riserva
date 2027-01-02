@@ -16,6 +16,26 @@ class NativeTokenContextBudgetResult {
   final int promptTokens;
   final int trimmedTurns;
   final bool fitsRequestedBudget;
+
+  /// Receipt for native budget selection, never a claim of injected tokens
+  /// or a successful generation. Negative tokenizer estimates cannot fit.
+  String contextReceipt({
+    required int originalTurns,
+    required int maxPromptTokens,
+    required int generationReserve,
+    required int safetyMargin,
+    required bool stockWarmPrefix,
+  }) {
+    final fits = fitsRequestedBudget &&
+        promptTokens >= 0 &&
+        promptTokens <= maxPromptTokens;
+    return '[CONTEXT_TOKEN_BUDGET] '
+        'composition=${stockWarmPrefix ? 'stock_warm_prefix' : 'standard_template'} '
+        'prompt_tokens=$promptTokens max_prompt_tokens=$maxPromptTokens '
+        'original_turns=$originalTurns selected_turns=${contextTurns.length} '
+        'trimmed_turns=$trimmedTurns generation_reserve=$generationReserve '
+        'safety_margin=$safetyMargin fits=$fits';
+  }
 }
 
 /// Selects the largest recent conversational suffix that fits a model-token

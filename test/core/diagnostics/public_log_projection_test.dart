@@ -42,6 +42,82 @@ void main() {
     });
   });
 
+  group('Context receipts #839', () {
+    const rebuild = 'history_turns=30 selected_turns=24 trimmed_recent_turns=10 '
+        'recall_candidate_turns=4 recall_selected_turns=4 '
+        'recall_intent=true recall_requested=true';
+    const composed = 'turns=2 chars=13 original_turns=4 original_chars=34';
+    const budget = 'composition=standard_template prompt_tokens=270 '
+        'max_prompt_tokens=1408 original_turns=6 selected_turns=4 trimmed_turns=2 '
+        'generation_reserve=96 safety_margin=32 fits=true';
+    const warm = 'composition=stock_warm_prefix prompt_tokens=200 '
+        'max_prompt_tokens=1016 original_turns=2 selected_turns=2 trimmed_turns=0 '
+        'generation_reserve=512 safety_margin=8 fits=true';
+
+    test('exports exact bounded context counts, never identifiers or content', () {
+      expect(jsonDecode(publicLogProjection('$time [CONTEXT_REBUILD] $rebuild')!), {
+        'time': '2026-09-06T02:57:18.238076', 'event': 'CONTEXT_REBUILD',
+        'history_turns': 30, 'selected_turns': 24, 'trimmed_recent_turns': 10,
+        'recall_candidate_turns': 4, 'recall_selected_turns': 4,
+        'recall_intent': true, 'recall_requested': true,
+      });
+      expect(jsonDecode(publicLogProjection('$time [PROMPT_CONTEXT_SIZE] $composed')!), {
+        'time': '2026-09-06T02:57:18.238076', 'event': 'PROMPT_CONTEXT_SIZE',
+        'bounded_turns': 2, 'bounded_chars': 13,
+        'cleaned_turns': 4, 'cleaned_chars': 34,
+      });
+      expect(jsonDecode(publicLogProjection('$time [CONTEXT_TOKEN_BUDGET] $budget')!), {
+        'time': '2026-09-06T02:57:18.238076', 'event': 'CONTEXT_TOKEN_BUDGET',
+        'composition': 'standard_template', 'prompt_tokens': 270,
+        'max_prompt_tokens': 1408, 'original_turns': 6,
+        'selected_turns': 4, 'trimmed_turns': 2, 'generation_reserve': 96,
+        'safety_margin': 32, 'fits': true,
+      });
+      expect(jsonDecode(publicLogProjection('$time [CONTEXT_TOKEN_BUDGET] $warm')!)['composition'],
+          'stock_warm_prefix');
+      final unknown = budget.replaceFirst('prompt_tokens=270', 'prompt_tokens=-1')
+          .replaceFirst('fits=true', 'fits=false');
+      expect(jsonDecode(publicLogProjection('$time [CONTEXT_TOKEN_BUDGET] $unknown')!)['fits'], false);
+    });
+
+    test('rejects inconsistent values, identity, malformed grammar and extra tails', () {
+      for (final invalid in [
+        '$rebuild session=secret', 'session=secret $rebuild', '$rebuild\\nprivate',
+        rebuild.replaceFirst('selected_turns=24', 'selected_turns=25'),
+        rebuild.replaceFirst('trimmed_recent_turns=10', 'trimmed_recent_turns=-1'),
+        rebuild.replaceFirst('history_turns=30', 'history_turns=9999999999'),
+        rebuild.replaceFirst('recall_candidate_turns=4', 'recall_candidate_turns=2'),
+        rebuild.replaceFirst('recall_intent=true', 'recall_intent=false'),
+        rebuild.replaceFirst('recall_requested=true', 'recall_requested=false'),
+      ]) {
+        expect(publicLogProjection('$time [CONTEXT_REBUILD] $invalid'), isNull, reason: invalid);
+      }
+      for (final invalid in [
+        '$composed text=private', '$composed hash=abc', '$composed\\n',
+        composed.replaceFirst('turns=2', 'turns=5'),
+        composed.replaceFirst('chars=13', 'chars=99'),
+        composed.replaceFirst('original_turns=4', 'original_turns=-1'),
+      ]) {
+        expect(publicLogProjection('$time [PROMPT_CONTEXT_SIZE] $invalid'), isNull, reason: invalid);
+      }
+      for (final invalid in [
+        '$budget session=private', '$budget path=/private/file', '$budget\\nprivate',
+        budget.replaceFirst('composition=standard_template', 'composition=private'),
+        budget.replaceFirst('selected_turns=4', 'selected_turns=3'),
+        budget.replaceFirst('prompt_tokens=270', 'prompt_tokens=-1'),
+        budget.replaceFirst('prompt_tokens=270', 'prompt_tokens=1409'),
+        budget.replaceFirst('fits=true', 'fits=false'),
+        budget.replaceFirst('generation_reserve=96', 'generation_reserve=0'),
+        warm.replaceFirst('trimmed_turns=0', 'trimmed_turns=1'),
+        warm.replaceFirst('selected_turns=2', 'selected_turns=1')
+            .replaceFirst('trimmed_turns=0', 'trimmed_turns=1'),
+      ]) {
+        expect(publicLogProjection('$time [CONTEXT_TOKEN_BUDGET] $invalid'), isNull, reason: invalid);
+      }
+      expect(publicLogProjection('$time [TOKEN_CONTEXT_BUDGET] session=private $budget'), isNull);
+    });
+  });
+
   group('Android prompt budget public diagnostics', () {
     test('exports the closed generation stage without error text', () {
       final result = jsonDecode(publicLogProjection(

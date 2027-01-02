@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart';
 import 'package:ai_orchestrator/core/runtime/inference/conversation_context_limits.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 import 'package:ai_orchestrator/features/chat_memory/chronological_recall_policy.dart';
 import 'package:ai_orchestrator/features/chat_memory/domain/chat_turn.dart';
 import 'package:ai_orchestrator/features/chat_memory/domain/chat_turn_normalizer.dart';
@@ -184,6 +185,18 @@ class ConversationMemoryService {
       'recall_turns=${recalled.length} '
       'recall_mode=${recalled.isEmpty ? 'recent_only' : 'chronological_conditional'} '
       'recall_requested=$recallRequested',
+    );
+
+    // The local debugPrint above is not a RuntimeEventLog producer. Publish
+    // only the closed numeric receipt to the existing opt-in projection.
+    // These are memory-window turns, not proof of final provider injection.
+    RuntimeEventLog.instance.emit(
+      '[CONTEXT_REBUILD] history_turns=${result.inputTurns} '
+      'selected_turns=${result.contextTurns.length} '
+      'trimmed_recent_turns=${result.trimmedLines} '
+      'recall_candidate_turns=${recalled.length} '
+      'recall_selected_turns=${result.recalledTurns} '
+      'recall_intent=$recallIntent recall_requested=$recallRequested',
     );
 
     return result.contextTurns;

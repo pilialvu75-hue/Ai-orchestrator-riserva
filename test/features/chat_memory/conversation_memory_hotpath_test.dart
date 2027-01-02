@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:ai_orchestrator/core/diagnostics/public_log_projection.dart';
+import 'package:ai_orchestrator/core/runtime/inference/runtime_event_log.dart';
 
 import 'package:ai_orchestrator/core/database/database_helper.dart';
 import 'package:ai_orchestrator/core/orchestrator/state_engine/chat_message.dart';
@@ -106,6 +110,63 @@ List<ChatMessage> _completeExchanges(String sessionId, int count) {
 }
 
 void main() {
+  test('actual rebuilt memory receipt reports admitted recall without content', () async {
+    final service = _createService(
+      semanticIndex: _FailIfQueriedSemanticIndex(),
+      embeddingService: const _FailIfQueriedEmbeddingService(),
+    );
+    RuntimeEventLog.instance.clear();
+    const id = 'private-session-fixture';
+    final messages = _completeExchanges(id, 15);
+    final context = await service.buildContext(
+      sessionId: id, messages: messages, userPrompt: 'Come avevamo deciso?');
+    expect(context, hasLength(24));
+    final entries = RuntimeEventLog.instance.entries
+        .where((entry) => entry.tag == 'CONTEXT_REBUILD');
+    expect(entries, hasLength(1));
+    final raw = entries.single.toString();
+    expect(raw, isNot(contains(id)));
+    expect(raw, isNot(contains('question-')));
+    final row = jsonDecode(publicLogProjection(raw)!);
+    expect(row['history_turns'], 30);
+    expect(row['selected_turns'], 24);
+    expect(row['trimmed_recent_turns'], 10);
+    expect(row['recall_candidate_turns'], 4);
+    expect(row['recall_selected_turns'], 4);
+    expect(row['recall_requested'], true);
+    final ordinary = await service.buildContext(
+      sessionId: id, messages: messages, userPrompt: 'Spiegami la fotosintesi.');
+    expect(ordinary, hasLength(30));
+    final ordinaryRow = jsonDecode(publicLogProjection(RuntimeEventLog.instance.entries
+        .lastWhere((entry) => entry.tag == 'CONTEXT_REBUILD').toString())!);
+    expect(ordinaryRow['selected_turns'], 30);
+    expect(ordinaryRow['trimmed_recent_turns'], 0);
+    expect(ordinaryRow['recall_selected_turns'], 0);
+    final compactService = _createService(
+      semanticIndex: _FailIfQueriedSemanticIndex(),
+      embeddingService: const _FailIfQueriedEmbeddingService(),
+      config: MemoryWindowConfig.custom(maxContextLines: 16, maxTotalSize: 1024),
+    );
+    final compact = await compactService.buildContext(
+      sessionId: id, messages: messages, userPrompt: 'Spiegami la fotosintesi.');
+    expect(compact, hasLength(16));
+    final compactRow = jsonDecode(publicLogProjection(RuntimeEventLog.instance.entries
+        .lastWhere((entry) => entry.tag == 'CONTEXT_REBUILD').toString())!);
+    expect(compactRow['history_turns'], 30);
+    expect(compactRow['selected_turns'], 16);
+    expect(compactRow['trimmed_recent_turns'], 14);
+    final empty = await service.buildContext(
+        sessionId: 'other-fixture', messages: const [],
+        userPrompt: 'Come avevamo deciso?');
+    expect(empty, isEmpty);
+    final emptyRow = jsonDecode(publicLogProjection(RuntimeEventLog.instance.entries
+        .lastWhere((entry) => entry.tag == 'CONTEXT_REBUILD').toString())!);
+    expect(emptyRow['history_turns'], 0);
+    expect(emptyRow['selected_turns'], 0);
+    expect(emptyRow['recall_intent'], true);
+    expect(emptyRow['recall_requested'], false);
+  });
+
   test('reloaded same-session history reaches LOCAL recall without embeddings',
       () async {
     final service = _createService(
