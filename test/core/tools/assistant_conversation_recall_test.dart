@@ -46,6 +46,39 @@ void main() {
     );
   });
 
+  const interrogativeCases = <(String, String, String, String)>[
+      ('Come mi chiamo?', 'Mi chiamo Aurora?', 'Mi chiamo Bianca.', 'Ti chiami Bianca.'),
+      ('Come mi chiamo?', 'Mi chiamo Aurora ?', 'Mi chiamo Bianca.', 'Ti chiami Bianca.'),
+      ("Comment je m'appelle ?", "Je m'appelle Aurora?", "Je m'appelle Bianca.", "Tu t'appelles Bianca."),
+      ('What is my name?', 'My name is Aurora?', 'Mi chiamo Bianca.', 'Your name is Bianca.'),
+      ('Come si chiama il mio amico?', 'Il mio amico si chiama Luca?', 'Il mio amico si chiama Nino.', 'Il tuo amico si chiama Nino.'),
+      ('Come si chiama il mio collega?', 'Il nome del mio collega è Luca?', 'Il nome del mio collega è Nino.', 'Il tuo collega si chiama Nino.'),
+  ];
+  for (final (question, interrogative, declarative, expected) in interrogativeCases) {
+    test('#839 direct interrogative name is not a declaration: $interrogative', () {
+      final uncertain = ChatTurn(role: ChatRole.user, content: interrogative);
+      final asserted = ChatTurn(role: ChatRole.user, content: declarative);
+      expect(AssistantConversationRecall.answer(question, [uncertain]), isNull,
+          reason: interrogative);
+      expect(AssistantConversationRecall.answer(question, [asserted, uncertain]), expected,
+          reason: interrogative);
+      expect(AssistantConversationRecall.answer(question, [uncertain, asserted]), expected,
+          reason: declarative);
+      final quoted = ChatTurn(role: ChatRole.user, content: '"$interrogative"');
+      expect(AssistantConversationRecall.answer(question, [quoted]), isNull,
+          reason: quoted.content);
+    });
+  }
+
+  test('#839 clear declarations followed by a separate question remain recallable', () {
+    for (final statement in ['Mi chiamo Aurora.', 'Mi chiamo Aurora, e tu?',
+        'Mi chiamo Aurora. Come stai?']) {
+      expect(AssistantConversationRecall.answer('Come mi chiamo?', [
+        ChatTurn(role: ChatRole.user, content: statement),
+      ]), 'Ti chiami Aurora.', reason: statement);
+    }
+  });
+
   test('reproduces Android Giuseppe LOCAL screenshot without an LLM', () {
     const history = <ChatTurn>[
       ChatTurn(role: ChatRole.user, content: 'ciao sono Giuseppe'),
