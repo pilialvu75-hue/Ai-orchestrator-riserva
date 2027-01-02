@@ -202,6 +202,32 @@ void main() {
     expect(AssistantConversationRecall.answer(question, otherContext), isNull);
   });
 
+  test('#839 rebuilt same-session questions cannot replace an asserted name', () async {
+    final service = _createService(
+      semanticIndex: _FailIfQueriedSemanticIndex(),
+      embeddingService: const _FailIfQueriedEmbeddingService(),
+    );
+    const sessionId = 'synthetic-recall';
+    const question = 'Come mi chiamo?';
+    const messages = <ChatMessage>[
+      ChatMessage(id: 'u1', sessionId: sessionId, role: 'user',
+          content: 'Mi chiamo Aurora.', timestamp: 1),
+      ChatMessage(id: 'a1', sessionId: sessionId, role: 'assistant',
+          content: 'Ciao Aurora.', timestamp: 2),
+      ChatMessage(id: 'u2', sessionId: sessionId, role: 'user',
+          content: 'Mi chiamo Bianca?', timestamp: 3),
+      ChatMessage(id: 'a2', sessionId: sessionId, role: 'assistant',
+          content: 'Forse Bianca.', timestamp: 4),
+    ];
+    final context = await service.buildContext(
+      sessionId: sessionId, messages: messages, userPrompt: question);
+    expect(context.map((turn) => turn.content), messages.map((message) => message.content));
+    expect(AssistantConversationRecall.answer(question, context), 'Ti chiami Aurora.');
+    final questionOnly = await service.buildContext(
+      sessionId: sessionId, messages: messages.sublist(2), userPrompt: question);
+    expect(AssistantConversationRecall.answer(question, questionOnly), isNull);
+  });
+
   test('buildContext keeps semantic recall off the response hot path', () async {
     final service = _createService(
       semanticIndex: _FailIfQueriedSemanticIndex(),
