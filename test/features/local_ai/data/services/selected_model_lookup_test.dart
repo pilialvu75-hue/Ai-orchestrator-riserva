@@ -66,6 +66,7 @@ void main() {
   late PathProviderPlatform originalProvider;
   late _Catalog catalog;
   late ModelDownloadService service;
+  late _FakeFilePicker picker;
   late LocalAiRepositoryImpl repository;
 
   setUp(() async {
@@ -74,8 +75,9 @@ void main() {
     originalProvider = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _DocumentsPath(root.path);
     catalog = _Catalog([_entry('chosen', 'chosen.gguf')]);
+    picker = _FakeFilePicker();
     service = ModelDownloadService(
-      filePicker: _FakeFilePicker(),
+      filePicker: picker,
       bundledModelRegistryService: catalog,
     );
     repository = LocalAiRepositoryImpl(downloadService: service);
@@ -183,5 +185,71 @@ void main() {
       ModelValidationStatus.validatedOk,
       ModelValidationStatus.invalidModel,
     ]);
+  });
+
+  test('GGUF filename claims preserve compatibility alias and import identity', () async {
+    // These are tiny synthetic magic-header files, not runnable GGUF models.
+    const expected = <String, (String?, String)>{
+      'chimera1-pilot-qwen3-0.6b-q4_k_m.gguf': ('qwen3_1_7b', '0.6B'),
+      'chimera1-pilot-qwen3-0_6b-q4_k_m.gguf': ('qwen3_1_7b', '0.6B'),
+      'Qwen3-1.7B-Q4_K_M.gguf': ('qwen3_1_7b', '1.7B'),
+      'Qwen3-4B-Q4_K_M.gguf': ('qwen3_4b', '4B'),
+      // Keep old tier fallback for 8B with this deliberately tiny fixture.
+      'Qwen3-8B-Q4_K_M.gguf': ('qwen3_8b', '2B'),
+      'renamed.gguf': (null, '1B'),
+      'Qwen3-0.6billion.gguf': ('qwen3_1_7b', '1.7B'),
+      'Qwen3-10.6B.gguf': ('qwen3_1_7b', '1.7B'),
+    };
+    final ids = <String>{};
+    for (final entry in expected.entries) {
+      final file = await fixture('external/${entry.key}');
+      when(() => picker.pickFiles(allowMultiple: false, withData: false,
+        type: FileType.custom, allowedExtensions: const ['gguf']))
+          .thenAnswer((_) async => FilePickerResult([PlatformFile(
+            name: entry.key, size: 8, path: file.path,
+          )]));
+      final model = (await service.importLocalModel())!;
+      expect(model.id, startsWith('local_import_'));
+      expect(ids.add(model.id), isTrue);
+      expect(model.localPath, await file.resolveSymbolicLinks());
+      expect(model.runtimeModelId, entry.value.$1, reason: entry.key);
+      expect(model.sizeCategory, entry.value.$2, reason: entry.key);
+      expect(model.sizeBytes, 8);
+      await service.saveSelectedModel(model.id);
+      final read = (await selected())!;
+      expect(read.id, model.id);
+      expect(read.runtimeModelId, model.runtimeModelId);
+      expect(read.sizeCategory, model.sizeCategory);
+      expect(read.localPath, model.localPath);
+    }
+  });
+
+  test('existing same import with stale 1.7B label is projected correctly without rewriting selection', () async {
+    final file = await fixture('external/chimera1-pilot-qwen3-0.6b-q4_k_m.gguf');
+    final old = _stored('local_import_chimera', await file.resolveSymbolicLinks(),
+      source: 'local_import').copyWith(runtimeModelId: 'qwen3_1_7b',
+      detectedFamily: 'qwen', sizeCategory: '1.7B');
+    await service.saveImportedModelEntry(old);
+    await service.saveSelectedModel(old.id);
+    final read = (await selected())!;
+    expect(read, old.copyWith(sizeCategory: '0.6B', validationStatus: ModelValidationStatus.validatedOk));
+    expect(await service.loadSelectedModelId(), old.id);
+    expect((await service.getAvailableModels()).singleWhere((m)=>m.id==old.id).sizeCategory, '0.6B');
+    expect((await service.loadImportedModelEntries()).single, old);
+    expect(await file.readAsBytes(), [0x47,0x47,0x55,0x46,1,2,3,4]);
+  });
+
+  test('do not relabel custom URL or mismatching original basename', () async {
+    final urlFile = await fixture('external/qwen3-0.6b.gguf');
+    final url = _stored('custom', urlFile.path, source:'custom_url')
+      .copyWith(runtimeModelId:'qwen3_1_7b',sizeCategory:'1.7B',detectedFamily:'qwen');
+    await service.saveCustomModelEntry(url);
+    final renamed = await fixture('external/renamed.gguf');
+    final imported = _stored('local_import_mismatch', renamed.path, source:'local_import')
+      .copyWith(fileName:'qwen3-0.6b.gguf',runtimeModelId:'qwen3_1_7b',
+        sizeCategory:'1.7B',detectedFamily:'qwen');
+    await service.saveImportedModelEntry(imported);
+    expect((await service.getModelById(url.id))?.sizeCategory,'1.7B');
+    expect((await service.getModelById(imported.id))?.sizeCategory,'1.7B');
   });
 }

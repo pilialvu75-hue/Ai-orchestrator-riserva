@@ -108,6 +108,11 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       return InferenceResponse.finalChunk(text: location, tokensGenerated: 0,
           providerId: 'device_location_unavailable');
     }
+    if (AssistantShoppingResults.isGenericOfferFollowUp(input) &&
+        (_runtimeSettingsService.runtimeMode == AiRuntimeMode.local ||
+            _runtimeSettingsService.runtimeMode == AiRuntimeMode.hybrid)) {
+      return _verificationTopicRequired(); // no conversation in handle()
+    }
     // Non-streaming callers have no visible chat approval lifetime.
     if (AssistantWebSearchPolicy.isExplicitAnswerVerification(input) ||
         AssistantWebSearchPolicy.isContextualWebRequest(input)) {
@@ -323,6 +328,21 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       }
     }
 
+    // A generic "best offer" is not the product or film title to search.
+    // Resolve only the admitted public user purchase topic, or ask to restate;
+    // don't let either Hybrid route fall through to a literal model/tool query.
+    if (AssistantShoppingResults.isGenericOfferFollowUp(input)) {
+      final mode = _runtimeSettingsService.runtimeMode;
+      if (mode == AiRuntimeMode.local || mode == AiRuntimeMode.hybrid) {
+        yield* _handleContextualOffer(
+          input: input, sessionId: sessionId, context: context, mode: mode,
+          systemPrompt: systemPrompt, isOffline: isOffline,
+          callerCancellationToken: callerCancellationToken,
+        );
+        return;
+      }
+    }
+
     final contextualSearch = AssistantWebSearchPolicy.isContextualWebRequest(input);
     // Keep the established Local sports sequence intact, including its
     // short score follow-ups. A bare command must still identify an admitted
@@ -526,6 +546,94 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       text: AssistantWebSearchPolicy.unavailableEvidenceMessage(topic),
       tokensGenerated: 0, providerId: reason,
     );
+  }
+
+  TokenStream _handleContextualOffer({
+    required String input,
+    required String sessionId,
+    required List<ChatTurn> context,
+    required AiRuntimeMode mode,
+    required String? systemPrompt,
+    required bool isOffline,
+    CancellationToken? callerCancellationToken,
+  }) async* {
+    if (isOffline || AssistantWebSearchPolicy.isOfflineOnly(systemPrompt) ||
+        AssistantWebSearchPolicy.isExplicitlyOfflineRequest(input)) {
+      yield _webUnavailable(input, 'web_offline');
+      return;
+    }
+    final gated = _gatedHybrid;
+    // Asking for the best offer is not an explicit Internet command for
+    // disclosing earlier conversation. Ungated routes have no one-query
+    // review: require the existing automatic public-Web preference, or ask
+    // for a complete explicit public query in a new turn.
+    if (!gated && !_runtimeSettingsService.automaticPublicWeb) {
+      yield InferenceResponse.finalChunk(
+        text: 'Ricerca Web automatica disattivata. Scrivi la domanda pubblica '
+            'completa iniziando con «Cerca in internet».',
+        tokensGenerated: 0, providerId: 'web_consent_required');
+      return;
+    }
+    final query = AssistantShoppingResults.publicOfferFollowUpQuery(context);
+    // Bounded fragments may be shown in a protected explicit review, but
+    // only the normal strict public admission can authorize automatic I/O.
+    if (query == null ||
+        (!gated && AssistantPublicQueryPolicy.admit(query) != query)) {
+      yield _verificationTopicRequired();
+      return;
+    }
+    bool Function()? approval;
+    var stillActive = true;
+    bool requestActive() {
+      // An observed mode/approval/cancellation change permanently expires
+      // this request, including while discovery/source reading is pending.
+      try {
+        stillActive = stillActive &&
+            _runtimeSettingsService.runtimeMode == mode &&
+            _gatedHybrid == gated &&
+            !(callerCancellationToken?.isCancelled ?? false) &&
+            (gated
+                ? approval?.call() == true
+                : _runtimeSettingsService.automaticPublicWeb);
+      } catch (_) {
+        stillActive = false;
+      }
+      return stillActive;
+    }
+    if (gated) {
+      try {
+        approval = await _hybridWebQueryReview?.call(
+          chatSessionId: sessionId, query: query);
+      } catch (_) {
+        approval = null;
+      }
+      if (approval == null || !requestActive()) {
+        yield _webUnavailable(query, 'web_consent_required');
+        return;
+      }
+    }
+    if (!requestActive()) {
+      yield InferenceResponse.error('Web request cancelled. Please resend.',
+        state: InferenceTerminalState.cancelled);
+      return;
+    }
+    ToolResult result;
+    try {
+      result = await _webSearchTool.executeApprovedQuery(
+        query: query, isRequestActive: requestActive);
+    } catch (_) {
+      result = const ToolResult(toolId: 'web_search', output: '', success: false);
+    }
+    if (!requestActive()) {
+      yield InferenceResponse.error('Web request cancelled. Please resend.',
+        state: InferenceTerminalState.cancelled);
+      return;
+    }
+    // Discovery results are links, NOT verified offers. Never ask a model to
+    // invent a price or send this context to a Cloud fallback.
+    yield InferenceResponse.finalChunk(
+      text: AssistantShoppingResults.render(result, followUp: true),
+      tokensGenerated: 0, providerId: 'web_search_sources');
   }
 
   TokenStream _handleProtectedWeb({

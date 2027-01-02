@@ -1025,12 +1025,16 @@ class ModelDownloadService {
       externalUri: identifier,
       runtimeModelId: runtimeModelId,
       detectedFamily: family,
-      sizeCategory: _inferSizeCategory(
-        fileName: fileName,
-        sizeBytes: sizeBytes,
-        runtimeModelId: runtimeModelId,
-        family: family,
-      ),
+      // Filename tier is a display claim only. The existing GGUF header
+      // validation does not establish parameter count or architecture.
+      sizeCategory: _claimedQwen3SmallTier(fileName, runtimeModelId)
+          ? '0.6B'
+          : _inferSizeCategory(
+              fileName: fileName,
+              sizeBytes: sizeBytes,
+              runtimeModelId: runtimeModelId,
+              family: family,
+            ),
     );
 
     await saveImportedModelEntry(model);
@@ -1967,17 +1971,22 @@ class ModelDownloadService {
         resolvedPath,
         fallback: model.sizeBytes,
       ),
-      sizeCategory:
-          model.sizeCategory ??
+      // Re-project only the same valid imported file with the old erroneous
+      // display label. Do not write prefs, replace a selected record, or
+      // change the compatibility alias or any source path.
+      sizeCategory: model.isImportedModel &&
+              model.sizeCategory == '1.7B' &&
+              verifiedStatus == ModelValidationStatus.validatedOk &&
+              p.equals(path, resolvedPath) &&
+              p.basename(path).toLowerCase() == model.fileName.toLowerCase() &&
+              _claimedQwen3SmallTier(model.fileName, model.runtimeModelId)
+          ? '0.6B'
+          : model.sizeCategory ??
               _inferSizeCategory(
                 fileName: model.fileName,
-                sizeBytes:
-                    model.sizeBytes,
-                runtimeModelId:
-                    model.runtimeModelId ??
-                        model.id,
-                family:
-                    model.detectedFamily,
+                sizeBytes: model.sizeBytes,
+                runtimeModelId: model.runtimeModelId ?? model.id,
+                family: model.detectedFamily,
               ),
     );
   }
@@ -2199,6 +2208,15 @@ class ModelDownloadService {
         return 'all';
     }
   }
+
+  /// Only the explicit Qwen3 0.6B filename token supplies this display tier.
+  /// This is not a GGUF metadata measurement, and never changes the legacy
+  /// Qwen3 compatibility ID (used by runtime/prompt policies).
+  bool _claimedQwen3SmallTier(String fileName, String? runtimeModelId) =>
+      runtimeModelId == 'qwen3_1_7b' &&
+      RegExp(r'(?:^|[-_.\s])qwen3[-_]0[._]6b(?=[-_.\s]|$)',
+              caseSensitive: false)
+          .hasMatch(fileName);
 
   String? _inferSizeCategory({
     required String fileName,
