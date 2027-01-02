@@ -3,6 +3,7 @@ import 'package:ai_orchestrator/core/runtime/inference/assistant_web_continuatio
 import 'package:ai_orchestrator/core/runtime/inference/runtime_core.dart';
 
 import 'package:ai_orchestrator/core/ai/entities/ai_model.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_model_identity_receipt.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_constants.dart';
@@ -34,6 +35,7 @@ class InferenceService {
 
   int _runtimeLookupsInProgress = 0;
   String? _lastCompletedAssistantLocalModelId;
+  String? _lastCompletedAssistantCatalogId;
   final LocalSessionModelAffinity _localAffinity = LocalSessionModelAffinity();
   final Future<ResourceSample?> Function() _sampleResources;
 
@@ -483,6 +485,24 @@ class InferenceService {
         );
       }
       await for (final chunk in routedStream) {
+        final chosen = selectedModel;
+        // The selected catalogue record is distinct from the runtime family
+        // alias. Keep the existing public alias event intact; this private
+        // receipt does not assert which bytes were physically loaded.
+        if (runtimeMode == AiRuntimeMode.local &&
+            chosen != null && localRequest != null &&
+            isolatedRequest.modelId == null && isolatedRequest.modelPath == null &&
+            chunk.isFinal && !chunk.isError &&
+            chunk.terminalState == InferenceTerminalState.success &&
+            !session.cancellationToken.isCancelled &&
+            (chunk.model == null || chunk.model == chosen.effectiveRuntimeModelId ||
+                chunk.model == chosen.id)) {
+          final previousCatalogId = _lastCompletedAssistantCatalogId;
+          if (chosen.isImportedModel) {
+            _log(LocalModelIdentityReceipt.selection(chosen, previousCatalogId));
+          }
+          _lastCompletedAssistantCatalogId = chosen.id;
+        }
         if (trackLocalAutoAffinity &&
             chunk.isFinal &&
             chunk.terminalState == InferenceTerminalState.success &&

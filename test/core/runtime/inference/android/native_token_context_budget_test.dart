@@ -213,6 +213,21 @@ void main() {
       ), short);
     });
 
+    test('ambiguous or quoted Web delimiter is never compacted', () {
+      final duplicates = [
+        '$system\n[WEB SEARCH RESULTS]\nQuery: duplicated\n[END WEB SEARCH RESULTS]',
+        '$system\n[END WEB SEARCH RESULTS]',
+        '[END WEB SEARCH RESULTS]\n$system',
+        system.replaceFirst('[END WEB SEARCH RESULTS]', '[END WEB SEARCH RESULTS] not a delimiter line'),
+        system.replaceFirst('[WEB SEARCH RESULTS]', 'Quoted [WEB SEARCH RESULTS]'),
+      ];
+      for (final prompt in duplicates) {
+        expect(NativeWebEvidenceBudget.fit(
+          systemPrompt: prompt, maxPromptTokens: 512, countTokens: countComposed,
+        ), prompt, reason: 'Do not select among ambiguous or quoted evidence boundaries.');
+      }
+    });
+
     test('does not truncate ordinary system prompts or discard all evidence', () {
       for (final prompt in ['KEEP POLICY $longText', system]) {
         expect(NativeWebEvidenceBudget.fit(

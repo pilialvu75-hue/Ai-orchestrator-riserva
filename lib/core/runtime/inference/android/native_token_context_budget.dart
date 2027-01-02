@@ -176,6 +176,28 @@ abstract final class NativeWebEvidenceBudget {
     if (start < 0) return systemPrompt;
     final evidenceStart = start + _start.length;
     final end = systemPrompt.indexOf(_end, evidenceStart);
+    // Never choose between duplicate or quoted delimiters. A page may
+    // contain these strings as untrusted text; an ambiguous envelope must
+    // retain its original content rather than compacting the wrong span.
+    const openMarker = '[WEB SEARCH RESULTS]';
+    const closeMarker = '[END WEB SEARCH RESULTS]';
+    if ((start > 0 && systemPrompt[start - 1] != '\n') ||
+        systemPrompt.indexOf(openMarker) != start ||
+        systemPrompt.indexOf(openMarker, evidenceStart) >= 0) {
+      return systemPrompt;
+    }
+    final firstClose = systemPrompt.indexOf(closeMarker);
+    if (end < 0) {
+      if (firstClose >= 0) return systemPrompt;
+    } else {
+      final closeEnd = end + _end.length;
+      if (firstClose != end + 1 ||
+          systemPrompt.indexOf(closeMarker, closeEnd) >= 0 ||
+          (closeEnd < systemPrompt.length &&
+              systemPrompt[closeEnd] != '\n')) {
+        return systemPrompt;
+      }
+    }
     // Compatibility with already-assembled requests: preserve known
     // app-owned continuation instructions and the appended device clock.
     var evidenceEnd = end;

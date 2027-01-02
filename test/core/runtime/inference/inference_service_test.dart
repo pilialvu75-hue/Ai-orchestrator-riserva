@@ -1457,6 +1457,46 @@ void main() {
           contains('model=nemotron3_nano_4b previous=phi3_5_mini changed=true'));
     });
 
+    test('local-only completion receipt distinguishes two imported models sharing an alias', () async {
+      RuntimeEventLog.instance.clear();
+      var selected = validModel.copyWith(
+        id: 'local_import_synthetic_06', fileName: 'chimera-qwen3-0.6b.gguf',
+        localPath:'/tmp/synthetic_private/chimera-qwen3-0.6b.gguf',
+        runtimeModelId:'qwen3_1_7b', sizeCategory:'0.6B',
+        sizeBytes:397000000,source:'local_import');
+      final seen = <InferenceRequest>[];
+      final service = InferenceService(
+        loadSelectedModel: () async => selected,
+        loadRuntimeMode: () async => AiRuntimeMode.local,
+        runtimeProvider: FakeLocalRuntimeProvider(streamBuilder:(request,_) async* {
+          seen.add(request);
+          yield InferenceResponse.finalChunk(text:'OK',tokensGenerated:1,model:request.modelId);
+        }),
+        cloudRuntimeProvider: buildCloudProvider(),
+        sessionManager:RuntimeSessionManager(),
+      );
+      const request=InferenceRequest(prompt:'Ciao',sessionId:'import-switch');
+      await service.stream(request).toList();
+      selected=selected.copyWith(id:'local_import_synthetic_17',
+        localPath:'/tmp/synthetic_private/qwen3-1.7b.gguf',
+        fileName:'qwen3-1.7b.gguf',sizeCategory:'1.7B',sizeBytes:1280000000);
+      await service.stream(request).toList();
+      expect(seen.map((request)=>request.modelId), ['qwen3_1_7b','qwen3_1_7b']);
+      expect(seen.map((request)=>request.modelPath), [
+        '/tmp/synthetic_private/chimera-qwen3-0.6b.gguf',
+        '/tmp/synthetic_private/qwen3-1.7b.gguf',
+      ]);
+      final messages=RuntimeEventLog.instance.entries.map((entry)=>entry.message);
+      final receipts=messages.where((message)=>message.startsWith('[LOCAL_MODEL_SELECTION_RECEIPT]')).toList();
+      expect(receipts,[
+        '[LOCAL_MODEL_SELECTION_RECEIPT] catalog_id=local_import_synthetic_06 runtime_alias=qwen3_1_7b previous_catalog_id=none changed=false filename=chimera-qwen3-0.6b.gguf bytes=397000000 size_label=0.6B evidence=selected_request_terminal',
+        '[LOCAL_MODEL_SELECTION_RECEIPT] catalog_id=local_import_synthetic_17 runtime_alias=qwen3_1_7b previous_catalog_id=local_import_synthetic_06 changed=true filename=qwen3-1.7b.gguf bytes=1280000000 size_label=1.7B evidence=selected_request_terminal',
+      ]);
+      expect(receipts.every((receipt)=>!receipt.contains('/tmp/')&&!receipt.contains('synthetic_private')),isTrue);
+      final legacy=messages.where((message)=>message.startsWith('[LOCAL_MODEL_USED]')).toList();
+      expect(legacy.last,contains('model=qwen3_1_7b previous=qwen3_1_7b changed=false'));
+    });
+
     test('local error timing retains the requested model', () async {
       RuntimeEventLog.instance.clear();
       final service = buildService(

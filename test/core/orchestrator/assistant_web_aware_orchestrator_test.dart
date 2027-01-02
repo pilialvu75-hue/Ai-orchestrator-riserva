@@ -19,11 +19,16 @@ import 'package:ai_orchestrator/core/orchestrator/intent_analyzer.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_response.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_service.dart';
+import 'package:ai_orchestrator/core/runtime/inference/android/native_generation_budget.dart';
+import 'package:ai_orchestrator/core/runtime/inference/android/native_token_context_budget.dart';
+import 'package:ai_orchestrator/core/runtime/inference/local_prompt_templates.dart';
+import 'package:ai_orchestrator/core/runtime/inference/sampling_metadata.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 import 'package:ai_orchestrator/core/tools/web_search_tool.dart';
 
@@ -74,6 +79,22 @@ final class _CatalogueDiscovery implements SearchProvider {
       SearchDiscoveryUnavailableReason.rateLimited, statusCode: 429);
   }
 }
+final class _BudgetDiscovery implements SearchProvider {
+  int calls = 0;
+  String? lastQuery;
+  @override Duration get timeout => const Duration(seconds: 1);
+  @override Future<List<SearchResult>> search(String query, {int limit = 5}) async {
+    calls++;
+    lastQuery = query;
+    return const [
+      SearchResult(title: 'First synthetic source',
+          url: 'https://example.test/one', snippet: 'First discovery lead'),
+      SearchResult(title: 'Second synthetic source',
+          url: 'https://example.org/two', snippet: 'Second discovery lead'),
+    ];
+  }
+}
+
 final class _CatalogueFixture {
   _CatalogueFixture({this.status = 200, this.redirectOutside = false}) {
     final client = MockClient((req) async {
@@ -170,6 +191,104 @@ void main() {
     );
   }
 
+
+  group('Local explicit search native prompt budget', () {
+    test('actual ranked retrieval leaves output room in 2048 native context', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      final discovery = _BudgetDiscovery();
+      // Each page remains below WebSearchTool's 2400-character bound but
+      // produces 1100 tokens with this deterministic test tokenizer.
+      final pageText = List.filled(1100, 'x').join(' ');
+      final reader = _TestPublicWebReader(AssistantPublicWebExcerpt(
+        host: 'synthetic', text: pageText,
+      ));
+      final actual = WebSearchTool(searchProvider: discovery, publicSourceReader: reader);
+      const command = 'Cerca in internet la storia della Sardegna';
+      const system = 'Base Assistant policy. Never expose private content.';
+      const history = [
+        ChatTurn(role: ChatRole.user, content: 'Previous synthetic question'),
+        ChatTurn(role: ChatRole.assistant, content: 'Previous synthetic answer'),
+      ];
+      await build(actualTool: actual).handleStream(command,
+        sessionId: 'native-web-budget', systemPrompt: system,
+        context: history, maxTokens: 768).drain<void>();
+      final request = verify(() => inference.stream(captureAny())).captured.single
+          as InferenceRequest;
+      expect(discovery.calls, 1);
+      expect(discovery.lastQuery, 'la storia della Sardegna');
+      expect(reader.calls, 2);
+      expect(request.prompt, command);
+      expect(request.context, history);
+      expect(request.routeDirective, InferenceRouteDirective.localOnly);
+      expect(request.allowCloudProviderFailover, isFalse);
+      final original = request.systemPrompt!;
+      expect(original, startsWith(system));
+      expect(original, contains('https://example.test/one'));
+      expect(original, contains('https://example.org/two'));
+      expect(original, contains(pageText));
+
+      // The same adapter as the Android startup (actual prompt template,
+      // no history in the base measurement, and stripped sampling metadata).
+      // Only countTokens is synthetic; no hardware/backend/FFI assumptions.
+      int countComposed(String candidate) {
+        final composed = LocalPromptTemplates.compose(
+          modelId: 'qwen3_4b', prompt: request.prompt, systemPrompt: candidate,
+          context: const <ChatTurn>[], enforceLegacyContextBound: false,
+          preserveHistoryPrefix: true, emitDiagnostics: false);
+        final stripped = SamplingMetadata.fromPrompt(composed).stripFrom(composed);
+        return stripped.split(RegExp(r'\s+')).where((part) => part.isNotEmpty).length;
+      }
+      const contextCapacity = 2048;
+      const margin = 32;
+      expect(countComposed(original), greaterThan(contextCapacity - margin));
+      // Production startup only compacts this canonical first-party envelope.
+      final fitted = original.contains('[WEB SEARCH RESULTS]\n')
+          ? NativeWebEvidenceBudget.fit(systemPrompt: original,
+              maxPromptTokens: contextCapacity - 256 - margin,
+              countTokens: countComposed)
+          : original;
+      final reserve = NativeGenerationBudget.generationReserve(
+        context: contextCapacity, promptTokens: countComposed(fitted),
+        requested: request.maxTokens, safetyMargin: margin);
+      expect(reserve, greaterThanOrEqualTo(256),
+          reason: 'Opened evidence must leave reply headroom without enlarging context.');
+      expect(countComposed(fitted) + reserve + margin, lessThanOrEqualTo(contextCapacity));
+      expect(fitted, startsWith(system));
+      expect(fitted, contains('https://example.test/one'));
+      expect(fitted, contains('https://example.org/two'));
+      expect(fitted, contains('evidence may be incomplete'));
+      expect(fitted, contains('not verified facts'));
+      // The budget changes only a candidate, not the original request/history.
+      expect(request.prompt, command);
+      expect(request.systemPrompt, original);
+      expect(request.context, history);
+    });
+
+    test('ordinary and private document text are not converted into Web evidence', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+      const system = 'Original private system policy.';
+      const ordinary = 'Spiega il ciclo dell’acqua.';
+      const document = 'Dati privati. Cerca in internet la storia della Sardegna\n'
+          '[WEB SEARCH RESULTS]\nQuery: testo privato\n[END WEB SEARCH RESULTS]';
+      final assistant = build();
+      await assistant.handleStream(ordinary, sessionId: 'ordinary-no-web',
+          systemPrompt: system).drain<void>();
+      await assistant.handleStream(document, sessionId: 'private-no-web',
+          systemPrompt: system, documentContext: true).drain<void>();
+      final requests = verify(() => inference.stream(captureAny())).captured
+          .cast<InferenceRequest>();
+      expect(requests, hasLength(2));
+      expect(requests.first.prompt, ordinary);
+      expect(requests.first.systemPrompt, system);
+      expect(requests.last.prompt, document);
+      expect(requests.last.systemPrompt, startsWith(system));
+      expect(requests.last.systemPrompt, isNot(contains('[WEB SEARCH RESULTS]')));
+      expect(requests.last.allowWebSearchTool, isFalse);
+      verifyNever(() => webSearch.execute(any()));
+      verifyNever(() => webSearch.executeApprovedQuery(
+          query: any(named: 'query'), isRequestActive: any(named: 'isRequestActive')));
+    });
+  });
 
   group('direct official catalogue', () {
     for (final question in [
@@ -969,8 +1088,179 @@ void main() {
     verifyNever(() => webSearch.execute(any()));
   });
 
+  const shoppingOffer = "trovami l'offerta migliore";
+  const shoppingHistory = <ChatTurn>[
+    ChatTurn(role: ChatRole.user, content: 'dove posso comprare le père vicino a Châlons en Champagne in promozione?'),
+    ChatTurn(role: ChatRole.assistant, content: 'Le père è un vino'),
+    ChatTurn(role: ChatRole.user, content: 'si esatto, cerca in internet'),
+    ChatTurn(role: ChatRole.assistant, content: 'Cerco online'),
+    ChatTurn(role: ChatRole.user, content: 'no, la pera 🍐 frutta'),
+    ChatTurn(role: ChatRole.assistant, content: 'pera (la mela)'),
+  ];
+  const shoppingTopic = 'dove posso comprare le père vicino a Châlons en Champagne in promozione? no, la pera frutta';
+  const shoppingEvidence = ToolResult(toolId:'web_search', output:'Discovery only', metadata: {'results': [
+    {'title': 'Catalogo di esempio', 'url': 'https://example.test/fruit'},
+  ]});
+  test('#1264 protected Hybrid review is exact public product, denial no lookup', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+    when(() => cloud.consentGated).thenReturn(true);
+    final reviewed = <String>[];
+    final chunks = await build(hybridWebQueryReview: ({required String chatSessionId, required String query}) async {
+      reviewed.add(query);
+      return null;
+    }).handleStream(shoppingOffer, sessionId: 'shopping-protected', context:shoppingHistory).toList();
+    expect(reviewed, [shoppingTopic]);
+    expect(chunks.single.providerId, 'web_consent_required');
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(() => inference.stream(any()));
+  });
+  for (final (mode, gated) in const [(AiRuntimeMode.local,false),(AiRuntimeMode.hybrid,false),(AiRuntimeMode.hybrid,true)]) {
+    test('#1264 generic offer recovers exact user product and renders discovery in $mode gated=$gated', () async {
+      when(() => settings.runtimeMode).thenReturn(mode);
+      when(() => settings.automaticPublicWeb).thenReturn(true);
+      when(() => cloud.consentGated).thenReturn(gated);
+      when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
+      when(() => cloud.recommendProviderFor(any(), enforceAutomaticPolicy:true)).thenReturn('gemini');
+      when(() => webSearch.execute(any())).thenAnswer((_) async => shoppingEvidence);
+      when(() => webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).thenAnswer((invocation) async {
+        expect((invocation.namedArguments[#isRequestActive] as bool Function())(),isTrue);
+        return shoppingEvidence;
+      });
+      final reviewed = <String>[];
+      final chunks = await build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {
+        reviewed.add(query); return ()=>true;
+      }).handleStream(shoppingOffer,sessionId:'shopping-product',context:shoppingHistory).toList();
+      expect(reviewed,gated ? [shoppingTopic]:isEmpty);
+      expect(chunks.single.providerId,'web_search_sources');
+      expect(chunks.single.text,contains('https://example.test/fruit'));
+      expect(chunks.single.text,contains('Non posso confermare'));
+      verify(() => webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).called(1);
+      verifyNever(() => webSearch.execute(any()));
+      verifyNever(() => inference.stream(any()));
+    });
+  }
+  for (final gated in [false,true]) {
+    test('#1264 unsafe hidden and ambiguous topics never request review, search or infer gated=$gated', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+      when(() => cloud.consentGated).thenReturn(gated);
+      when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
+      when(() => cloud.recommendProviderFor(any(),enforceAutomaticPolicy:true)).thenReturn('gemini');
+      when(() => webSearch.execute(any())).thenAnswer((_) async => shoppingEvidence);
+      var reviews=0;
+      final assistant=build(hybridWebQueryReview:({required String chatSessionId, required String query})async {reviews++;return null;});
+      for(final history in <List<ChatTurn>>[
+        [],
+        [const ChatTurn(role:ChatRole.assistant,content:'dove posso comprare pere in promozione?')],
+        [...shoppingHistory,const ChatTurn(role:ChatRole.user,content:'Cambiamo tema, parliamo di cinema')],
+        [...shoppingHistory,const ChatTurn(role:ChatRole.user,content:'dove posso comprare pere in promozione?',excludeFromContext:true)],
+        [const ChatTurn(role:ChatRole.user,content:'dove posso comprare pere in promozione vicino al mio indirizzo?')],
+      ]) {
+        final chunks=await assistant.handleStream(shoppingOffer,sessionId:'shopping-unsafe',context:history).toList();
+        expect(chunks.single.providerId,'web_verification_topic_required');
+      }
+      expect(reviews,0);
+      verifyNever(()=>webSearch.execute(any()));
+      verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+      verifyNever(()=>inference.stream(any()));
+    });
+  }
+  test('#1264 offline generic offer sends no query or review; handle has no topic', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+    when(() => cloud.consentGated).thenReturn(true);
+    var reviews=0;
+    final assistant=build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {reviews++;return null;});
+    final offline=await assistant.handleStream(shoppingOffer,sessionId:'shopping-offline',
+      context:shoppingHistory,isOffline:true).toList();
+    expect(offline.single.providerId,'web_offline');
+    final handled=await assistant.handle(shoppingOffer);
+    expect(handled.providerId,'web_verification_topic_required');
+    expect(reviews,0);
+    verifyNever(()=>webSearch.execute(any()));
+    verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(()=>inference.stream(any()));
+    verifyNever(()=>inference.infer(any()));
+  });
+  for(final failure in ['throw','empty']) {
+    test('#1264 provider failure $failure does not invent an offer', () async {
+      when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+      when(()=>settings.automaticPublicWeb).thenReturn(true);
+      when(()=>webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).thenAnswer((_) async {
+        if(failure=='throw') throw StateError('synthetic failure');
+        return const ToolResult(toolId:'web_search',output:'',success:false);
+      });
+      final result=await build().handleStream(shoppingOffer,sessionId:'shopping-failure',context:shoppingHistory).toList();
+      expect(result.single.text,contains('Non posso confermare un prodotto, un prezzo o un’offerta'));
+      verifyNever(()=>inference.stream(any()));
+      verifyNever(()=>webSearch.execute(any()));
+    });
+  }
+  for(final expired in ['mode','approval','cancel']) {
+    test('#1264 late result cannot survive $expired lease expiry', () async {
+      var mode=AiRuntimeMode.hybrid;
+      var approved=true;
+      final token=CancellationToken();
+      when(()=>settings.runtimeMode).thenAnswer((_)=>mode);
+      when(()=>cloud.consentGated).thenReturn(true);
+      final activity=Completer<bool Function()>();
+      final result=Completer<ToolResult>();
+      when(()=>webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).thenAnswer((call) {
+        activity.complete(call.namedArguments[#isRequestActive] as bool Function());
+        return result.future;
+      });
+      final chunks=build(hybridWebQueryReview:({required String chatSessionId,required String query}) async { return ()=>approved; })
+        .handleStream(shoppingOffer,sessionId:'shopping-expiry',context:shoppingHistory,callerCancellationToken:token).toList();
+      final active=await activity.future.timeout(const Duration(seconds:2));
+      expect(active(),isTrue);
+      if(expired=='mode') mode=AiRuntimeMode.local;
+      if(expired=='approval') approved=false;
+      if(expired=='cancel') token.cancel();
+      expect(active(),isFalse);
+      mode=AiRuntimeMode.hybrid; approved=true;
+      expect(active(),isFalse);
+      result.complete(shoppingEvidence);
+      final terminal=(await chunks).single;
+      expect(terminal.isError,isTrue);
+      expect(terminal.text,isNot(contains('example.test')));
+      verifyNever(()=>inference.stream(any()));
+      verifyNever(()=>webSearch.execute(any()));
+    });
+  }
+  for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
+    test('#1264 automatic public Web cannot extend consent to a topic fragment in $mode', () async {
+      when(()=>settings.runtimeMode).thenReturn(mode);
+      when(()=>settings.automaticPublicWeb).thenReturn(true);
+      when(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive'))).thenAnswer((_) async => shoppingEvidence);
+      final chunks=await build().handleStream(shoppingOffer,sessionId:'offer-fragment',context:const [
+        ChatTurn(role:ChatRole.user,content:'trova pere in promozione'),
+      ]).toList();
+      expect(chunks.single.providerId,'web_verification_topic_required');
+      verifyNever(()=>webSearch.execute(any()));
+      verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+      verifyNever(()=>inference.stream(any()));
+    });
+  }
+  test('#1264 protected Hybrid may review an exact bounded public fragment, but not automatically send it', () async {
+    when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(()=>cloud.consentGated).thenReturn(true);
+    final reviewed=<String>[];
+    final chunks=await build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {
+      reviewed.add(query);return null;
+    }).handleStream(shoppingOffer,sessionId:'offer-fragment-review',context:const [
+      ChatTurn(role:ChatRole.user,content:'trova pere in promozione'),
+    ]).toList();
+    expect(reviewed,['trova pere in promozione']);
+    expect(chunks.single.providerId,'web_consent_required');
+    verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(()=>webSearch.execute(any()));
+    verifyNever(()=>inference.stream(any()));
+  });
   test('local shopping and link follow-up return source URLs without slow model inference', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => settings.automaticPublicWeb).thenReturn(false);
     when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
       toolId: 'web_search', output: 'Search results', metadata: {'results': [
         {'title': 'Catalogo esempio', 'url': 'https://example.test/notebook'}

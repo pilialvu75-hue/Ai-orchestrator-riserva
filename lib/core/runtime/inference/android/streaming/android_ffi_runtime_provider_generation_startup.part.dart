@@ -117,12 +117,14 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     }
     final modelFile = File(resolvedModelPath);
     final modelExists = modelFile.existsSync();
+    int observedFileBytes = -1;
     AndroidFfiRuntimeProvider._log('[MODEL_EXISTS] path=$resolvedModelPath exists=$modelExists');
     if (modelExists) {
       int modelSizeBytes = -1;
       bool modelReadable = false;
       try {
         modelSizeBytes = modelFile.lengthSync();
+        observedFileBytes = modelSizeBytes;
         modelReadable = modelSizeBytes > 0;
       } catch (e) {
         modelReadable = false;
@@ -376,6 +378,15 @@ extension AndroidFfiRuntimeGenerationStartupExtension on AndroidFfiRuntimeProvid
     }
     flowState.nativeSessionRouteKnown = true;
     AndroidFfiRuntimeProvider._log('[NATIVE_MODEL_LOAD_SUCCESS] path=$resolvedModelPath modelId=$modelId' ' session=$nativeSessionId');
+    // Private pathless evidence from the existing successful native-session
+    // boundary, using the size already read above (no additional file I/O).
+    if (observedFileBytes > 0) {
+      AndroidFfiRuntimeProvider._log(LocalModelIdentityReceipt.nativeFile(
+        runtimeAlias: modelId,
+        fileName: p.basename(resolvedModelPath),
+        observedBytes: observedFileBytes,
+      ));
+    }
     AndroidFfiRuntimeProvider._log('[NATIVE_CONTEXT_CREATE] path=$resolvedModelPath status=ok');
     AndroidFfiRuntimeProvider._logAi('native session ready');
 
