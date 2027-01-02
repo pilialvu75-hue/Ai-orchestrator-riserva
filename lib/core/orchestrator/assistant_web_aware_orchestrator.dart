@@ -18,6 +18,7 @@ import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.
 import 'package:ai_orchestrator/core/tools/search/assistant_youtube_link_metadata.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_public_web_link.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_device_clock.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_device_location_guard.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_conversation_recall.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_shopping_results.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_source_fallback.dart';
@@ -102,6 +103,11 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
       return InferenceResponse.finalChunk(text: clock, tokensGenerated: 0,
           providerId: 'device_clock');
     }
+    final location = AssistantDeviceLocationGuard.answer(input, hasConversation: false);
+    if (location != null && _runtimeSettingsService.runtimeMode == AiRuntimeMode.local) {
+      return InferenceResponse.finalChunk(text: location, tokensGenerated: 0,
+          providerId: 'device_location_unavailable');
+    }
     // Non-streaming callers have no visible chat approval lifetime.
     if (AssistantWebSearchPolicy.isExplicitAnswerVerification(input) ||
         AssistantWebSearchPolicy.isContextualWebRequest(input)) {
@@ -179,6 +185,12 @@ final class AssistantWebAwareOrchestrator extends Orchestrator {
     if (clock != null) {
       yield InferenceResponse.finalChunk(text: clock, tokensGenerated: 0,
           providerId: 'device_clock');
+      return;
+    }
+    final location = AssistantDeviceLocationGuard.answer(input, hasConversation: context.isNotEmpty);
+    if (location != null && _runtimeSettingsService.runtimeMode == AiRuntimeMode.local) {
+      yield InferenceResponse.finalChunk(text: location, tokensGenerated: 0,
+          providerId: 'device_location_unavailable');
       return;
     }
     // A user-supplied YouTube URL is not a transcript or an ordinary Web
