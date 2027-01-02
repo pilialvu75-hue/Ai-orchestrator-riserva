@@ -239,6 +239,7 @@ class _WorkshopWebCadPreviewPageState extends State<WorkshopWebCadPreviewPage> {
                 'budget_unavailable' => 'Contatore CAD non disponibile.',
                 'model_unavailable' => 'Modello CAD temporaneamente non disponibile.',
                 'constraint_mismatch' => 'La proposta non rispetta le quote richieste.',
+                'unsupported' => 'Forma non rappresentabile con le operazioni CAD disponibili. Prova una versione stilizzata o usa le foto.',
                 'invalid_plan' => 'Il modello ha restituito una geometria non valida.',
                 _ => 'Non è stato possibile preparare una bozza per questa richiesta.',
               })),
