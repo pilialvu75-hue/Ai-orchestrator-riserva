@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:ai_orchestrator/core/runtime/inference/local_model_identity_receipt.dart';
 
 import 'package:ai_orchestrator/core/diagnostics/public_log_projection.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -130,6 +131,33 @@ void main() {
       expect(switched['changed'], true);
       expect(switched['model'], 'phi3_5_mini');
       expect(switched['previous'], 'qwen2_5_3b_instruct');
+    });
+
+    test('native file private receipt rejects injected paths or extra fields', () {
+      final result = LocalModelIdentityReceipt.nativeFile(
+        runtimeAlias:'qwen3_1_7b',
+        fileName:'chimera-qwen3-0.6b.gguf',
+        observedBytes:397000000,
+      );
+      expect(result,
+        '[LOCAL_NATIVE_FILE_RECEIPT] runtime_alias=qwen3_1_7b filename=chimera-qwen3-0.6b.gguf observed_bytes=397000000 evidence=resolved_file_session_active');
+      expect(publicLogProjection('$time $result'),isNull);
+      final unsafe = LocalModelIdentityReceipt.nativeFile(
+        runtimeAlias:'qwen3 path=private',
+        fileName:'/private/path.gguf',
+        observedBytes:8,
+      );
+      expect(unsafe,contains('runtime_alias=unknown filename=unknown'));
+      expect(unsafe,isNot(contains('private')));
+    });
+
+    test('never exports local imported selection/native file identity receipts', () {
+      expect(publicLogProjection(
+        '$time [LOCAL_MODEL_SELECTION_RECEIPT] catalog_id=local_import_synthetic_06 runtime_alias=qwen3_1_7b previous_catalog_id=none changed=false filename=chimera-qwen3-0.6b.gguf bytes=397000000 size_label=0.6B evidence=selected_request_terminal',
+      ),isNull);
+      expect(publicLogProjection(
+        '$time [LOCAL_NATIVE_FILE_RECEIPT] runtime_alias=qwen3_1_7b filename=chimera-qwen3-0.6b.gguf observed_bytes=397000000 evidence=resolved_file_session_active',
+      ),isNull);
     });
 
     test('rejects conflicting, malformed and privacy-unsafe signals', () {
