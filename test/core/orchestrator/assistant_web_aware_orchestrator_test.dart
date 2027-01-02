@@ -19,6 +19,7 @@ import 'package:ai_orchestrator/core/orchestrator/intent_analyzer.dart';
 import 'package:ai_orchestrator/core/runtime/ai_runtime_settings.dart';
 import 'package:ai_orchestrator/core/runtime/inference/cloud_runtime_provider.dart';
 import 'package:ai_orchestrator/core/runtime/inference/inference_request.dart';
+import 'package:ai_orchestrator/core/runtime/inference/cancellation_token.dart';
 import 'package:ai_orchestrator/core/ai/entities/ai_request.dart';
 import 'package:ai_orchestrator/core/runtime/inference/hybrid_cloud_runtime_source_evidence.dart';
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
@@ -969,8 +970,179 @@ void main() {
     verifyNever(() => webSearch.execute(any()));
   });
 
+  const shoppingOffer = "trovami l'offerta migliore";
+  const shoppingHistory = <ChatTurn>[
+    ChatTurn(role: ChatRole.user, content: 'dove posso comprare le père vicino a Châlons en Champagne in promozione?'),
+    ChatTurn(role: ChatRole.assistant, content: 'Le père è un vino'),
+    ChatTurn(role: ChatRole.user, content: 'si esatto, cerca in internet'),
+    ChatTurn(role: ChatRole.assistant, content: 'Cerco online'),
+    ChatTurn(role: ChatRole.user, content: 'no, la pera 🍐 frutta'),
+    ChatTurn(role: ChatRole.assistant, content: 'pera (la mela)'),
+  ];
+  const shoppingTopic = 'dove posso comprare le père vicino a Châlons en Champagne in promozione? no, la pera frutta';
+  const shoppingEvidence = ToolResult(toolId:'web_search', output:'Discovery only', metadata: {'results': [
+    {'title': 'Catalogo di esempio', 'url': 'https://example.test/fruit'},
+  ]});
+  test('#1264 protected Hybrid review is exact public product, denial no lookup', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+    when(() => cloud.consentGated).thenReturn(true);
+    final reviewed = <String>[];
+    final chunks = await build(hybridWebQueryReview: ({required String chatSessionId, required String query}) async {
+      reviewed.add(query);
+      return null;
+    }).handleStream(shoppingOffer, sessionId: 'shopping-protected', context:shoppingHistory).toList();
+    expect(reviewed, [shoppingTopic]);
+    expect(chunks.single.providerId, 'web_consent_required');
+    verifyNever(() => webSearch.execute(any()));
+    verifyNever(() => webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(() => inference.stream(any()));
+  });
+  for (final (mode, gated) in const [(AiRuntimeMode.local,false),(AiRuntimeMode.hybrid,false),(AiRuntimeMode.hybrid,true)]) {
+    test('#1264 generic offer recovers exact user product and renders discovery in $mode gated=$gated', () async {
+      when(() => settings.runtimeMode).thenReturn(mode);
+      when(() => settings.automaticPublicWeb).thenReturn(true);
+      when(() => cloud.consentGated).thenReturn(gated);
+      when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
+      when(() => cloud.recommendProviderFor(any(), enforceAutomaticPolicy:true)).thenReturn('gemini');
+      when(() => webSearch.execute(any())).thenAnswer((_) async => shoppingEvidence);
+      when(() => webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).thenAnswer((invocation) async {
+        expect((invocation.namedArguments[#isRequestActive] as bool Function())(),isTrue);
+        return shoppingEvidence;
+      });
+      final reviewed = <String>[];
+      final chunks = await build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {
+        reviewed.add(query); return ()=>true;
+      }).handleStream(shoppingOffer,sessionId:'shopping-product',context:shoppingHistory).toList();
+      expect(reviewed,gated ? [shoppingTopic]:isEmpty);
+      expect(chunks.single.providerId,'web_search_sources');
+      expect(chunks.single.text,contains('https://example.test/fruit'));
+      expect(chunks.single.text,contains('Non posso confermare'));
+      verify(() => webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).called(1);
+      verifyNever(() => webSearch.execute(any()));
+      verifyNever(() => inference.stream(any()));
+    });
+  }
+  for (final gated in [false,true]) {
+    test('#1264 unsafe hidden and ambiguous topics never request review, search or infer gated=$gated', () async {
+      when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+      when(() => cloud.consentGated).thenReturn(gated);
+      when(() => cloud.shouldPreferCloudFor(any())).thenReturn(true);
+      when(() => cloud.recommendProviderFor(any(),enforceAutomaticPolicy:true)).thenReturn('gemini');
+      when(() => webSearch.execute(any())).thenAnswer((_) async => shoppingEvidence);
+      var reviews=0;
+      final assistant=build(hybridWebQueryReview:({required String chatSessionId, required String query})async {reviews++;return null;});
+      for(final history in <List<ChatTurn>>[
+        [],
+        [const ChatTurn(role:ChatRole.assistant,content:'dove posso comprare pere in promozione?')],
+        [...shoppingHistory,const ChatTurn(role:ChatRole.user,content:'Cambiamo tema, parliamo di cinema')],
+        [...shoppingHistory,const ChatTurn(role:ChatRole.user,content:'dove posso comprare pere in promozione?',excludeFromContext:true)],
+        [const ChatTurn(role:ChatRole.user,content:'dove posso comprare pere in promozione vicino al mio indirizzo?')],
+      ]) {
+        final chunks=await assistant.handleStream(shoppingOffer,sessionId:'shopping-unsafe',context:history).toList();
+        expect(chunks.single.providerId,'web_verification_topic_required');
+      }
+      expect(reviews,0);
+      verifyNever(()=>webSearch.execute(any()));
+      verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+      verifyNever(()=>inference.stream(any()));
+    });
+  }
+  test('#1264 offline generic offer sends no query or review; handle has no topic', () async {
+    when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(() => settings.automaticPublicWeb).thenReturn(true);
+    when(() => cloud.consentGated).thenReturn(true);
+    var reviews=0;
+    final assistant=build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {reviews++;return null;});
+    final offline=await assistant.handleStream(shoppingOffer,sessionId:'shopping-offline',
+      context:shoppingHistory,isOffline:true).toList();
+    expect(offline.single.providerId,'web_offline');
+    final handled=await assistant.handle(shoppingOffer);
+    expect(handled.providerId,'web_verification_topic_required');
+    expect(reviews,0);
+    verifyNever(()=>webSearch.execute(any()));
+    verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(()=>inference.stream(any()));
+    verifyNever(()=>inference.infer(any()));
+  });
+  for(final failure in ['throw','empty']) {
+    test('#1264 provider failure $failure does not invent an offer', () async {
+      when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+      when(()=>settings.automaticPublicWeb).thenReturn(true);
+      when(()=>webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).thenAnswer((_) async {
+        if(failure=='throw') throw StateError('synthetic failure');
+        return const ToolResult(toolId:'web_search',output:'',success:false);
+      });
+      final result=await build().handleStream(shoppingOffer,sessionId:'shopping-failure',context:shoppingHistory).toList();
+      expect(result.single.text,contains('Non posso confermare un prodotto, un prezzo o un’offerta'));
+      verifyNever(()=>inference.stream(any()));
+      verifyNever(()=>webSearch.execute(any()));
+    });
+  }
+  for(final expired in ['mode','approval','cancel']) {
+    test('#1264 late result cannot survive $expired lease expiry', () async {
+      var mode=AiRuntimeMode.hybrid;
+      var approved=true;
+      final token=CancellationToken();
+      when(()=>settings.runtimeMode).thenAnswer((_)=>mode);
+      when(()=>cloud.consentGated).thenReturn(true);
+      final activity=Completer<bool Function()>();
+      final result=Completer<ToolResult>();
+      when(()=>webSearch.executeApprovedQuery(query:shoppingTopic,isRequestActive:any(named:'isRequestActive'))).thenAnswer((call) {
+        activity.complete(call.namedArguments[#isRequestActive] as bool Function());
+        return result.future;
+      });
+      final chunks=build(hybridWebQueryReview:({required String chatSessionId,required String query}) async { return ()=>approved; })
+        .handleStream(shoppingOffer,sessionId:'shopping-expiry',context:shoppingHistory,callerCancellationToken:token).toList();
+      final active=await activity.future.timeout(const Duration(seconds:2));
+      expect(active(),isTrue);
+      if(expired=='mode') mode=AiRuntimeMode.local;
+      if(expired=='approval') approved=false;
+      if(expired=='cancel') token.cancel();
+      expect(active(),isFalse);
+      mode=AiRuntimeMode.hybrid; approved=true;
+      expect(active(),isFalse);
+      result.complete(shoppingEvidence);
+      final terminal=(await chunks).single;
+      expect(terminal.isError,isTrue);
+      expect(terminal.text,isNot(contains('example.test')));
+      verifyNever(()=>inference.stream(any()));
+      verifyNever(()=>webSearch.execute(any()));
+    });
+  }
+  for (final mode in [AiRuntimeMode.local, AiRuntimeMode.hybrid]) {
+    test('#1264 automatic public Web cannot extend consent to a topic fragment in $mode', () async {
+      when(()=>settings.runtimeMode).thenReturn(mode);
+      when(()=>settings.automaticPublicWeb).thenReturn(true);
+      when(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive'))).thenAnswer((_) async => shoppingEvidence);
+      final chunks=await build().handleStream(shoppingOffer,sessionId:'offer-fragment',context:const [
+        ChatTurn(role:ChatRole.user,content:'trova pere in promozione'),
+      ]).toList();
+      expect(chunks.single.providerId,'web_verification_topic_required');
+      verifyNever(()=>webSearch.execute(any()));
+      verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+      verifyNever(()=>inference.stream(any()));
+    });
+  }
+  test('#1264 protected Hybrid may review an exact bounded public fragment, but not automatically send it', () async {
+    when(()=>settings.runtimeMode).thenReturn(AiRuntimeMode.hybrid);
+    when(()=>cloud.consentGated).thenReturn(true);
+    final reviewed=<String>[];
+    final chunks=await build(hybridWebQueryReview:({required String chatSessionId,required String query}) async {
+      reviewed.add(query);return null;
+    }).handleStream(shoppingOffer,sessionId:'offer-fragment-review',context:const [
+      ChatTurn(role:ChatRole.user,content:'trova pere in promozione'),
+    ]).toList();
+    expect(reviewed,['trova pere in promozione']);
+    expect(chunks.single.providerId,'web_consent_required');
+    verifyNever(()=>webSearch.executeApprovedQuery(query:any(named:'query'),isRequestActive:any(named:'isRequestActive')));
+    verifyNever(()=>webSearch.execute(any()));
+    verifyNever(()=>inference.stream(any()));
+  });
   test('local shopping and link follow-up return source URLs without slow model inference', () async {
     when(() => settings.runtimeMode).thenReturn(AiRuntimeMode.local);
+    when(() => settings.automaticPublicWeb).thenReturn(false);
     when(() => webSearch.execute(any())).thenAnswer((_) async => const ToolResult(
       toolId: 'web_search', output: 'Search results', metadata: {'results': [
         {'title': 'Catalogo esempio', 'url': 'https://example.test/notebook'}

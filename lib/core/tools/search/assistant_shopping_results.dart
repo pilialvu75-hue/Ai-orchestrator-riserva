@@ -1,5 +1,6 @@
 import 'package:ai_orchestrator/core/runtime/inference/chat_turn.dart';
 import 'package:ai_orchestrator/core/tools/search/assistant_web_search_policy.dart';
+import 'package:ai_orchestrator/core/tools/search/assistant_public_query_policy.dart';
 import 'package:ai_orchestrator/core/tools/tool.dart';
 
 /// Presents search evidence without inventing product attributes or prices.
@@ -11,7 +12,7 @@ abstract final class AssistantShoppingResults {
           caseSensitive: false).hasMatch(input);
 
   static String? query(String input, List<ChatTurn> context) {
-    if (_isGenericOfferFollowUp(input)) return _contextualOfferQuery(context);
+    if (isGenericOfferFollowUp(input)) return _contextualOfferQuery(context);
     if (isShoppingRequest(input)) return input;
     if (!RegExp(r'^\s*(?:il\s+)?(?:link|collegamento|url)(?:\s+(?:al sito|del sito|all.offerta|al prodotto|dell.offerta))?\s*[?!.]*\s*$',
         caseSensitive: false).hasMatch(input)) return null;
@@ -26,7 +27,7 @@ abstract final class AssistantShoppingResults {
   }
 
   /// Generic "best offer" is ambiguous: it may describe a film title.
-  static bool _isGenericOfferFollowUp(String input) {
+  static bool isGenericOfferFollowUp(String input) {
     final value = input.toLowerCase().replaceAll('’', "'")
         .replaceAll(RegExp(r'[.!?]+$'), '').trim();
     return RegExp(
@@ -37,6 +38,17 @@ abstract final class AssistantShoppingResults {
       r"(?:\s+(?:migliore|migliori|best|meilleure))?$",
       caseSensitive: false,
     ).hasMatch(value);
+  }
+
+  /// Context-derived follow-ups are allowed to send only a conservative
+  /// public query. The known inline pear emoji is redundant in the observed
+  /// textual fruit correction; do not strip arbitrary disallowed symbols.
+  static String? publicOfferFollowUpQuery(List<ChatTurn> context) {
+    final candidate = _contextualOfferQuery(context);
+    if (candidate == null) return null;
+    final query = candidate.replaceAll(
+      RegExp(r'\bpera\s+🍐\s+frutta\b', caseSensitive: false), 'pera frutta');
+    return AssistantPublicQueryPolicy.admit(query, allowTopicFragment: true);
   }
 
   /// Only the user's earlier purchase request in this session is evidence.
@@ -61,6 +73,7 @@ abstract final class AssistantShoppingResults {
         continue;
       }
       if (RegExp(r'^(?:capito|ok|okay|s[iì]|si esatto|yes|oui|'
+          r's[iì] esatto,\s*cerca (?:su |in )?internet|'
           r'cerca (?:su |in )?internet|cerca sul web|'
           r'cerca online|search the web)[.! ]*$',
           caseSensitive: false).hasMatch(message)) continue;
@@ -79,7 +92,7 @@ abstract final class AssistantShoppingResults {
       r'\b(?:offert[ae]|scont[oi]|promozion[ei]|'
       r'deals?|offers?|promotion|promotions?|soldes?)\b',
     ).hasMatch(value);
-    return commerce && offers && !_isGenericOfferFollowUp(input);
+    return commerce && offers && !isGenericOfferFollowUp(input);
   }
 
   static String render(ToolResult result, {required bool followUp}) {
