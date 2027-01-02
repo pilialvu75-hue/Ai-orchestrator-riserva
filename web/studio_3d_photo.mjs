@@ -185,7 +185,7 @@ export function photoMask({width, height, data}) {
   }
 
   const object = detectPhotoSilhouette({width,height,data:pixels}, true);
-  if (!object) throw new RangeError('Oggetto non isolato. Serve una vista con sfondo più uniforme.');
+  if (!object) throw new RangeError('Oggetto non isolato. Ritaglia la foto lasciando un margine attorno al soggetto intero. Se resta confuso con lo sfondo, ripeti lo scatto su uno sfondo uniforme e contrastante, senza ombre forti.');
   const w = object.right-object.left+1, h = object.bottom-object.top+1;
   const mask = new Uint8Array(w*h);
   for (const i of object.pixels) mask[(Math.floor(i/width)-object.top)*w+i%width-object.left] = 1;
@@ -248,7 +248,7 @@ export function resolveCatalogTitle(pages, title) {
   }
   if (ids.size !== 1) throw new RangeError(ids.size
     ? 'Più opere corrispondenti. Serve il codice di inventario.'
-    : 'Nessuna corrispondenza univoca. Indica il codice di inventario o carica le foto.');
+    : 'Nessuna corrispondenza univoca nel catalogo consultato. Il titolo da solo non identifica le altre viste. Indica il codice di inventario oppure carica le viste mancanti dello stesso esemplare.');
   return [...ids][0];
 }
 
@@ -1069,7 +1069,7 @@ export function mountStudioPhotoMeasurement(panel, onApply, signal, onPhotoLoade
       else if (!profiles.top && !profiles.side) missing.push('foto laterale o superiore');
 
       if (missing.length) throw new RangeError('Serve ancora: ' + missing.join(', ') + '. ' +
-        t('Se non hai altre angolazioni, indica un titolo o codice pubblico e scegli la ricerca delle viste.'));
+        t('Inquadra lo stesso oggetto intero. Per la vista laterale ruotalo di 90° dalla frontale, per la superiore scatta in verticale da sopra. Indica una misura reale per la scala. Se mancano foto, prova la ricerca delle viste con il codice di inventario.'));
       const measures = fields.map(f => {
         if (!f.validity.valid) throw new RangeError('Ogni misura deve essere compresa tra 0,1 e 500 mm.');
         return f.value === '' ? null : f.valueAsNumber;
