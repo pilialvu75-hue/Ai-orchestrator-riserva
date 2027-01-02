@@ -222,6 +222,48 @@ void main() {
     expect(native.successfulPushes, 1);
   });
 
+  for (final whitespace in [false, true]) {
+    test('successful EOS without usable Live text is not a completed turn: whitespace=$whitespace', () async {
+      final native = _FakeAudioStream();
+      final fixture = _Fixture(native);
+      fixture.runtime.successfulTokens = whitespace ? [' ', '\n', '\t'] : [];
+      fixture.runtime.terminalText = whitespace ? ' \n\t ' : '';
+      addTearDown(fixture.dispose);
+
+      await fixture.turn().timeout(const Duration(seconds: 2));
+      expect(fixture.errors, ['Risposta Live vuota. Riprova.']);
+      expect(fixture.userTexts, ['Domanda.']);
+      expect(fixture.assistantTexts, isEmpty);
+      expect(native.pushes, 0);
+      expect(fixture.phases, isNot(contains(LiveVoicePhase.playing)));
+      expect(fixture.loop.phase, LiveVoicePhase.idle);
+      expect(fixture.loop.isSessionActive, isFalse);
+
+      fixture.runtime.successfulTokens = null;
+      fixture.runtime.terminalText = 'Risposta.';
+      fixture.errors.clear();
+      await fixture.turn();
+      expect(fixture.errors, isEmpty);
+      expect(fixture.assistantTexts, ['Risposta.']);
+      expect(native.successfulPushes, 1);
+    });
+  }
+
+  for (final useTokens in [false, true]) {
+    test('successful Live terminal-only or token-only content: tokens=$useTokens', () async {
+      final native = _FakeAudioStream();
+      final fixture = _Fixture(native);
+      fixture.runtime.successfulTokens = useTokens ? ['Risposta.'] : [];
+      fixture.runtime.terminalText = useTokens ? '' : 'Risposta.';
+      addTearDown(fixture.dispose);
+      await fixture.turn();
+      expect(fixture.errors, isEmpty);
+      expect(fixture.assistantTexts, ['Risposta.']);
+      expect(native.successfulPushes, 1);
+      expect(fixture.loop.phase, LiveVoicePhase.idle);
+    });
+  }
+
   test('Stop before a terminal result does not persist a partial answer', () async {
     final native = _FakeAudioStream();
     final fixture = _Fixture(native);
@@ -860,6 +902,7 @@ final class _Runtime implements LocalRuntimeProvider {
   String incompleteText = 'Incompleta';
   String? secondIncompleteText;
   String terminalText = 'Risposta.';
+  List<String>? successfulTokens;
   final partialDelivered = Completer<void>();
   final releasePartial = Completer<void>();
   final terminalDelivered = Completer<void>();
@@ -924,8 +967,12 @@ final class _Runtime implements LocalRuntimeProvider {
       }
       return;
     }
-    yield InferenceResponse.token(text: 'Risposta.');
-    yield InferenceResponse.finalChunk(text: terminalText, tokensGenerated: 1);
+    final tokens = successfulTokens ?? ['Risposta.'];
+    for (final token in tokens) {
+      yield InferenceResponse.token(text: token);
+    }
+    yield InferenceResponse.finalChunk(
+        text: terminalText, tokensGenerated: tokens.length);
     if (!terminalDelivered.isCompleted) terminalDelivered.complete();
   }
   @override
