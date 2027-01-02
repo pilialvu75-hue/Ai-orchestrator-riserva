@@ -20,6 +20,30 @@ final class HybridLocalContinuationService {
   final InferenceService _inference;
   final HybridLocalStepCoordinator _coordinator;
 
+  /// Recover a previously saved verified receipt without calling inference.
+  Future<HybridProgressCheckpoint> reconcileStoredReceipt({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int expectedRevision,
+    CancellationToken? cancellationToken,
+  }) => _coordinator.reconcileStoredReceipt(
+    ownerId: ownerId, sessionId: sessionId, taskId: taskId,
+    expectedRevision: expectedRevision, cancellationToken: cancellationToken);
+
+  /// Explicit reviewed retry authorization; does not launch a new inference.
+  Future<HybridProgressCheckpoint> authorizeRetryAfterReview({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+    required int expectedRevision,
+    required String expectedAttemptId,
+    required bool runtimeTeardownConfirmed,
+  }) => _coordinator.authorizeRetryAfterReview(
+    ownerId: ownerId, sessionId: sessionId, taskId: taskId,
+    expectedRevision: expectedRevision, expectedAttemptId: expectedAttemptId,
+    runtimeTeardownConfirmed: runtimeTeardownConfirmed);
+
   Future<HybridProgressCheckpoint> continueOneLocal({
     required String ownerId,
     required String sessionId,
@@ -28,10 +52,13 @@ final class HybridLocalContinuationService {
         validateResult,
     int maxTokens = 512,
     CancellationToken? cancellationToken,
+    // Checkpoint authorization uses an opaque incarnation; actual Chat
+    // inference keeps the existing real conversation identifier.
+    String? runtimeSessionId,
   }) {
     final bridge = HybridLocalRuntimeStepBridge(
       stream: _inference.stream,
-      sessionId: sessionId,
+      sessionId: runtimeSessionId ?? sessionId,
       taskId: taskId,
       maxTokens: maxTokens,
       cancellationToken: cancellationToken,

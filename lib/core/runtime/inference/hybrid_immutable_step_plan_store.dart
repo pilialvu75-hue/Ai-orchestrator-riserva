@@ -132,6 +132,22 @@ final class HybridImmutableStepPlanStore {
     }
   });
 
+  /// Delete a managed plan only after the progress fence is removed and
+  /// the authenticated catalog confirms deletion intent. Idempotent on retry.
+  Future<void> purgeManagedPlan({
+    required String ownerId,
+    required String sessionId,
+    required String taskId,
+  }) => _serialize(() async {
+    await _journal.requireManagedDeletion(
+      ownerId: ownerId, sessionId: sessionId, taskId: taskId);
+    final key = _key(ownerId, sessionId, taskId);
+    await _storage.delete(key);
+    if (await _storage.read(key) != null) {
+      throw StateError('Protected checkpoint plan deletion failed');
+    }
+  });
+
   /// Never triggers inference and only returns instructions for this scope.
   Future<HybridImmutableStepPlan?> load({
     required String ownerId,
